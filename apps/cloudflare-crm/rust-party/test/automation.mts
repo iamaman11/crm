@@ -36,7 +36,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const before=await audit();
    const original=before.filter(row=>row.action===action);
    assert.equal(original.length,1);
-   const filter={scope:AdministrativeAuditScope.AUTOMATION,operationId:requestId};
+   const filter={scope:AdministrativeAuditScope.AUTOMATION,operationId:requestId,subjectId};
    const scoped=await fixtureRpc(dispatch,member.listAdministrativeAudit,admin,filter);
    assert.equal(scoped.status,200,formatRpcFailure(scoped));
    const event=scoped.body.events.find(row=>row.action===action);
@@ -44,6 +44,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(event.auditId,original[0]?.id);
    assert.equal(event.actor,original[0]?.actor);assert.equal(event.requestId,requestId);
    assert.deepEqual((await fixtureRpc(dispatch,member.listAdministrativeAudit,admin,{operationId:event.auditId})).body.events,[event]);
+   assert.deepEqual((await fixtureRpc(dispatch,member.listAdministrativeAudit,admin,{...filter,subjectId:"missing-"+subjectId})).body.events,[]);
    assert.deepEqual((await fixtureRpc(dispatch,member.listAdministrativeAudit,admin,{...filter,scope:AdministrativeAuditScope.ACCESS})).body.events,[]);
    assert.equal((await fixtureRpcError(dispatch,member.listAdministrativeAudit,viewer,filter)).status,403);
    const foreign=await fixtureRpcRace(dispatch,member.listAdministrativeAudit,tenantB,filter);
@@ -231,6 +232,26 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      ...save,candidate:{...candidate,ruleId:otherDraftId},precondition:{idempotencyKey:"catalog-draft-"+suffix}
    })).status,200);
    const draftAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+   const subjectAudit=await sql("SELECT id FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action IN ('automation.draft.save','activities.automation.rule.create','activities.automation.rule.update') ORDER BY created_at DESC,id DESC","tenant-a",ruleId);
+   assert.ok(subjectAudit.length>=4);
+   const auditFilter={scope:AdministrativeAuditScope.AUTOMATION,subjectId:ruleId};
+   const auditIds:string[]=[];
+   let auditCursor="";
+   do {
+     const result=await fixtureRpc(dispatch,member.listAdministrativeAudit,admin,{...auditFilter,page:{pageSize:2,pageToken:auditCursor}});
+     assert.equal(result.status,200,formatRpcFailure(result));
+     assert.ok(result.body.events.every(event=>event.subjectId===ruleId));
+     auditIds.push(...result.body.events.map(event=>event.auditId));
+     assert.ok(auditIds.length<=subjectAudit.length);
+     auditCursor=result.body.pageInfo?.nextPageToken??"";
+   }while(auditCursor);
+   assert.deepEqual(auditIds,subjectAudit.map(row=>row.id));
+   assert.equal((await fixtureRpcError(dispatch,member.listAdministrativeAudit,admin,{...auditFilter,subjectId:otherDraftId,page:{pageToken:auditIds[0]}})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,member.listAdministrativeAudit,admin,{subjectId:"x".repeat(201)})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,member.listAdministrativeAudit,viewer,auditFilter)).status,403);
+   const foreignAudit=await fixtureRpcRace(dispatch,member.listAdministrativeAudit,tenantB,auditFilter);
+   assert.ok(foreignAudit.status===200||foreignAudit.status===403);
+   if(foreignAudit.status===200)assert.deepEqual(foreignAudit.body?.events,[]);
    assert.deepEqual((await draftCatalog(AutomationDraftBaseState.ARCHIVED)).body.drafts.map(item=>item.candidate?.ruleId),[ruleId]);
    assert.deepEqual((await draftCatalog(AutomationDraftBaseState.CURRENT)).body.drafts.map(item=>item.candidate?.ruleId),[otherDraftId]);
    assert.deepEqual((await draftCatalog(AutomationDraftBaseState.STALE)).body.drafts,[]);

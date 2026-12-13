@@ -136,8 +136,10 @@ function AdministrativeAudit({version}:{version:bigint}){
   const [cursor,setCursor]=useState("");
   const [search,setSearch]=useState("");
   const [operationId,setOperationId]=useState("");
+  const [subjectSearch,setSubjectSearch]=useState("");
+  const [subjectId,setSubjectId]=useState("");
   const audit=useQuery(useCallback(async(signal:AbortSignal)=>
-    api.members.listAdministrativeAudit({scope,operationId,page:{pageSize:25,pageToken:cursor}},{signal}),[scope,cursor,version,operationId]));
+    api.members.listAdministrativeAudit({scope,operationId,subjectId,page:{pageSize:25,pageToken:cursor}},{signal}),[scope,cursor,version,operationId,subjectId]));
   return <section aria-label="Журнал администрирования" style={{minWidth:0,overflowWrap:"anywhere"}}>
     <Card title="Журнал администрирования">
       <p>Подтверждённые операции из исходного журнала CRM: настройки, доступ, публикации, согласования, отмены и разрешения восстановления. Обычные попытки исполнения доступны в <a href="#automation">журнале процессов</a>. Содержимое записей и секреты не выдаются.</p>
@@ -148,11 +150,13 @@ function AdministrativeAudit({version}:{version:bigint}){
         <option value={AdministrativeAuditScope.ACCESS}>Доступ и рабочая область</option>
         <option value={AdministrativeAuditScope.AUTOMATION}>Автоматизация</option>
       </SelectField>
-      <form aria-label="Поиск операции" onSubmit={event=>{event.preventDefault();setCursor("");setOperationId(search.trim());}}>
+      <form aria-label="Поиск операции" onSubmit={event=>{event.preventDefault();setCursor("");setOperationId(search.trim());setSubjectId(subjectSearch.trim());}}>
         <TextField label="ID операции или запроса" value={search} onChange={event=>setSearch(event.target.value)}/>
-        <Button type="submit" variant="secondary" disabled={audit.busy||search.trim().length>200}>Найти операцию</Button>{" "}
-        <Button type="button" variant="secondary" onClick={()=>{setSearch("");setOperationId("");setCursor("");}}>Сбросить поиск</Button>
+        <TextField label="ID объекта журнала" value={subjectSearch} onChange={event=>setSubjectSearch(event.target.value)}/>
+        <Button type="submit" variant="secondary" disabled={audit.busy||search.trim().length>200||subjectSearch.trim().length>200}>Найти операцию</Button>{" "}
+        <Button type="button" variant="secondary" onClick={()=>{setSearch("");setOperationId("");setSubjectSearch("");setSubjectId("");setCursor("");}}>Сбросить поиск</Button>
       </form>
+      {subjectId&&<p>История объекта: {subjectId}</p>}
       <Button variant="secondary" disabled={audit.busy} onClick={()=>void audit.reload().catch(()=>{})}>Обновить журнал</Button>
       <QueryNotice query={audit}/>
       {audit.data&&<>
@@ -161,6 +165,9 @@ function AdministrativeAudit({version}:{version:bigint}){
           <strong>{auditLabels[event.action]??event.action}</strong>
           <p><AuditTime value={event.createdAt}/> · {event.actor||"Автор не указан"} · {event.subjectId}</p>
           <p>ID операции: {event.auditId} · ID запроса: {event.requestId||"Не указан"}</p>
+          {event.subjectId&&<Button variant="secondary" disabled={audit.busy} onClick={()=>{
+            setSearch("");setOperationId("");setSubjectSearch(event.subjectId);setSubjectId(event.subjectId);setCursor("");
+          }}>История объекта</Button>}
         </li>)}</ol>
         <Paging next={audit.data.pageInfo?.nextPageToken??""} busy={audit.busy}
           onFirst={()=>setCursor("")} onNext={()=>setCursor(audit.data?.pageInfo?.nextPageToken??"")}/>

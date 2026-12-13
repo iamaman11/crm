@@ -244,6 +244,8 @@ message ListAdministrativeAuditRequest {
   AdministrativeAuditScope scope = 2;
   // Exact audit ID or original request ID, within the selected scope and tenant.
   string operation_id = 3;
+  // Exact original subject ID, combined with scope and operation ID.
+  string subject_id = 4;
 }
 message ListAdministrativeAuditResponse {
   repeated AdministrativeAuditEvent events = 1;

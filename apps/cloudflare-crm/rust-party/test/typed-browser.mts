@@ -4364,7 +4364,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        const adminAudit=page.getByRole("region",{name:"Журнал администрирования"});
        await adminAudit.getByLabel("Область журнала").selectOption("1");
        await expect(adminAudit.getByRole("list",{name:"Подтверждённые операции"})).toContainText("Публикация настроек");
-       const exactAudit=await sql("SELECT id,created_at FROM crm_audit WHERE tenant_id=? AND action='access.workspace.publish' ORDER BY created_at DESC,id DESC LIMIT 1",tenantA);
+       const exactAudit=await sql("SELECT id,created_at,subject_id FROM crm_audit WHERE tenant_id=? AND action='access.workspace.publish' ORDER BY created_at DESC,id DESC LIMIT 1",tenantA);
        assert.ok(exactAudit[0]?.id);
        await adminAudit.getByLabel("ID операции или запроса").fill(String(exactAudit[0]?.id));
        await adminAudit.getByRole("button",{name:"Найти операцию",exact:true}).click();
@@ -4374,6 +4374,14 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(auditTime).toHaveAttribute("title",String(exactAudit[0]?.created_at));
        const localizedAuditTime=await auditTime.evaluate(el=>new Date(el.getAttribute("datetime")??"").toLocaleString("pl-PL",{timeZone:"UTC"})+" UTC");
        await expect(auditTime).toHaveText(localizedAuditTime);
+       const auditSubject=String(exactAudit[0]?.subject_id);
+       await adminAudit.getByRole("button",{name:"История объекта",exact:true}).click();
+       await expect(adminAudit.getByLabel("ID объекта журнала")).toHaveValue(auditSubject);
+       await expect(adminAudit.getByLabel("ID операции или запроса")).toHaveValue("");
+       await expect(adminAudit.getByRole("list",{name:"Подтверждённые операции"})).toContainText(String(exactAudit[0]?.id));
+       await adminAudit.getByLabel("ID объекта журнала").fill("missing-"+runId);
+       await adminAudit.getByRole("button",{name:"Найти операцию",exact:true}).click();
+       await expect(adminAudit.getByText("Нет операций в выбранной области.",{exact:true})).toBeVisible();
        await adminAudit.getByRole("button",{name:"Сбросить поиск",exact:true}).click();
        const publishedList=page.getByRole("list",{name:"Опубликованные версии"});
        await expect(publishedList).toContainText("CRM "+runId);

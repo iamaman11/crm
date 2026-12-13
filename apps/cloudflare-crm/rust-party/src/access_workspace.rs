@@ -241,6 +241,7 @@ pub(super) async fn audit_page(
     tenant: &str,
     scope: AuditScope,
     operation_id: &str,
+    subject_id: &str,
     cursor: &str,
     size: usize,
 ) -> std::result::Result<(Vec<AuditEvent>, Option<String>), connectrpc::ConnectError> {
@@ -251,6 +252,14 @@ pub(super) async fn audit_page(
     {
         return Err(ConnectError::invalid_argument(
             "ADMINISTRATIVE_AUDIT_OPERATION_ID_INVALID",
+        ));
+    }
+    if subject_id.chars().count() > 200
+        || subject_id.trim() != subject_id
+        || subject_id.chars().any(char::is_control)
+    {
+        return Err(ConnectError::invalid_argument(
+            "ADMINISTRATIVE_AUDIT_SUBJECT_ID_INVALID",
         ));
     }
     let predicate = scope.predicate();
@@ -265,11 +274,12 @@ pub(super) async fn audit_page(
         }
         let row = bind(
             db,
-            &format!("SELECT id,action,subject_id,created_at,COALESCE(request_id,'') AS request_id,COALESCE(actor,'') AS actor FROM crm_audit WHERE tenant_id=?1 AND id=?2 AND {predicate} AND (?3='' OR id=?3 OR request_id=?3)"),
+            &format!("SELECT id,action,subject_id,created_at,COALESCE(request_id,'') AS request_id,COALESCE(actor,'') AS actor FROM crm_audit WHERE tenant_id=?1 AND id=?2 AND {predicate} AND (?3='' OR id=?3 OR request_id=?3) AND (?4='' OR subject_id=?4)"),
             &[
                 JsValue::from_str(tenant),
                 JsValue::from_str(cursor),
                 JsValue::from_str(operation_id),
+                JsValue::from_str(subject_id),
             ],
         )
         .map_err(unavailable)?
@@ -281,13 +291,14 @@ pub(super) async fn audit_page(
     };
     let rows = bind(
         db,
-        &format!("SELECT id,action,subject_id,created_at,COALESCE(request_id,'') AS request_id,COALESCE(actor,'') AS actor FROM crm_audit WHERE tenant_id=?1 AND {predicate} AND (?2 IS NULL OR (created_at,id)<(?2,?3)) AND (?5='' OR id=?5 OR request_id=?5) ORDER BY created_at DESC,id DESC LIMIT ?4"),
+        &format!("SELECT id,action,subject_id,created_at,COALESCE(request_id,'') AS request_id,COALESCE(actor,'') AS actor FROM crm_audit WHERE tenant_id=?1 AND {predicate} AND (?2 IS NULL OR (created_at,id)<(?2,?3)) AND (?5='' OR id=?5 OR request_id=?5) AND (?6='' OR subject_id=?6) ORDER BY created_at DESC,id DESC LIMIT ?4"),
         &[
             JsValue::from_str(tenant),
             before.as_deref().map_or(JsValue::NULL, JsValue::from_str),
             JsValue::from_str(cursor),
             JsValue::from_f64((size + 1) as f64),
             JsValue::from_str(operation_id),
+            JsValue::from_str(subject_id),
         ],
     )
     .map_err(unavailable)?
