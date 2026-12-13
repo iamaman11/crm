@@ -368,8 +368,17 @@ message GetAutomationRuleResponse {
   AutomationRule rule = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
+enum AutomationRuleLifecycle {
+  AUTOMATION_RULE_LIFECYCLE_UNSPECIFIED = 0;
+  AUTOMATION_RULE_LIFECYCLE_ACTIVE = 1;
+  AUTOMATION_RULE_LIFECYCLE_DISABLED = 2;
+  AUTOMATION_RULE_LIFECYCLE_RETIRED = 3;
+}
 message ListAutomationRulesRequest {
   crm.core.v2.PageRequest page = 1;
+  AutomationRuleLifecycle lifecycle = 2;
+  // Literal case-sensitive substring of rule ID or task subject.
+  string search = 3;
 }
 message ListAutomationRulesResponse {
   repeated AutomationRule rules = 1;

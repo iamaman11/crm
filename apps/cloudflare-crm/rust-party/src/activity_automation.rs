@@ -2193,24 +2193,50 @@ pub(super) async fn put(
         Confirmation::Replayed(prior) => saved_receipt(prior, &hash, &input.rule_id, true),
     }
 }
+#[derive(Clone, Copy)]
+pub(super) enum RuleLifecycleFilter {
+    All,
+    Active,
+    Disabled,
+    Retired,
+}
+
+impl RuleLifecycleFilter {
+    const fn predicate(self) -> &'static str {
+        match self {
+            Self::All => "1=1",
+            Self::Active => "enabled=1 AND retired=0",
+            Self::Disabled => "enabled=0 AND retired=0",
+            Self::Retired => "retired=1",
+        }
+    }
+}
+
 pub(super) async fn list_rules(
     db: &D1Database,
     tenant: &str,
     after: &str,
     limit: u32,
+    lifecycle: RuleLifecycleFilter,
+    search: &str,
 ) -> Result<Vec<RuleRow>, ConnectError> {
     bind(
         db,
-        concat!(
-            "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_priority,task_subject,",
-            "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,draft_actions_json,omit_primary_task,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
-            " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
+        &format!(
+            concat!(
+                "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_priority,task_subject,",
+                "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,draft_actions_json,omit_primary_task,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
+                "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
+                " WHERE tenant=?1 AND id>?2 AND (?4='' OR instr(id,?4)>0 OR instr(task_subject,?4)>0)",
+                " AND {} ORDER BY id LIMIT ?3"
+            ),
+            lifecycle.predicate()
         ),
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(after),
             JsValue::from_f64(limit as f64),
+            JsValue::from_str(search),
         ],
     )
     .map_err(|_| storage())?

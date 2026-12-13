@@ -699,8 +699,34 @@ impl auto_wire::AutomationService for AutomationV2Service {
         if !after.is_empty() {
             automation::rule_id(after)?;
         }
-        let mut rows =
-            automation::list_rules(&self.d1()?, &self.actor.tenant, after, size + 1).await?;
+        use auto_wire::AutomationRuleLifecycle as Lifecycle;
+        use automation::RuleLifecycleFilter as Filter;
+        let lifecycle = match req.to_owned_message().lifecycle {
+            buffa::EnumValue::Known(Lifecycle::AUTOMATION_RULE_LIFECYCLE_UNSPECIFIED) => {
+                Filter::All
+            }
+            buffa::EnumValue::Known(Lifecycle::AUTOMATION_RULE_LIFECYCLE_ACTIVE) => Filter::Active,
+            buffa::EnumValue::Known(Lifecycle::AUTOMATION_RULE_LIFECYCLE_DISABLED) => {
+                Filter::Disabled
+            }
+            buffa::EnumValue::Known(Lifecycle::AUTOMATION_RULE_LIFECYCLE_RETIRED) => {
+                Filter::Retired
+            }
+            _ => return Err(ConnectError::invalid_argument("AUTOMATION_RULE_FILTER_INVALID")),
+        };
+        let search = req.search;
+        if search.chars().count() > 200 || search.chars().any(char::is_control) {
+            return Err(ConnectError::invalid_argument("AUTOMATION_RULE_SEARCH_INVALID"));
+        }
+        let mut rows = automation::list_rules(
+            &self.d1()?,
+            &self.actor.tenant,
+            after,
+            size + 1,
+            lifecycle,
+            search.trim(),
+        )
+        .await?;
         let next = if rows.len() > size as usize {
             rows.truncate(size as usize);
             rows.last()

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import {CustomerDataOperationsSourceService,CustomerDataOperationsService,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,ImportJobStatus} from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import type { ImportJob } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
-import { AutomationActionAdmissionOutcome, AutomationApprovalGateStatus, AutomationRunDisposition, AutomationConditionField, AutomationConditionOperator, AutomationRunStatus, AutomationService, AutomationTrigger } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import { AutomationActionAdmissionOutcome, AutomationApprovalGateStatus, AutomationRunDisposition, AutomationConditionField, AutomationConditionOperator, AutomationRunStatus, AutomationService, AutomationTrigger, AutomationRuleLifecycle } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService, TaskPriority } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
@@ -188,6 +188,35 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await sql("SELECT retired FROM crm_activity_automation_rules WHERE tenant=? AND id=?","tenant-a",ruleId))[0]?.retired,1);
    await assert.rejects(()=>sql("UPDATE crm_activity_automation_rules SET retired=0,enabled=1,version=version+1 WHERE tenant=? AND id=?","tenant-a",ruleId),/AUTOMATION_RULE_RETIRED/);
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...candidate,ruleId:"clone-"+suffix,precondition:{idempotencyKey:"clone-retired-"+suffix}})).status,200);
+   const activeId="active-"+suffix;
+   const active={...candidate,ruleId:activeId,enabled:true};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...active,precondition:{idempotencyKey:"catalog-active-"+suffix}
+   })).status,200);
+   const beforeCatalog=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+   const catalog=(lifecycle:AutomationRuleLifecycle,search=suffix,pageToken="")=>
+     fixtureRpc(dispatch,automation.listAutomationRules,viewer,{lifecycle,search,page:{pageSize:1,pageToken}});
+   for(const [state,id] of [[AutomationRuleLifecycle.ACTIVE,activeId],
+     [AutomationRuleLifecycle.DISABLED,"clone-"+suffix],[AutomationRuleLifecycle.RETIRED,ruleId]] as const){
+     const result=await catalog(state);
+     assert.equal(result.status,200,formatRpcFailure(result));
+     assert.deepEqual(result.body.rules.map(item=>item.ruleId),[id]);
+     assert.equal(result.body.pageInfo?.nextPageToken,"");
+   }
+   const first=await catalog(AutomationRuleLifecycle.UNSPECIFIED);
+   const second=await catalog(AutomationRuleLifecycle.UNSPECIFIED,suffix,first.body.pageInfo!.nextPageToken);
+   const third=await catalog(AutomationRuleLifecycle.UNSPECIFIED,suffix,second.body.pageInfo!.nextPageToken);
+   assert.deepEqual([...first.body.rules,...second.body.rules,...third.body.rules].map(item=>item.ruleId),
+     [activeId,"clone-"+suffix,ruleId].sort());
+   assert.equal(third.body.pageInfo?.nextPageToken,"");
+   assert.deepEqual((await catalog(AutomationRuleLifecycle.UNSPECIFIED,"Second "+suffix)).body.rules.map(item=>item.ruleId),[ruleId]);
+   assert.deepEqual((await catalog(AutomationRuleLifecycle.UNSPECIFIED,"%")).body.rules,[]);
+   assert.deepEqual((await fixtureRpc(dispatch,automation.listAutomationRules,tenantB,{search:suffix})).body.rules,[]);
+   assert.equal((await fixtureRpcError(dispatch,automation.listAutomationRules,viewer,{search:"x".repeat(201)})).status,400);
+   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),beforeCatalog);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...active,enabled:false,precondition:{idempotencyKey:"catalog-disable-"+suffix,expectedVersion:1n}
+   })).status,200);
  })();
  // P185 bounded: exact assignment events for account-linked Support Cases.
  await (async function caseAndOwnerEvents() {

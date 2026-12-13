@@ -1,5 +1,5 @@
 import {useCallback,useRef,useState} from "react";
-import {AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationActionAdmissionOutcome,AutomationStepKind,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
+import {AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationActionAdmissionOutcome,AutomationStepKind,AutomationTrigger,AutomationRuleLifecycle,AutomationCalendarFrequency,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
   AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility,TaskPriority,TaskStatus} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
@@ -17,6 +17,12 @@ import {SearchField} from "./SearchField";
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Текущая версия выбранного правила":["Current revision of selected rule","Bieżąca wersja wybranej reguły"],
   "Все правила":["All rules","Wszystkie reguły"],
+  "Поиск по ID или названию правила":["Search rule ID or title","Szukaj ID lub nazwy reguły"],
+  "Состояние правила":["Rule lifecycle","Stan reguły"],
+  "Активные правила":["Active rules","Aktywne reguły"],
+  "Отключённые правила":["Disabled rules","Wyłączone reguły"],
+  "Выведенные правила":["Retired rules","Wycofane reguły"],
+  "Правила не найдены":["No matching rules","Brak pasujących reguł"],
   "Текст до {length} символов.":["Text up to {length} characters.","Tekst do {length} znaków."],
   "Зависимости проверенной версии":["Dependencies of validated revision","Zależności zweryfikowanej wersji"],
   "Заявленные действия определения":["Declared definition actions","Zadeklarowane działania definicji"],
@@ -1677,6 +1683,8 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
   const processNumberMax=workspace?.values?.processNumberMax??1_000_000;
   const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const [ruleCursor,setRuleCursor]=useState("");
+  const [ruleSearch,setRuleSearch]=useState("");
+  const [ruleLifecycle,setRuleLifecycle]=useState(AutomationRuleLifecycle.UNSPECIFIED);
   const [runCursor,setRunCursor]=useState("");
   const [editing,setEditing]=useState<AutomationRule>();
   const [previewDraft,setPreviewDraft]=useState<{rule:SimulationRule;input:RuleDraftInput}>();
@@ -1760,8 +1768,8 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
       const result=await api.automations.getAutomationRule({ruleId:initialRuleId},{signal});
       return {rules:result.rule?[result.rule]:[],pageInfo:undefined};
     }
-    return api.automations.listAutomationRules({page:{pageSize:25,pageToken:ruleCursor}},{signal});
-  },[initialRuleId,ruleCursor]));
+    return api.automations.listAutomationRules({page:{pageSize:25,pageToken:ruleCursor},search:ruleSearch,lifecycle:ruleLifecycle},{signal});
+  },[initialRuleId,ruleCursor,ruleSearch,ruleLifecycle]));
   const drafts=useQuery(useCallback(async(signal:AbortSignal)=>
     isAdmin?api.automations.listAutomationDrafts({page:{pageSize:25,pageToken:draftCursor}},{signal}):undefined,
   [isAdmin,draftCursor]));
@@ -1931,7 +1939,18 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
     <section aria-label="Правила автоматизации">
       <h2>Правила</h2>
       {initialRuleId&&<p>{tr("Текущая версия выбранного правила")}: {initialRuleId} · <a href="#automation">{tr("Все правила")}</a></p>}
+      {!initialRuleId&&<>
+        <SearchField label={tr("Поиск по ID или названию правила")} onSearch={value=>{setRuleSearch(value);setRuleCursor("");}}/>
+        <SelectField label={tr("Состояние правила")} value={String(ruleLifecycle)}
+          onChange={event=>{setRuleLifecycle(Number(event.target.value) as AutomationRuleLifecycle);setRuleCursor("");}}>
+          <option value={AutomationRuleLifecycle.UNSPECIFIED}>{tr("Все правила")}</option>
+          <option value={AutomationRuleLifecycle.ACTIVE}>{tr("Активные правила")}</option>
+          <option value={AutomationRuleLifecycle.DISABLED}>{tr("Отключённые правила")}</option>
+          <option value={AutomationRuleLifecycle.RETIRED}>{tr("Выведенные правила")}</option>
+        </SelectField>
+      </>}
       <QueryNotice query={rules}/>
+      {rules.data?.rules.length===0&&<p>{tr("Правила не найдены")}</p>}
       {rules.data?.rules.map(rule=><section key={rule.ruleId} aria-label={"Правило "+rule.ruleId}>
       <Card title={rule.taskSubject}>
         {rule.processMetadata&&<p>Поля процесса: {metadataDescription(rule)}</p>}
