@@ -8,7 +8,8 @@ use connectrpc::{ConnectError, ErrorCode};
 use crm_activities::automation::{
     AssignmentChangeFacts, AutomationRule, AutomationSource, AutomationTrigger, ConditionField,
     ConditionOperator, ConditionOutcome, DealChangeFacts, ExistingTaskTarget, HealthChangeFacts,
-    ImportResultFacts, PlannedAutomationTask, PlannedTaskEffect, RuleConditions, TaskActionNode,
+    ImportResultFacts, PlannedAutomationTask, PlannedTaskEffect, RuleConditions, ScheduleLocalFacts,
+    TaskActionNode,
 };
 use crm_activities::automation_approvals::{ApprovalMode, ApprovalPolicy};
 use crm_activities::{TaskOwner, TaskPriority, TaskStatus, TeamId};
@@ -954,7 +955,9 @@ fn resolve_schedule_local(local: &str, zone: &str) -> Result<i64, ConnectError> 
 
 // The original Activities finite civil-date policy is the sole date calculator.
 // Resolve each local date separately so the wall clock remains stable over DST.
-fn calendar_occurrences(input: &RuleInput) -> Result<Vec<i64>, ConnectError> {
+fn calendar_occurrence_dates(
+    input: &RuleInput,
+) -> Result<Vec<(i64, crm_core_contracts::CalendarDate)>, ConnectError> {
     use crm_activities::{TaskRecurrence, TaskRecurrenceFrequency};
     use crm_core_contracts::CalendarDate;
     let invalid_series = || invalid("AUTOMATION_SCHEDULE_CALENDAR_INVALID");
@@ -1015,16 +1018,50 @@ fn calendar_occurrences(input: &RuleInput) -> Result<Vec<i64>, ConnectError> {
                     date.day(),
                     &input.schedule_local_start[11..]
                 );
-                return resolve_schedule_local(&date_time, &input.schedule_timezone);
+                return resolve_schedule_local(&date_time, &input.schedule_timezone)
+                    .map(|millis| (millis, date));
             }
             anchor
                 .days_until(date)
                 .checked_mul(86_400_000)
                 .and_then(|offset| input.schedule_start_millis.checked_add(offset))
                 .filter(|millis| (1..=8_000_000_000_000).contains(millis))
+                .map(|millis| (millis, date))
                 .ok_or_else(invalid_series)
         })
         .collect()
+}
+
+fn calendar_occurrences(input: &RuleInput) -> Result<Vec<i64>, ConnectError> {
+    Ok(calendar_occurrence_dates(input)?
+        .into_iter()
+        .map(|(millis, _)| millis)
+        .collect())
+}
+
+fn schedule_local_facts(
+    input: &RuleInput,
+    occurrence_millis: i64,
+) -> Result<Option<ScheduleLocalFacts>, ConnectError> {
+    if input.schedule_timezone.is_empty() {
+        return Ok(None);
+    }
+    use crm_core_contracts::CalendarDate;
+    let invalid_series = || invalid("AUTOMATION_SCHEDULE_CALENDAR_INVALID");
+    let date = calendar_occurrence_dates(input)?
+        .into_iter()
+        .find(|(millis, _)| *millis == occurrence_millis)
+        .map(|(_, date)| date)
+        .ok_or_else(invalid_series)?;
+    let epoch = CalendarDate::try_new(1970, 1, 1).map_err(|_| invalid_series())?;
+    // The local anchor time is already validated by calendar_occurrence_dates.
+    let hour = input.schedule_local_start[11..13]
+        .parse::<i64>()
+        .map_err(|_| invalid_series())?;
+    Ok(Some(ScheduleLocalFacts {
+        weekday: (epoch.days_until(date) + 3).rem_euclid(7) + 1,
+        hour,
+    }))
 }
 
 fn task_priority(code: i64) -> Result<TaskPriority, ConnectError> {
@@ -1185,6 +1222,20 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
             .map_err(|error| invalid_code(error.code))?,
     };
     value.validate().map_err(|e| invalid_code(e.code))?;
+    if input.schedule_timezone.is_empty()
+        && value.conditions.as_ref().is_some_and(|conditions| {
+            conditions.any_of.iter().any(|group| {
+                group.all_of.iter().any(|predicate| {
+                    matches!(
+                        predicate.field,
+                        ConditionField::ScheduleLocalWeekday | ConditionField::ScheduleLocalHour
+                    )
+                })
+            })
+        })
+    {
+        return Err(invalid("AUTOMATION_SCHEDULE_LOCAL_CONDITION_ZONE_REQUIRED"));
+    }
     if value.conditions.as_ref().is_some_and(|conditions| {
         conditions.any_of.iter().any(|group| {
             group.task_action.as_ref().is_some_and(|action| {
@@ -3161,6 +3212,7 @@ pub(super) async fn simulate(
                         occurrence_id: &occurrence_id,
                         account_id: &rule.schedule_account_id,
                         occurrence_millis,
+                        local: schedule_local_facts(&rule, occurrence_millis)?,
                     },
                     now.max(occurrence_millis * 1_000_000),
                 )
@@ -5158,13 +5210,15 @@ async fn dispatch_tenant(
             continue;
         }
         let occurrence_id = format!("schedule-{}", candidate.occurrence_millis);
-        let domain = check(&wire_input(&rule), rule.version)?;
+        let rule_input = wire_input(&rule);
+        let domain = check(&rule_input, rule.version)?;
         let Some(mut plan) = domain
             .plan(
                 AutomationSource::ScheduleDue {
                     occurrence_id: &occurrence_id,
                     account_id: &rule.schedule_account_id,
                     occurrence_millis: candidate.occurrence_millis,
+                    local: schedule_local_facts(&rule_input, candidate.occurrence_millis)?,
                 },
                 now,
             )

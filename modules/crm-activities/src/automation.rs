@@ -77,6 +77,8 @@ pub enum ConditionField {
     TelegramDirection,
     ScheduleUtcWeekday,
     ScheduleUtcHour,
+    ScheduleLocalWeekday,
+    ScheduleLocalHour,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -208,7 +210,14 @@ enum SourceChangeFacts<'a> {
     Import(ImportResultFacts<'a>),
     Overdue(&'a Task),
     Interaction(&'a Interaction),
-    Schedule(i64),
+    Schedule(i64, Option<ScheduleLocalFacts>),
+}
+
+/// Civil facts resolved by the original calendar series owner.
+#[derive(Clone, Copy, Debug)]
+pub struct ScheduleLocalFacts {
+    pub weekday: i64,
+    pub hour: i64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -359,13 +368,19 @@ impl ConditionPredicate {
                 | Field::TelegramDirection,
                 Op::IsMissing | Op::IsPresent,
             ) => self.text_operand.is_none() && self.integer_operand.is_none(),
-            (Field::ScheduleUtcWeekday, Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost) => {
+            (
+                Field::ScheduleUtcWeekday | Field::ScheduleLocalWeekday,
+                Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost,
+            ) => {
                 self.text_operand.is_none()
                     && self
                         .integer_operand
                         .is_some_and(|value| (1..=7).contains(&value))
             }
-            (Field::ScheduleUtcHour, Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost) => {
+            (
+                Field::ScheduleUtcHour | Field::ScheduleLocalHour,
+                Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost,
+            ) => {
                 self.text_operand.is_none()
                     && self
                         .integer_operand
@@ -421,7 +436,7 @@ impl ConditionPredicate {
             _ => None,
         };
         let schedule = match change {
-            Some(SourceChangeFacts::Schedule(millis)) if millis > 0 => Some(millis),
+            Some(SourceChangeFacts::Schedule(millis, local)) if millis > 0 => Some((millis, local)),
             _ => None,
         };
         let result = match (self.field, self.operator) {
@@ -440,7 +455,9 @@ impl ConditionPredicate {
                 | Field::ImportInvalidRateBps
                 | Field::ImportSuccessRateBps
                 | Field::ScheduleUtcWeekday
-                | Field::ScheduleUtcHour),
+                | Field::ScheduleUtcHour
+                | Field::ScheduleLocalWeekday
+                | Field::ScheduleLocalHour),
                 operator,
             ) => {
                 let fact = match field {
@@ -464,8 +481,16 @@ impl ConditionPredicate {
                         import.and_then(|f| import_rate_bps(f.succeeded_rows, f.total_rows))
                     }
                     // Unix day zero was Thursday (ISO weekday 4).
-                    Field::ScheduleUtcWeekday => schedule.map(|ms| (ms / 86_400_000 + 3) % 7 + 1),
-                    Field::ScheduleUtcHour => schedule.map(|ms| (ms / 3_600_000) % 24),
+                    Field::ScheduleUtcWeekday => {
+                        schedule.map(|(ms, _)| (ms / 86_400_000 + 3) % 7 + 1)
+                    }
+                    Field::ScheduleUtcHour => schedule.map(|(ms, _)| (ms / 3_600_000) % 24),
+                    Field::ScheduleLocalWeekday => schedule
+                        .and_then(|(_, local)| local)
+                        .map(|local| local.weekday),
+                    Field::ScheduleLocalHour => schedule
+                        .and_then(|(_, local)| local)
+                        .map(|local| local.hour),
                     _ => None,
                 };
                 fact.zip(self.integer_operand)
@@ -551,7 +576,9 @@ impl ConditionPredicate {
                     | Field::ImportInvalidRateBps
                     | Field::ImportSuccessRateBps
                     | Field::ScheduleUtcWeekday
-                    | Field::ScheduleUtcHour => None,
+                    | Field::ScheduleUtcHour
+                    | Field::ScheduleLocalWeekday
+                    | Field::ScheduleLocalHour => None,
                 };
                 match operator {
                     Op::IsMissing | Op::IsPresent => {
@@ -742,6 +769,7 @@ pub enum AutomationSource<'a> {
         occurrence_id: &'a str,
         account_id: &'a str,
         occurrence_millis: i64,
+        local: Option<ScheduleLocalFacts>,
     },
     TaskOverdue {
         task: &'a Task,
@@ -1411,7 +1439,10 @@ impl AutomationRule {
                         Field::PreviousQueueId | Field::CurrentQueueId => {
                             self.trigger != AutomationTrigger::CaseAssignmentChanged
                         }
-                        Field::ScheduleUtcWeekday | Field::ScheduleUtcHour => {
+                        Field::ScheduleUtcWeekday
+                        | Field::ScheduleUtcHour
+                        | Field::ScheduleLocalWeekday
+                        | Field::ScheduleLocalHour => {
                             self.trigger != AutomationTrigger::ScheduleDue
                         }
                         Field::InteractionKind | Field::TelegramDirection => {
@@ -1665,6 +1696,7 @@ impl AutomationRule {
                 occurrence_id,
                 account_id,
                 occurrence_millis,
+                local,
             } => {
                 if self.trigger != AutomationTrigger::ScheduleDue
                     || occurrence_millis <= 0
@@ -1672,13 +1704,18 @@ impl AutomationRule {
                 {
                     return Ok(None);
                 }
+                if local.is_some_and(|facts| {
+                    !(1..=7).contains(&facts.weekday) || !(0..=23).contains(&facts.hour)
+                }) {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_SOURCE_INVALID"));
+                }
                 (
                     AutomationTrigger::ScheduleDue,
                     occurrence_id,
                     occurrence_millis,
                     account_id.to_owned(),
                     None,
-                    Some(SourceChangeFacts::Schedule(occurrence_millis)),
+                    Some(SourceChangeFacts::Schedule(occurrence_millis, local)),
                 )
             }
             AutomationSource::TaskOverdue {
@@ -2605,7 +2642,7 @@ mod tests {
                         "account-1",
                         None,
                         1,
-                        Some(SourceChangeFacts::Schedule(millis))
+                        Some(SourceChangeFacts::Schedule(millis, None))
                     ),
                     Outcome::Matched
                 );
@@ -2620,7 +2657,7 @@ mod tests {
                         "account-1",
                         None,
                         1,
-                        Some(SourceChangeFacts::Schedule(millis))
+                        Some(SourceChangeFacts::Schedule(millis, None))
                     ),
                     Outcome::False
                 );
@@ -2638,6 +2675,7 @@ mod tests {
                             occurrence_id: "schedule-1",
                             account_id: "account-1",
                             occurrence_millis: millis,
+                            local: None,
                         },
                         (millis + 86_400_000) * 1_000_000,
                     )
@@ -2658,6 +2696,54 @@ mod tests {
             }
             .validate()
             .is_err());
+        }
+    }
+
+    #[test]
+    fn local_schedule_conditions_distinguish_civil_and_utc_facts() {
+        use ConditionField as Field;
+        use ConditionOperator as Op;
+        use ConditionOutcome as Outcome;
+        // Sunday 23:00 UTC is already Monday 08:00 in Tokyo.
+        let millis = 342_000_000;
+        let local = ScheduleLocalFacts {
+            weekday: 1,
+            hour: 8,
+        };
+        for (field, operand) in [
+            (Field::ScheduleLocalWeekday, 1),
+            (Field::ScheduleLocalHour, 8),
+            (Field::ScheduleUtcWeekday, 7),
+            (Field::ScheduleUtcHour, 23),
+        ] {
+            let predicate = ConditionPredicate {
+                field,
+                operator: Op::Equal,
+                text_operand: None,
+                integer_operand: Some(operand),
+                negate: false,
+            };
+            assert!(predicate.validate().is_ok());
+            assert_eq!(
+                predicate.evaluate(
+                    "account-1",
+                    None,
+                    1,
+                    Some(SourceChangeFacts::Schedule(millis, Some(local)))
+                ),
+                Outcome::Matched
+            );
+            if matches!(field, Field::ScheduleLocalWeekday | Field::ScheduleLocalHour) {
+                assert_eq!(
+                    predicate.evaluate(
+                        "account-1",
+                        None,
+                        1,
+                        Some(SourceChangeFacts::Schedule(millis, None))
+                    ),
+                    Outcome::Unknown
+                );
+            }
         }
     }
 

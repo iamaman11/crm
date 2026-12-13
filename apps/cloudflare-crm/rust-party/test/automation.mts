@@ -3916,7 +3916,23 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const skippedTime={...put,ruleId:"w10-skipped-time-"+suffix,scheduleIntervalSeconds:0n,
      conditions:{anyOf:[{allOf:[{field:34,operator:1,integerOperand:(hour+1n)%24n}]}]},precondition:key("skipped-time")};
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,skippedTime)).status,200);
-   for(const [field,value] of [[33,0n],[34,24n]] as const){
+   const zonedStart=Math.ceil(start/1000)*1000;
+   const civil=new Date(zonedStart+9*3_600_000);
+   const zoned={...put,ruleId:"w10-zoned-time-"+suffix,scheduleStartMillis:0n,scheduleIntervalSeconds:0n,
+     scheduleCalendarFrequency:1,scheduleCalendarInterval:1n,scheduleCalendarCount:1n,
+     scheduleTimezone:"Asia/Tokyo",scheduleLocalStart:civil.toISOString().slice(0,19),
+     conditions:{anyOf:[{allOf:[
+       {field:35,operator:1,integerOperand:BigInt(civil.getUTCDay()||7)},
+       {field:36,operator:1,integerOperand:BigInt(civil.getUTCHours())},
+       {field:34,operator:1,integerOperand:BigInt(new Date(zonedStart).getUTCHours())}
+     ]}]},precondition:key("zoned-time")};
+   const zonedPublished=await fixtureRpc(dispatch,automation.putAutomationRule,admin,zoned);
+   assert.equal(zonedPublished.status,200,formatRpcFailure(zonedPublished));
+   assert.equal(zonedPublished.body.rule?.scheduleStartMillis,BigInt(zonedStart));
+   assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{
+     baseVersion:0n,candidate:{...put,ruleId:"invalid-zone-"+suffix,conditions:zoned.conditions}
+   })).status,400);
+   for(const [field,value] of [[33,0n],[34,24n],[35,0n],[36,24n]] as const){
      const invalid={...once,ruleId:"invalid-time-"+suffix,conditions:{anyOf:[{allOf:[{field,operator:1,integerOperand:value}]}]}};
      assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{baseVersion:0n,candidate:invalid})).status,400);
    }
@@ -3994,6 +4010,15 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const runs=await rows(ruleId);
    assert.deepEqual(runs.map(row=>row.source_schedule_millis),[start,start+60_000,start+120_000,start+180_000]);
    assert.equal((await rows(once.ruleId)).length,1);
+   const zonedPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:zoned.ruleId,version:1n,scheduleOccurrenceMillis:BigInt(zonedStart)});
+   const zonedRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:zoned.ruleId,sourceType:AutomationTrigger.SCHEDULE_DUE,sourceId:"schedule-"+zonedStart,expectedRuleVersion:1n})).body.run;
+   assert.ok(zonedRun);assert.equal(zonedRun.status,2);
+   assert.equal(zonedPreview.body.actionPlanned,true);
+   assert.deepEqual(zonedRun.conditionEvidence,zonedPreview.body.conditionEvidence);
+   assert.deepEqual(zonedRun.conditionEvidence.map(group=>group.predicateOutcomes),[[1,1,1]]);
+   assert.equal(zonedRun.taskId,zonedPreview.body.taskId);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",zonedRun.taskId))[0]?.n,1);
+   assert.equal((await rows(zoned.ruleId)).length,1);
    const selectedRead={ruleId:selected.ruleId,sourceType:AutomationTrigger.SCHEDULE_DUE,sourceId:"schedule-"+start,expectedRuleVersion:1n};
    const selectedRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,selectedRead)).body.run;
    assert.ok(selectedRun);assert.equal(selectedRun.status,2);assert.equal(selectedRun.omitPrimaryTask,true);
@@ -4071,7 +4096,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await sql("SELECT state,version,actor FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",selectedTaskId),[selectedRecord]);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND json_extract(state,'$.task_id')=?","tenant-a",selectedTaskId))[0]?.n,4);
    console.log(JSON.stringify({event:"crm.native-w10-selected-existing-task",result:"PASS",exact_owner_revision:true,existing_resource_chain:true,account_scope:true,preview_parity:true,tenant_isolation:true,no_implicit_task:true,reload:true}));
-   for(const rule of [put,once,work,selected,skippedTime])assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+   for(const rule of [put,once,work,selected,skippedTime,zoned])assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...rule,enabled:false,precondition:{...key("disable-"+rule.ruleId),expectedVersion:1n}
    })).status,200);
    await tick(start+240_000);assert.equal((await rows(ruleId)).length,4);

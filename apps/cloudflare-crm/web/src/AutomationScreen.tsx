@@ -526,6 +526,8 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Доля успешных строк (10000 = 100%)":["Successful row share (10000 = 100%)","Udział poprawnych wierszy (10000 = 100%)"],
   "День недели такта UTC (1 — пн, 7 — вс)":["UTC occurrence weekday (1 Mon, 7 Sun)","Dzień tygodnia taktu UTC (1 pn, 7 nd)"],
   "Час такта UTC (0–23)":["UTC occurrence hour (0–23)","Godzina taktu UTC (0–23)"],
+  "Местный день недели такта (1 — пн, 7 — вс)":["Local occurrence weekday (1 Mon, 7 Sun)","Lokalny dzień tygodnia taktu (1 pn, 7 nd)"],
+  "Местный час такта (0–23)":["Local occurrence hour (0–23)","Lokalna godzina taktu (0–23)"],
   "Равно":["Equals","Równe"],
   "Не равно":["Not equal","Różne"],
   "Не меньше":["At least","Co najmniej"],
@@ -884,7 +886,7 @@ const newPredicate=():ConditionDraft=>({field:Field.ACCOUNT_ID,operator:Op.EQUAL
 const presence=(operator:Op)=>operator===Op.IS_MISSING||operator===Op.IS_PRESENT;
 const healthScoreField=(field:Field)=>field===Field.PREVIOUS_HEALTH_SCORE||field===Field.CURRENT_HEALTH_SCORE||field===Field.HEALTH_SCORE_DELTA;
 const importCountField=(field:Field)=>[Field.IMPORT_SUCCEEDED_ROWS,Field.IMPORT_INVALID_ROWS,Field.IMPORT_TOTAL_ROWS,Field.IMPORT_CHECKPOINT,Field.IMPORT_UNPROCESSED_ROWS,Field.IMPORT_INVALID_RATE_BPS,Field.IMPORT_SUCCESS_RATE_BPS].includes(field);
-const integerField=(field:Field)=>field===Field.SOURCE_VERSION||healthScoreField(field)||importCountField(field)||field===Field.SCHEDULE_UTC_WEEKDAY||field===Field.SCHEDULE_UTC_HOUR;
+const integerField=(field:Field)=>field===Field.SOURCE_VERSION||healthScoreField(field)||importCountField(field)||field===Field.SCHEDULE_UTC_WEEKDAY||field===Field.SCHEDULE_UTC_HOUR||field===Field.SCHEDULE_LOCAL_WEEKDAY||field===Field.SCHEDULE_LOCAL_HOUR;
 function conditionOperators(field:Field) {
   return [
     {value:Op.EQUAL,label:"Равно"},
@@ -913,6 +915,8 @@ const conditionFieldLabels:Partial<Record<Field,string>>={
   [Field.IMPORT_SUCCESS_RATE_BPS]:"Доля успешных строк (10000 = 100%)",
   [Field.SCHEDULE_UTC_WEEKDAY]:"День недели такта UTC (1 — пн, 7 — вс)",
   [Field.SCHEDULE_UTC_HOUR]:"Час такта UTC (0–23)",
+  [Field.SCHEDULE_LOCAL_WEEKDAY]:"Местный день недели такта (1 — пн, 7 — вс)",
+  [Field.SCHEDULE_LOCAL_HOUR]:"Местный час такта (0–23)",
   [Field.SOURCE_TASK_PRIORITY]:"Приоритет исходной задачи",
   [Field.INTERACTION_KIND]:"Тип взаимодействия",[Field.TELEGRAM_DIRECTION]:"Направление Telegram",
 };
@@ -2518,6 +2522,10 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
                     {trigger===AutomationTrigger.SCHEDULE_DUE&&<>
                       <option value={Field.SCHEDULE_UTC_WEEKDAY}>{tr("День недели такта UTC (1 — пн, 7 — вс)")}</option>
                       <option value={Field.SCHEDULE_UTC_HOUR}>{tr("Час такта UTC (0–23)")}</option>
+                      {calendarFrequency!==AutomationCalendarFrequency.UNSPECIFIED&&scheduleTimezone.trim()&&<>
+                        <option value={Field.SCHEDULE_LOCAL_WEEKDAY}>{tr("Местный день недели такта (1 — пн, 7 — вс)")}</option>
+                        <option value={Field.SCHEDULE_LOCAL_HOUR}>{tr("Местный час такта (0–23)")}</option>
+                      </>}
                     </>}
                     {trigger===AutomationTrigger.IMPORT_FINISHED&&<>
                       <option value={Field.IMPORT_OUTCOME}>{tr("Итог (completed / partial / rejected / cancelled)")}</option>

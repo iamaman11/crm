@@ -1493,6 +1493,12 @@ impl AutomationV2Service {
                         ConditionField::ScheduleUtcHour
                     }
                     buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_SCHEDULE_LOCAL_WEEKDAY,
+                    ) => ConditionField::ScheduleLocalWeekday,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_SCHEDULE_LOCAL_HOUR,
+                    ) => ConditionField::ScheduleLocalHour,
+                    buffa::EnumValue::Known(
                         Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_PRIORITY,
                     ) => ConditionField::SourceTaskPriority,
                     buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_INTERACTION_KIND) => {
@@ -1727,6 +1733,12 @@ impl AutomationV2Service {
                                     }
                                     ConditionField::ScheduleUtcHour => {
                                         Field::AUTOMATION_CONDITION_FIELD_SCHEDULE_UTC_HOUR
+                                    }
+                                    ConditionField::ScheduleLocalWeekday => {
+                                        Field::AUTOMATION_CONDITION_FIELD_SCHEDULE_LOCAL_WEEKDAY
+                                    }
+                                    ConditionField::ScheduleLocalHour => {
+                                        Field::AUTOMATION_CONDITION_FIELD_SCHEDULE_LOCAL_HOUR
                                     }
                                 }
                                 .into(),

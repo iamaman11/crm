@@ -143,6 +143,9 @@ enum AutomationConditionField {
   AUTOMATION_CONDITION_FIELD_SCHEDULE_UTC_WEEKDAY = 33;
   // Immutable scheduled occurrence in UTC; midnight=0, 23:00=23.
   AUTOMATION_CONDITION_FIELD_SCHEDULE_UTC_HOUR = 34;
+  // Civil date of the immutable occurrence in the explicit schedule zone.
+  AUTOMATION_CONDITION_FIELD_SCHEDULE_LOCAL_WEEKDAY = 35;
+  AUTOMATION_CONDITION_FIELD_SCHEDULE_LOCAL_HOUR = 36;
 }
 enum AutomationConditionOperator {
   AUTOMATION_CONDITION_OPERATOR_UNSPECIFIED = 0;
