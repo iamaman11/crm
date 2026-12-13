@@ -859,6 +859,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             lookup_id: &input.lookup_id,
             needs_reconciliation: input.needs_reconciliation,
             stopped_failures_only: input.stopped_failures_only,
+            with_unknown_admissions: input.with_unknown_admissions,
         };
         let mut rows = automation::list_runs(&db, &self.actor, &criteria, after, size + 1).await?;
         let next = if rows.len() > size as usize {
@@ -890,6 +891,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 confirmed_actions: counts.confirmed_actions,
                 action_attempts: counts.action_attempts,
                 action_failure_events: counts.action_failure_events,
+                unknown_action_admissions: counts.unknown_action_admissions,
                 completion_samples: counts.completion_samples,
                 mean_completion_millis: counts.mean_completion_millis,
                 ..Default::default()
@@ -1969,7 +1971,7 @@ impl AutomationV2Service {
                         .admissions
                         .iter()
                         .map(|admission| {
-                            let outcome = match row.admission_outcome(&action, admission) {
+                            let outcome = match admission.outcome {
                                 ActionAdmissionOutcome::InFlight => {
                                     WireOutcome::AUTOMATION_ACTION_ADMISSION_OUTCOME_IN_FLIGHT
                                 }
@@ -1989,6 +1991,7 @@ impl AutomationV2Service {
                             auto_wire::AutomationActionAdmission {
                                 run_attempt: admission.run_attempt,
                                 request_id: admission.request_id.clone(),
+                                actor: admission.actor.clone(),
                                 failure_kind: admission.failure_kind.clone(),
                                 error_code: admission.error_code.clone(),
                                 failed_at_unix_millis: admission.failed_at_unix_millis,

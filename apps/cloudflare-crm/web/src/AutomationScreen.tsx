@@ -57,6 +57,9 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Допуск подтверждён квитанцией":["Admission confirmed by receipt","Dopuszczenie potwierdzone"],
   "Ошибка допуска зафиксирована":["Admission failure recorded","Zapisano błąd dopuszczenia"],
   "Исход допуска неизвестен":["Admission outcome unknown","Wynik dopuszczenia nieznany"],
+  "Только с неизвестными исходами допусков":["Only runs with unknown admission outcomes","Tylko uruchomienia z nieznanymi wynikami dopuszczeń"],
+  "Допусков с неизвестным исходом":["Admissions with unknown outcome","Dopuszczenia z nieznanym wynikiem"],
+  "Исполнитель попытки":["Attempt actor","Wykonawca próby"],
   "Общий лимит попыток графа":["Shared graph attempt limit","Wspólny limit prób grafu"],
   "Очередь восстановления":["Recovery queue","Kolejka odzyskiwania"],
   "Все состояния":["All states","Wszystkie stany"],
@@ -1388,6 +1391,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [runFilter,setRunFilter]=useState("");
   const [runStatus,setRunStatus]=useState(initialHistoryView==="pending"?AutomationRunStatus.PENDING:initialHistoryView==="cancelled"?AutomationRunStatus.CANCELLED:AutomationRunStatus.UNSPECIFIED);
   const [historyErrorsOnly,setHistoryErrorsOnly]=useState(initialHistoryView==="errors");
+  const [unknownAdmissionsOnly,setUnknownAdmissionsOnly]=useState(false);
   const [recoveryQueue,setRecoveryQueue]=useState<"all"|"reconcile"|"stopped">("all");
   const [lookupDraft,setLookupDraft]=useState("");
   const [lookupId,setLookupId]=useState("");
@@ -1423,10 +1427,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   });
   const runs=useQuery(useCallback(async(signal:AbortSignal)=>
     validRunVersion?api.automations.listAutomationRuns({
-      ruleId:runFilter,status:runStatus,withHistoryErrors:historyErrorsOnly,lookupId,includeSummary:!!runFilter,
+      ruleId:runFilter,status:runStatus,withHistoryErrors:historyErrorsOnly,withUnknownAdmissions:unknownAdmissionsOnly,lookupId,includeSummary:!!runFilter,
       needsReconciliation:recoveryQueue==="reconcile",stoppedFailuresOnly:recoveryQueue==="stopped",...(runFilter&&runVersion?{ruleVersion:BigInt(runVersion)}:{}),
       page:{pageSize:25,pageToken:runCursor}
-    },{signal}):undefined,[runFilter,runCursor,runStatus,runVersion,validRunVersion,historyErrorsOnly,lookupId,recoveryQueue]));
+    },{signal}):undefined,[runFilter,runCursor,runStatus,runVersion,validRunVersion,historyErrorsOnly,unknownAdmissionsOnly,lookupId,recoveryQueue]));
   const ruleMutation=useMutation({
     storageKey:"crm.automation.rule.pending.v1",
     lookup:async({resourceId,key},signal)=>
@@ -2169,6 +2173,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
       <label><input type="checkbox" checked={historyErrorsOnly} onChange={event=>{
         setHistoryErrorsOnly(event.target.checked);setRunCursor("");
       }}/> {tr("Только с ошибками в истории")}</label>
+      <label><input type="checkbox" checked={unknownAdmissionsOnly} onChange={event=>{
+        setUnknownAdmissionsOnly(event.target.checked);setRunCursor("");
+      }}/> {tr("Только с неизвестными исходами допусков")}</label>
       <SelectField label={tr("Очередь восстановления")} value={recoveryQueue} onChange={event=>{
         const value=event.target.value;
         setRecoveryQueue(value==="reconcile"||value==="stopped"?value:"all");
@@ -2196,6 +2203,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <div><dt>{tr("Подтверждено действий")}</dt><dd>{runs.data.summary.confirmedActions.toString()}</dd></div>
           <div><dt>{tr("Попыток отдельных действий")}</dt><dd>{runs.data.summary.actionAttempts.toString()}</dd></div>
           <div><dt>{tr("Зафиксировано ошибок действий")}</dt><dd>{runs.data.summary.actionFailureEvents.toString()}</dd></div>
+          <div><dt>{tr("Допусков с неизвестным исходом")}</dt><dd>{runs.data.summary.unknownActionAdmissions.toString()}</dd></div>
           <div><dt>{tr("С текущим кодом ошибки")}</dt><dd>{runs.data.summary.withCurrentError.toString()}</dd></div>
           <div><dt>{tr("Ошибок исполнения в истории")}</dt><dd>{runs.data.summary.historyErrorEvents.toString()}</dd></div>
           <div><dt>{tr("Запусков с ошибками в истории")}</dt><dd>{runs.data.summary.runsWithHistoryErrors.toString()}</dd></div>
@@ -2302,6 +2310,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               {action.admissions.length>0&&<details><summary>{tr("История допусков действия")}</summary>
                 <ol>{action.admissions.map(admission=><li key={admission.runAttempt.toString()}>
                   {tr("Номер попытки запуска")}: {admission.runAttempt.toString()} · {admission.requestId}
+                  <p>{tr("Исполнитель попытки")}: {admission.actor}</p>
                   <p>{tr(({
                     [AutomationActionAdmissionOutcome.UNSPECIFIED]:"Исход допуска неизвестен",
                     [AutomationActionAdmissionOutcome.IN_FLIGHT]:"Допуск активен",

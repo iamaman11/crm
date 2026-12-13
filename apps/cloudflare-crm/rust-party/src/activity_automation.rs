@@ -346,7 +346,8 @@ pub(super) enum ActionPhase {
     Stopped,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum ActionAdmissionOutcome {
     InFlight,
     ReceiptObserved,
@@ -359,6 +360,8 @@ pub(super) enum ActionAdmissionOutcome {
 pub(super) struct ActionAdmissionRow {
     pub run_attempt: i64,
     pub request_id: String,
+    pub actor: String,
+    pub outcome: ActionAdmissionOutcome,
     pub failure_kind: String,
     pub error_code: String,
     pub failed_at_unix_millis: i64,
@@ -436,15 +439,18 @@ impl RunRow {
                                     admission.run_attempt > 0
                                         && admission.run_attempt <= self.attempt_count
                                         && !admission.request_id.is_empty()
+                                        && !admission.actor.is_empty()
                                         && (if admission.failure_kind.is_empty() {
-                                            admission.error_code.is_empty()
+                                            admission.outcome != ActionAdmissionOutcome::Failed
+                                                && admission.error_code.is_empty()
                                                 && admission.failed_at_unix_millis == 0
                                                 && admission.retry_not_before_unix_millis == 0
                                         } else {
                                             matches!(
                                                 admission.failure_kind.as_str(),
                                                 "rejected" | "retryable" | "unknown"
-                                            ) && !admission.error_code.is_empty()
+                                            ) && admission.outcome == ActionAdmissionOutcome::Failed
+                                                && !admission.error_code.is_empty()
                                                 && admission.failed_at_unix_millis > 0
                                                 && admission.retry_not_before_unix_millis
                                                     >= admission.failed_at_unix_millis
@@ -509,31 +515,6 @@ impl RunRow {
             ));
         }
         Ok(actions)
-    }
-
-    pub(super) fn admission_outcome(
-        &self,
-        action: &ActionEvidenceRow,
-        admission: &ActionAdmissionRow,
-    ) -> ActionAdmissionOutcome {
-        let request = Some(admission.request_id.as_str());
-        if action.confirmed_request_id.as_deref() == request {
-            ActionAdmissionOutcome::Confirmed
-        } else if action.receipt_request_id.as_deref() == request {
-            ActionAdmissionOutcome::ReceiptObserved
-        } else if !admission.failure_kind.is_empty() {
-            ActionAdmissionOutcome::Failed
-        } else if self.status == "pending"
-            && self.cancel_request_id.is_none()
-            && self.source_stale == 0
-            && self.lease_active == 1
-            && self.lease_request_id.as_deref() == request
-            && self.attempt_count == admission.run_attempt
-        {
-            ActionAdmissionOutcome::InFlight
-        } else {
-            ActionAdmissionOutcome::Unknown
-        }
     }
 
     pub(super) fn action_phase(
@@ -1944,12 +1925,9 @@ const RUN_SELECT: &str = concat!(
     "'last_started_run_attempt',COALESCE((SELECT MAX(d.run_attempt) FROM crm_activity_automation_action_admissions d",
     " WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number),0),",
     "'admissions',json((SELECT json_group_array(json_object('run_attempt',d.run_attempt,'request_id',d.request_id,",
-    " 'failure_kind',d.failure_kind,'error_code',d.error_code,'failed_at_unix_millis',d.failed_at_unix_millis,",
-    " 'retry_not_before_unix_millis',d.retry_not_before_unix_millis)) FROM (",
-    " SELECT j.run_attempt,j.request_id,COALESCE(f.failure_kind,'') failure_kind,COALESCE(f.error_code,'') error_code,",
-    " COALESCE(f.failed_at_unix_millis,0) failed_at_unix_millis,COALESCE(f.retry_not_before_unix_millis,0) retry_not_before_unix_millis",
-    " FROM crm_activity_automation_action_admissions j LEFT JOIN crm_activity_automation_action_failures f",
-    " ON f.tenant=j.tenant AND f.run_seq=j.run_seq AND f.action_number=j.action_number AND f.run_attempt=j.run_attempt",
+    " 'actor',d.actor,'outcome',d.outcome,'failure_kind',d.failure_kind,'error_code',d.error_code,",
+    " 'failed_at_unix_millis',d.failed_at_unix_millis,'retry_not_before_unix_millis',d.retry_not_before_unix_millis)) FROM (",
+    " SELECT * FROM crm_activity_automation_admission_evidence j",
     " WHERE j.tenant=e.tenant AND j.run_seq=e.run_seq AND j.action_number=e.action_number ORDER BY j.run_attempt) d)),",
     "'lease_request_id',e.lease_request_id,'lease_until_unix_millis',e.lease_until_unix_millis,",
     "'next_attempt_at_unix_millis',e.next_attempt_at_unix_millis,'due_anchor_millis',e.due_anchor_millis,",
@@ -2050,7 +2028,9 @@ fn run_filter() -> String {
            AND a.lease_until_unix_millis<=unixepoch('now')*1000 \
            AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r WHERE r.tenant=a.tenant AND r.run_seq=a.seq) \
            AND (a.failure_kind='rejected' OR a.attempt_count>=COALESCE((SELECT NULLIF(json_extract(v.state,'$.retry_attempt_limit'),0) \
-             FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5))))"
+             FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5)))) \
+         AND (?=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_admission_evidence d \
+           WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.outcome='unknown'))"
     )
 }
 
@@ -2062,6 +2042,7 @@ pub(super) struct RunFilter<'a> {
     pub lookup_id: &'a str,
     pub needs_reconciliation: bool,
     pub stopped_failures_only: bool,
+    pub with_unknown_admissions: bool,
 }
 
 fn run_filter_bindings(principal: &access::Actor, filter: &RunFilter<'_>) -> Vec<JsValue> {
@@ -2094,6 +2075,11 @@ fn run_filter_bindings(principal: &access::Actor, filter: &RunFilter<'_>) -> Vec
         } else {
             0.0
         }),
+        JsValue::from_f64(if filter.with_unknown_admissions {
+            1.0
+        } else {
+            0.0
+        }),
     ]
 }
 
@@ -2113,6 +2099,7 @@ pub(super) struct RunSummary {
     pub confirmed_actions: i64,
     pub action_attempts: i64,
     pub action_failure_events: i64,
+    pub unknown_action_admissions: i64,
     pub completion_samples: i64,
     pub mean_completion_millis: i64,
 }
@@ -2144,6 +2131,8 @@ pub(super) async fn summarize_runs(
                (SELECT COUNT(*) FROM crm_activity_automation_action_admissions d WHERE d.tenant=visible.tenant AND d.run_seq=visible.seq) END),0) AS action_attempts, \
              COALESCE(SUM(CASE WHEN graph_task_intents_json='[]' THEN history_errors ELSE \
                (SELECT COUNT(*) FROM crm_activity_automation_action_failures f WHERE f.tenant=visible.tenant AND f.run_seq=visible.seq) END),0) AS action_failure_events, \
+             COALESCE(SUM((SELECT COUNT(*) FROM crm_activity_automation_admission_evidence d WHERE d.tenant=visible.tenant \
+               AND d.run_seq=visible.seq AND d.outcome='unknown')),0) AS unknown_action_admissions, \
              COUNT(CASE WHEN visible_status='committed' AND completed_at_unix_millis>=created_at_unix_millis THEN 1 END) AS completion_samples, \
              COALESCE(CAST(AVG(CASE WHEN visible_status='committed' AND completed_at_unix_millis>=created_at_unix_millis \
                  THEN completed_at_unix_millis-created_at_unix_millis END) AS INTEGER),0) AS mean_completion_millis FROM visible"

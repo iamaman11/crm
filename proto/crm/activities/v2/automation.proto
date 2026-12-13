@@ -485,6 +485,8 @@ message AutomationActionAdmission {
   // Derived from the exact original receipt, failure journal and current lease.
   // UNKNOWN is an expired or superseded admission without terminal evidence.
   AutomationActionAdmissionOutcome outcome = 7;
+  // Original signed or native scheduler identity, not the current viewer.
+  string actor = 8;
 }
 message AutomationActionEvidence {
   int32 action_number = 1;
@@ -614,6 +616,9 @@ message ListAutomationRunsRequest {
   // budget, no live lease and no receipt reconciliation candidate.
   // Mutually exclusive with needs_reconciliation.
   bool stopped_failures_only = 9;
+  // Historical admissions without a receipt, failure or live lease.
+  // Includes recovered runs, and composes with the other filters.
+  bool with_unknown_admissions = 10;
 }
 message AutomationRunSummary {
   int64 total = 1;
@@ -638,6 +643,8 @@ message AutomationRunSummary {
   int64 action_attempts = 15;
   // Persisted effect failure outcomes, or legacy single-effect error events.
   int64 action_failure_events = 16;
+  // Unknown journaled admissions; never inferred from old run-only records.
+  int64 unknown_action_admissions = 17;
 }
 message ListAutomationRunsResponse {
   repeated AutomationRun runs = 1;

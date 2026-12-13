@@ -1105,3 +1105,28 @@ END;
 -- Exact operator lookup of an admission request, scoped by tenant.
 CREATE INDEX crm_activity_automation_action_admission_request
  ON crm_activity_automation_action_admissions(tenant,request_id,run_seq);
+
+-- One read-only classification shared by the action journal, search and
+-- aggregate counters. An unknown historical admission stays unknown even
+-- when a later admission succeeds. Never infer a receipt from a lease.
+CREATE VIEW crm_activity_automation_admission_evidence AS
+ SELECT d.tenant,d.run_seq,d.action_number,d.run_attempt,d.request_id,d.actor,
+ COALESCE(f.failure_kind,'') AS failure_kind,COALESCE(f.error_code,'') AS error_code,
+ COALESCE(f.failed_at_unix_millis,0) AS failed_at_unix_millis,
+ COALESCE(f.retry_not_before_unix_millis,0) AS retry_not_before_unix_millis,
+ CASE WHEN c.receipt_request_id=d.request_id THEN 'confirmed'
+ WHEN r.original_request_id=d.request_id THEN 'receipt_observed'
+ WHEN f.run_attempt IS NOT NULL THEN 'failed'
+ WHEN a.status='pending' AND a.cancel_request_id IS NULL AND a.source_stale=0
+ AND a.lease_until_unix_millis>unixepoch('now')*1000
+ AND a.lease_request_id=d.request_id AND a.lease_actor=d.actor
+ AND a.attempt_count=d.run_attempt THEN 'in_flight'
+ ELSE 'unknown' END AS outcome
+ FROM crm_activity_automation_action_admissions d
+ JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq
+ JOIN crm_activity_automation_action_intents i ON i.tenant=d.tenant AND i.run_seq=d.run_seq AND i.action_number=d.action_number
+ LEFT JOIN crm_activity_automation_action_failures f
+ ON f.tenant=d.tenant AND f.run_seq=d.run_seq AND f.action_number=d.action_number AND f.run_attempt=d.run_attempt
+ LEFT JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key
+ LEFT JOIN crm_activity_automation_action_confirmations c
+ ON c.tenant=d.tenant AND c.run_seq=d.run_seq AND c.action_number=d.action_number;

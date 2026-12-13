@@ -2271,12 +2271,33 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.ok(initialAdmission);
    assert.equal(initialAdmission.outcome,AutomationActionAdmissionOutcome.IN_FLIGHT);
    assert.equal(initialAdmission.failureKind,"");
+   const originalAdmissionActor=(await sql("SELECT d.actor FROM crm_activity_automation_action_admissions d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? AND d.action_number=1","tenant-a",interruptedRuleId))[0]?.actor;
+   assert.ok(originalAdmissionActor);
+   assert.equal(initialAdmission.actor,originalAdmissionActor);
+   const unknownFilter={ruleId:interruptedRuleId,withUnknownAdmissions:true,includeSummary:true,page:{pageSize:1}};
+   const unknownQueue=()=>fixtureRpc(dispatch,automation.listAutomationRuns,viewer,unknownFilter);
+   const activeQueue=await unknownQueue();
+   assert.equal(activeQueue.status,200,formatRpcFailure(activeQueue));
+   assert.deepEqual(activeQueue.body.runs,[]);
+   assert.equal(activeQueue.body.summary?.unknownActionAdmissions,0n);
    assert.equal(interrupted.actionEvidence[0]?.receiptObserved,false);
    assert.equal(interrupted.actionEvidence[1]?.attemptCount,0n);
    await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",interruptedRuleId);
    await reloadAutomationWorker();
    const unknownAdmission=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,interruptedRead)).body.run?.actionEvidence[0]?.admissions[0];
    assert.deepEqual(unknownAdmission,{...initialAdmission,outcome:AutomationActionAdmissionOutcome.UNKNOWN});
+   const beforeUnknownReads=await simulationCounts();
+   const expiredQueue=await unknownQueue();
+   assert.equal(expiredQueue.status,200,formatRpcFailure(expiredQueue));
+   assert.equal(expiredQueue.body.runs[0]?.sourceEventId,interrupted.sourceEventId);
+   assert.equal(expiredQueue.body.summary?.total,1n);
+   assert.equal(expiredQueue.body.summary?.unknownActionAdmissions,1n);
+   assert.equal(expiredQueue.body.summary?.actionFailureEvents,0n);
+   const hiddenUnknown=await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,unknownFilter);
+   assert.equal(hiddenUnknown.status,200,formatRpcFailure(hiddenUnknown));
+   assert.deepEqual(hiddenUnknown.body.runs,[]);
+   assert.equal(hiddenUnknown.body.summary?.unknownActionAdmissions,0n);
+   assert.deepEqual(await simulationCounts(),beforeUnknownReads);
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,interruptedRead)).status,404);
    const interruptedRecovered=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,interruptedRequest);
    assert.equal(interruptedRecovered.status,200,formatRpcFailure(interruptedRecovered));
@@ -2286,6 +2307,14 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      [AutomationActionAdmissionOutcome.CONFIRMED]
    ]);
    assert.deepEqual(interruptedRecovered.body.run?.actionEvidence[0]?.admissions[0],unknownAdmission);
+   const recoveredQueue=await unknownQueue();
+   assert.equal(recoveredQueue.status,200,formatRpcFailure(recoveredQueue));
+   assert.equal(recoveredQueue.body.summary?.committed,1n);
+   assert.equal(recoveredQueue.body.summary?.unknownActionAdmissions,1n);
+   assert.deepEqual(recoveredQueue.body.runs[0]?.actionEvidence,interruptedRecovered.body.run?.actionEvidence);
+   const pendingUnknown=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{...unknownFilter,status:AutomationRunStatus.PENDING});
+   assert.deepEqual(pendingUnknown.body.runs,[]);
+   assert.equal(pendingUnknown.body.summary?.unknownActionAdmissions,0n);
    assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,interruptedRequest)).body.receipt?.replayed,true);
    console.log(JSON.stringify({event:"crm.native-w10-action-admission-outcome",result:"PASS",active:true,unknown:true,recovered:true,original_receipt:true,tenant_isolation:true}));
 
