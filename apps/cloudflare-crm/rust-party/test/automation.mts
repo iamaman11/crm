@@ -3995,6 +3995,56 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w8-publication-windows",result:"PASS",unclaimed_event_kept:true,unclaimed_due_kept:true,old_new_boundaries:true,reload:true,one_receipt_per_source:true}));
  })();
 
+ // Existing source Task is a real owner resource, not a created graph Task.
+ await (async function mutateOriginalOverdueTask() {
+   const suffix=randomUUID(),partyId="w10-original-party-"+suffix,accountId="w10-original-account-"+suffix;
+   const ruleId="w10-original-overdue-"+suffix,taskId="w10-original-task-"+suffix;
+   const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"w10-original-"+label+"-"+suffix,...(expectedVersion===undefined?{}:{expectedVersion})});
+   assert.equal((await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId,displayName:partyId,kind:PartyKind.ORGANIZATION,precondition:key("party")})).status,200);
+   assert.equal((await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId,primaryPartyId:partyId,name:accountId,precondition:key("account")})).status,200);
+   const patch={key:"resolve",kind:2,targetActionKey:"source-task",dependsOn:["primary"],subject:"",priority:TaskPriority.URGENT,clearDue:true};
+   const rule={ruleId,trigger:AutomationTrigger.TASK_OVERDUE,enabled:true,taskSubject:"Original task follow-up "+suffix,
+     assigneeEmail:"native-a@example.test",dueAfterSeconds:0n,
+     conditions:{anyOf:[{allOf:[{field:AutomationConditionField.ACCOUNT_ID,operator:AutomationConditionOperator.EQUAL,textOperand:accountId}]}]},
+     draftActions:[patch]};
+   for(const candidate of [{...rule,trigger:AutomationTrigger.DEAL_CREATED},{...rule,draftActions:[{...patch,dependsOn:[]}]}]){
+     assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate,baseVersion:0n})).status,400);
+   }
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,precondition:key("rule")})).status,200);
+   assert.equal((await fixtureRpc(dispatch,tasks.createTask,admin,{taskId,accountId,subject:"Original title",description:"Original notes",
+     priority:TaskPriority.NORMAL,assigneeEmail:"native-a@example.test",dueAt:{seconds:1700000000n,nanos:0},precondition:key("source")})).status,200);
+   assert.equal((await fixtureRpc(dispatch,tasks.updateTask,admin,{taskId,subject:{operation:{case:"set",value:"Original title v2"}},precondition:key("human-edit",1n)})).status,200);
+   const preview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,overdueTaskId:taskId});
+   assert.equal(preview.status,200,formatRpcFailure(preview));
+   const mutation=preview.body.hypotheticalEffects[1];assert.ok(mutation);
+   assert.equal(mutation.resourceId,taskId);assert.equal(mutation.expectedResourceVersion,2n);
+   assert.equal(mutation.subject,"Original title v2");assert.notEqual(mutation.taskId,taskId);
+   const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
+   await tick();await tick();
+   const [run]=await sql("SELECT status,source_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_overdue_task_id=?","tenant-a",ruleId,taskId);
+   assert.equal(run?.status,"committed");
+   const read={ruleId,sourceType:AutomationTrigger.TASK_OVERDUE,sourceId:String(run?.source_id),expectedRuleVersion:1n};
+   const result=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read)).body.run;
+   const effect=result?.actionEvidence[1];assert.ok(effect);
+   assert.equal(effect.resourceId,taskId);assert.equal(effect.expectedResourceVersion,2n);
+   const readTask=()=>sql("SELECT version,state,actor FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",taskId);
+   const [record]=await readTask();
+   assert.equal(Number(record?.version),3);
+   const state=JSON.parse(String(record?.state));
+   assert.equal(state.subject,"Original title v2");assert.equal(state.description,"Original notes");
+   assert.equal(state.priority,"urgent");assert.equal(state.due_at_unix_nanos??null,null);
+   assert.equal(record?.actor,"service:crm-automation");
+   const [receipt]=await sql("SELECT state,original_request_id FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",effect.taskId);
+   assert.equal(receipt?.original_request_id,effect.confirmedRequestId);
+   assert.equal(JSON.parse(String(receipt?.state)).task_id,taskId);
+   assert.equal(JSON.parse(String(receipt?.state)).version,3);
+   await reloadAutomationWorker();await tick();
+   assert.deepEqual(await readTask(),[record]);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_overdue_task_id=?","tenant-a",ruleId,taskId))[0]?.n,1);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:key("disable",1n)})).status,200);
+   console.log(JSON.stringify({event:"crm.native-w10-existing-source-task",result:"PASS",source_version:2,original_owner_receipt:true,deadline_cleared:true,reload:true}));
+ })();
+
  // P189: actual signed import owner RPCs and the native scheduled callback.
  await (async function importCompletion() {
    const suffix=randomUUID(),person="w8-import-"+suffix+"@example.test";

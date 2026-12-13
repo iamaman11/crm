@@ -815,10 +815,11 @@ impl PlannedTaskEffect {
     }
 }
 
-/// Validate a draft graph without a source event. The same canonical ordering
-/// is consumed by the effect planner; no fabricated Task or source is needed.
+/// Reserved target for the original overdue Task, not a graph node key.
 pub const SOURCE_TASK_TARGET: &str = "source-task";
 
+/// Validate a draft graph without a source event. The same canonical ordering
+/// is consumed by the effect planner; no fabricated Task or source is needed.
 pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActionNode>, SdkError> {
     const PRIMARY: &str = "primary";
     if additional.len() >= 16 {
@@ -2091,6 +2092,30 @@ mod tests {
             .is_none()
         );
         assert_eq!(first.source_id, "task-one");
+        let patch: TaskActionNode = serde_json::from_str(
+            r#"{"kind":"update_task","key":"resolve","depends_on":["primary"],"target_action_key":"source-task","subject":"","priority":"urgent","clear_due":true,"due_after_seconds":null,"approval_policy":null}"#,
+        )
+        .unwrap();
+        let effects = first.plan_effects(std::slice::from_ref(&patch)).unwrap();
+        let original = first.source_task.as_ref().unwrap();
+        assert_eq!(effects[1].resource_id, *original.task_id());
+        assert_eq!(effects[1].expected_resource_version, original.version());
+        assert_eq!(effects[1].subject, original.subject());
+        assert_eq!(effects[1].target, *original.owner());
+        assert_eq!(effects[1].priority, TaskPriority::Urgent);
+        assert!(effects[1].clear_due);
+        assert_ne!(effects[1].task_id, effects[1].resource_id);
+        let mut missing_source = first.clone();
+        missing_source.source_task = None;
+        assert!(missing_source.plan_effects(std::slice::from_ref(&patch)).is_err());
+        let mut early = patch.clone();
+        early.depends_on.clear();
+        assert!(first.plan_effects(&[early]).is_err());
+        let mut successor = patch.clone();
+        successor.key = "after".into();
+        successor.depends_on = vec!["resolve".into()];
+        successor.target_action_key = None;
+        assert!(first.plan_effects(&[patch, successor]).is_err());
         let mut revised = rule.clone();
         revised.version = 3;
         let revised_plan = revised

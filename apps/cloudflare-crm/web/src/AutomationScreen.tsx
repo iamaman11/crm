@@ -2119,7 +2119,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               {node.kind===AutomationActionKind.UPDATE_TASK&&<>
                 <p>{tr("Каждое изменение зависит от предыдущей версии задачи.")}</p>
                 <SelectField label={tr("Целевая задача действия")} value={node.targetActionKey} disabled={pending}
-                  onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,targetActionKey:event.target.value}:n));changedRule();}}>
+                  onChange={event=>{const targetActionKey=event.target.value;setDraftActions(old=>old.map((n,i)=>i===index?{...n,targetActionKey,...(targetActionKey==="source-task"?{dependencies:["primary",...old.filter((other,j)=>j!==index&&other.key.trim()).map(other=>other.key.trim())].join(", ")}:{})}:n));changedRule();}}>
                   <option value="">{tr("Основная задача")}</option>
                   {trigger===AutomationTrigger.TASK_OVERDUE&&<option value="source-task">{tr("Исходная просроченная задача")}</option>}
                   {draftActions.filter((candidate,i)=>i!==index&&candidate.kind===AutomationActionKind.CREATE_TASK&&candidate.key.trim()).map(candidate=><option key={candidate.key} value={candidate.key.trim()}>{candidate.subject||candidate.key}</option>)}
