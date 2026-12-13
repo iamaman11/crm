@@ -622,6 +622,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await navigate("automation","Автоматизация");
    const overdueTitle="Browser overdue follow-up "+runId;
    await page.getByLabel("Событие запуска",{exact:true}).selectOption("2");
+   await page.getByLabel("Порог просрочки (секунды после срока)",{exact:true}).fill("15");
    await page.getByRole("button",{name:"Добавить группу ИЛИ",exact:true}).click();
    const overdueCondition=page.getByRole("group",{name:"Группа 1",exact:true});
    await overdueCondition.getByLabel("Факт",{exact:true}).selectOption({label:"Приоритет исходной задачи"});
@@ -635,9 +636,10 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),
      AutomationService.method.putAutomationRule);
    const overdueRuleRow=(await sql(
-     "SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",
+     "SELECT id,overdue_grace_seconds FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",
      tenantA,overdueTitle))[0];
    assert.ok(overdueRuleRow);
+   assert.equal(overdueRuleRow.overdue_grace_seconds,15);
    const overdueRuleId=string(overdueRuleRow.id);
    // Do not unmount Automation while its post-publication list query is pending.
    await page.getByRole("region",{name:"Правила автоматизации"})
@@ -696,7 +698,8 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await reloadDocument();
    await page.getByRole("heading",{name:"Автоматизация",exact:true}).waitFor();
    await page.getByText(sourceLabel,{exact:true}).waitFor();
-   checkpoint("SK-08A.3 real Cron after CRM UI unload, overdue Task owner, D1 receipt and history reload");
+   await expect(overdueCard.getByText("Порог просрочки (секунды после срока): 15",{exact:true})).toBeVisible();
+   checkpoint("SK-08A.3 real Cron after CRM UI unload, pinned overdue threshold, D1 receipt and history reload");
 
    // A second source is intentionally made to fail at the Task INSERT. The
    // pending run remains cancellable, and a later Cron tick cannot cross it.

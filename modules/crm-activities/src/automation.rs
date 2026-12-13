@@ -455,8 +455,9 @@ impl ConditionPredicate {
         let result = match (self.field, self.operator) {
             (Field::DealId, Op::IsMissing) => Some(deal_id.is_none()),
             (Field::DealId, Op::IsPresent) => Some(deal_id.is_some()),
-            (Field::SourceTaskDescriptionLength, Op::IsMissing | Op::IsPresent) => overdue
-                .map(|task| task.description().is_some() == (self.operator == Op::IsPresent)),
+            (Field::SourceTaskDescriptionLength, Op::IsMissing | Op::IsPresent) => {
+                overdue.map(|task| task.description().is_some() == (self.operator == Op::IsPresent))
+            }
             (
                 field @ (Field::SourceVersion
                 | Field::SourceTaskDescriptionLength
@@ -2373,8 +2374,16 @@ mod tests {
     fn overdue_grace_is_relative_to_original_deadline() {
         let due = 100_000_000_000;
         assert!(!overdue_threshold_reached(Some(due), 15, due));
-        assert!(!overdue_threshold_reached(Some(due), 15, due + 14_999_999_999));
-        assert!(overdue_threshold_reached(Some(due), 15, due + 15_000_000_000));
+        assert!(!overdue_threshold_reached(
+            Some(due),
+            15,
+            due + 14_999_999_999
+        ));
+        assert!(overdue_threshold_reached(
+            Some(due),
+            15,
+            due + 15_000_000_000
+        ));
         assert!(overdue_threshold_reached(Some(due), 0, due));
         assert!(!overdue_threshold_reached(None, 0, due));
         assert!(!overdue_threshold_reached(Some(due), -1, due));
@@ -2820,14 +2829,23 @@ mod tests {
         let absent = Some(SourceChangeFacts::Overdue(&absent));
         let empty = Some(SourceChangeFacts::Overdue(&empty));
         let text = Some(SourceChangeFacts::Overdue(&text));
-        assert_eq!(evaluate(absent, Op::Equal, Some(0), false), Outcome::Unknown);
+        assert_eq!(
+            evaluate(absent, Op::Equal, Some(0), false),
+            Outcome::Unknown
+        );
         assert_eq!(evaluate(absent, Op::Equal, Some(0), true), Outcome::Unknown);
         assert_eq!(evaluate(empty, Op::Equal, Some(0), false), Outcome::Matched);
         assert_eq!(evaluate(text, Op::Equal, Some(2), false), Outcome::Matched);
         assert_eq!(evaluate(text, Op::Equal, Some(0), false), Outcome::False);
-        assert_eq!(evaluate(absent, Op::IsMissing, None, false), Outcome::Matched);
+        assert_eq!(
+            evaluate(absent, Op::IsMissing, None, false),
+            Outcome::Matched
+        );
         assert_eq!(evaluate(empty, Op::IsMissing, None, false), Outcome::False);
-        assert_eq!(evaluate(empty, Op::IsPresent, None, false), Outcome::Matched);
+        assert_eq!(
+            evaluate(empty, Op::IsPresent, None, false),
+            Outcome::Matched
+        );
         assert_eq!(evaluate(None, Op::IsMissing, None, false), Outcome::Unknown);
         for operand in [-1, 16_385] {
             let predicate = ConditionPredicate {

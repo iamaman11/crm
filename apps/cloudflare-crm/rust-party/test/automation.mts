@@ -1711,9 +1711,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId:overdueRuleId,version:1n})).body.rule?.overdueGraceSeconds,15n);
    const overdueSourceId="automation-overdue-source-"+suffix;
    const overdueDueAtSeconds=BigInt(Math.floor((Date.now()+120_000)/1000));
+   // One millisecond past a whole second is not exactly representable as
+   // a JavaScript Number of epoch nanoseconds. Keep the claim check exact.
+   const overdueDueAtNanos=1_000_000;
    const overdueSource=await fixtureRpc(dispatch,tasks.createTask,admin,{
      taskId:overdueSourceId,accountId,subject:"Original overdue task "+suffix,priority:2,
-     dueAt:{seconds:overdueDueAtSeconds,nanos:0},
+     dueAt:{seconds:overdueDueAtSeconds,nanos:overdueDueAtNanos},
      precondition:key("overdue-source")
    });
    assert.equal(overdueSource.status,200,formatRpcFailure(overdueSource));
@@ -1725,20 +1728,20 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      ruleId:overdueRuleId,version:1n,overdueTaskId:overdueSourceId
    })).status,404);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",overdueRuleId,overdueSourceId))[0]?.n,0);
-   const thresholdMillis=Number((overdueDueAtSeconds+15n)*1000n);
+   const thresholdMillis=(overdueDueAtSeconds+15n)*1000n+BigInt(overdueDueAtNanos/1_000_000);
    const thresholdTick=async(at:number)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
-   await thresholdTick(thresholdMillis-1);
+   await thresholdTick(Number(thresholdMillis-1n));
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",overdueRuleId,overdueSourceId))[0]?.n,0);
-   await thresholdTick(thresholdMillis);await thresholdTick(thresholdMillis);
+   await thresholdTick(Number(thresholdMillis));await thresholdTick(Number(thresholdMillis));
    const overdueRuns=await sql(
-     "SELECT source_version,source_checked_at_unix_nanos,task_id,status,attempt_count FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_type='task_overdue' AND source_id=?",
+     "SELECT source_version,CAST(source_checked_at_unix_nanos AS TEXT) checked_at,task_id,status,attempt_count FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_type='task_overdue' AND source_id=?",
      "tenant-a",overdueRuleId,overdueSourceId);
    assert.equal(overdueRuns.length,1,"a Task source is consumed once across Cron ticks");
    const overdueRun=overdueRuns[0]!;
    assert.equal(overdueRun.status,"committed");
    assert.equal(overdueRun.source_version,1);
-   assert.ok(Number(overdueRun.source_checked_at_unix_nanos)>=Number((overdueDueAtSeconds+15n)*1_000_000_000n),
-     "the D1 source guard must use the scheduled event time, not the wall clock");
+   assert.equal(overdueRun.checked_at,(thresholdMillis*1_000_000n).toString(),
+     "the D1 source guard must preserve the exact scheduled event time");
    assert.equal(overdueRun.attempt_count,1);
    console.log(JSON.stringify({event:"crm.native-w10-overdue-threshold",result:"PASS",before_threshold_no_claim:true,at_threshold_once:true,pinned_grace:true}));
    const overdueTaskId=String(overdueRun.task_id);
