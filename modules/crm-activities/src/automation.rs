@@ -2518,6 +2518,39 @@ mod tests {
             evaluate(Field::CurrentAssigneeId, Op::IsMissing, false, case),
             Outcome::Unknown
         );
+        let call = interaction();
+        assert_eq!(
+            evaluate(
+                Field::TelegramDirection,
+                Op::IsMissing,
+                false,
+                Some(SourceChangeFacts::Interaction(&call))
+            ),
+            Outcome::Matched
+        );
+        let telegram = Interaction::telegram(
+            "telegram-presence".into(),
+            "account-1".into(),
+            crate::interactions::TelegramInteractionSource {
+                conversation_id: "conversation-1".into(),
+                message_id: "message-1".into(),
+                provider_sender_id: 42,
+                inbound: true,
+            },
+            None,
+            10,
+            20,
+        )
+        .unwrap();
+        assert_eq!(
+            evaluate(
+                Field::TelegramDirection,
+                Op::IsPresent,
+                false,
+                Some(SourceChangeFacts::Interaction(&telegram))
+            ),
+            Outcome::Matched
+        );
         let overdue = task();
         assert_eq!(
             evaluate(

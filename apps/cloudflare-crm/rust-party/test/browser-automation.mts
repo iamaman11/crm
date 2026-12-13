@@ -278,6 +278,11 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await groupThree.getByLabel("Факт",{exact:true}).selectOption({label:"Направление Telegram"});
    await groupThree.getByLabel("Значение условия").selectOption("inbound");
    await expect(groupThree).toContainText("Для взаимодействия без Telegram направление неизвестно.");
+   await groupThree.getByLabel("Сравнение",{exact:true}).selectOption("5");
+   await expect(groupThree.getByLabel("Значение условия")).toHaveCount(0);
+   await expect(graph.getByRole("list",{name:"Условия ветви 3",exact:true})).toContainText("Направление Telegram · Отсутствует");
+   await groupThree.getByLabel("Сравнение",{exact:true}).selectOption("6");
+   await expect(graph.getByRole("list",{name:"Условия ветви 3",exact:true})).toContainText("Направление Telegram · Присутствует");
    await graph.getByRole("button",{name:"Удалить ветвь 3",exact:true}).click();
    await expect(groupThree).toHaveCount(0);
    checkpoint("W10 typed Interaction kind and optional Telegram direction palette");
