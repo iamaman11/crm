@@ -179,6 +179,15 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await page.getByRole("heading",{name:"Задача подтверждена",exact:true}).waitFor();
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_run_requests WHERE tenant=? AND rule_id=?",tenantA,autoRuleId))[0]?.n,2);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='activity_tasks.create'",tenantA,autoTaskId))[0]?.n,1);
+   await searchRun.getByLabel("ID записи, события, задачи или запроса").fill(autoTaskId);
+   await searchRun.getByRole("button",{name:"Найти запуск",exact:true}).click();
+   await fromDate.fill(createdDay);
+   await beforeDate.fill(followingDay);
+   await historyFilter.getByRole("button",{name:"Сбросить",exact:true}).click();
+   await expect(summary.getByRole("heading",{name:"Сводка по всем правилам и фильтрам",exact:true})).toBeVisible();
+   await expect(summary.getByText("Всего запусков",{exact:true}).locator("..").getByRole("definition")).toHaveText("1");
+   await expect(historyFilter.getByRole("heading",{name:"Задача подтверждена",exact:true})).toBeVisible();
+   checkpoint("W10 automation UTC period and cross-rule summary");
    await reloadDocument();
    const autoTaskLink=page.getByRole("link",{name:"Открыть созданную задачу",exact:true});
    await autoTaskLink.waitFor();
