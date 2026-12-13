@@ -216,6 +216,18 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await expect(groupTwo.getByLabel("Значение условия")).toHaveValue("2");
    checkpoint("W10 condition branch keyboard and pointer reorder");
    const structureBefore=await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,autoRuleId);
+   // A representable but invalid business deadline must reach the Rust preview,
+   // not be blocked by a second set of domain rules in the editor.
+   const reminderField=page.getByLabel("Напоминание после начала создания задачи (секунды; 0 — без напоминания)",{exact:true});
+   const originalReminder=await reminderField.inputValue();
+   await reminderField.fill("31536001");
+   const deniedPreview=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(AutomationService.method.previewAutomationDraft)
+     &&response.request().method()==="POST");
+   await page.getByRole("button",{name:"Проверить структуру и зависимости",exact:true}).click();
+   assert.equal((await deniedPreview).status(),400);
+   await expect(page.getByRole("form",{name:"Редактирование правила"}).getByRole("alert")).toBeVisible();
+   assert.deepEqual(await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,autoRuleId),structureBefore);
+   await reminderField.fill(originalReminder);
    await page.getByRole("button",{name:"Проверить структуру и зависимости",exact:true}).click();
    await expect(page.getByRole("status",{name:"Результат проверки структуры"})).toContainText("Проверено без записи: версия 2");
    await expect(page.getByRole("status",{name:"Результат проверки структуры"})).toContainText(autoTitle+" v2");

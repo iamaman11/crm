@@ -222,6 +222,8 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Текущий статус":["Current status","Bieżący status"],
   "Не удалось выполнить симуляцию":["Simulation failed","Nie udało się wykonać symulacji"],
   "Планируются действия (не выполнены)":["Actions planned (not executed)","Zaplanowano działania (niewykonane)"],
+  "Введите целые числа, допустимые для передачи на сервер.":["Enter whole numbers representable in the server request.","Wprowadź liczby całkowite możliwe do przesłania na serwer."],
+  "Процесс без создания основной задачи":["Process without primary task creation","Proces bez tworzenia głównego zadania"],
   "Планируется создание задачи (не выполнено)":["Task creation planned (not executed)","Zaplanowano utworzenie zadania (nie wykonano)"],
   "Действие не планируется":["No action planned","Nie zaplanowano działania"],
   "срок":["deadline","termin"],
@@ -1935,7 +1937,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 setDraftVersion(draft.draftVersion);
               }}>Перенести на текущую версию</Button>}{" "}
               {candidate.draftActions.length>0&&<p>{tr("Публикация поддерживает до 16 задач с зависимостями для всех поддерживаемых событий. Для отдельного срока задайте положительный основной срок.")}</p>}
-              <Button disabled={pending||stale||(candidate.draftActions.length>0&&!((candidate.trigger===AutomationTrigger.INTERACTION_CREATED||candidate.trigger===AutomationTrigger.DEAL_CREATED||candidate.trigger===AutomationTrigger.DEAL_CHANGED||candidate.trigger===AutomationTrigger.CASE_ASSIGNMENT_CHANGED||candidate.trigger===AutomationTrigger.TASK_ASSIGNMENT_CHANGED||candidate.trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED||candidate.trigger===AutomationTrigger.SCHEDULE_DUE||candidate.trigger===AutomationTrigger.IMPORT_FINISHED||candidate.trigger===AutomationTrigger.TASK_OVERDUE)&&candidate.draftActions.length<=15&&candidate.draftActions.every(node=>node.kind!==AutomationActionKind.CREATE_TASK||node.dueAfterSeconds===0n||candidate.dueAfterSeconds>0n)))} onClick={()=>void ruleMutation.runIntent(()=>prepareMutation(
+              <Button disabled={pending||stale} onClick={()=>void ruleMutation.runIntent(()=>prepareMutation(
                 api.automations.publishAutomationDraft,{ruleId:candidate.ruleId,draftVersion:draft.draftVersion,
                   precondition:{idempotencyKey:ruleMutation.key,...(draft.baseVersion>0n?{expectedVersion:draft.baseVersion}:{})}},
                 candidate.ruleId),async()=>{reset();await rules.reload();await drafts.reload();})}>
@@ -1949,41 +1951,17 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         <form aria-label={tr(editing?"Редактирование правила":"Новое правило")}
           onChange={changedRule} onSubmit={event=>{
           event.preventDefault();
-          const seconds=Number(delay);
-          if(!Number.isSafeInteger(seconds)||seconds<0||seconds>31_536_000){
-            void ruleMutation.reportError(new Error(tr("Срок должен быть от 0 до 31536000 секунд")));
-            return;
-          }
-          const reminderSeconds=Number(reminderDelay);
-          if(!Number.isSafeInteger(reminderSeconds)||reminderSeconds<0||reminderSeconds>seconds){
-            void ruleMutation.reportError(new Error(tr("Напоминание должно быть от 0 до срока задачи.")));
-            return;
-          }
-          const executionSeconds=Number(executionWait);
-          if(!Number.isSafeInteger(executionSeconds)||executionSeconds<0||executionSeconds>31_536_000){
-            void ruleMutation.reportError(new Error(tr("Ожидание должно быть от 0 до 31536000 секунд")));
-            return;
-          }
+          // Only guard conversion into the typed wire integers here.
+          // Business ranges, relative deadlines and approval policy belong to Rust.
+          const seconds=Number(delay),reminderSeconds=Number(reminderDelay),executionSeconds=Number(executionWait);
           const attempts=Number(attemptLimit),backoff=Number(retryDelay);
-          if(!Number.isSafeInteger(attempts)||attempts<0||attempts>5||
-            !Number.isSafeInteger(backoff)||backoff<0||backoff>3600){
-            void ruleMutation.reportError(new Error(tr("Число попыток: 0–5, начальная задержка: 0–3600 секунд; 0 — по умолчанию")));
-            return;
-          }
           const gated=approvalMode!==AutomationApprovalMode.UNSPECIFIED;
           const wait=Number(approvalDelay),expiry=Number(approvalExpiry);
-          if(gated&&(!Number.isSafeInteger(wait)||!Number.isSafeInteger(expiry)||wait<0||
-            expiry<=wait||expiry>2_592_000||!firstApprover||
-            (approvalMode!==AutomationApprovalMode.SINGLE&&(!secondApprover||firstApprover===secondApprover)))){
-            void ruleMutation.reportError(new Error(tr("Выберите разных согласующих и допустимые сроки ожидания и истечения.")));
-            return;
-          }
           const escalate=gated&&escalationSlot!=="0";
           const escalationSeconds=Number(escalationAfter);
-          if(escalate&&(!escalationApprover||[firstApprover,secondApprover].includes(escalationApprover)||
-            !Number.isSafeInteger(escalationSeconds)||escalationSeconds<1||escalationSeconds>=expiry||
-            (escalationSlot==="2"&&approvalMode===AutomationApprovalMode.SINGLE))){
-            void ruleMutation.reportError(new Error(tr("Эскалация: отдельный администратор и срок до истечения согласования.")));
+          if([seconds,reminderSeconds,executionSeconds,attempts,backoff,
+            ...(gated?[wait,expiry]:[]),...(escalate?[escalationSeconds]:[])].some(value=>!Number.isSafeInteger(value))){
+            void ruleMutation.reportError(new Error(tr("Введите целые числа, допустимые для передачи на сервер.")));
             return;
           }
           if(conditions.some(group=>group.predicates.length===0||group.predicates.some(predicate=>
@@ -1995,8 +1973,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             void ruleMutation.reportError(new Error(tr("Заполните условия совместимыми идентификаторами, положительными версиями или баллами от 0 до 100.")));
             return;
           }
-          if(conditions.some(group=>group.taskDue&&(!/^[1-9][0-9]{0,7}$/.test(group.taskDue)||Number(group.taskDue)>31_536_000||Number(group.taskDue)<reminderSeconds))){
-            void ruleMutation.reportError(new Error(tr("Срок ветви: положительное число до 31536000 и не меньше напоминания.")));
+          if(conditions.some(group=>group.taskDue&&!/^-?\d{1,15}$/.test(group.taskDue))){
+            void ruleMutation.reportError(new Error(tr("Введите целые числа, допустимые для передачи на сервер.")));
             return;
           }
           const scheduled=trigger===AutomationTrigger.SCHEDULE_DUE;
@@ -2558,7 +2536,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           {validation?.candidate&&<section aria-label={tr("Результат проверки структуры")} role="status">
             <p>Проверено без записи: версия {validation.candidate.version.toString()}.</p>
             <p>{tr(validation.candidate.enabled?"Проверены зависимости активного правила.":"Правило будет отключено; права исполнителя и согласующих повторно проверяются при активации.")}</p>
-            <p>Действие: создать задачу · {validation.candidate.taskSubject} · {validation.candidate.ownerTeamId?tr("Команда")+": "+validation.candidate.ownerTeamId:validation.candidate.assigneeEmail}</p>
+            <p>{validation.candidate.omitPrimaryTask?tr("Процесс без создания основной задачи"):"Действие: создать задачу"} · {validation.candidate.taskSubject}{!validation.candidate.omitPrimaryTask&&" · "+(validation.candidate.ownerTeamId?tr("Команда")+": "+validation.candidate.ownerTeamId:validation.candidate.assigneeEmail)}</p>
             <p>Групп условий: {validation.candidate.conditions?.anyOf.length??0} · Ожидание: {validation.candidate.waitAfterSeconds.toString()} сек.</p>
             <DefinitionDependencies rule={validation.candidate}/>
             {validation.current&&<dl>{revisionFields(validation.candidate).filter(([name,value])=>
