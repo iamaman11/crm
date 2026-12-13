@@ -1398,6 +1398,15 @@ impl AutomationV2Service {
                         Field::AUTOMATION_CONDITION_FIELD_IMPORT_CHECKPOINT,
                     ) => ConditionField::ImportCheckpoint,
                     buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_UNPROCESSED_ROWS,
+                    ) => ConditionField::ImportUnprocessedRows,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_INVALID_RATE_BPS,
+                    ) => ConditionField::ImportInvalidRateBps,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_SUCCESS_RATE_BPS,
+                    ) => ConditionField::ImportSuccessRateBps,
+                    buffa::EnumValue::Known(
                         Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_PRIORITY,
                     ) => ConditionField::SourceTaskPriority,
                     buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_INTERACTION_KIND) => {
@@ -1617,6 +1626,15 @@ impl AutomationV2Service {
                                     }
                                     ConditionField::ImportCheckpoint => {
                                         Field::AUTOMATION_CONDITION_FIELD_IMPORT_CHECKPOINT
+                                    }
+                                    ConditionField::ImportUnprocessedRows => {
+                                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_UNPROCESSED_ROWS
+                                    }
+                                    ConditionField::ImportInvalidRateBps => {
+                                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_INVALID_RATE_BPS
+                                    }
+                                    ConditionField::ImportSuccessRateBps => {
+                                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_SUCCESS_RATE_BPS
                                     }
                                 }
                                 .into(),

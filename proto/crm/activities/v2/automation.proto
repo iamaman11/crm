@@ -134,6 +134,11 @@ enum AutomationConditionField {
   AUTOMATION_CONDITION_FIELD_TELEGRAM_DIRECTION = 28;
   // Signed current minus previous score, calculated from the same immutable snapshots.
   AUTOMATION_CONDITION_FIELD_HEALTH_SCORE_DELTA = 29;
+  // Total rows minus the original processing checkpoint.
+  AUTOMATION_CONDITION_FIELD_IMPORT_UNPROCESSED_ROWS = 30;
+  // Shares of all source rows, in integer basis points (10000 = 100%), rounded down.
+  AUTOMATION_CONDITION_FIELD_IMPORT_INVALID_RATE_BPS = 31;
+  AUTOMATION_CONDITION_FIELD_IMPORT_SUCCESS_RATE_BPS = 32;
 }
 enum AutomationConditionOperator {
   AUTOMATION_CONDITION_OPERATOR_UNSPECIFIED = 0;

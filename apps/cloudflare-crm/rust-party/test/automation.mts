@@ -4376,9 +4376,21 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const ruleId="w8-import-rule-"+suffix;
    const put={ruleId,trigger:AutomationTrigger.IMPORT_FINISHED,enabled:true,taskSubject:"Review partial import "+suffix,assigneeEmail:person,dueAfterSeconds:0n,importAccountId,draftActions:[{key:"review",dependsOn:["primary"],subject:"Review "+suffix,priority:3},{key:"follow-up",dependsOn:["primary","review"],subject:"Follow up "+suffix}],
      conditions:{anyOf:[{allOf:[{field:AutomationConditionField.IMPORT_OUTCOME,operator:AutomationConditionOperator.EQUAL,textOperand:"partial"},
-       {field:AutomationConditionField.IMPORT_INVALID_ROWS,operator:AutomationConditionOperator.AT_LEAST,integerOperand:1n}]}]}};
+       {field:AutomationConditionField.IMPORT_INVALID_ROWS,operator:AutomationConditionOperator.AT_LEAST,integerOperand:1n},
+       {field:AutomationConditionField.IMPORT_INVALID_RATE_BPS,operator:AutomationConditionOperator.AT_LEAST,integerOperand:476n},
+       {field:AutomationConditionField.IMPORT_SUCCESS_RATE_BPS,operator:AutomationConditionOperator.AT_MOST,integerOperand:9523n},
+       {field:AutomationConditionField.IMPORT_UNPROCESSED_ROWS,operator:AutomationConditionOperator.EQUAL,integerOperand:0n}]}]}};
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...put,precondition:key("viewer")})).status,403);
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...put,importAccountId:"missing-"+suffix,precondition:key("missing-account")})).status,400);
+   for(const [label,field,integerOperand] of [
+     ["rate-negative",AutomationConditionField.IMPORT_INVALID_RATE_BPS,-1n],
+     ["rate-overflow",AutomationConditionField.IMPORT_SUCCESS_RATE_BPS,10001n],
+     ["unprocessed-negative",AutomationConditionField.IMPORT_UNPROCESSED_ROWS,-1n]
+   ] as const){
+     assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+       ...put,conditions:{anyOf:[{allOf:[{field,operator:AutomationConditionOperator.EQUAL,integerOperand}]}]},precondition:key(label)
+     })).status,400);
+   }
    const rule=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...put,precondition:key("rule")});
    assert.equal(rule.status,200,formatRpcFailure(rule));assert.equal(rule.body.rule?.importAccountId,importAccountId);
    const job=await create("partial",Array.from({length:21},(_,i)=>"w8-ext-"+suffix+"-"+i+","+(i===20?"unsupported-kind":"person")+",Import Party "+i));
@@ -4412,7 +4424,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await physical(),evidence);
    // Change the enabled rule before Cron. The original published condition
    // and account destination must be retained for this terminal event.
-   const next={...put,taskSubject:"New rule "+suffix,conditions:{anyOf:[{allOf:[{field:AutomationConditionField.IMPORT_OUTCOME,operator:AutomationConditionOperator.EQUAL,textOperand:"completed"}]}]}};
+   const next={...put,taskSubject:"New rule "+suffix,conditions:{anyOf:[{allOf:[
+     {field:AutomationConditionField.IMPORT_OUTCOME,operator:AutomationConditionOperator.EQUAL,textOperand:"completed"},
+     {field:AutomationConditionField.IMPORT_SUCCESS_RATE_BPS,operator:AutomationConditionOperator.EQUAL,integerOperand:10000n},
+     {field:AutomationConditionField.IMPORT_UNPROCESSED_ROWS,operator:AutomationConditionOperator.EQUAL,integerOperand:0n}
+   ]}]}};
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...next,precondition:key("edit",1n)})).status,200);
    await reloadAutomationWorker();await Promise.all([tick(),tick()]);await tick();
    const read={ruleId,sourceType:AutomationTrigger.IMPORT_FINISHED,sourceId:job.importJobId,expectedRuleVersion:1n};

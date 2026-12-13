@@ -69,6 +69,9 @@ pub enum ConditionField {
     ImportInvalidRows,
     ImportTotalRows,
     ImportCheckpoint,
+    ImportUnprocessedRows,
+    ImportInvalidRateBps,
+    ImportSuccessRateBps,
     SourceTaskPriority,
     InteractionKind,
     TelegramDirection,
@@ -224,6 +227,15 @@ pub struct ImportResultFacts<'a> {
     pub checkpoint: i64,
 }
 
+/// Integer basis points, rounded down, of all source rows (including
+/// unprocessed rows). Never divide by zero or turn unknown into zero.
+fn import_rate_bps(count: i64, total: i64) -> Option<i64> {
+    if total <= 0 || !(0..=total).contains(&count) {
+        return None;
+    }
+    count.checked_mul(10_000)?.checked_div(total)
+}
+
 impl ConditionPredicate {
     fn validate(&self) -> Result<(), SdkError> {
         use ConditionField as Field;
@@ -320,13 +332,23 @@ impl ConditionPredicate {
                 Field::ImportSucceededRows
                 | Field::ImportInvalidRows
                 | Field::ImportTotalRows
-                | Field::ImportCheckpoint,
+                | Field::ImportCheckpoint
+                | Field::ImportUnprocessedRows,
                 Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost,
             ) => {
                 self.text_operand.is_none()
                     && self
                         .integer_operand
                         .is_some_and(|value| (0..=100_000).contains(&value))
+            }
+            (
+                Field::ImportInvalidRateBps | Field::ImportSuccessRateBps,
+                Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost,
+            ) => {
+                self.text_operand.is_none()
+                    && self
+                        .integer_operand
+                        .is_some_and(|value| (0..=10_000).contains(&value))
             }
             (
                 Field::DealId
@@ -399,7 +421,10 @@ impl ConditionPredicate {
                 | Field::ImportSucceededRows
                 | Field::ImportInvalidRows
                 | Field::ImportTotalRows
-                | Field::ImportCheckpoint),
+                | Field::ImportCheckpoint
+                | Field::ImportUnprocessedRows
+                | Field::ImportInvalidRateBps
+                | Field::ImportSuccessRateBps),
                 operator,
             ) => {
                 let fact = match field {
@@ -412,6 +437,15 @@ impl ConditionPredicate {
                     Field::ImportInvalidRows => import.map(|f| f.invalid_rows),
                     Field::ImportTotalRows => import.map(|f| f.total_rows),
                     Field::ImportCheckpoint => import.map(|f| f.checkpoint),
+                    Field::ImportUnprocessedRows => {
+                        import.and_then(|f| f.total_rows.checked_sub(f.checkpoint))
+                    }
+                    Field::ImportInvalidRateBps => {
+                        import.and_then(|f| import_rate_bps(f.invalid_rows, f.total_rows))
+                    }
+                    Field::ImportSuccessRateBps => {
+                        import.and_then(|f| import_rate_bps(f.succeeded_rows, f.total_rows))
+                    }
                     _ => None,
                 };
                 fact.zip(self.integer_operand)
@@ -492,7 +526,10 @@ impl ConditionPredicate {
                     | Field::ImportSucceededRows
                     | Field::ImportInvalidRows
                     | Field::ImportTotalRows
-                    | Field::ImportCheckpoint => None,
+                    | Field::ImportCheckpoint
+                    | Field::ImportUnprocessedRows
+                    | Field::ImportInvalidRateBps
+                    | Field::ImportSuccessRateBps => None,
                 };
                 match operator {
                     Op::IsMissing | Op::IsPresent => {
@@ -1331,7 +1368,10 @@ impl AutomationRule {
                         | Field::ImportSucceededRows
                         | Field::ImportInvalidRows
                         | Field::ImportTotalRows
-                        | Field::ImportCheckpoint => {
+                        | Field::ImportCheckpoint
+                        | Field::ImportUnprocessedRows
+                        | Field::ImportInvalidRateBps
+                        | Field::ImportSuccessRateBps => {
                             self.trigger != AutomationTrigger::ImportFinished
                         }
                         Field::DealEventAction
@@ -2472,6 +2512,48 @@ mod tests {
             "invented",
         )]));
         assert!(rule.validate().is_err());
+    }
+
+    #[test]
+    fn import_derived_conditions_use_exact_integer_rates_and_checkpoint() {
+        use ConditionField as Field;
+        use ConditionOperator as Op;
+        use ConditionOutcome as Outcome;
+        assert_eq!(import_rate_bps(1, 21), Some(476));
+        assert_eq!(import_rate_bps(20, 21), Some(9523));
+        assert_eq!(import_rate_bps(0, 21), Some(0));
+        assert_eq!(import_rate_bps(21, 21), Some(10_000));
+        assert_eq!(import_rate_bps(0, 0), None);
+        assert_eq!(import_rate_bps(22, 21), None);
+        let facts = ImportResultFacts {
+            outcome: "cancelled",
+            total_rows: 21,
+            succeeded_rows: 20,
+            invalid_rows: 0,
+            checkpoint: 20,
+        };
+        for (field, operand, expected) in [
+            (Field::ImportUnprocessedRows, 1, Outcome::Matched),
+            (Field::ImportSuccessRateBps, 9523, Outcome::Matched),
+            (Field::ImportInvalidRateBps, 0, Outcome::Matched),
+            (Field::ImportSuccessRateBps, 9524, Outcome::False),
+        ] {
+            let item = ConditionPredicate {
+                field,
+                operator: Op::Equal,
+                text_operand: None,
+                integer_operand: Some(operand),
+                negate: false,
+            };
+            assert!(item.validate().is_ok());
+            for _ in 0..2 {
+                assert_eq!(
+                    item.evaluate("account-1", None, 1, Some(SourceChangeFacts::Import(facts))),
+                    expected
+                );
+            }
+            assert_eq!(item.evaluate("account-1", None, 1, None), Outcome::Unknown);
+        }
     }
 
     #[test]

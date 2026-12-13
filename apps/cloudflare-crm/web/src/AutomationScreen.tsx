@@ -503,6 +503,9 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Отклонённые строки":["Rejected rows","Odrzucone wiersze"],
   "Всего строк":["Total rows","Wszystkie wiersze"],
   "Обработано строк":["Rows processed","Przetworzone wiersze"],
+  "Не обработано строк":["Unprocessed rows","Nieprzetworzone wiersze"],
+  "Доля отклонённых строк (10000 = 100%)":["Invalid row share (10000 = 100%)","Udział odrzuconych wierszy (10000 = 100%)"],
+  "Доля успешных строк (10000 = 100%)":["Successful row share (10000 = 100%)","Udział poprawnych wierszy (10000 = 100%)"],
   "Равно":["Equals","Równe"],
   "Не равно":["Not equal","Różne"],
   "Не меньше":["At least","Co najmniej"],
@@ -855,7 +858,7 @@ const sourceLabel=(source:GroupSource,locale="ru-RU")=>source.ruleId+" · v"+sou
 const newPredicate=():ConditionDraft=>({field:Field.ACCOUNT_ID,operator:Op.EQUAL,value:"",negate:false});
 const presence=(operator:Op)=>operator===Op.IS_MISSING||operator===Op.IS_PRESENT;
 const healthScoreField=(field:Field)=>field===Field.PREVIOUS_HEALTH_SCORE||field===Field.CURRENT_HEALTH_SCORE||field===Field.HEALTH_SCORE_DELTA;
-const importCountField=(field:Field)=>[Field.IMPORT_SUCCEEDED_ROWS,Field.IMPORT_INVALID_ROWS,Field.IMPORT_TOTAL_ROWS,Field.IMPORT_CHECKPOINT].includes(field);
+const importCountField=(field:Field)=>[Field.IMPORT_SUCCEEDED_ROWS,Field.IMPORT_INVALID_ROWS,Field.IMPORT_TOTAL_ROWS,Field.IMPORT_CHECKPOINT,Field.IMPORT_UNPROCESSED_ROWS,Field.IMPORT_INVALID_RATE_BPS,Field.IMPORT_SUCCESS_RATE_BPS].includes(field);
 const integerField=(field:Field)=>field===Field.SOURCE_VERSION||healthScoreField(field)||importCountField(field);
 function conditionOperators(field:Field) {
   return [
@@ -880,6 +883,9 @@ const conditionFieldLabels:Partial<Record<Field,string>>={
   [Field.IMPORT_OUTCOME]:"Итог импорта",[Field.IMPORT_SUCCEEDED_ROWS]:"Успешные строки",
   [Field.IMPORT_INVALID_ROWS]:"Отклонённые строки",[Field.IMPORT_TOTAL_ROWS]:"Всего строк",
   [Field.IMPORT_CHECKPOINT]:"Обработано строк",
+  [Field.IMPORT_UNPROCESSED_ROWS]:"Не обработано строк",
+  [Field.IMPORT_INVALID_RATE_BPS]:"Доля отклонённых строк (10000 = 100%)",
+  [Field.IMPORT_SUCCESS_RATE_BPS]:"Доля успешных строк (10000 = 100%)",
   [Field.SOURCE_TASK_PRIORITY]:"Приоритет исходной задачи",
   [Field.INTERACTION_KIND]:"Тип взаимодействия",[Field.TELEGRAM_DIRECTION]:"Направление Telegram",
 };
@@ -2448,6 +2454,9 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
                       <option value={Field.IMPORT_INVALID_ROWS}>{tr("Отклонённые строки")}</option>
                       <option value={Field.IMPORT_TOTAL_ROWS}>{tr("Всего строк")}</option>
                       <option value={Field.IMPORT_CHECKPOINT}>{tr("Обработано строк")}</option>
+                      <option value={Field.IMPORT_UNPROCESSED_ROWS}>{tr("Не обработано строк")}</option>
+                      <option value={Field.IMPORT_INVALID_RATE_BPS}>{tr("Доля отклонённых строк (10000 = 100%)")}</option>
+                      <option value={Field.IMPORT_SUCCESS_RATE_BPS}>{tr("Доля успешных строк (10000 = 100%)")}</option>
                     </>}
                     {trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<>
                       <option value={Field.PREVIOUS_HEALTH_BAND}>{tr("Предыдущая категория (healthy / watch / at_risk)")}</option>
