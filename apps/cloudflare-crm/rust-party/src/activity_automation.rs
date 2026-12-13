@@ -507,7 +507,6 @@ impl RunRow {
                             ActionKind::CreateTask => action.resource_id == action.effect_key,
                             ActionKind::UpdateTask => {
                                 index > 0
-                                    && self.manual_initiator_version > 0
                                     && action.resource_id == self.task_id
                                     && action.effect_key != action.resource_id
                                     && action.depends_on_task_ids.contains(&self.task_id)
@@ -1294,9 +1293,6 @@ pub(super) fn normalize_task_nodes(
     for node in &mut ordered {
         node.depends_on.sort_unstable();
         if node.kind == ActionKind::UpdateTask {
-            if input.trigger != "interaction_created" {
-                return Err(invalid("AUTOMATION_TASK_UPDATE_MANUAL_ONLY"));
-            }
             continue;
         }
         if let Some(email) = &node.assignee_email {
@@ -3674,36 +3670,48 @@ async fn execute_graph_action(
         action
     };
     let result = if action.action_kind == ActionKind::UpdateTask {
-        let principal = context
-            .principal
-            .filter(|actor| {
-                actor.role == "admin"
-                    && !actor.identity.starts_with("service:")
-                    && actor.scope_grant_id.is_none()
-            })
-            .ok_or_else(|| {
-                ConnectError::permission_denied("AUTOMATION_TASK_UPDATE_HUMAN_ADMIN_REQUIRED")
-            })?;
         let intent = action.task_intent()?;
-        activity_tasks::update_typed(
-            activity_tasks::UpdateInput {
-                expected_version: 1,
-                subject: activity_tasks::Change::Set(intent.subject),
-                description: activity_tasks::Change::Keep,
-                owner: activity_tasks::Change::Keep,
-                owner_team_id: None,
-                priority: activity_tasks::Change::Keep,
-                due_at_unix_nanos: activity_tasks::Change::Keep,
-                team_distribution: None,
-            },
-            &action.effect_key,
-            db,
-            context.tenant,
-            &action.resource_id,
-            principal,
-            context.request_id,
-        )
-        .await
+        if context.system_actor {
+            activity_tasks::update_automation_subject_typed(
+                intent.subject,
+                &action.effect_key,
+                db,
+                context.tenant,
+                &action.resource_id,
+                context.request_id,
+            )
+            .await
+        } else {
+            let principal = context
+                .principal
+                .filter(|actor| {
+                    actor.role == "admin"
+                        && !actor.identity.starts_with("service:")
+                        && actor.scope_grant_id.is_none()
+                })
+                .ok_or_else(|| {
+                    ConnectError::permission_denied("AUTOMATION_TASK_UPDATE_HUMAN_ADMIN_REQUIRED")
+                })?;
+            activity_tasks::update_typed(
+                activity_tasks::UpdateInput {
+                    expected_version: 1,
+                    subject: activity_tasks::Change::Set(intent.subject),
+                    description: activity_tasks::Change::Keep,
+                    owner: activity_tasks::Change::Keep,
+                    owner_team_id: None,
+                    priority: activity_tasks::Change::Keep,
+                    due_at_unix_nanos: activity_tasks::Change::Keep,
+                    team_distribution: None,
+                },
+                &action.effect_key,
+                db,
+                context.tenant,
+                &action.resource_id,
+                principal,
+                context.request_id,
+            )
+            .await
+        }
     } else {
         let mut input = action.create_task_input()?;
         if input.id != action.effect_key {
@@ -4560,7 +4568,6 @@ async fn dispatch_tenant(
         concat!(
             "SELECT rule_id,source_event_id FROM crm_activity_automation_runs",
             " WHERE tenant=? AND (source_type IN ('deal_created','task_overdue') OR manual_initiator_version>0)",
-            " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i WHERE i.tenant=crm_activity_automation_runs.tenant AND i.run_seq=crm_activity_automation_runs.seq AND i.action_kind='update_task')",
             " AND status='pending' AND source_stale=0 AND cancel_request_id IS NULL AND condition_outcome='matched' AND (",
             " EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r",
             "  WHERE r.tenant=crm_activity_automation_runs.tenant AND r.run_seq=crm_activity_automation_runs.seq)",

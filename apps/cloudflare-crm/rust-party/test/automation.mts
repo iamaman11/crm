@@ -2492,7 +2492,6 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      const update={key:"rename",kind:2,dependsOn:["primary"],subject:"Renamed by process "+suffix};
      const candidate={...serialRule,ruleId,draftActions:[update]};
      for(const invalid of [
-       {...candidate,trigger:AutomationTrigger.DEAL_CREATED},
        {...candidate,draftActions:[{...update,dependsOn:[]}]},
        {...candidate,draftActions:[{...update,dueAfterSeconds:600n}]},
        {...candidate,draftActions:[update,{...serialRule.draftActions[0],dependsOn:["rename"]}]}
@@ -3281,6 +3280,14 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      ...scheduledGateRule,precondition:key("scheduled-gate-publish")
    });
    assert.equal(scheduledGatePublished.status,200,formatRpcFailure(scheduledGatePublished));
+   const scheduledUpdateId="w10-scheduled-update-"+suffix;
+   const scheduledUpdateRule={...scheduledDag,ruleId:scheduledUpdateId,draftActions:[
+     {key:"rename",kind:2,dependsOn:["primary"],subject:"Scheduled rename "+suffix}
+   ]};
+   const scheduledUpdatePublished=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...scheduledUpdateRule,precondition:key("scheduled-update-publish")
+   });
+   assert.equal(scheduledUpdatePublished.status,200,formatRpcFailure(scheduledUpdatePublished));
    const scheduledDeal="w10-scheduled-dag-deal-"+suffix;
    const scheduledBefore=await simulationCounts();
    const scheduledPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
@@ -3308,6 +3315,25 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(scheduledRun?.actionEvidence.map(node=>node.confirmedRequestId),scheduledActual.map(row=>row.original_request_id));
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,scheduledRead)).status,404);
    await reloadAutomationWorker();await tick();assert.deepEqual(await scheduledRows(),scheduledActual);
+   const autonomous=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...scheduledRead,ruleId:scheduledUpdateId})).body.run;
+   assert.equal(autonomous?.status,2);
+   const effect=autonomous?.actionEvidence[1];assert.ok(effect);
+   assert.equal(effect.kind,2);assert.equal(effect.resourceId,autonomous?.taskId);
+   assert.notEqual(effect.resourceId,effect.taskId);
+   const readTask=()=>sql("SELECT version,state,actor FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",effect.resourceId);
+   const [task]=await readTask();
+   assert.equal(Number(task?.version),2);
+   assert.equal(JSON.parse(String(task?.state)).subject,"Scheduled rename "+suffix);
+   assert.equal(task?.actor,"service:crm-automation");
+   assert.deepEqual(await sql("SELECT original_request_id FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",effect.taskId),[{original_request_id:effect.confirmedRequestId}]);
+   assert.deepEqual(await sql("SELECT actor FROM crm_audit WHERE tenant_id=? AND request_id=? AND action='activity_tasks.update'","tenant-a",effect.confirmedRequestId),[{actor:"service:crm-automation"}]);
+   await assert.rejects(()=>sql("UPDATE crm_activity_task_records SET actor='service:crm-automation',idem_key='unreserved-system-update' WHERE tenant=? AND id=?","tenant-a",effect.resourceId),/AUTOMATION_TASK_UPDATE_EFFECT_FENCE/);
+   await reloadAutomationWorker();await tick();
+   assert.deepEqual(await readTask(),[task]);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...scheduledUpdateRule,enabled:false,precondition:{...key("scheduled-update-disable"),expectedVersion:1n}
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w10-autonomous-task-update",result:"PASS",closed_ui:true,original_owner:true,original_receipt:true,system_audit:true,unreserved_key_denied:true,reload:true}));
    const scheduledGateRead={...scheduledRead,ruleId:scheduledGateId};
    const gatedRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,scheduledGateRead)).body.run;
    assert.ok(gatedRun);assert.equal(gatedRun.approvalGate?.status,1);assert.equal(gatedRun.attemptCount,0n);

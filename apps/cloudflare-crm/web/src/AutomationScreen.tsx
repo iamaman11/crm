@@ -67,7 +67,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Исполнитель попытки":["Attempt actor","Wykonawca próby"],
   "Время допуска":["Admission time","Czas dopuszczenia"],
   "Изменить название основной задачи":["Rename the primary task","Zmień nazwę głównego zadania"],
-  "Только ручной запуск администратором. Изменение основной задачи версии 1; без фоновой подмены полномочий.":["Manual administrator execution only. Updates the primary task at version 1; no background impersonation.","Tylko ręczne wykonanie przez administratora. Aktualizuje główne zadanie w wersji 1; bez podszywania się w tle."],
+  "Изменение основной задачи версии 1.":["Updates the primary task at version 1.","Aktualizuje główne zadanie w wersji 1."],
   "Целевой ресурс":["Target resource","Zasób docelowy"],
   "Время подтверждения":["Confirmation time","Czas potwierdzenia"],
   "Контрольная сумма исходного запроса владельца":["Original owner request digest","Skrót pierwotnego żądania właściciela"],
@@ -1491,7 +1491,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
             {effect.waitForCompletion&&<p>{tr(effect.completionJoinAny?"Достаточно завершения любой предыдущей задачи":"Ждать завершения предыдущих задач")}</p>}
             {effect.startAfterSeconds>0n&&<p>{tr("Начало действия (секунды от запуска)")}: {effect.startAfterSeconds.toString()}</p>}
             <p>{tr("Операция владельца")}: {effect.capabilityMethod} · v{effect.capabilityVersion}</p>
-            {effect.kind===AutomationActionKind.UPDATE_TASK&&<p>{tr("Целевой ресурс")}: {effect.resourceId} · {tr("Версия")} {effect.expectedResourceVersion.toString()} · {tr("Только ручной запуск администратором. Изменение основной задачи версии 1; без фоновой подмены полномочий.")}</p>
+            {effect.kind===AutomationActionKind.UPDATE_TASK&&<p>{tr("Целевой ресурс")}: {effect.resourceId} · {tr("Версия")} {effect.expectedResourceVersion.toString()} · {tr("Изменение основной задачи версии 1.")}</p>}
             <p>{tr("Ответственный действия")}: {effect.ownerTeamId?tr("Команда")+": "+effect.ownerTeamId:effect.assigneeEmail}</p>
             <p>{tr("Напоминание")}: {effect.reminderAfterSeconds.toString()} {tr("сек.")}</p>
             <p>{tr("Базовая задержка повтора")}: {effect.retryDelaySeconds.toString()} {tr("сек.")} · {tr("Лимит попыток действия")}: {effect.attemptLimit.toString()}</p>
@@ -2102,7 +2102,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 <option value={AutomationActionKind.CREATE_TASK}>{tr("Создать задачу")}</option>
                 <option value={AutomationActionKind.UPDATE_TASK}>{tr("Изменить название основной задачи")}</option>
               </SelectField>
-              {node.kind===AutomationActionKind.UPDATE_TASK&&<p>{tr("Только ручной запуск администратором. Изменение основной задачи версии 1; без фоновой подмены полномочий.")}</p>}
+              {node.kind===AutomationActionKind.UPDATE_TASK&&<p>{tr("Изменение основной задачи версии 1.")}</p>}
               <TextField label={tr("Ключ действия")} value={node.key} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,key:event.target.value}:n));changedRule();}}/>
               <TextField label={tr("Зависимости (ключи через запятую)")} value={node.dependencies} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,dependencies:event.target.value}:n));changedRule();}}/>
               <label><input type="checkbox" checked={node.waitForCompletion} disabled={pending||node.kind===AutomationActionKind.UPDATE_TASK}

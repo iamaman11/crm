@@ -452,7 +452,76 @@ pub(super) async fn update_typed(
     principal: &super::access::Actor,
     trace: &str,
 ) -> Result<std::result::Result<MutationOutcome, MutationFailure>> {
-    let actor = principal.identity.as_str();
+    update_typed_inner(input, key, db, tenant, id, Some(principal), trace).await
+}
+
+// Only the pinned Automation subject effect can use this private owner entrypoint.
+// The reserved-key D1 fence repeats the live authority checks atomically.
+pub(super) async fn update_automation_subject_typed(
+    subject: String,
+    key: &str,
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    trace: &str,
+) -> Result<std::result::Result<MutationOutcome, MutationFailure>> {
+    let reserved = bind(
+        db,
+        concat!(
+            "SELECT i.effect_key FROM crm_activity_automation_action_intents i ",
+            "JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq ",
+            "WHERE i.tenant=? AND i.effect_key=? AND i.action_kind='update_task' ",
+            "AND a.task_id=? AND json_extract(i.intent_json,'$.subject')=?"
+        ),
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(key),
+            JsValue::from_str(id),
+            JsValue::from_str(&subject),
+        ],
+    )?
+    .first::<Value>(None)
+    .await?
+    .is_some();
+    if !reserved {
+        return Ok(Err(MutationFailure::domain(
+            "AUTOMATION_TASK_UPDATE_EFFECT_FENCE",
+            ErrorCode::PermissionDenied,
+        )));
+    }
+    update_typed_inner(
+        UpdateInput {
+            expected_version: 1,
+            subject: Change::Set(subject),
+            description: Change::Keep,
+            owner: Change::Keep,
+            owner_team_id: None,
+            priority: Change::Keep,
+            due_at_unix_nanos: Change::Keep,
+            team_distribution: None,
+        },
+        key,
+        db,
+        tenant,
+        id,
+        None,
+        trace,
+    )
+    .await
+}
+
+async fn update_typed_inner(
+    input: UpdateInput,
+    key: &str,
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    principal: Option<&super::access::Actor>,
+    trace: &str,
+) -> Result<std::result::Result<MutationOutcome, MutationFailure>> {
+    let actor = principal.map_or(super::activity_automation::AUTOMATION_ACTOR, |p| {
+        p.identity.as_str()
+    });
     let distribution = input.team_distribution.clone();
     let distribution_target = if let Some(scope) = distribution.as_ref() {
         let Change::Set(target) = &input.owner else {
@@ -480,7 +549,7 @@ pub(super) async fn update_typed(
         }
         Some(target.clone())
     } else {
-        if principal.role != "admin" {
+        if principal.is_some_and(|p| p.role != "admin") {
             return Ok(Err(MutationFailure::domain(
                 "FORBIDDEN",
                 ErrorCode::PermissionDenied,
