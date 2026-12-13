@@ -2173,7 +2173,9 @@ CREATE VIEW crm_activity_automation_action_evidence AS
  e.lease_request_id,e.lease_until_unix_millis,e.next_attempt_at_unix_millis,
  e.due_anchor_millis,e.failure_kind,e.last_error_code,
  r.original_request_id AS receipt_request_id,
- c.receipt_request_id AS confirmed_request_id
+ c.receipt_request_id AS confirmed_request_id,
+ CASE WHEN c.receipt_request_id=r.original_request_id THEN r.digest ELSE NULL END AS confirmed_input_digest,
+ COALESCE(c.confirmed_at_unix_millis,0) AS confirmed_at_unix_millis
  FROM crm_activity_automation_action_intents i
  JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
  JOIN crm_activity_automation_action_execution e
@@ -2785,7 +2787,7 @@ CREATE INDEX crm_activity_automation_action_admission_request
 -- aggregate counters. An unknown historical admission stays unknown even
 -- when a later admission succeeds. Never infer a receipt from a lease.
 CREATE VIEW crm_activity_automation_admission_evidence AS
- SELECT d.tenant,d.run_seq,d.action_number,d.run_attempt,d.request_id,d.actor,
+ SELECT d.tenant,d.run_seq,d.action_number,d.run_attempt,d.request_id,d.actor,d.admitted_at_unix_millis,
  COALESCE(f.failure_kind,'') AS failure_kind,COALESCE(f.error_code,'') AS error_code,
  COALESCE(f.failed_at_unix_millis,0) AS failed_at_unix_millis,
  COALESCE(f.retry_not_before_unix_millis,0) AS retry_not_before_unix_millis,

@@ -497,6 +497,7 @@ message AutomationActionAdmission {
   AutomationActionAdmissionOutcome outcome = 7;
   // Original signed or native scheduler identity, not the current viewer.
   string actor = 8;
+  int64 admitted_at_unix_millis = 9;
 }
 // Operator authorization adds one admission, not a confirmed business effect.
 message AutomationActionRecovery {
@@ -554,6 +555,11 @@ message AutomationActionEvidence {
   repeated string unfinished_predecessor_ids = 26;
   // Earliest start from original run creation; zero = no individual timer.
   int64 start_not_before_unix_millis = 27;
+  // Original Task owner input digest, only after confirmation, not a hash
+  // of a new request or of the current resource state.
+  string confirmed_input_digest = 28;
+  // Original durable confirmation timestamp; zero if not confirmed.
+  int64 confirmed_at_unix_millis = 29;
 }
 message AutomationRun {
   string rule_id = 1;

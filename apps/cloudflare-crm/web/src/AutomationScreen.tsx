@@ -65,6 +65,9 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Ожидают моего согласования":["Awaiting my approval","Oczekują na moje zatwierdzenie"],
   "Допусков с неизвестным исходом":["Admissions with unknown outcome","Dopuszczenia z nieznanym wynikiem"],
   "Исполнитель попытки":["Attempt actor","Wykonawca próby"],
+  "Время допуска":["Admission time","Czas dopuszczenia"],
+  "Время подтверждения":["Confirmation time","Czas potwierdzenia"],
+  "Контрольная сумма исходного запроса владельца":["Original owner request digest","Skrót pierwotnego żądania właściciela"],
   "Защитный предел циклов графа":["Graph coordination round ceiling","Limit bezpieczeństwa cykli grafu"],
   "Очередь восстановления":["Recovery queue","Kolejka odzyskiwania"],
   "Причина восстановления действия":["Reason for action recovery","Powód wznowienia działania"],
@@ -2634,10 +2637,15 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               {action.phase===AutomationActionPhase.CONFIRMED&&<p><a href={taskHref(action.taskId,"")}>{tr("Открыть задачу действия")}</a></p>}
               <p>{action.confirmedRequestId?tr("Квитанция подтверждена")+": "+action.confirmedRequestId:
                 action.receiptObserved?tr("Квитанция обнаружена, требуется сверка"):tr("Квитанция ещё не получена")}</p>
+              {action.confirmedInputDigest&&<details><summary>{tr("Контрольная сумма исходного запроса владельца")}</summary>
+                <p style={{overflowWrap:"anywhere"}}><code>{action.confirmedInputDigest}</code></p>
+                {action.confirmedAtUnixMillis>0n&&<p>{tr("Время подтверждения")}: {dateMillisText(Number(action.confirmedAtUnixMillis))}</p>}
+              </details>}
               {action.admissions.length>0&&<details><summary>{tr("История допусков действия")}</summary>
                 <ol>{action.admissions.map(admission=><li key={admission.runAttempt.toString()}>
                   {tr("Номер попытки запуска")}: {admission.runAttempt.toString()} · {admission.requestId}
                   <p>{tr("Исполнитель попытки")}: {admission.actor}</p>
+                  <p>{tr("Время допуска")}: {dateMillisText(Number(admission.admittedAtUnixMillis))}</p>
                   <p>{tr(({
                     [AutomationActionAdmissionOutcome.UNSPECIFIED]:"Исход допуска неизвестен",
                     [AutomationActionAdmissionOutcome.IN_FLIGHT]:"Допуск активен",

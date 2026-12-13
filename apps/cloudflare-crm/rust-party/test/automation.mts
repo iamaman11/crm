@@ -2238,6 +2238,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(beforeSecond.actionEvidence.map(node=>node.retryDelaySeconds),[5n,7n]);
    assert.ok(beforeSecond.actionEvidence[0]?.confirmedRequestId);
    assert.equal(beforeSecond.actionEvidence[1]?.receiptObserved,false);
+   assert.equal(beforeSecond.actionEvidence[1]?.confirmedInputDigest,"");
+   assert.equal(beforeSecond.actionEvidence[1]?.confirmedAtUnixMillis,0n);
+   assert.ok(secondFailure.admittedAtUnixMillis>0n);
+   assert.ok(secondFailure.failedAtUnixMillis>=secondFailure.admittedAtUnixMillis);
+   assert.match(beforeSecond.actionEvidence[0]!.confirmedInputDigest,/^[a-f0-9]{64}$/);
    const secondTask=serialPlan.body.hypotheticalEffects[1]?.taskId;
    assert.ok(secondTask);
    assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",secondTask),[]);
@@ -2462,8 +2467,22 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.deepEqual(ran.body.run?.actionEvidence.map(node=>node.taskId),plan.body.hypotheticalEffects.map(node=>node.taskId));
      for(const effect of ran.body.run?.actionEvidence??[]){
        assert.ok(effect.confirmedRequestId);
-       assert.equal((await sql("SELECT original_request_id FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",effect.taskId))[0]?.original_request_id,effect.confirmedRequestId);
+       const [receipt]=await sql("SELECT r.original_request_id,r.digest,c.confirmed_at_unix_millis FROM crm_activity_automation_action_intents i JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key JOIN crm_activity_automation_action_confirmations c ON c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=i.action_number WHERE i.tenant=? AND i.effect_key=?","tenant-a",effect.taskId);
+       assert.equal(receipt?.original_request_id,effect.confirmedRequestId);
+       assert.equal(receipt?.digest,effect.confirmedInputDigest);
+       assert.match(effect.confirmedInputDigest,/^[a-f0-9]{64}$/);
+       assert.equal(BigInt(String(receipt?.confirmed_at_unix_millis)),effect.confirmedAtUnixMillis);
+       assert.ok(effect.confirmedAtUnixMillis>0n);
+       const [admission]=await sql("SELECT d.admitted_at_unix_millis FROM crm_activity_automation_action_admissions d JOIN crm_activity_automation_action_intents i ON i.tenant=d.tenant AND i.run_seq=d.run_seq AND i.action_number=d.action_number WHERE i.tenant=? AND i.effect_key=? AND d.request_id=?","tenant-a",effect.taskId,effect.confirmedRequestId);
+       const confirmed=effect.admissions.find(item=>item.requestId===effect.confirmedRequestId);
+       assert.ok(confirmed);
+       assert.equal(confirmed.admittedAtUnixMillis,BigInt(String(admission?.admitted_at_unix_millis)));
+       assert.ok(effect.confirmedAtUnixMillis>=confirmed.admittedAtUnixMillis);
      }
+     await reloadAutomationWorker();
+     const restored=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:sourceId});
+     assert.equal(restored.status,200,formatRpcFailure(restored));
+     assert.deepEqual(restored.body.run?.actionEvidence,ran.body.run?.actionEvidence);
      console.log(JSON.stringify({event:"crm.native-w10-reusable-graph",result:"PASS",exact_source_revision:true,full_graph:true,tampering_denied:true,original_receipts:true}));
    })();
 

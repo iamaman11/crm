@@ -375,6 +375,7 @@ pub(super) struct ActionAdmissionRow {
     pub run_attempt: i64,
     pub request_id: String,
     pub actor: String,
+    pub admitted_at_unix_millis: i64,
     pub outcome: ActionAdmissionOutcome,
     pub failure_kind: String,
     pub error_code: String,
@@ -446,6 +447,8 @@ pub(super) struct ActionEvidenceRow {
     last_error_code: Option<String>,
     pub receipt_request_id: Option<String>,
     pub confirmed_request_id: Option<String>,
+    pub confirmed_input_digest: Option<String>,
+    pub confirmed_at_unix_millis: i64,
 }
 
 #[derive(Deserialize)]
@@ -561,6 +564,7 @@ impl RunRow {
                                         && admission.run_attempt <= self.attempt_count
                                         && !admission.request_id.is_empty()
                                         && !admission.actor.is_empty()
+                                        && admission.admitted_at_unix_millis > 0
                                         && (if admission.failure_kind.is_empty() {
                                             admission.outcome != ActionAdmissionOutcome::Failed
                                                 && admission.error_code.is_empty()
@@ -609,6 +613,20 @@ impl RunRow {
                         && action.last_error_code == self.last_error_code
                         && (action.confirmed_request_id.is_none()
                             || action.confirmed_request_id == action.receipt_request_id)
+                        && match &action.confirmed_input_digest {
+                            Some(digest) => {
+                                action.confirmed_request_id.is_some()
+                                    && digest.len() == 64
+                                    && digest.bytes().all(|byte| {
+                                        byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                                    })
+                                    && action.confirmed_at_unix_millis >= 0
+                            }
+                            None => {
+                                action.confirmed_request_id.is_none()
+                                    && action.confirmed_at_unix_millis == 0
+                            }
+                        }
                         && (self.status != "committed" || action.confirmed_request_id.is_some())
                         && (graph
                             || self.status == "committed"
@@ -2248,7 +2266,8 @@ const RUN_SELECT: &str = concat!(
     "'last_started_run_attempt',COALESCE((SELECT MAX(d.run_attempt) FROM crm_activity_automation_action_admissions d",
     " WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number),0),",
     "'admissions',json((SELECT json_group_array(json_object('run_attempt',d.run_attempt,'request_id',d.request_id,",
-    " 'actor',d.actor,'outcome',d.outcome,'failure_kind',d.failure_kind,'error_code',d.error_code,",
+    " 'actor',d.actor,'admitted_at_unix_millis',d.admitted_at_unix_millis,",
+    " 'outcome',d.outcome,'failure_kind',d.failure_kind,'error_code',d.error_code,",
     " 'failed_at_unix_millis',d.failed_at_unix_millis,'retry_not_before_unix_millis',d.retry_not_before_unix_millis)) FROM (",
     " SELECT * FROM crm_activity_automation_admission_evidence j",
     " WHERE j.tenant=e.tenant AND j.run_seq=e.run_seq AND j.action_number=e.action_number ORDER BY j.run_attempt) d)),",
@@ -2259,7 +2278,8 @@ const RUN_SELECT: &str = concat!(
     " WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number",
     " ORDER BY d.run_attempt LIMIT 1),0) END,",
     "'failure_kind',e.failure_kind,'last_error_code',e.last_error_code,",
-    "'receipt_request_id',e.receipt_request_id,'confirmed_request_id',e.confirmed_request_id))",
+    "'receipt_request_id',e.receipt_request_id,'confirmed_request_id',e.confirmed_request_id,",
+    "'confirmed_input_digest',e.confirmed_input_digest,'confirmed_at_unix_millis',e.confirmed_at_unix_millis))",
     " FROM (SELECT * FROM crm_activity_automation_action_evidence",
     " WHERE tenant=a.tenant AND run_seq=a.seq ORDER BY action_number) e) AS action_evidence_json,",
     "a.original_request_id,COALESCE(a.run_request_digest,'') AS run_request_digest,a.task_request_id,",
