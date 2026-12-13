@@ -3282,7 +3282,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(scheduledGatePublished.status,200,formatRpcFailure(scheduledGatePublished));
    const scheduledUpdateId="w10-scheduled-update-"+suffix;
    const scheduledUpdateRule={...scheduledDag,ruleId:scheduledUpdateId,draftActions:[
-     {key:"rename",kind:2,dependsOn:["primary"],subject:"Scheduled rename "+suffix}
+     {key:"rename",kind:2,dependsOn:["primary"],subject:"Scheduled rename "+suffix,priority:TaskPriority.URGENT,assigneeEmail:"native-a@example.test"}
    ]};
    const scheduledUpdatePublished=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...scheduledUpdateRule,precondition:key("scheduled-update-publish")
@@ -3324,6 +3324,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const [task]=await readTask();
    assert.equal(Number(task?.version),2);
    assert.equal(JSON.parse(String(task?.state)).subject,"Scheduled rename "+suffix);
+   assert.equal(JSON.parse(String(task?.state)).priority,"urgent");
+   assert.equal(JSON.parse(String(task?.state)).owner.actor_id,"native-a@example.test");
    assert.equal(task?.actor,"service:crm-automation");
    assert.deepEqual(await sql("SELECT original_request_id FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",effect.taskId),[{original_request_id:effect.confirmedRequestId}]);
    assert.deepEqual(await sql("SELECT actor FROM crm_audit WHERE tenant_id=? AND request_id=? AND action='activity_tasks.update'","tenant-a",effect.confirmedRequestId),[{actor:"service:crm-automation"}]);

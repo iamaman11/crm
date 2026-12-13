@@ -1670,9 +1670,8 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (json_extract(n.value,'$.kind')='update_task' AND (
  (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) x WHERE json_extract(x.value,'$.kind')='update_task')<>1
  OR NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value='primary')
- OR json_extract(n.value,'$.priority') IS NOT NULL OR json_extract(n.value,'$.due_after_seconds') IS NOT NULL
+ OR json_extract(n.value,'$.due_after_seconds') IS NOT NULL
  OR json_extract(n.value,'$.reminder_after_seconds') IS NOT NULL
- OR json_extract(n.value,'$.assignee_email') IS NOT NULL OR json_extract(n.value,'$.owner_team_id') IS NOT NULL
  OR COALESCE(json_extract(n.value,'$.wait_for_completion'),0)<>0
  OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) x JOIN json_each(x.value,'$.depends_on') y
  WHERE y.value=json_extract(n.value,'$.key'))))
@@ -1766,9 +1765,8 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (json_extract(n.value,'$.kind')='update_task' AND (
  (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) x WHERE json_extract(x.value,'$.kind')='update_task')<>1
  OR NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value='primary')
- OR json_extract(n.value,'$.priority') IS NOT NULL OR json_extract(n.value,'$.due_after_seconds') IS NOT NULL
+ OR json_extract(n.value,'$.due_after_seconds') IS NOT NULL
  OR json_extract(n.value,'$.reminder_after_seconds') IS NOT NULL
- OR json_extract(n.value,'$.assignee_email') IS NOT NULL OR json_extract(n.value,'$.owner_team_id') IS NOT NULL
  OR COALESCE(json_extract(n.value,'$.wait_for_completion'),0)<>0
  OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) x JOIN json_each(x.value,'$.depends_on') y
  WHERE y.value=json_extract(n.value,'$.key'))))
@@ -2290,7 +2288,7 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;
 
 -- A mutation effect has its own receipt key, never a new Task identity.
 -- The original owner performs the versioned update. This additional fence
--- restricts human and system updates to the exact admitted lease and subject.
+-- restricts human and system updates to the exact admitted lease and patch.
 CREATE TRIGGER crm_activity_automation_task_update_key_guard
 BEFORE INSERT ON crm_activity_task_records
 WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
@@ -2319,8 +2317,16 @@ WHEN (NEW.actor='service:crm-automation' OR EXISTS(SELECT 1 FROM crm_activity_au
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.action_number IN (0,i.action_number) AND g.gate_status<>'ready')
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_confirmations c WHERE c.tenant=a.tenant AND c.run_seq=a.seq AND c.action_number=1)
  AND json_extract(NEW.state,'$.subject') IS json_extract(i.intent_json,'$.subject')
+ AND json_extract(NEW.state,'$.priority') IS json_extract(i.intent_json,'$.priority')
+ AND json_extract(NEW.state,'$.owner.actor_id') IS json_extract(i.intent_json,'$.assignee_email')
+ AND json_extract(NEW.state,'$.owner.team_id') IS json_extract(i.intent_json,'$.owner_team_id')
+ AND ((json_extract(i.intent_json,'$.owner_team_id') IS NULL AND EXISTS(
+ SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=json_extract(i.intent_json,'$.assignee_email')
+ AND u.active=1 AND u.role IN ('admin','viewer') AND u.email NOT LIKE 'service:%'))
+ OR EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team t WHERE t.tenant=NEW.tenant
+ AND t.id=json_extract(i.intent_json,'$.owner_team_id')))
  AND json_extract(NEW.state,'$.version')=2
- AND json_remove(NEW.state,'$.subject','$.version','$.updated_at_unix_nanos')=json_remove(OLD.state,'$.subject','$.version','$.updated_at_unix_nanos'))
+ AND json_remove(NEW.state,'$.subject','$.priority','$.owner','$.version','$.updated_at_unix_nanos')=json_remove(OLD.state,'$.subject','$.priority','$.owner','$.version','$.updated_at_unix_nanos'))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_UPDATE_EFFECT_FENCE'); END;
 
 -- Independent exact source proof; NULL must fail closed.

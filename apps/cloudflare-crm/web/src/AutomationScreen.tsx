@@ -66,7 +66,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Допусков с неизвестным исходом":["Admissions with unknown outcome","Dopuszczenia z nieznanym wynikiem"],
   "Исполнитель попытки":["Attempt actor","Wykonawca próby"],
   "Время допуска":["Admission time","Czas dopuszczenia"],
-  "Изменить название основной задачи":["Rename the primary task","Zmień nazwę głównego zadania"],
+  "Изменить основную задачу":["Update the primary task","Zmień główne zadanie"],
   "Изменение основной задачи версии 1.":["Updates the primary task at version 1.","Aktualizuje główne zadanie w wersji 1."],
   "Целевой ресурс":["Target resource","Zasób docelowy"],
   "Время подтверждения":["Confirmation time","Czas potwierdzenia"],
@@ -976,7 +976,7 @@ function revisionFields(rule:AutomationRule):[string,string][] {
     ["Клиент импорта",rule.importAccountId||"—"],
     ["Условия",conditions],
     ["Граф черновика",rule.draftActions.map(node=>
-      node.key+" ["+node.dependsOn.join(", ")+"] "+(node.kind===AutomationActionKind.UPDATE_TASK?"Изменить название основной задачи · ":"")+JSON.stringify(node.subject)+" · "+
+      node.key+" ["+node.dependsOn.join(", ")+"] "+(node.kind===AutomationActionKind.UPDATE_TASK?"Изменить основную задачу · ":"")+JSON.stringify(node.subject)+" · "+
       (node.priority?actionPriorityLabel(node.priority):"Как в правиле")+" · "+
       (node.dueAfterSeconds>0n?node.dueAfterSeconds.toString()+" сек.":"Как в правиле")+" · "+
       (node.waitForCompletion?(node.completionJoinAny?"Достаточно завершения любой предыдущей задачи":"Ждать завершения предыдущих задач")+" · ":"")+
@@ -2100,7 +2100,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               <SelectField label={tr("Операция владельца")} value={node.kind} disabled={pending}
                 onChange={event=>{const kind=Number(event.target.value) as AutomationActionKind;setDraftActions(old=>old.map((n,i)=>i===index?{...n,kind,...(kind===AutomationActionKind.UPDATE_TASK?{dependencies:"primary",priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",owner:"",waitForCompletion:false,completionJoinAny:false}:{})}:n));changedRule();}}>
                 <option value={AutomationActionKind.CREATE_TASK}>{tr("Создать задачу")}</option>
-                <option value={AutomationActionKind.UPDATE_TASK}>{tr("Изменить название основной задачи")}</option>
+                <option value={AutomationActionKind.UPDATE_TASK}>{tr("Изменить основную задачу")}</option>
               </SelectField>
               {node.kind===AutomationActionKind.UPDATE_TASK&&<p>{tr("Изменение основной задачи версии 1.")}</p>}
               <TextField label={tr("Ключ действия")} value={node.key} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,key:event.target.value}:n));changedRule();}}/>
@@ -2114,13 +2114,13 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               </>}
               <TextField label={tr("Начало действия (секунды от запуска)")} value={node.startAfter} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,startAfter:event.target.value}:n));changedRule();}}/>
               <TextField label={tr("Название пробной задачи")} value={node.subject} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,subject:event.target.value}:n));changedRule();}}/>
-              <SelectField label={tr("Приоритет задачи ветви")} value={node.priority} disabled={node.kind===AutomationActionKind.UPDATE_TASK} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,priority:Number(event.target.value) as TaskPriority}:n));changedRule();}}>
-                <option value={TaskPriority.UNSPECIFIED}>{tr("Как в правиле")}</option>
+              <SelectField label={tr("Приоритет задачи ветви")} value={node.priority} disabled={pending} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,priority:Number(event.target.value) as TaskPriority}:n));changedRule();}}>
+                <option value={TaskPriority.UNSPECIFIED}>{tr(node.kind===AutomationActionKind.UPDATE_TASK?"Не изменять":"Как в правиле")}</option>
                 {[TaskPriority.LOW,TaskPriority.NORMAL,TaskPriority.HIGH,TaskPriority.URGENT].map(value=><option key={value} value={value}>{tr(actionPriorityLabel(value))}</option>)}
               </SelectField>
-              <SelectField label={tr("Ответственный действия")} value={node.owner} disabled={pending||node.kind===AutomationActionKind.UPDATE_TASK}
+              <SelectField label={tr("Ответственный действия")} value={node.owner} disabled={pending}
                 onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,owner:event.target.value}:n));changedRule();}}>
-                <option value="">{tr("Как в правиле")}</option>
+                <option value="">{tr(node.kind===AutomationActionKind.UPDATE_TASK?"Не изменять":"Как в правиле")}</option>
                 {eligible.map(member=><option key={member.email} value={member.email}>{member.email}</option>)}
                 {eligibleTeams.map(team=><option key={team.teamId} value={"team:"+team.teamId}>{tr("Команда")}: {team.name}</option>)}
                 {node.owner&&!eligible.some(member=>member.email===node.owner)&&!eligibleTeams.some(team=>"team:"+team.teamId===node.owner)&&<option value={node.owner}>{node.owner}</option>}
@@ -2595,7 +2595,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <h3>{tr("Действия запуска")}</h3>
           {run.actionEvidence.length===0?<p>{tr("Исполняемые действия отсутствуют")}</p>:
             <ol>{run.actionEvidence.map(action=><li key={action.actionNumber}>
-              {action.kind===AutomationActionKind.CREATE_TASK?tr("Создать задачу"):action.kind===AutomationActionKind.UPDATE_TASK?tr("Изменить название основной задачи"):tr("Неизвестный тип действия")} · {action.taskId} · {tr("Попыток исполнения")}: {action.attemptCount.toString()}
+              {action.kind===AutomationActionKind.CREATE_TASK?tr("Создать задачу"):action.kind===AutomationActionKind.UPDATE_TASK?tr("Изменить основную задачу"):tr("Неизвестный тип действия")} · {action.taskId} · {tr("Попыток исполнения")}: {action.attemptCount.toString()}
               {action.kind===AutomationActionKind.UPDATE_TASK&&<p>{tr("Целевой ресурс")}: {action.resourceId} · {tr("Версия")} {action.expectedResourceVersion.toString()}</p>}
               {action.taskSubject&&<p>{tr("Закреплённое действие")}: {action.taskSubject} · {tr(actionPriorityLabel(action.taskPriority))}
                 {action.dueAfterSeconds>0n&&<> · {tr("Относительный срок")}: {action.dueAfterSeconds.toString()} {tr("сек.")}</>}</p>}

@@ -455,48 +455,70 @@ pub(super) async fn update_typed(
     update_typed_inner(input, key, db, tenant, id, Some(principal), trace).await
 }
 
-// Only the pinned Automation subject effect can use this private owner entrypoint.
-// The reserved-key D1 fence repeats the live authority checks atomically.
-pub(super) async fn update_automation_subject_typed(
-    subject: String,
+// The exact published node supplies the patch, never the caller.
+// The same private owner path serves manual and scheduled Automation.
+pub(super) async fn update_automation_typed(
     key: &str,
     db: &D1Database,
     tenant: &str,
     id: &str,
+    principal: Option<&super::access::Actor>,
     trace: &str,
 ) -> Result<std::result::Result<MutationOutcome, MutationFailure>> {
-    let reserved = bind(
+    use crm_activities::automation::{ConditionTaskPriority, TaskActionKind, TaskActionNode};
+    #[derive(Deserialize)]
+    struct PinnedNode {
+        node: String,
+    }
+    let pinned = bind(
         db,
         concat!(
-            "SELECT i.effect_key FROM crm_activity_automation_action_intents i ",
+            "SELECT json_extract(json_extract(v.state,'$.draft_actions_json'),",
+            "'$['||(i.action_number-2)||']') AS node ",
+            "FROM crm_activity_automation_action_intents i ",
             "JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq ",
+            "JOIN crm_activity_automation_rule_versions v ",
+            "ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version ",
             "WHERE i.tenant=? AND i.effect_key=? AND i.action_kind='update_task' ",
-            "AND a.task_id=? AND json_extract(i.intent_json,'$.subject')=?"
+            "AND i.action_number>1 AND a.task_id=?"
         ),
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(key),
             JsValue::from_str(id),
-            JsValue::from_str(&subject),
         ],
     )?
-    .first::<Value>(None)
-    .await?
-    .is_some();
-    if !reserved {
+    .first::<PinnedNode>(None)
+    .await?;
+    let Some(pinned) = pinned else {
+        return Ok(Err(MutationFailure::domain(
+            "AUTOMATION_TASK_UPDATE_EFFECT_FENCE",
+            ErrorCode::PermissionDenied,
+        )));
+    };
+    let node: TaskActionNode = serde_json::from_str(&pinned.node)
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
+    if node.kind != TaskActionKind::UpdateTask {
         return Ok(Err(MutationFailure::domain(
             "AUTOMATION_TASK_UPDATE_EFFECT_FENCE",
             ErrorCode::PermissionDenied,
         )));
     }
+    let priority = match node.priority {
+        None => Change::Keep,
+        Some(ConditionTaskPriority::Low) => Change::Set(Priority::Low),
+        Some(ConditionTaskPriority::Normal) => Change::Set(Priority::Normal),
+        Some(ConditionTaskPriority::High) => Change::Set(Priority::High),
+        Some(ConditionTaskPriority::Urgent) => Change::Set(Priority::Urgent),
+    };
     update_typed_inner(
         UpdateInput {
             expected_version: 1,
-            subject: Change::Set(subject),
+            subject: Change::Set(node.subject),
             description: Change::Keep,
-            owner: Change::Keep,
-            owner_team_id: None,
-            priority: Change::Keep,
+            owner: node.assignee_email.map_or(Change::Keep, Change::Set),
+            owner_team_id: node.owner_team_id,
+            priority,
             due_at_unix_nanos: Change::Keep,
             team_distribution: None,
         },
@@ -504,7 +526,7 @@ pub(super) async fn update_automation_subject_typed(
         db,
         tenant,
         id,
-        None,
+        principal,
         trace,
     )
     .await

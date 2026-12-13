@@ -825,8 +825,8 @@ message AutomationSimulationTaskNode {
   int64 start_after_seconds = 13;
   // Requires wait_for_completion and at least two dependencies.
   bool completion_join_any = 14;
-  // UNSPECIFIED means CreateTask. UpdateTask is a manual-only terminal
-  // subject update to this run's primary Task, expected version 1.
+  // UNSPECIFIED means CreateTask. UpdateTask is a terminal update to this
+  // run's primary Task, expected version 1. Absent priority/owner means Keep.
   AutomationActionKind kind = 15;
 }
 message AutomationSimulationTaskEffect {

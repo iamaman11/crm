@@ -1292,15 +1292,15 @@ pub(super) fn normalize_task_nodes(
         .collect::<Vec<_>>();
     for node in &mut ordered {
         node.depends_on.sort_unstable();
-        if node.kind == ActionKind::UpdateTask {
-            continue;
-        }
         if let Some(email) = &node.assignee_email {
             let canonical = super::access_members::email(email)
                 .map_err(|_| invalid("ACTIVITIES_AUTOMATION_ASSIGNEE_INVALID"))?;
             if canonical != *email {
                 return Err(invalid("ACTIVITIES_AUTOMATION_ASSIGNEE_INVALID"));
             }
+        }
+        if node.kind == ActionKind::UpdateTask {
+            continue;
         }
         let reminder = node
             .reminder_after_seconds
@@ -3670,48 +3670,31 @@ async fn execute_graph_action(
         action
     };
     let result = if action.action_kind == ActionKind::UpdateTask {
-        let intent = action.task_intent()?;
-        if context.system_actor {
-            activity_tasks::update_automation_subject_typed(
-                intent.subject,
-                &action.effect_key,
-                db,
-                context.tenant,
-                &action.resource_id,
-                context.request_id,
-            )
-            .await
+        let principal = if context.system_actor {
+            None
         } else {
-            let principal = context
-                .principal
-                .filter(|actor| {
-                    actor.role == "admin"
-                        && !actor.identity.starts_with("service:")
-                        && actor.scope_grant_id.is_none()
-                })
-                .ok_or_else(|| {
-                    ConnectError::permission_denied("AUTOMATION_TASK_UPDATE_HUMAN_ADMIN_REQUIRED")
-                })?;
-            activity_tasks::update_typed(
-                activity_tasks::UpdateInput {
-                    expected_version: 1,
-                    subject: activity_tasks::Change::Set(intent.subject),
-                    description: activity_tasks::Change::Keep,
-                    owner: activity_tasks::Change::Keep,
-                    owner_team_id: None,
-                    priority: activity_tasks::Change::Keep,
-                    due_at_unix_nanos: activity_tasks::Change::Keep,
-                    team_distribution: None,
-                },
-                &action.effect_key,
-                db,
-                context.tenant,
-                &action.resource_id,
-                principal,
-                context.request_id,
+            Some(
+                context
+                    .principal
+                    .filter(|actor| {
+                        actor.role == "admin"
+                            && !actor.identity.starts_with("service:")
+                            && actor.scope_grant_id.is_none()
+                    })
+                    .ok_or_else(|| {
+                        ConnectError::permission_denied("AUTOMATION_TASK_UPDATE_HUMAN_ADMIN_REQUIRED")
+                    })?,
             )
-            .await
-        }
+        };
+        activity_tasks::update_automation_typed(
+            &action.effect_key,
+            db,
+            context.tenant,
+            &action.resource_id,
+            principal,
+            context.request_id,
+        )
+        .await
     } else {
         let mut input = action.create_task_input()?;
         if input.id != action.effect_key {

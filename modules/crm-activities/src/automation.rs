@@ -855,7 +855,7 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_DUPLICATE"));
         }
     }
-    // Initial governed mutation scope: one terminal subject update to the
+    // Initial governed mutation scope: one terminal Task update to the
     // primary Task at version 1. No dependency may refer to a mutation as
     // though its distinct effect ID were another created Task.
     if additional
@@ -869,11 +869,8 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
     for node in additional {
         if node.kind == TaskActionKind::UpdateTask
             && (!node.depends_on.iter().any(|key| key == PRIMARY)
-                || node.priority.is_some()
                 || node.due_after_seconds.is_some()
                 || node.reminder_after_seconds.is_some()
-                || node.assignee_email.is_some()
-                || node.owner_team_id.is_some()
                 || node.wait_for_completion
                 || additional
                     .iter()
