@@ -11,7 +11,7 @@ use crm_activities::automation::{
     ImportResultFacts, PlannedAutomationTask, PlannedTaskEffect, RuleConditions, TaskActionNode,
 };
 use crm_activities::automation_approvals::{ApprovalMode, ApprovalPolicy};
-use crm_activities::{TaskOwner, TaskPriority, TeamId};
+use crm_activities::{TaskOwner, TaskPriority, TaskStatus, TeamId};
 use crm_module_sdk::{ActorId, RecordId};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -2865,6 +2865,10 @@ async fn validate_existing_targets(
             return Err(invalid(
                 "ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED",
             ));
+        }
+        let task = activity_tasks::decode(&snapshot.state).map_err(|_| storage())?;
+        if node.kind.requires_open_task() && task.status() == TaskStatus::Completed {
+            return Err(invalid("ACTIVITIES_TASK_ALREADY_COMPLETED"));
         }
     }
     Ok(())

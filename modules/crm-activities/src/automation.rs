@@ -694,6 +694,10 @@ impl TaskActionKind {
         *self == Self::CreateTask
     }
 
+    pub const fn requires_open_task(self) -> bool {
+        matches!(self, Self::ScheduleReminder | Self::CompleteTask)
+    }
+
     pub const fn capability_version(self) -> i32 {
         2
     }
@@ -985,7 +989,23 @@ pub fn ordered_task_nodes(
         previous.insert(PRIMARY, PRIMARY);
     }
     let mut existing_previous = BTreeMap::<&str, (&str, i64)>::new();
+    let mut completed_targets = BTreeSet::new();
     for node in &ordered {
+        if !node.kind.is_create_task() {
+            // Distinguish selected owner IDs from graph node keys. The Task
+            // owner allows edits after completion but cannot schedule another
+            // reminder or produce a second completion receipt.
+            let identity = match &node.existing_task {
+                Some(target) => (true, target.task_id.as_str()),
+                None => (false, node.target_action_key.as_deref().unwrap_or(PRIMARY)),
+            };
+            if node.kind.requires_open_task() && completed_targets.contains(&identity) {
+                return Err(invalid("ACTIVITIES_TASK_ALREADY_COMPLETED"));
+            }
+            if node.kind == TaskActionKind::CompleteTask {
+                completed_targets.insert(identity);
+            }
+        }
         if let Some(target) = &node.existing_task {
             if let Some((prior, version)) = existing_previous.get(target.task_id.as_str())
                 && (*version != target.version || !node.depends_on.iter().any(|key| key == prior))
@@ -1108,6 +1128,9 @@ impl PlannedAutomationTask {
                     .get(&target.task_id)
                     .filter(|task| task.version() == target.version)
                     .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_TARGET_REVISION_NOT_FOUND"))?;
+                if node.kind.requires_open_task() && snapshot.status() == TaskStatus::Completed {
+                    return Err(invalid("ACTIVITIES_TASK_ALREADY_COMPLETED"));
+                }
                 if ordered_source_collision(additional, &target.task_id, self.source_task.as_ref())
                 {
                     return Err(invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"));
@@ -2271,6 +2294,20 @@ mod tests {
         assert_eq!(planned[1].depends_on, vec![planned[0].task_id.clone()]);
         assert_eq!(planned[1].priority, TaskPriority::Urgent);
         assert_ne!(planned[0].task_id, planned[1].task_id);
+        let mut reminder = complete.clone();
+        reminder.key = "remind".into();
+        reminder.kind = TaskActionKind::ScheduleReminder;
+        reminder.depends_on = vec![complete.key.clone()];
+        reminder.reminder_after_seconds = Some(60);
+        assert!(ordered_task_nodes(false, &[edit.clone(), complete.clone(), reminder]).is_err());
+        let mut duplicate = complete.clone();
+        duplicate.key = "finish-again".into();
+        duplicate.depends_on = vec![complete.key.clone()];
+        assert!(ordered_task_nodes(false, &[edit.clone(), complete.clone(), duplicate]).is_err());
+        let mut after = edit.clone();
+        after.key = "edit-after".into();
+        after.depends_on = vec![complete.key.clone()];
+        assert!(ordered_task_nodes(false, &[edit.clone(), complete.clone(), after]).is_ok());
         let mut unordered = complete.clone();
         unordered.depends_on.clear();
         assert!(

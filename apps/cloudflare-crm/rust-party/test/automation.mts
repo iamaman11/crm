@@ -3768,6 +3768,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    for(const invalid of [
      {...selected,draftActions:selected.draftActions.map(node=>({...node,existingTask:{...target,version:99n}}))},
      {...selected,draftActions:selected.draftActions.map(node=>node.key==="finish"?{...node,dependsOn:["edit"]}:node)},
+     {...selected,draftActions:[...selected.draftActions,{key:"late-reminder",kind:3,existingTask:target,dependsOn:["finish"],subject:"",reminderAfterSeconds:600n}]},
+     {...selected,draftActions:[...selected.draftActions,{key:"finish-again",kind:4,existingTask:target,dependsOn:["finish"],subject:""}]},
      {...selected,draftActions:selected.draftActions.map(node=>node.key==="edit"?{...node,targetActionKey:"source-task"}:node)},
      {...selected,trigger:AutomationTrigger.INTERACTION_CREATED,scheduleAccountId:"",scheduleStartMillis:0n}
    ])assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:invalid,baseVersion:0n})).status,400);
@@ -3824,6 +3826,16 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(selectedState.status,"completed");
    assert.equal(selectedState.reminder_at_unix_nanos??null,null);
    assert.equal(selectedRecord?.actor,"service:crm-automation");
+   // A selected completed revision cannot receive a reminder or completion
+   // even in a fresh rule. The original owner revision remains unchanged.
+   for(const kind of [3,4]){
+     const invalid={...selected,ruleId:"w10-closed-"+kind+"-"+suffix,
+       draftActions:[{key:"closed",kind,existingTask:{taskId:selectedTaskId,version:4n},dependsOn:[],subject:"",
+         ...(kind===3?{reminderAfterSeconds:600n}:{})}],precondition:key("closed-"+kind)};
+     const denied=await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:invalid,baseVersion:0n});
+     assert.equal(denied.status,400);
+   }
+   assert.deepEqual(await sql("SELECT state,version,actor FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",selectedTaskId),[selectedRecord]);
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,selectedRead)).status,404);
    const workRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:work.ruleId,sourceType:AutomationTrigger.SCHEDULE_DUE,sourceId:"schedule-"+start,expectedRuleVersion:1n})).body.run;
    assert.ok(workRun);assert.equal(workRun.status,2);assert.equal(workRun.omitPrimaryTask,true);
