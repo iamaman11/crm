@@ -5,7 +5,7 @@ import {CustomerDataOperationsSourceService,CustomerDataOperationsService,Partia
 import type { ImportJob } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import { AutomationActionAdmissionOutcome, AutomationApprovalGateStatus, AutomationRunDisposition, AutomationConditionField, AutomationConditionOperator, AutomationRunStatus, AutomationService, AutomationTrigger, AutomationRuleLifecycle, AutomationDraftBaseState } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
-import { TaskService, TaskPriority } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
+import { TaskService, TaskPriority, TaskStatus } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import { CasePriority, CaseService, SlaService } from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
