@@ -720,6 +720,44 @@ impl auto_wire::AutomationService for AutomationV2Service {
         })
     }
     #[worker::send]
+    async fn recover_automation_action(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, auto_wire::RecoverAutomationActionRequest>,
+    ) -> ServiceResult<auto_wire::RecoverAutomationActionResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let (source_type, source_id) =
+            Self::source_identity(input.source_type, &input.source_id, "")?;
+        let saved = automation::recover_action(
+            &self.d1()?,
+            &self.actor,
+            automation::RunIdentity {
+                rule_id: &input.rule_id,
+                source_type: &source_type,
+                source_id: &source_id,
+                rule_version: input.expected_rule_version,
+            },
+            &input.expected_task_id,
+            &input.reason,
+            &key,
+            &self.request_id,
+        )
+        .await?;
+        RpcResponse::ok(auto_wire::RecoverAutomationActionResponse {
+            run: Some(Self::run(&saved.run)?).into(),
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                resource_version: 1,
+                replayed: saved.replayed,
+                original_request_id: saved.original_request_id,
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+    #[worker::send]
     async fn cancel_automation_run(
         &self,
         _ctx: RequestContext,
@@ -1827,6 +1865,7 @@ impl AutomationV2Service {
             "approval_expired" => Kind::AUTOMATION_STEP_KIND_APPROVAL_EXPIRED,
             "approval_granted" => Kind::AUTOMATION_STEP_KIND_APPROVAL_GRANTED,
             "approval_rejected" => Kind::AUTOMATION_STEP_KIND_APPROVAL_REJECTED,
+            "recovery_authorized" => Kind::AUTOMATION_STEP_KIND_RECOVERY_AUTHORIZED,
             _ => return Err(ConnectError::internal("AUTOMATION_STEP_KIND_INVALID")),
         };
         Ok(auto_wire::AutomationStepEvent {
@@ -2144,6 +2183,14 @@ impl AutomationV2Service {
                         retry_not_before_unix_millis: action.retry_not_before_unix_millis,
                         approval_gate_status,
                         action_approval_gate: action_approval_gate.into(),
+                        can_recover: action.can_recover == 1,
+                        recovery: action.recovery.map(|grant| auto_wire::AutomationActionRecovery {
+                            actor: grant.actor,
+                            reason: grant.reason,
+                            original_request_id: grant.request_id,
+                            authorized_at_unix_millis: grant.authorized_at_unix_millis,
+                            ..Default::default()
+                        }).into(),
                         attempt_count: action.effect_attempt_count,
                         receipt_observed: action.receipt_request_id.is_some(),
                         confirmed_request_id: action.confirmed_request_id.unwrap_or_default(),

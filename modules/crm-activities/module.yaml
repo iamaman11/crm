@@ -144,6 +144,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.activities.v2.AutomationService.RunInteractionAutomation
+    - id: activities.automation.action.recover
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.activities.v2.AutomationService.RecoverAutomationAction
     - id: activities.automation.run.cancel
       version: 1.0.0
       binding:

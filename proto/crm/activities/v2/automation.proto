@@ -428,6 +428,7 @@ enum AutomationStepKind {
   AUTOMATION_STEP_KIND_APPROVAL_REJECTED = 16;
   AUTOMATION_STEP_KIND_APPROVAL_ESCALATED = 17;
   AUTOMATION_STEP_KIND_APPROVAL_EXPIRED = 18;
+  AUTOMATION_STEP_KIND_RECOVERY_AUTHORIZED = 19;
 }
 message AutomationStepEvent {
   AutomationStepKind kind = 1;
@@ -493,6 +494,13 @@ message AutomationActionAdmission {
   // Original signed or native scheduler identity, not the current viewer.
   string actor = 8;
 }
+// Operator authorization adds one admission, not a confirmed business effect.
+message AutomationActionRecovery {
+  string actor = 1;
+  string reason = 2;
+  string original_request_id = 3;
+  int64 authorized_at_unix_millis = 4;
+}
 message AutomationActionEvidence {
   int32 action_number = 1;
   AutomationActionKind kind = 2;
@@ -528,6 +536,8 @@ message AutomationActionEvidence {
   // Additional gate for this exact effect; the whole-run gate, if any,
   // remains a separate mandatory prerequisite.
   AutomationApprovalGate action_approval_gate = 17;
+  bool can_recover = 18;
+  AutomationActionRecovery recovery = 19;
 }
 message AutomationRun {
   string rule_id = 1;
@@ -585,6 +595,21 @@ message RunInteractionAutomationResponse {
 }
 // Explicit signed-admin cancellation of one already claimed run. Never
 // compensates or deletes an original Task that has already committed.
+// Authorize one extra attempt of an exhausted effect using its original
+// immutable identity. The normal executor consumes the grant independently.
+message RecoverAutomationActionRequest {
+  string rule_id = 1;
+  AutomationTrigger source_type = 2;
+  string source_id = 3;
+  int64 expected_rule_version = 4;
+  string expected_task_id = 5;
+  string reason = 6;
+  crm.core.v2.MutationPrecondition precondition = 7;
+}
+message RecoverAutomationActionResponse {
+  AutomationRun run = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
 message CancelAutomationRunRequest {
   string rule_id = 1;
   string interaction_id = 2;
@@ -863,6 +888,9 @@ service AutomationService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc RunInteractionAutomation(RunInteractionAutomationRequest) returns (RunInteractionAutomationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RecoverAutomationAction(RecoverAutomationActionRequest) returns (RecoverAutomationActionResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc CancelAutomationRun(CancelAutomationRunRequest) returns (CancelAutomationRunResponse) {

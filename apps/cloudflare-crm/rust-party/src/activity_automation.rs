@@ -19,6 +19,8 @@ use wasm_bindgen::JsValue;
 use worker::D1Database;
 
 pub(super) const MAX_ATTEMPTS: i64 = 5;
+// A separate immutable operator receipt may authorize one additional attempt.
+const MAX_RECOVERY_ATTEMPTS: i64 = MAX_ATTEMPTS + 1;
 const MAX_SCHEDULED_BATCH: u32 = 50;
 // One native Task action per attempt. Limit concurrent active leases across
 // all revisions of a rule and all rules of a tenant, not durable intentions.
@@ -376,6 +378,14 @@ pub(super) struct ActionAdmissionRow {
 }
 
 #[derive(Deserialize)]
+pub(super) struct ActionRecoveryRow {
+    pub actor: String,
+    pub reason: String,
+    pub request_id: String,
+    pub authorized_at_unix_millis: i64,
+}
+
+#[derive(Clone, Deserialize)]
 pub(super) struct ActionEvidenceRow {
     pub action_number: i32,
     pub action_kind: String,
@@ -388,6 +398,8 @@ pub(super) struct ActionEvidenceRow {
     retry_due: i64,
     approval_status: String,
     pub approval_gate: Option<ApprovalGateRow>,
+    pub can_recover: i64,
+    pub recovery: Option<ActionRecoveryRow>,
     intent_json: String,
     attempt_count: i64,
     pub effect_attempt_count: i64,
@@ -460,7 +472,16 @@ impl RunRow {
                         && (1..=3600).contains(&action.retry_delay_seconds)
                         && (index != 0 || action.retry_delay_seconds == self.retry_delay_seconds)
                         && action.attempt_count == self.attempt_count
-                        && (1..=MAX_ATTEMPTS).contains(&action.attempt_limit)
+                        && (1..=MAX_RECOVERY_ATTEMPTS).contains(&action.attempt_limit)
+                        && (action.recovery.is_some() || action.attempt_limit <= MAX_ATTEMPTS)
+                        && (0..=1).contains(&action.can_recover)
+                        && action.recovery.as_ref().is_none_or(|grant| {
+                            action.can_recover == 0
+                                && !grant.actor.is_empty()
+                                && !grant.reason.is_empty()
+                                && !grant.request_id.is_empty()
+                                && grant.authorized_at_unix_millis > 0
+                        })
                         && action.attempt_limit <= self.attempt_limit
                         && (0..=1).contains(&action.retry_due)
                         && action.retry_not_before_unix_millis >= 0
@@ -2013,6 +2034,12 @@ const RUN_SELECT: &str = concat!(
     " AND (a.graph_task_intents_json<>'[]' OR (a.failure_kind<>'rejected' AND a.lease_until_unix_millis<=unixepoch('now')*1000))",
     " THEN b.retry_not_before_unix_millis ELSE 0 END FROM crm_activity_automation_action_budget b",
     " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
+    "'can_recover',EXISTS(SELECT 1 FROM crm_activity_automation_operator_recovery_ready r",
+    " WHERE r.tenant=e.tenant AND r.run_seq=e.run_seq AND r.action_number=e.action_number),",
+    "'recovery',json((SELECT json_object('actor',q.recovery_actor,'reason',q.recovery_reason,",
+    " 'request_id',q.recovery_request_id,'authorized_at_unix_millis',q.recovery_at_unix_millis)",
+    " FROM crm_activity_automation_run_requests q WHERE q.tenant=a.tenant AND q.rule_id=a.rule_id",
+    " AND q.source_event_id=a.source_event_id AND q.recovery_action_number=e.action_number)),",
     "'retry_due',(SELECT b.retry_not_before_unix_millis<=unixepoch('now')*1000 FROM crm_activity_automation_action_budget b",
     " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
     "'approval_status',(SELECT b.approval_status FROM crm_activity_automation_action_budget b",
@@ -2303,6 +2330,8 @@ struct RunRequest {
     rule_id: String,
     source_event_id: String,
     digest: String,
+    recovery_action_number: i32,
+    recovery_request_id: String,
 }
 
 async fn run_request(
@@ -2312,7 +2341,7 @@ async fn run_request(
 ) -> Result<Option<RunRequest>, ConnectError> {
     bind(
         db,
-        "SELECT rule_id,source_event_id,digest FROM crm_activity_automation_run_requests WHERE tenant=? AND key=?",
+        "SELECT rule_id,source_event_id,digest,recovery_action_number,recovery_request_id FROM crm_activity_automation_run_requests WHERE tenant=? AND key=?",
         &[JsValue::from_str(tenant), JsValue::from_str(key)],
     )
     .map_err(|_| storage())?
@@ -5469,6 +5498,140 @@ pub(super) struct RunIdentity<'a> {
     pub(super) rule_version: i64,
 }
 
+pub(super) async fn recover_action(
+    db: &D1Database,
+    principal: &access::Actor,
+    identity: RunIdentity<'_>,
+    task_id: &str,
+    reason: &str,
+    key: &str,
+    request_id: &str,
+) -> Result<RunSaved, ConnectError> {
+    if identity.rule_version < 1
+        || reason.is_empty()
+        || reason.len() > 240
+        || reason.trim() != reason
+        || reason.chars().any(char::is_control)
+    {
+        return Err(invalid("AUTOMATION_OPERATOR_RECOVERY_INVALID"));
+    }
+    let tenant = &principal.tenant;
+    let actor = &principal.identity;
+    if actor.starts_with("service:") {
+        return Err(ConnectError::permission_denied(
+            "AUTOMATION_OPERATOR_HUMAN_REQUIRED",
+        ));
+    }
+    let run = get_run(
+        db,
+        principal,
+        identity.rule_id,
+        identity.source_type,
+        identity.source_id,
+        identity.rule_version,
+    )
+    .await?
+    .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RUN_NOT_FOUND"))?;
+    let action = run
+        .action_evidence()?
+        .into_iter()
+        .find(|action| action.effect_key == task_id)
+        .ok_or_else(|| ConnectError::failed_precondition("AUTOMATION_RECOVERY_INTENT_MISMATCH"))?;
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&json!([
+                "recover_automation_action",
+                run.rule_id,
+                run.source_event_id,
+                run.rule_version,
+                action.action_number,
+                action.effect_key,
+                action.intent_json,
+                actor,
+                reason
+            ]))
+            .map_err(|_| storage())?
+        )
+    );
+    let verify = |prior: &RunRequest| {
+        if prior.rule_id == run.rule_id
+            && prior.source_event_id == run.source_event_id
+            && prior.digest == digest
+            && prior.recovery_action_number == action.action_number
+            && !prior.recovery_request_id.is_empty()
+        {
+            Ok(())
+        } else {
+            Err(ConnectError::aborted("IDEMPOTENCY_CONFLICT"))
+        }
+    };
+    if decision_receipt(db, tenant, key).await?.is_some() {
+        return Err(ConnectError::aborted("IDEMPOTENCY_CONFLICT"));
+    }
+    if let Some(prior) = run_request(db, tenant, key).await? {
+        verify(&prior)?;
+        return Ok(RunSaved {
+            run,
+            original_request_id: Some(prior.recovery_request_id),
+            replayed: true,
+        });
+    }
+    if action.can_recover != 1 {
+        return Err(ConnectError::failed_precondition(
+            "AUTOMATION_OPERATOR_RECOVERY_NOT_ALLOWED",
+        ));
+    }
+    // The D1 trigger repeats every eligibility check under the write lock;
+    // a receipt observed between the read and write forbids a new grant.
+    let _write = bind(
+        db,
+        concat!(
+            "INSERT INTO crm_activity_automation_run_requests(tenant,key,rule_id,source_event_id,digest,",
+            "recovery_action_number,recovery_request_id,recovery_actor,recovery_reason,recovery_at_unix_millis)",
+            " VALUES(?,?,?,?,?,?,?,?,?,unixepoch('now')*1000) ON CONFLICT DO NOTHING"
+        ),
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(key),
+            JsValue::from_str(&run.rule_id),
+            JsValue::from_str(&run.source_event_id),
+            JsValue::from_str(&digest),
+            JsValue::from_f64(action.action_number as f64),
+            JsValue::from_str(request_id),
+            JsValue::from_str(actor),
+            JsValue::from_str(reason),
+        ],
+    )
+    .map_err(|_| storage())?
+    .run()
+    .await;
+    if let Some(prior) = run_request(db, tenant, key).await? {
+        verify(&prior)?;
+        let fresh = read_run(db, tenant, &run.rule_id, &run.source_event_id)
+            .await?
+            .ok_or_else(storage)?;
+        return Ok(RunSaved {
+            run: fresh,
+            replayed: prior.recovery_request_id != request_id,
+            original_request_id: Some(prior.recovery_request_id),
+        });
+    }
+    let fresh = read_run(db, tenant, &run.rule_id, &run.source_event_id)
+        .await?
+        .ok_or_else(storage)?;
+    if !fresh.action_evidence()?.iter().any(|candidate| {
+        candidate.action_number == action.action_number && candidate.can_recover == 1
+    }) {
+        return Err(ConnectError::failed_precondition(
+            "AUTOMATION_OPERATOR_RECOVERY_NOT_ALLOWED",
+        ));
+    }
+    Err(ConnectError::unavailable(
+        "AUTOMATION_OPERATOR_RECOVERY_UNCONFIRMED",
+    ))
+}
+
 pub(super) async fn cancel(
     db: &D1Database,
     principal: &access::Actor,
@@ -5949,6 +6112,14 @@ pub(super) async fn confirmed_request(
 ) -> Result<Option<String>, ConnectError> {
     if let Some(approval) = confirmed_approval(db, tenant, run, key).await? {
         return Ok(Some(approval.request_id));
+    }
+    if let Some(binding) = run_request(db, tenant, key).await? {
+        if binding.rule_id == run.rule_id
+            && binding.source_event_id == run.source_event_id
+            && binding.recovery_action_number > 0
+        {
+            return Ok(Some(binding.recovery_request_id));
+        }
     }
     if run.cancel_key.as_deref() == Some(key) && run.cancel_request_id.is_some() {
         let binding = run_request(db, tenant, key).await?;
