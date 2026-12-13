@@ -1,5 +1,5 @@
 import {useCallback,useRef,useState} from "react";
-import {AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationActionAdmissionOutcome,AutomationStepKind,AutomationTrigger,AutomationRuleLifecycle,AutomationCalendarFrequency,MemberRole,
+import {AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationActionAdmissionOutcome,AutomationStepKind,AutomationTrigger,AutomationRuleLifecycle,AutomationDraftBaseState,AutomationCalendarFrequency,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
   AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility,TaskPriority,TaskStatus} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
@@ -17,6 +17,15 @@ import {SearchField} from "./SearchField";
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Текущая версия выбранного правила":["Current revision of selected rule","Bieżąca wersja wybranej reguły"],
   "Все правила":["All rules","Wszystkie reguły"],
+  "Поиск по ID или названию черновика":["Search draft ID or title","Szukaj ID lub nazwy wersji roboczej"],
+  "Найти черновик":["Find draft","Szukaj wersji roboczej"],
+  "Сбросить поиск черновика":["Reset draft search","Wyczyść wyszukiwanie wersji roboczej"],
+  "Состояние основы черновика":["Draft base state","Stan podstawy wersji roboczej"],
+  "Все черновики":["All drafts","Wszystkie wersje robocze"],
+  "Основа не изменилась":["Base unchanged","Podstawa bez zmian"],
+  "Основа изменилась":["Base changed","Podstawa zmieniona"],
+  "Архивные черновики":["Archived drafts","Zarchiwizowane wersje robocze"],
+  "Черновики не найдены":["No matching drafts","Brak pasujących wersji roboczych"],
   "Поиск по ID или названию правила":["Search rule ID or title","Szukaj ID lub nazwy reguły"],
   "Состояние правила":["Rule lifecycle","Stan reguły"],
   "Активные правила":["Active rules","Aktywne reguły"],
@@ -1699,6 +1708,8 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
   const [draftVersion,setDraftVersion]=useState<bigint>();
   const [draftActions,setDraftActions]=useState<{kind:AutomationActionKind;key:string;dependencies:string;subject:string;targetActionKey:string;existingTaskId:string;existingTaskVersion:string;descriptionPatch:string|undefined;clearDue:boolean;priority:TaskPriority;due:string;reminder:string;retry:string;attempts:string;owner:string;waitForCompletion:boolean;completionJoinAny:boolean;startAfter:string;approval:NodeApprovalDraft}[]>([]);
   const [draftCursor,setDraftCursor]=useState("");
+  const [draftSearch,setDraftSearch]=useState("");
+  const [draftBaseState,setDraftBaseState]=useState(AutomationDraftBaseState.UNSPECIFIED);
   const [subject,setSubject]=useState("");
   const [omitPrimaryTask,setOmitPrimaryTask]=useState(false);
   const [processTextValue,setProcessTextValue]=useState("");
@@ -1774,8 +1785,8 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
     return api.automations.listAutomationRules({page:{pageSize:25,pageToken:ruleCursor},search:ruleSearch,lifecycle:ruleLifecycle},{signal});
   },[initialRuleId,ruleCursor,ruleSearch,ruleLifecycle]));
   const drafts=useQuery(useCallback(async(signal:AbortSignal)=>
-    isAdmin?api.automations.listAutomationDrafts({page:{pageSize:25,pageToken:draftCursor}},{signal}):undefined,
-  [isAdmin,draftCursor]));
+    isAdmin?api.automations.listAutomationDrafts({page:{pageSize:25,pageToken:draftCursor},search:draftSearch,baseState:draftBaseState},{signal}):undefined,
+  [isAdmin,draftCursor,draftSearch,draftBaseState]));
   const draftMutation=useMutation({
     storageKey:"crm.automation.draft.pending.v1",
     lookup:async({resourceId,key},signal)=>
@@ -2000,14 +2011,25 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
       {isAdmin&&<>
         <section aria-label="Сохранённые черновики">
           <h3>Сохранённые черновики</h3>
+          <SearchField label={tr("Поиск по ID или названию черновика")} submitted={draftSearch}
+            searchLabel={tr("Найти черновик")} resetLabel={tr("Сбросить поиск черновика")} caseHint={tr("Поиск учитывает регистр букв.")}
+            onSearch={value=>{setDraftSearch(value);setDraftCursor("");}}/>
+          <SelectField label={tr("Состояние основы черновика")} value={String(draftBaseState)}
+            onChange={event=>{setDraftBaseState(Number(event.target.value) as AutomationDraftBaseState);setDraftCursor("");}}>
+            <option value={AutomationDraftBaseState.UNSPECIFIED}>{tr("Все черновики")}</option>
+            <option value={AutomationDraftBaseState.CURRENT}>{tr("Основа не изменилась")}</option>
+            <option value={AutomationDraftBaseState.STALE}>{tr("Основа изменилась")}</option>
+            <option value={AutomationDraftBaseState.ARCHIVED}>{tr("Архивные черновики")}</option>
+          </SelectField>
           <QueryNotice query={drafts}/>
+          {!drafts.busy&&drafts.data?.drafts.length===0&&<p>{tr("Черновики не найдены")}</p>}
           {drafts.data?.drafts.map(draft=>{
             const candidate=draft.candidate;
             if(!candidate)return null;
             const stale=draft.baseVersion!==draft.currentPublishedVersion;
             return <section key={candidate.ruleId} aria-label={"Черновик правила "+candidate.ruleId}>
             <Card title={"Черновик: "+candidate.taskSubject}>
-              <p>Черновик {draft.draftVersion.toString()} · Основа {draft.baseVersion.toString()} · {draft.currentRetired?tr("Архив черновиков выведенного правила"):stale?"Основа изменилась":"Готов к проверке"} · {draft.savedBy}</p>
+              <p>Черновик {draft.draftVersion.toString()} · Основа {draft.baseVersion.toString()} · {draft.currentRetired?tr("Архив черновиков выведенного правила"):stale?tr("Основа изменилась"):tr("Основа не изменилась")} · {draft.savedBy}</p>
               <DraftHistory locale={locale} key={draft.draftVersion.toString()} latest={draft} pending={pending} onRestore={historical=>{
                 beginEdit(historical,draft.currentPublishedVersion===0n?"clone":"edit",{...candidate,version:draft.currentPublishedVersion});
                 setDraftId(candidate.ruleId);setDraftVersion(draft.draftVersion);setEnabled(historical.enabled);

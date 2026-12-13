@@ -338,8 +338,19 @@ message GetAutomationDraftResponse {
   AutomationDraft draft = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
+enum AutomationDraftBaseState {
+  AUTOMATION_DRAFT_BASE_STATE_UNSPECIFIED = 0;
+  // The saved base still matches the published head (including unpublished).
+  // This is not a dependency validation or authorization result.
+  AUTOMATION_DRAFT_BASE_STATE_CURRENT = 1;
+  AUTOMATION_DRAFT_BASE_STATE_STALE = 2;
+  AUTOMATION_DRAFT_BASE_STATE_ARCHIVED = 3;
+}
 message ListAutomationDraftsRequest {
   crm.core.v2.PageRequest page = 1;
+  AutomationDraftBaseState base_state = 2;
+  // Literal case-sensitive substring of rule ID or saved candidate subject.
+  string search = 3;
 }
 message ListAutomationDraftsResponse {
   repeated AutomationDraft drafts = 1;

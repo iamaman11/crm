@@ -124,20 +124,41 @@ impl auto_wire::AutomationService for AutomationV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, auto_wire::ListAutomationDraftsRequest>,
     ) -> ServiceResult<auto_wire::ListAutomationDraftsResponse> {
-        let size = if req.page.page_size == 0 {
+        let input = req.to_owned_message();
+        let size = if input.page.page_size == 0 {
             25
         } else {
-            req.page.page_size
+            input.page.page_size
         };
         if size > 100 {
             return Err(ConnectError::invalid_argument("page_size exceeds 100"));
         }
-        let after = req.page.page_token;
+        let after = input.page.page_token.as_str();
         if !after.is_empty() {
             automation::rule_id(after)?;
         }
-        let mut rows =
-            automation::list_drafts(&self.d1()?, &self.actor.tenant, after, size + 1).await?;
+        use auto_wire::AutomationDraftBaseState as State;
+        use automation::DraftBaseFilter as Filter;
+        let base_state = match input.base_state {
+            buffa::EnumValue::Known(State::AUTOMATION_DRAFT_BASE_STATE_UNSPECIFIED) => Filter::All,
+            buffa::EnumValue::Known(State::AUTOMATION_DRAFT_BASE_STATE_CURRENT) => Filter::Current,
+            buffa::EnumValue::Known(State::AUTOMATION_DRAFT_BASE_STATE_STALE) => Filter::Stale,
+            buffa::EnumValue::Known(State::AUTOMATION_DRAFT_BASE_STATE_ARCHIVED) => Filter::Archived,
+            _ => return Err(ConnectError::invalid_argument("AUTOMATION_DRAFT_FILTER_INVALID")),
+        };
+        let search = input.search.as_str();
+        if search.chars().count() > 200 || search.chars().any(char::is_control) {
+            return Err(ConnectError::invalid_argument("AUTOMATION_DRAFT_SEARCH_INVALID"));
+        }
+        let mut rows = automation::list_drafts(
+            &self.d1()?,
+            &self.actor.tenant,
+            after,
+            size + 1,
+            base_state,
+            search,
+        )
+        .await?;
         let next = if rows.len() > size as usize {
             rows.truncate(size as usize);
             rows.last()

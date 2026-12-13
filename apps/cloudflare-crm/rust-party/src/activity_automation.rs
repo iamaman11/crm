@@ -1803,19 +1803,44 @@ pub(super) async fn draft_receipt(
     .await
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DraftBaseFilter {
+    All,
+    Current,
+    Stale,
+    Archived,
+}
+
+impl DraftBaseFilter {
+    const fn predicate(self) -> &'static str {
+        match self {
+            Self::All => "1=1",
+            Self::Current => "COALESCE(r.retired,0)=0 AND d.base_version=COALESCE(r.version,0)",
+            Self::Stale => "COALESCE(r.retired,0)=0 AND d.base_version<>COALESCE(r.version,0)",
+            Self::Archived => "COALESCE(r.retired,0)=1",
+        }
+    }
+}
+
 pub(super) async fn list_drafts(
     db: &D1Database,
     tenant: &str,
     after: &str,
     size: u32,
+    base_state: DraftBaseFilter,
+    search: &str,
 ) -> Result<Vec<DraftRow>, ConnectError> {
     bind(
         db,
-        &format!("{DRAFT_SELECT} WHERE d.tenant=? AND d.rule_id>? AND d.draft_version=(SELECT MAX(x.draft_version) FROM crm_activity_automation_draft_versions x WHERE x.tenant=d.tenant AND x.rule_id=d.rule_id) ORDER BY d.rule_id LIMIT ?"),
+        &format!(
+            "{DRAFT_SELECT} WHERE d.tenant=?1 AND d.rule_id>?2 AND d.draft_version=(SELECT MAX(x.draft_version) FROM crm_activity_automation_draft_versions x WHERE x.tenant=d.tenant AND x.rule_id=d.rule_id) AND (?4='' OR instr(d.rule_id,?4)>0 OR instr(json_extract(d.state,'$.task_subject'),?4)>0) AND {} ORDER BY d.rule_id LIMIT ?3",
+            base_state.predicate()
+        ),
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(after),
             JsValue::from_f64(size as f64),
+            JsValue::from_str(search),
         ],
     )
     .map_err(|_| storage())?

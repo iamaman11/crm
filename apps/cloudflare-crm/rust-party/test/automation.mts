@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import {CustomerDataOperationsSourceService,CustomerDataOperationsService,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,ImportJobStatus} from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import type { ImportJob } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
-import { AutomationActionAdmissionOutcome, AutomationApprovalGateStatus, AutomationRunDisposition, AutomationConditionField, AutomationConditionOperator, AutomationRunStatus, AutomationService, AutomationTrigger, AutomationRuleLifecycle } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import { AutomationActionAdmissionOutcome, AutomationApprovalGateStatus, AutomationRunDisposition, AutomationConditionField, AutomationConditionOperator, AutomationRunStatus, AutomationService, AutomationTrigger, AutomationRuleLifecycle, AutomationDraftBaseState } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService, TaskPriority } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
@@ -119,6 +119,16 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(list.status,200,formatRpcFailure(list));
    assert.equal(list.body.drafts.find(item=>item.candidate?.ruleId===ruleId)?.draftVersion,2n);
    assert.equal((await fixtureRpcError(dispatch,automation.listAutomationDrafts,viewer,{})).status,403);
+   const draftCatalog=(baseState:AutomationDraftBaseState,search=suffix,pageToken="")=>
+     fixtureRpc(dispatch,automation.listAutomationDrafts,admin,{baseState,search,page:{pageSize:1,pageToken}});
+   const currentDraft=await draftCatalog(AutomationDraftBaseState.CURRENT,"Second "+suffix);
+   assert.equal(currentDraft.status,200,formatRpcFailure(currentDraft));
+   assert.deepEqual(currentDraft.body.drafts.map(item=>item.candidate?.ruleId),[ruleId]);
+   assert.equal(currentDraft.body.drafts[0]?.draftVersion,2n);
+   assert.deepEqual((await draftCatalog(AutomationDraftBaseState.STALE)).body.drafts,[]);
+   assert.deepEqual((await draftCatalog(AutomationDraftBaseState.ARCHIVED)).body.drafts,[]);
+   assert.deepEqual((await draftCatalog(AutomationDraftBaseState.CURRENT,candidate.taskSubject)).body.drafts,[]);
+   assert.deepEqual((await draftCatalog(AutomationDraftBaseState.CURRENT,"%"+suffix)).body.drafts,[]);
    const draftRows=()=>sql("SELECT draft_version,state,request_id FROM crm_activity_automation_draft_versions WHERE tenant=? AND rule_id=? ORDER BY draft_version","tenant-a",ruleId);
    const beforeFault=await draftRows();
    const auditCount=()=>sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='automation.draft.save'","tenant-a",ruleId);
@@ -160,6 +170,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    })).status,400);
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationDraft,admin,{ruleId})).body.draft?.currentPublishedVersion,1n);
    assert.equal((await published()).length,1);
+   assert.deepEqual((await draftCatalog(AutomationDraftBaseState.CURRENT)).body.drafts,[]);
+   assert.equal((await draftCatalog(AutomationDraftBaseState.STALE)).body.drafts[0]?.draftVersion,3n);
    assert.deepEqual(await draftRows(),beforePublication);
    assert.deepEqual(await auditCount(),auditBeforePublication);
    // P238: terminal retirement preserves historical versions, draft receipts and CAS.
@@ -214,6 +226,25 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual((await fixtureRpc(dispatch,automation.listAutomationRules,tenantB,{search:suffix})).body.rules,[]);
    assert.equal((await fixtureRpcError(dispatch,automation.listAutomationRules,viewer,{search:"x".repeat(201)})).status,400);
    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),beforeCatalog);
+   const otherDraftId="newdraft-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{
+     ...save,candidate:{...candidate,ruleId:otherDraftId},precondition:{idempotencyKey:"catalog-draft-"+suffix}
+   })).status,200);
+   const draftAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+   assert.deepEqual((await draftCatalog(AutomationDraftBaseState.ARCHIVED)).body.drafts.map(item=>item.candidate?.ruleId),[ruleId]);
+   assert.deepEqual((await draftCatalog(AutomationDraftBaseState.CURRENT)).body.drafts.map(item=>item.candidate?.ruleId),[otherDraftId]);
+   assert.deepEqual((await draftCatalog(AutomationDraftBaseState.STALE)).body.drafts,[]);
+   const draftFirst=await draftCatalog(AutomationDraftBaseState.UNSPECIFIED);
+   assert.ok(draftFirst.body.pageInfo?.nextPageToken);
+   const draftSecond=await draftCatalog(AutomationDraftBaseState.UNSPECIFIED,suffix,draftFirst.body.pageInfo!.nextPageToken);
+   assert.deepEqual([...draftFirst.body.drafts,...draftSecond.body.drafts].map(item=>item.candidate?.ruleId),[ruleId,otherDraftId].sort());
+   assert.equal(draftSecond.body.pageInfo?.nextPageToken,"");
+   const foreignDrafts=await fixtureRpc(dispatch,automation.listAutomationDrafts,tenantB,{search:suffix});
+   if(foreignDrafts.status===200)assert.deepEqual(foreignDrafts.body.drafts,[]);
+   else assert.equal(foreignDrafts.status,403);
+   assert.equal((await fixtureRpcError(dispatch,automation.listAutomationDrafts,admin,{search:"x".repeat(201)})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.listAutomationDrafts,viewer,{search:suffix})).status,403);
+   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),draftAudit);
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...active,enabled:false,precondition:{idempotencyKey:"catalog-disable-"+suffix,expectedVersion:1n}
    })).status,200);
