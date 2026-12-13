@@ -518,29 +518,36 @@ impl RunRow {
                                         && action.resource_id == self.source_overdue_task_id
                                     {
                                         index + 1 == actions.len()
-                                            && action.expected_resource_version == self.source_version
+                                            && action.expected_resource_version
+                                                == self.source_version
                                             && actions[..index].iter().all(|prior| {
-                                                action.depends_on_task_ids.contains(&prior.effect_key)
+                                                action
+                                                    .depends_on_task_ids
+                                                    .contains(&prior.effect_key)
                                             })
                                     } else {
                                         actions[..index].iter().any(|prior| {
                                             prior.action_kind == ActionKind::CreateTask
                                                 && prior.resource_id == action.resource_id
-                                        })
-                                        && action.expected_resource_version
+                                        }) && action.expected_resource_version
                                             == 1 + actions[..index]
                                                 .iter()
                                                 .filter(|prior| {
                                                     prior.action_kind == ActionKind::UpdateTask
                                                         && prior.resource_id == action.resource_id
                                                 })
-                                                .count() as i64
-                                        && actions[..index]
-                                            .iter()
-                                            .rfind(|prior| prior.resource_id == action.resource_id)
-                                            .is_some_and(|prior| {
-                                                action.depends_on_task_ids.contains(&prior.effect_key)
-                                            })
+                                                .count()
+                                                as i64
+                                            && actions[..index]
+                                                .iter()
+                                                .rfind(|prior| {
+                                                    prior.resource_id == action.resource_id
+                                                })
+                                                .is_some_and(|prior| {
+                                                    action
+                                                        .depends_on_task_ids
+                                                        .contains(&prior.effect_key)
+                                                })
                                     })
                                     && (0..=1).contains(&action.clear_due)
                                     && (action.clear_due == 0 || action.due_delay_seconds == 0)
@@ -1887,13 +1894,11 @@ pub(super) async fn put(
                 | "schedule_due"
                 | "import_finished"
                 | "task_overdue"
-        ) && nodes
-            .iter()
-            .all(|node| {
-                node.kind == ActionKind::UpdateTask
-                    || node.due_after_seconds.is_none()
-                    || input.due_after_seconds > 0
-            });
+        ) && nodes.iter().all(|node| {
+            node.kind == ActionKind::UpdateTask
+                || node.due_after_seconds.is_none()
+                || input.due_after_seconds > 0
+        });
         if !supported {
             return Err(invalid("AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED"));
         }
@@ -3732,7 +3737,9 @@ async fn execute_graph_action(
                             && actor.scope_grant_id.is_none()
                     })
                     .ok_or_else(|| {
-                        ConnectError::permission_denied("AUTOMATION_TASK_UPDATE_HUMAN_ADMIN_REQUIRED")
+                        ConnectError::permission_denied(
+                            "AUTOMATION_TASK_UPDATE_HUMAN_ADMIN_REQUIRED",
+                        )
                     })?,
             )
         };
