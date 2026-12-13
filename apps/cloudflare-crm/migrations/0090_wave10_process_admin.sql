@@ -507,7 +507,20 @@ CREATE VIEW crm_activity_automation_manual_authority AS
  FROM crm_activity_automation_runs a
  JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=a.requested_by
  WHERE a.manual_initiator_version>0 AND u.version=a.manual_initiator_version
- AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%';
+ AND u.active=1 AND u.role='admin'
+ AND (u.email NOT LIKE 'service:%' OR (
+  u.email<>'service:crm-automation' AND a.source_type='interaction_created'
+  AND a.graph_task_intents_json='[]' AND a.omit_primary_task=0
+  AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_versions v
+   WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+   AND json_extract(v.state,'$.trigger')='interaction_created'
+   AND COALESCE(json_extract(v.state,'$.wait_after_seconds'),0)=0
+   AND COALESCE(json_extract(v.state,'$.approval_mode'),'none')='none'
+   AND COALESCE(json_extract(v.state,'$.draft_actions_json'),'')=''
+   AND COALESCE(json_extract(v.state,'$.omit_primary_task'),0)=0)
+  AND EXISTS(SELECT 1 FROM crm_activity_interactions i
+   WHERE i.tenant=a.tenant AND i.id=a.source_id AND json_extract(i.state,'$.kind')<>'telegram')
+ ));
 
 CREATE VIEW crm_activity_automation_approval_state AS
  SELECT g.*,d1.decision AS first_decision,d2.decision AS second_decision,
@@ -913,10 +926,22 @@ BEFORE INSERT ON crm_activity_automation_runs
 WHEN NEW.source_type='interaction_created' AND EXISTS(
  SELECT 1 FROM crm_activity_automation_rules r
  WHERE r.tenant=NEW.tenant AND r.id=NEW.rule_id AND r.version=NEW.rule_version
- AND (r.wait_after_seconds>0 OR r.approval_mode<>'none'))
+ AND (r.wait_after_seconds>0 OR r.approval_mode<>'none' OR NEW.requested_by LIKE 'service:%'))
  AND (NEW.manual_initiator_version<=0 OR NOT EXISTS(
- SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.requested_by
- AND u.version=NEW.manual_initiator_version AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'))
+ SELECT 1 FROM crm_users u JOIN crm_activity_automation_rules r ON r.tenant=u.tenant_id
+ AND r.id=NEW.rule_id AND r.version=NEW.rule_version
+ WHERE u.tenant_id=NEW.tenant AND u.email=NEW.requested_by
+ AND u.version=NEW.manual_initiator_version AND u.active=1 AND u.role='admin'
+ AND (u.email NOT LIKE 'service:%' OR (
+  u.email<>'service:crm-automation' AND r.wait_after_seconds=0 AND r.approval_mode='none'
+  AND r.draft_actions_json='' AND r.omit_primary_task=0
+  AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_versions v
+   WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
+   AND json_extract(v.state,'$.trigger')='interaction_created')
+  AND NEW.graph_task_intents_json='[]' AND NEW.omit_primary_task=0
+  AND EXISTS(SELECT 1 FROM crm_activity_interactions i
+   WHERE i.tenant=NEW.tenant AND i.id=NEW.source_id AND json_extract(i.state,'$.kind')<>'telegram')
+ ))))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_MANUAL_INITIATOR_AUTHORITY_MISSING'); END;
 
 CREATE TRIGGER crm_activity_automation_manual_authority_immutable
@@ -936,7 +961,12 @@ WHEN EXISTS(
    SELECT 1 FROM crm_activity_automation_manual_authority m WHERE m.tenant=a.tenant AND m.run_seq=a.seq))
   OR (NEW.actor<>'service:crm-automation' AND NOT EXISTS(
    SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor
-   AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'
+   AND u.active=1 AND u.role='admin'
+   AND (u.email NOT LIKE 'service:%' OR (
+    a.requested_by=NEW.actor AND a.manual_initiator_version>0
+    AND EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority m
+     WHERE m.tenant=a.tenant AND m.run_seq=a.seq)
+   ))
   ))
  )
 )

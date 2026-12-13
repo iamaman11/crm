@@ -1,5 +1,5 @@
 import {useCallback,useRef,useState} from "react";
-import {AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationActionAdmissionOutcome,AutomationStepKind,AutomationTrigger,AutomationRuleLifecycle,AutomationDraftBaseState,AutomationCalendarFrequency,MemberRole,
+import {AutomationServiceScope,AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationActionAdmissionOutcome,AutomationStepKind,AutomationTrigger,AutomationRuleLifecycle,AutomationDraftBaseState,AutomationCalendarFrequency,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
   AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility,TaskPriority,TaskStatus} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
@@ -15,6 +15,11 @@ import {SearchField} from "./SearchField";
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Область сервисного запуска":["Service initiation scope","Zakres uruchomienia usługowego"],
+  "Одна задача из обычного взаимодействия в своей организации":["One task from an ordinary interaction within this workspace","Jedno zadanie ze zwykłej interakcji we własnej organizacji"],
+  "Закреплённая версия членства":["Pinned membership revision","Utrwalona wersja członkostwa"],
+  "Сервисный запуск недоступен для этого источника или правила. Требуется штатный администратор.":["Service initiation is unavailable for this source or rule. A human administrator is required.","Uruchomienie usługowe jest niedostępne dla tego źródła lub reguły. Wymagany jest administrator."],
+  "Неизвестная область сервисного запуска":["Unknown service initiation scope","Nieznany zakres uruchomienia usługowego"],
   "Текущие лимиты исполнения":["Current execution quotas","Bieżące limity wykonania"],
   "Одновременные попытки правила":["Concurrent attempts for this rule","Równoczesne próby reguły"],
   "Одновременные попытки организации":["Concurrent attempts for this workspace","Równoczesne próby organizacji"],
@@ -889,6 +894,8 @@ function triggerLabel(trigger:AutomationTrigger) {
 }
 function automationErrorLabel(code:string) {
   switch(code) {
+    case "AUTOMATION_SERVICE_START_SCOPE_DENIED":
+      return "Сервисный запуск недоступен для этого источника или правила. Требуется штатный администратор.";
     case "ACTIVITIES_AUTOMATION_ACTION_CYCLE":
       return "В графе есть циклическая зависимость.";
     case "ACTIVITIES_AUTOMATION_ACTION_DUPLICATE":
@@ -2880,6 +2887,10 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           <summary>{tr("Доказательства исходного запуска")}</summary>
           <dl>
             <div><dt>{tr("Инициатор")}</dt><dd>{run.requestedBy||tr("Не сохранён")}</dd></div>
+            {run.serviceInitiation&&<>
+              <div><dt>{tr("Область сервисного запуска")}</dt><dd>{tr(run.serviceInitiation.scope===AutomationServiceScope.INTERACTION_SINGLE_TASK?"Одна задача из обычного взаимодействия в своей организации":"Неизвестная область сервисного запуска")}</dd></div>
+              <div><dt>{tr("Закреплённая версия членства")}</dt><dd>{run.serviceInitiation.memberVersion.toString()}</dd></div>
+            </>}
             <div><dt>{tr("ID события")}</dt><dd>{run.sourceEventId}</dd></div>
             <div><dt>{tr("Создан")}</dt><dd>{run.createdAtUnixMillis>0n?dateMillisText(Number(run.createdAtUnixMillis)):tr("Не сохранено")}</dd></div>
             <div><dt>{tr("Подтверждён")}</dt><dd>{run.completedAtUnixMillis>0n?dateMillisText(Number(run.completedAtUnixMillis)):tr("Нет отметки подтверждения")}</dd></div>

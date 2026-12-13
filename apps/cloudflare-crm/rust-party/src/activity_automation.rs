@@ -3453,6 +3453,20 @@ pub(super) async fn execute_interaction(
         .await
         .map_err(|_| storage())?
         .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_SOURCE_NOT_FOUND"))?;
+    let integration_actor = principal.identity.starts_with("service:");
+    // A signed service Admin is not a human approver. Its independent start
+    // scope is a single immediate Task from an ordinary visible Interaction.
+    // Telegram has its own reader grants and stays in the existing human path.
+    if integration_actor
+        && (principal.role != "admin"
+            || principal.scope_grant_id.is_some()
+            || principal.identity == AUTOMATION_ACTOR
+            || original.telegram_source.is_some())
+    {
+        return Err(ConnectError::permission_denied(
+            "AUTOMATION_SERVICE_START_SCOPE_DENIED",
+        ));
+    }
     let source = source(db, tenant, interaction_id).await?;
     let request_digest = format!(
         "{:x}",
@@ -3492,6 +3506,17 @@ pub(super) async fn execute_interaction(
         if rule.version != expected_version || rule.enabled != 1 {
             return Err(ConnectError::failed_precondition(
                 "AUTOMATION_RULE_NOT_ENABLED_OR_STALE",
+            ));
+        }
+        if integration_actor
+            && (rule.trigger != "interaction_created"
+                || rule.wait_after_seconds != 0
+                || rule.approval_mode != "none"
+                || !rule.draft_actions_json.is_empty()
+                || rule.omit_primary_task != 0)
+        {
+            return Err(ConnectError::permission_denied(
+                "AUTOMATION_SERVICE_START_SCOPE_DENIED",
             ));
         }
         let domain = check(&wire_input(&rule), rule.version)?;
@@ -3537,10 +3562,10 @@ pub(super) async fn execute_interaction(
                 "task_intent,run_request_key,run_request_digest,status,condition_outcome,condition_evidence_json,",
                 "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,manual_initiator_version,task_due_delay_seconds,graph_task_intents_json,omit_primary_task)",
                 " SELECT ?,r.id,r.version,s.event_id,'interaction_created',s.source_id,s.source_version,s.source_id,?,?,?,?,'pending',?,?,?,?,?,?,?,?,",
-                " CASE WHEN r.wait_after_seconds>0 OR r.approval_mode<>'none' OR r.draft_actions_json<>'' THEN COALESCE(u.version,0) ELSE 0 END,?,?,r.omit_primary_task",
+                " CASE WHEN r.wait_after_seconds>0 OR r.approval_mode<>'none' OR r.draft_actions_json<>'' OR u.email LIKE 'service:%' THEN COALESCE(u.version,0) ELSE 0 END,?,?,r.omit_primary_task",
                 " FROM crm_activity_automation_rules r",
                 " JOIN crm_activity_automation_source_events s ON s.tenant=r.tenant",
-                " LEFT JOIN crm_users u ON u.tenant_id=r.tenant AND u.email=? AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'",
+                " LEFT JOIN crm_users u ON u.tenant_id=r.tenant AND u.email=? AND u.active=1 AND u.role='admin'",
                 " WHERE r.tenant=? AND r.id=? AND r.version=? AND r.enabled=1",
                 " AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version v",
                 " WHERE v.tenant=r.tenant AND v.rule_id=r.id AND v.version=r.version)",
@@ -3601,6 +3626,13 @@ pub(super) async fn execute_interaction(
         }
     }
     let row = existing.ok_or_else(storage)?;
+    if integration_actor
+        && (row.requested_by != principal.identity || row.manual_initiator_version <= 0)
+    {
+        return Err(ConnectError::permission_denied(
+            "AUTOMATION_SERVICE_START_SCOPE_DENIED",
+        ));
+    }
     if row
         .action_evidence()?
         .iter()

@@ -639,6 +639,17 @@ message AutomationQuotaSnapshot {
   AutomationQuotaUsage rule_recent = 3;
   AutomationQuotaUsage tenant_recent = 4;
 }
+enum AutomationServiceScope {
+  AUTOMATION_SERVICE_SCOPE_UNSPECIFIED = 0;
+  // Signed tenant Admin; one immediate CreateTask from an ordinary
+  // Interaction. No human approval, graph or existing-Task mutation.
+  AUTOMATION_SERVICE_SCOPE_INTERACTION_SINGLE_TASK = 1;
+}
+message AutomationServiceInitiation {
+  // Original active membership revision pinned at claim.
+  int64 member_version = 1;
+  AutomationServiceScope scope = 2;
+}
 message AutomationRun {
   string rule_id = 1;
   int64 rule_version = 2;
@@ -693,6 +704,9 @@ message AutomationRun {
   // Present only while this run is blocked by admission quotas. Recent
   // counters count durable starts in the existing rolling minute window.
   AutomationQuotaSnapshot quota_snapshot = 40;
+  // The service identity remains in requested_by. Only present for a
+  // service-initiated run with its original pinned membership authority.
+  AutomationServiceInitiation service_initiation = 41;
 }
 message RunInteractionAutomationResponse {
   AutomationRun run = 1;

@@ -22,10 +22,11 @@ type AutomationFixture = {
  dispatch: RpcDispatch;
  sql: (statement: string, ...bindings: (string | number)[]) => Promise<ReadonlyArray<Record<string, unknown>>>;
  accountId: string; contactId: string; existingDealId: string; admin: string; viewer: string; tenantB: string; knownService: string;
+ serviceJwt: (name:string)=>string;
  runScheduled: (input:{cron:string;scheduledTime:Date})=>Promise<{outcome:string;noRetry:boolean}>;
  reloadAutomationWorker: ()=>Promise<void>;
 };
-export async function verifyAutomation({dispatch,sql,accountId,contactId,existingDealId,admin,viewer,tenantB,knownService,runScheduled,reloadAutomationWorker}: AutomationFixture) {
+export async function verifyAutomation({dispatch,sql,accountId,contactId,existingDealId,admin,viewer,tenantB,knownService,serviceJwt,runScheduled,reloadAutomationWorker}: AutomationFixture) {
  const automation=AutomationService.method;
  const interaction=InteractionService.method;
  const tasks=TaskService.method;
@@ -1621,6 +1622,110 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      original_receipt_reconciliation_after_disable:true,bounded_attempts:true,backoff:true,
      cancellation_receipt:true,cancelled_task_fence:true,concurrent_lease:true,
      expired_lease_readiness:true,stale_writer_fence:true,production_cron_disabled:true}));
+ })();
+ // P188: a real signed service identity starts one ordinary Interaction rule.
+ // Membership is seeded only in the isolated native Access fixture, exactly
+ // as for the harness service account; production enrollment is unchanged.
+ await (async function serviceIntegrationStart() {
+   const suffix=randomUUID(),ruleId="w10-service-rule-"+suffix;
+   const name="w10-start-"+suffix+".access",identity="service:"+name;
+   const token=serviceJwt(name),unknown=serviceJwt("w10-unknown-"+suffix+".access");
+   const person="w10-service-owner-"+suffix+"@example.test";
+   const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"w10-service-"+label+"-"+suffix,
+     ...(expectedVersion===undefined?{}:{expectedVersion})});
+   await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",identity,"tenant-a","admin");
+   assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
+     email:person,role:1,precondition:key("person")
+   })).status,200);
+   const put={ruleId,trigger:AutomationTrigger.INTERACTION_CREATED,enabled:true,
+     taskSubject:"Integration follow-up "+suffix,assigneeEmail:person,dueAfterSeconds:0n,precondition:key("rule")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,put)).status,200);
+   const makeSource=async(label:string)=>{
+     const interactionId="w10-service-"+label+"-"+suffix;
+     assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,{
+       interactionId,accountId,kind:1,text:"Integration "+label,occurredAt:{seconds:1780000000n,nanos:0},precondition:key("source-"+label)
+     })).status,200);
+     return interactionId;
+   };
+   const sourceId=await makeSource("positive");
+   const input={ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("run")};
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,viewer,input)).status,403);
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,tenantB,input)).status,404);
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,unknown,input)).status,401);
+   const executed=await fixtureRpc(dispatch,automation.runInteractionAutomation,token,input);
+   assert.equal(executed.status,200,formatRpcFailure(executed));
+   const run=executed.body.run;assert.ok(run);
+   assert.equal(run.status,2);assert.equal(run.requestedBy,identity);
+   assert.equal(run.serviceInitiation?.scope,1);assert.equal(run.serviceInitiation?.memberVersion,1n);
+   assert.equal((await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:run.taskId})).body.task?.owner?.owner.value,person);
+   assert.deepEqual(await sql("SELECT actor,request_id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",run.taskId),[{actor:identity,request_id:run.taskRequestId}]);
+   assert.deepEqual(await sql("SELECT actor FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='activity_tasks.create'","tenant-a",run.taskId),[{actor:identity}]);
+   const replay=await fixtureRpc(dispatch,automation.runInteractionAutomation,token,input);
+   assert.equal(replay.body.receipt?.replayed,true);assert.equal(replay.body.run?.taskId,run.taskId);
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,knownService,{
+     ...input,precondition:key("other-service")
+   })).status,403);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",run.taskId))[0]?.n,1);
+   const read=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:sourceId});
+   assert.deepEqual(read.body.run?.serviceInitiation,run.serviceInitiation);
+   const humanOnlyId="w10-service-human-only-"+suffix;
+   const humanOnly={...put,ruleId:humanOnlyId,waitAfterSeconds:60n,precondition:key("human-only")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,humanOnly)).status,200);
+   const humanSource=await makeSource("human-only");
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,token,{
+     ...input,ruleId:humanOnlyId,interactionId:humanSource,precondition:key("denied")
+   })).status,403);
+   assert.deepEqual(await sql("SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?","tenant-a",humanOnlyId),[]);
+   // A temporarily unavailable Task owner leaves a durable service claim.
+   // The existing scheduler may continue the original claim while its
+   // initiator membership is still exactly active.
+   assert.equal((await fixtureRpc(dispatch,member.updateMember,admin,{
+     email:person,active:false,precondition:key("owner-off",1n)
+   })).status,200);
+   const resumeId=await makeSource("resume");
+   const resumeInput={...input,interactionId:resumeId,precondition:key("resume")};
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,token,resumeInput)).status,400);
+   const resumeBefore=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:resumeId})).body.run;
+   assert.ok(resumeBefore);assert.equal(resumeBefore.attemptCount,0n);
+   assert.equal((await fixtureRpc(dispatch,member.updateMember,admin,{
+     email:person,active:true,precondition:key("owner-on",2n)
+   })).status,200);
+   assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
+   const resumeAfter=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:resumeId})).body.run;
+   assert.equal(resumeAfter?.status,2);assert.equal(resumeAfter?.taskId,resumeBefore.taskId);
+   assert.equal(resumeAfter?.requestedBy,identity);assert.equal(resumeAfter?.attemptCount,1n);
+   assert.deepEqual(await sql("SELECT actor FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",resumeBefore.taskId),[{actor:"service:crm-automation"}]);
+   assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,token,resumeInput)).body.receipt?.replayed,true);
+   assert.equal((await fixtureRpc(dispatch,member.updateMember,admin,{
+     email:person,active:false,precondition:key("owner-off-again",3n)
+   })).status,200);
+   // A separate pending claim must not resume after service revocation.
+   const pendingId=await makeSource("pending");
+   const pendingInput={...input,interactionId:pendingId,precondition:key("pending")};
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,token,pendingInput)).status,400);
+   const pending=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:pendingId})).body.run;
+   assert.ok(pending);assert.equal(pending.attemptCount,0n);
+   assert.equal(pending.serviceInitiation?.memberVersion,1n);
+   // Fixture-only change to the independently enrolled service principal.
+   await sql("UPDATE crm_users SET active=0,version=version+1 WHERE tenant_id=? AND email=?","tenant-a",identity);
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,token,pendingInput)).status,401);
+   assert.equal((await fixtureRpc(dispatch,member.updateMember,admin,{
+     email:person,active:true,precondition:key("owner-on-after-revoke",4n)
+   })).status,200);
+   const revoked=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:pendingId})).body.run;
+   assert.equal(revoked?.disposition,AutomationRunDisposition.AUTHORITY_MISSING);
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,pendingInput)).status,400);
+   assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
+   const after=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:pendingId})).body.run;
+   assert.equal(after?.attemptCount,0n);assert.equal(after?.disposition,AutomationRunDisposition.AUTHORITY_MISSING);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId))[0]?.n,0);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...put,enabled:false,precondition:key("disable",1n)
+   })).status,200);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...humanOnly,enabled:false,precondition:key("disable-human",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w10-service-start",result:"PASS",signed_service:true,pinned_membership:true,actual_task_actor:true,original_receipt:true,foreign_viewer_unknown_denied:true,other_service_denied:true,human_only_no_claim:true,scheduled_resume:true,revoked_pending_no_effect:true}));
  })();
  // SK-08A.3: the same native Worker Cron dispatches immutable Deal-created
  // events and overdue original Tasks. No browser, HTTP route or second Task

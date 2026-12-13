@@ -86,7 +86,7 @@ import {verifySalesLifecycle} from "./sales-lifecycle.mts";
 import {registerNativeTests} from "./native-harness.mts";
 
 registerNativeTests(async ({cwd,base,worker,testHarness,reloadAutomationWorker,sql,statement,batch,partySnapshot,rpcFetch,call,
- sourceSha,admin,viewer,tenantB,knownService,unknownService,jwt})=>{
+ sourceSha,admin,viewer,tenantB,knownService,unknownService,jwt,serviceJwt})=>{
  const describeQueryPlan=(value: unknown)=>JSON.stringify(value,
    (_key,item)=>typeof item==="bigint"?item.toString():item);
  const {id,creation,created,pagingPersonId}=await verifyParties({dispatch:rpcFetch,sql,partySnapshot,admin,viewer,tenantB,knownService,unknownService});
@@ -351,7 +351,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifySalesCoverage({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
  await verifySalesCommercial({dispatch:rpcFetch,sql,statement,batch,accountId,admin,viewer,tenantB,forecastReviewer});
  await verifyLifecycle({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB});
- const automationFixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId:dealId,admin,viewer,tenantB,knownService,runScheduled,reloadAutomationWorker};
+ const automationFixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId:dealId,admin,viewer,tenantB,knownService,serviceJwt,runScheduled,reloadAutomationWorker};
  await verifyAutomation(automationFixture);
  await verifyAutomationApprovals({...automationFixture,jwt});
  await verifySalesLeads({dispatch:rpcFetch,sql,admin,viewer,tenantB});

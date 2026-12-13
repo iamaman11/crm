@@ -2348,7 +2348,18 @@ impl AutomationV2Service {
             .into(),
             ..Default::default()
         });
+        use auto_wire::AutomationServiceScope as WireServiceScope;
+        let service_initiation = (row.source_type == "interaction_created"
+            && row.requested_by.starts_with("service:")
+            && row.manual_initiator_version > 0)
+            .then(|| auto_wire::AutomationServiceInitiation {
+                member_version: row.manual_initiator_version,
+                scope: WireServiceScope::AUTOMATION_SERVICE_SCOPE_INTERACTION_SINGLE_TASK
+                    .into(),
+                ..Default::default()
+            });
         Ok(auto_wire::AutomationRun {
+            service_initiation: service_initiation.into(),
             quota_snapshot: quota_snapshot.into(),
             import_result: import_result.into(),
             condition_evidence_available,
