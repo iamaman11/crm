@@ -626,6 +626,19 @@ message AutomationActionEvidence {
   optional string description_patch = 34;
   bool clear_due = 35;
 }
+// Current admission counters from the same authorized run projection as
+// its disposition. These are not immutable execution evidence or billing.
+message AutomationQuotaUsage {
+  int64 used = 1;
+  int64 limit = 2;
+  bool reached = 3;
+}
+message AutomationQuotaSnapshot {
+  AutomationQuotaUsage rule_active = 1;
+  AutomationQuotaUsage tenant_active = 2;
+  AutomationQuotaUsage rule_recent = 3;
+  AutomationQuotaUsage tenant_recent = 4;
+}
 message AutomationRun {
   string rule_id = 1;
   int64 rule_version = 2;
@@ -677,6 +690,9 @@ message AutomationRun {
   repeated AutomationActionEvidence action_evidence = 38;
   // task_id identifies the run, not a created Task, when this is true.
   bool omit_primary_task = 39;
+  // Present only while this run is blocked by admission quotas. Recent
+  // counters count durable starts in the existing rolling minute window.
+  AutomationQuotaSnapshot quota_snapshot = 40;
 }
 message RunInteractionAutomationResponse {
   AutomationRun run = 1;

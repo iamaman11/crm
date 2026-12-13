@@ -26,11 +26,11 @@ const MAX_RECOVERY_ATTEMPTS: i64 = MAX_ATTEMPTS + 1;
 const MAX_SCHEDULED_BATCH: u32 = 50;
 // One native Task action per attempt. Limit concurrent active leases across
 // all revisions of a rule and all rules of a tenant, not durable intentions.
-const MAX_RULE_ACTIVE_ATTEMPTS: i64 = 4;
-const MAX_TENANT_ACTIVE_ATTEMPTS: i64 = 16;
+pub(super) const MAX_RULE_ACTIVE_ATTEMPTS: i64 = 4;
+pub(super) const MAX_TENANT_ACTIVE_ATTEMPTS: i64 = 16;
 // Rolling minute of durable starts, including failed attempts and all revisions.
-const MAX_RULE_ATTEMPTS_PER_MINUTE: i64 = 120;
-const MAX_TENANT_ATTEMPTS_PER_MINUTE: i64 = 480;
+pub(super) const MAX_RULE_ATTEMPTS_PER_MINUTE: i64 = 120;
+pub(super) const MAX_TENANT_ATTEMPTS_PER_MINUTE: i64 = 480;
 pub(super) const AUTOMATION_ACTOR: &str = "service:crm-automation";
 
 fn default_approval_mode() -> String {
@@ -315,10 +315,10 @@ pub(super) struct RunRow {
     pub lease_until_unix_millis: i64,
     lease_request_id: Option<String>,
     lease_active: i64,
-    tenant_active_attempts: i64,
-    rule_active_attempts: i64,
-    tenant_recent_attempts: i64,
-    rule_recent_attempts: i64,
+    pub tenant_active_attempts: i64,
+    pub rule_active_attempts: i64,
+    pub tenant_recent_attempts: i64,
+    pub rule_recent_attempts: i64,
     backoff_active: i64,
     cancel_ready: i64,
     cancel_key: Option<String>,

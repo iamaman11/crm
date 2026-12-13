@@ -15,6 +15,13 @@ import {SearchField} from "./SearchField";
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Текущие лимиты исполнения":["Current execution quotas","Bieżące limity wykonania"],
+  "Одновременные попытки правила":["Concurrent attempts for this rule","Równoczesne próby reguły"],
+  "Одновременные попытки организации":["Concurrent attempts for this workspace","Równoczesne próby organizacji"],
+  "Попытки правила за минуту":["Rule attempts in the last minute","Próby reguły w ostatniej minucie"],
+  "Попытки организации за минуту":["Workspace attempts in the last minute","Próby organizacji w ostatniej minucie"],
+  "Лимит достигнут":["Limit reached","Osiągnięto limit"],
+  "Текущий снимок на момент чтения, не исторические показатели и не денежные затраты.":["Current snapshot at read time, not historical metrics or monetary costs.","Bieżąca migawka w chwili odczytu, nie dane historyczne ani koszty pieniężne."],
   "Автоматизация":["Automation","Automatyzacja"],
   "Настройте, когда создавать задачу, кому её назначить и нужно ли согласование. Автоматические правила работают даже при закрытом CRM.":["Configure when to create a task, who owns it and whether approval is required. Automatic rules work even when CRM is closed.","Skonfiguruj, kiedy tworzyć zadanie, komu je przypisać i czy wymaga zatwierdzenia. Reguły automatyczne działają nawet po zamknięciu CRM."],
   "Автоматические правила проверяются каждые пять минут. Решения, попытки, отмены и результаты видны в истории запусков.":["Automatic rules are checked every five minutes. Decisions, attempts, cancellations and results appear in run history.","Reguły automatyczne są sprawdzane co pięć minut. Decyzje, próby, anulowania i wyniki są widoczne w historii uruchomień."],
@@ -656,9 +663,9 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Найдено возможное подтверждение Task. Rust сверит исходное намерение без новой задачи.":["A possible Task receipt was found. The server will reconcile the original intent without creating a new task.","Znaleziono możliwe potwierdzenie zadania. Serwer uzgodni pierwotne żądanie bez tworzenia nowego zadania."],
   "Выполняется":["Executing","W trakcie wykonywania"],
   "Ожидает лимита частоты":["Waiting for rate limit","Oczekuje na limit częstotliwości"],
-  "Лимит частоты достигнут (120 попыток на правило, 480 на рабочую область за минуту). Запуск сохранён, попытка не израсходована. Обновите историю позже.":["Rate limit reached (120 attempts per rule, 480 per workspace per minute). The run is stored; no attempt is consumed. Refresh history later.","Osiągnięto limit częstotliwości (120 prób na regułę, 480 na obszar roboczy na minutę). Uruchomienie zapisano; próba nie została wykorzystana. Odśwież historię później."],
+  "Лимит частоты достигнут. Запуск сохранён, попытка не израсходована. Обновите историю позже.":["Rate limit reached. The run is stored; no attempt is consumed. Refresh history later.","Osiągnięto limit częstotliwości. Uruchomienie zapisano; próba nie została wykorzystana. Odśwież historię później."],
   "Ожидает свободной ёмкости":["Waiting for execution capacity","Oczekuje na wolne miejsce wykonania"],
-  "Лимит одновременных попыток достигнут (4 на правило, 16 на рабочую область). Запуск сохранён, попытка не израсходована. После освобождения места обновите историю.":["Concurrent attempt limit reached (4 per rule, 16 per workspace). The run is stored; no attempt is consumed. Refresh history when capacity is available.","Osiągnięto limit równoczesnych prób (4 na regułę, 16 na obszar roboczy). Uruchomienie zapisano; próba nie została wykorzystana. Odśwież historię po zwolnieniu miejsca."],
+  "Лимит одновременных попыток достигнут. Запуск сохранён, попытка не израсходована. После освобождения места обновите историю.":["Concurrent attempt limit reached. The run is stored; no attempt is consumed. Refresh history when capacity is available.","Osiągnięto limit równoczesnych prób. Uruchomienie zapisano; próba nie została wykorzystana. Odśwież historię po zwolnieniu miejsca."],
   "Другой запрос владеет временным правом исполнения.":["Another request holds the execution lease.","Inne żądanie ma tymczasowe prawo wykonania."],
   "Ожидает срока":["Waiting until due","Oczekuje na termin"],
   "Сохранённое намерение продолжится по Cron после указанного срока.":["Cron will resume the stored intent after the specified time.","Cron wznowi zapisane żądanie po wskazanym terminie."],
@@ -807,9 +814,9 @@ function runDisposition(value:AutomationRunDisposition) {
     case AutomationRunDisposition.RECONCILE_RECEIPT:
       return {title:"Требуется сверка подтверждения",detail:"Найдено возможное подтверждение Task. Rust сверит исходное намерение без новой задачи.",retry:true};
     case AutomationRunDisposition.WAITING_CAPACITY:
-      return {title:"Ожидает свободной ёмкости",detail:"Лимит одновременных попыток достигнут (4 на правило, 16 на рабочую область). Запуск сохранён, попытка не израсходована. После освобождения места обновите историю.",retry:false};
+      return {title:"Ожидает свободной ёмкости",detail:"Лимит одновременных попыток достигнут. Запуск сохранён, попытка не израсходована. После освобождения места обновите историю.",retry:false};
     case AutomationRunDisposition.WAITING_RATE_LIMIT:
-      return {title:"Ожидает лимита частоты",detail:"Лимит частоты достигнут (120 попыток на правило, 480 на рабочую область за минуту). Запуск сохранён, попытка не израсходована. Обновите историю позже.",retry:false};
+      return {title:"Ожидает лимита частоты",detail:"Лимит частоты достигнут. Запуск сохранён, попытка не израсходована. Обновите историю позже.",retry:false};
     case AutomationRunDisposition.EXECUTING:
       return {title:"Выполняется",detail:"Другой запрос владеет временным правом исполнения.",retry:false};
     case AutomationRunDisposition.WAITING_HUMAN:
@@ -3029,6 +3036,19 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           <p>{run.omitPrimaryTask?run.actionEvidence.map(action=><span key={action.taskId}><a href={taskHref(action.resourceId,"")}>{action.taskSubject||action.resourceId}</a> · </span>):<><a href={taskHref(run.taskId,"")}>{tr("Открыть созданную задачу")}</a> · </>}
             {tr("Task receipt")}: {run.taskRequestId}</p>:
           <><p>{tr(state.detail)}</p>
+            {run.quotaSnapshot&&<section aria-label={tr("Текущие лимиты исполнения")}>
+              <h3>{tr("Текущие лимиты исполнения")}</h3>
+              <dl>{([
+                ["Одновременные попытки правила",run.quotaSnapshot.ruleActive],
+                ["Одновременные попытки организации",run.quotaSnapshot.tenantActive],
+                ["Попытки правила за минуту",run.quotaSnapshot.ruleRecent],
+                ["Попытки организации за минуту",run.quotaSnapshot.tenantRecent]
+              ] as const).map(([label,usage])=>usage&&<div key={label}>
+                <dt>{tr(label)}</dt><dd>{usage.used.toString()} / {usage.limit.toString()}
+                  {usage.reached&&" · "+tr("Лимит достигнут")}</dd>
+              </div>)}</dl>
+              <p>{tr("Текущий снимок на момент чтения, не исторические показатели и не денежные затраты.")}</p>
+            </section>}
             {isAdmin&&state.retry&&run.sourceType===AutomationTrigger.INTERACTION_CREATED&&
               <Button disabled={pending}
                 onClick={()=>void executeRun(run.ruleId,run.sourceId,run.ruleVersion)}>{tr("Восстановить исходный запуск")}</Button>}

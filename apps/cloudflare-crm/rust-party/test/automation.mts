@@ -1318,6 +1318,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const capacityBefore=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:capacitySource})).body.run;
    assert.ok(capacityBefore);
    assert.equal(capacityBefore.disposition,17);
+   assert.deepEqual(capacityBefore.quotaSnapshot?.ruleActive && {
+     used:capacityBefore.quotaSnapshot.ruleActive.used,limit:capacityBefore.quotaSnapshot.ruleActive.limit,
+     reached:capacityBefore.quotaSnapshot.ruleActive.reached
+   },{used:4n,limit:4n,reached:true});
+   assert.equal(capacityBefore.quotaSnapshot?.tenantActive?.limit,16n);
+   assert.equal(capacityBefore.quotaSnapshot?.tenantActive?.reached,false);
    assert.equal(capacityBefore.attemptCount,0n);
    assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,capacityInput)).status,409);
    assert.equal((await sql("SELECT attempt_count FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?","tenant-a",capacityBefore.taskId))[0]?.attempt_count,0);
@@ -1329,6 +1335,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(capacityResumed.body.run?.taskId,capacityBefore.taskId);
    assert.equal(capacityResumed.body.run?.attemptCount,1n);
    assert.equal(capacityResumed.body.run?.status,2);
+   assert.equal(capacityResumed.body.run?.quotaSnapshot,undefined);
    for(const [i,id] of holders.entries()){
      await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=? AND interaction_id=?","tenant-a",ruleId,id);
      assert.equal((await fixtureRpc(dispatch,automation.cancelAutomationRun,admin,{ruleId,interactionId:id,expectedRuleVersion:1n,precondition:rkey("cancel-capacity-"+i)})).status,200);
@@ -1347,6 +1354,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const tenantCapacity=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:tenantCapacitySource})).body.run;
    assert.ok(tenantCapacity);
    assert.equal(tenantCapacity.disposition,17);
+   assert.equal(tenantCapacity.quotaSnapshot?.tenantActive?.used,16n);
+   assert.equal(tenantCapacity.quotaSnapshot?.tenantActive?.limit,16n);
+   assert.equal(tenantCapacity.quotaSnapshot?.tenantActive?.reached,true);
+   assert.equal(tenantCapacity.quotaSnapshot?.ruleActive?.used,0n);
+   assert.equal(tenantCapacity.quotaSnapshot?.ruleActive?.reached,false);
    assert.equal(tenantCapacity.attemptCount,0n);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",tenantCapacity.taskId))[0]?.n,0);
    // A foreign tenant cannot inspect the queued intent. Existing committed
@@ -1392,6 +1404,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const rateBlocked=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:rateRule,interactionId:rateSource})).body.run;
    assert.ok(rateBlocked);
    assert.equal(rateBlocked.disposition,18);
+   assert.ok((rateBlocked.quotaSnapshot?.ruleRecent?.used??0n)>=120n);
+   assert.equal(rateBlocked.quotaSnapshot?.ruleRecent?.limit,120n);
+   assert.equal(rateBlocked.quotaSnapshot?.ruleRecent?.reached,true);
+   assert.equal(rateBlocked.quotaSnapshot?.ruleActive?.reached,false);
    assert.equal(rateBlocked.attemptCount,0n);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",rateBlocked.taskId))[0]?.n,0);
    assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,rateOldInput)).body.receipt?.replayed,true);
@@ -1416,6 +1432,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const tenantRateBlocked=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:tenantRateSource})).body.run;
    assert.ok(tenantRateBlocked);
    assert.equal(tenantRateBlocked.disposition,18);
+   assert.ok((tenantRateBlocked.quotaSnapshot?.tenantRecent?.used??0n)>=480n);
+   assert.equal(tenantRateBlocked.quotaSnapshot?.tenantRecent?.limit,480n);
+   assert.equal(tenantRateBlocked.quotaSnapshot?.tenantRecent?.reached,true);
+   assert.equal(tenantRateBlocked.quotaSnapshot?.ruleRecent?.reached,false);
    assert.equal(tenantRateBlocked.attemptCount,0n);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",tenantRateBlocked.taskId))[0]?.n,0);
    assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,firstRun)).body.receipt?.replayed,true);
@@ -1432,6 +1452,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      const resumed=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,input);
      assert.equal(resumed.status,200,formatRpcFailure(resumed));
      assert.equal(resumed.body.run?.taskId,blockedRun.taskId);
+     assert.equal(resumed.body.run?.quotaSnapshot,undefined);
      assert.equal(resumed.body.run?.attemptCount,1n);
      assert.equal(resumed.body.run?.status,2);
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",blockedRun.taskId))[0]?.n,1);

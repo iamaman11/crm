@@ -2314,7 +2314,42 @@ impl AutomationV2Service {
                     .collect();
                 gate
             });
+        let quota_usage = |used, limit| auto_wire::AutomationQuotaUsage {
+            used,
+            limit,
+            reached: used >= limit,
+            ..Default::default()
+        };
+        let quota_snapshot = matches!(
+            disposition,
+            WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_CAPACITY
+                | WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_RATE_LIMIT
+        )
+        .then(|| auto_wire::AutomationQuotaSnapshot {
+            rule_active: Some(quota_usage(
+                row.rule_active_attempts,
+                automation::MAX_RULE_ACTIVE_ATTEMPTS,
+            ))
+            .into(),
+            tenant_active: Some(quota_usage(
+                row.tenant_active_attempts,
+                automation::MAX_TENANT_ACTIVE_ATTEMPTS,
+            ))
+            .into(),
+            rule_recent: Some(quota_usage(
+                row.rule_recent_attempts,
+                automation::MAX_RULE_ATTEMPTS_PER_MINUTE,
+            ))
+            .into(),
+            tenant_recent: Some(quota_usage(
+                row.tenant_recent_attempts,
+                automation::MAX_TENANT_ATTEMPTS_PER_MINUTE,
+            ))
+            .into(),
+            ..Default::default()
+        });
         Ok(auto_wire::AutomationRun {
+            quota_snapshot: quota_snapshot.into(),
             import_result: import_result.into(),
             condition_evidence_available,
             condition_evidence,
