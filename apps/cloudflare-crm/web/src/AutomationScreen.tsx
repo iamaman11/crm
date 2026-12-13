@@ -1,5 +1,5 @@
 import {useCallback,useRef,useState} from "react";
-import {AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationActionAdmissionOutcome,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
+import {AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationActionAdmissionOutcome,AutomationStepKind,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
   AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility,TaskPriority} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
@@ -522,6 +522,30 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Подтвердить приостановку":["Confirm suspension","Potwierdź wstrzymanie"],
   "Подтвердить возобновление":["Confirm resumption","Potwierdź wznowienie"],
   "Не изменять активность":["Keep current activation","Nie zmieniaj aktywności"],
+  "История шагов и попыток":["Step and attempt history","Historia kroków i prób"],
+  "Неизвестный шаг":["Unknown step","Nieznany krok"],
+  "Намерение сохранено":["Intent stored","Zapisano zamiar"],
+  "Ожидание срока":["Waiting until due","Oczekiwanie na termin"],
+  "Ожидание завершено":["Wait released","Zakończono oczekiwanie"],
+  "Попытка начата":["Attempt started","Rozpoczęto próbę"],
+  "Аренда истекла":["Execution lease expired","Wygasła dzierżawa wykonania"],
+  "Повторяемая ошибка":["Retryable error","Błąd umożliwiający ponowienie"],
+  "Подтверждение неизвестно":["Confirmation unknown","Potwierdzenie nieznane"],
+  "Источник изменён":["Source changed","Zmieniono źródło"],
+  "Условие ложно":["Condition false","Warunek fałszywy"],
+  "Факт неизвестен":["Fact unknown","Fakt nieznany"],
+  "Согласование передано":["Approval delegated","Przekazano zatwierdzenie"],
+  "Согласовано":["Approved","Zatwierdzono"],
+  "Отклонено":["Rejected","Odrzucono"],
+  "Эскалация согласования":["Approval escalated","Eskalowano zatwierdzenie"],
+  "Срок согласования истёк":["Approval expired","Termin zatwierdzenia upłynął"],
+  "Следующая попытка":["Next attempt","Następna próba"],
+  "Не ранее":["Not before","Nie wcześniej niż"],
+  "Версия":["Version","Wersja"],
+  "Запрос":["Request","Żądanie"],
+  "Попыток исполнения: {attempt} из {limit}":["Execution attempts: {attempt} of {limit}","Próby wykonania: {attempt} z {limit}"],
+  "Следующий такт Cron автоматически сверит исходный Task receipt и продолжит тот же запуск.":["The next Cron tick will reconcile the original Task receipt and resume the same run.","Kolejny cykl Cron uzgodni pierwotne potwierdzenie zadania i wznowi to samo uruchomienie."],
+  "Task receipt":["Task receipt","Potwierdzenie zadania"],
   "История автоматизации":["Automation history","Historia automatyzacji"],
   "Запуски":["Runs","Uruchomienia"],
   "Фильтр по правилу:":["Rule filter:","Filtr reguły:"],
@@ -558,6 +582,30 @@ function processText(locale:string,source:string,parameters:Record<string,string
   const text=(locale==="en-GB"?variants?.[0]:locale==="pl-PL"?variants?.[1]:undefined)??source;
   return text.replace(/\{([a-z]+)\}/g,(_,name:string)=>parameters[name]??"");
 }
+
+// Step labels are presentation of the original persisted event, not inferred state.
+const stepLabels={
+  [AutomationStepKind.UNSPECIFIED]:"Неизвестный шаг",
+  [AutomationStepKind.CLAIMED]:"Намерение сохранено",
+  [AutomationStepKind.WAITING_TIME]:"Ожидание срока",
+  [AutomationStepKind.WAIT_RELEASED]:"Ожидание завершено",
+  [AutomationStepKind.STARTED]:"Попытка начата",
+  [AutomationStepKind.LEASE_EXPIRED]:"Аренда истекла",
+  [AutomationStepKind.REJECTED]:"Действие отклонено",
+  [AutomationStepKind.RETRYABLE]:"Повторяемая ошибка",
+  [AutomationStepKind.UNKNOWN]:"Подтверждение неизвестно",
+  [AutomationStepKind.COMMITTED]:"Действие подтверждено",
+  [AutomationStepKind.CANCELLED]:"Отмена",
+  [AutomationStepKind.SOURCE_STALE]:"Источник изменён",
+  [AutomationStepKind.CONDITION_FALSE]:"Условие ложно",
+  [AutomationStepKind.CONDITION_UNKNOWN]:"Факт неизвестен",
+  [AutomationStepKind.APPROVAL_DELEGATED]:"Согласование передано",
+  [AutomationStepKind.APPROVAL_GRANTED]:"Согласовано",
+  [AutomationStepKind.APPROVAL_REJECTED]:"Отклонено",
+  [AutomationStepKind.APPROVAL_ESCALATED]:"Эскалация согласования",
+  [AutomationStepKind.APPROVAL_EXPIRED]:"Срок согласования истёк",
+  [AutomationStepKind.RECOVERY_AUTHORIZED]:"Оператор разрешил дополнительную попытку",
+} satisfies Record<AutomationStepKind,string>;
 
 // Exhaustive presentation of the server's typed disposition, not a rule engine.
 function runDisposition(value:AutomationRunDisposition) {
@@ -2583,33 +2631,31 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             </li>)}</ol>}
         </section>
         {run.actionEvidence.length>1?<p>{tr("Защитный предел циклов графа")}: {run.attemptCount.toString()} / {run.attemptLimit.toString()}</p>:
-          <p>Попыток исполнения: {run.attemptCount.toString()} из {run.attemptLimit.toString()}</p>}
-        {run.waitCalendarId&&<p>Рабочий календарь ожидания: {run.waitCalendarId} · Версия {run.waitCalendarVersion.toString()}</p>}
-        {run.waitUntilUnixMillis>0n&&<p>Не ранее: {new Date(Number(run.waitUntilUnixMillis)).toISOString()}
-          {run.waitReleasedAtUnixMillis>0n&&" · Ожидание завершено"}</p>}
-        {run.stepHistory.length>0&&<details><summary>История шагов и попыток</summary>
+          <p>{tr("Попыток исполнения: {attempt} из {limit}",{attempt:run.attemptCount.toString(),limit:run.attemptLimit.toString()})}</p>}
+        {run.waitCalendarId&&<p>{tr("Рабочий календарь ожидания")}: {run.waitCalendarId} · {tr("Версия")} {run.waitCalendarVersion.toString()}</p>}
+        {run.waitUntilUnixMillis>0n&&<p>{tr("Не ранее")}: {new Date(Number(run.waitUntilUnixMillis)).toISOString()}
+          {run.waitReleasedAtUnixMillis>0n&&" · "+tr("Ожидание завершено")}</p>}
+        {run.stepHistory.length>0&&<details><summary>{tr("История шагов и попыток")}</summary>
           <ol>{run.stepHistory.map((step,index)=><li key={index}>
-            {["","Намерение сохранено","Ожидание срока","Ожидание завершено","Попытка начата","Аренда истекла",
-              "Действие отклонено","Повторяемая ошибка","Подтверждение неизвестно","Действие подтверждено","Отмена",
-              "Источник изменён","Условие ложно","Факт неизвестен","Согласование передано","Согласовано","Отклонено","Эскалация согласования","Срок согласования истёк","Оператор разрешил дополнительную попытку"][step.kind]??"Неизвестный шаг"}{step.actionNumber>0&&<> · {tr("Закреплённое действие")}: {run.actionEvidence.find(action=>action.actionNumber===step.actionNumber)?.taskSubject??String(step.actionNumber)}</>} ·
+            {tr(stepLabels[step.kind]??"Неизвестный шаг")}{step.actionNumber>0&&<> · {tr("Закреплённое действие")}: {run.actionEvidence.find(action=>action.actionNumber===step.actionNumber)?.taskSubject??String(step.actionNumber)}</>} ·
             {" "}{step.attempt.toString()} · {new Date(Number(step.atUnixMillis)).toISOString()} · {step.requestId}
             {step.errorCode&&" · "+tr(automationErrorLabel(step.errorCode))}
           </li>)}</ol>
         </details>}
         {run.lastErrorCode&&<p>{tr("Причина последней попытки:")} {tr(automationErrorLabel(run.lastErrorCode))}</p>}
         {run.disposition===AutomationRunDisposition.BACKOFF&&
-          <p>Следующая попытка: {dateMillisText(Number(run.nextAttemptAtUnixMillis))}</p>}
+          <p>{tr("Следующая попытка")}: {dateMillisText(Number(run.nextAttemptAtUnixMillis))}</p>}
         {run.status===AutomationRunStatus.CANCELLED&&
-          <p>Отмена: {run.cancelledBy} · Запрос: {run.cancelRequestId}</p>}
+          <p>{tr("Отмена")}: {run.cancelledBy} · {tr("Запрос")}: {run.cancelRequestId}</p>}
         {run.status===AutomationRunStatus.COMMITTED?
           <p><a href={taskHref(run.taskId,"")}>{tr("Открыть созданную задачу")}</a> ·
-            Task receipt: {run.taskRequestId}</p>:
+            {tr("Task receipt")}: {run.taskRequestId}</p>:
           <><p>{tr(state.detail)}</p>
             {isAdmin&&state.retry&&run.sourceType===AutomationTrigger.INTERACTION_CREATED&&
               <Button disabled={pending}
                 onClick={()=>void executeRun(run.ruleId,run.sourceId,run.ruleVersion)}>{tr("Восстановить исходный запуск")}</Button>}
             {state.retry&&run.sourceType!==AutomationTrigger.INTERACTION_CREATED&&
-              <p>Следующий такт Cron автоматически сверит исходный Task receipt и продолжит тот же запуск.</p>}
+              <p>{tr("Следующий такт Cron автоматически сверит исходный Task receipt и продолжит тот же запуск.")}</p>}
             {isAdmin&&run.canCancel&&run.actionEvidence.some(action=>action.receiptObserved)&&
               <p>{tr("Отмена остановит оставшиеся действия, но не удалит уже созданные задачи.")}</p>}
             {isAdmin&&run.canCancel&&<Button variant="secondary" disabled={pending}

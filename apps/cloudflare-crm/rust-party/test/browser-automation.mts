@@ -113,6 +113,15 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await expect(actionRegion).toContainText("Квитанция подтверждена: "+String(autoRun.task_request_id));
    await expect(actionRegion).toContainText("Действие подтверждено");
    await expect(actionRegion.getByRole("link",{name:"Открыть задачу действия",exact:true})).toHaveCount(1);
+   const stepHistory=historyFilter.locator("details").filter({has:page.getByText("История шагов и попыток",{exact:true})});
+   const stepSummary=stepHistory.getByText("История шагов и попыток",{exact:true});
+   await expect(stepSummary).toHaveCount(1);
+   await stepSummary.focus();
+   await stepSummary.press("Enter");
+   await expect(stepHistory.getByText(/Намерение сохранено ·/)).toBeVisible();
+   await expect(stepHistory.getByText(/Действие подтверждено ·/)).toBeVisible();
+   await stepSummary.press("Enter");
+   await expect(stepHistory.getByText(/Действие подтверждено ·/)).not.toBeVisible();
    const proof=await sql("SELECT run_request_digest,requested_by FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?",tenantA,autoTaskId);
    assert.equal(proof.length,1);assert.match(String(proof[0]?.run_request_digest),/^[a-f0-9]{64}$/);
    await historyFilter.getByText("Доказательства исходного запуска",{exact:true}).click();
