@@ -1539,11 +1539,19 @@ mod tests {
         ];
         let effects = plan.plan_effects(&nodes).unwrap();
         assert_eq!(
-            effects.iter().find(|effect| effect.key == "left").unwrap().reminder_after_seconds,
+            effects
+                .iter()
+                .find(|effect| effect.key == "left")
+                .unwrap()
+                .reminder_after_seconds,
             Some(0)
         );
         assert_eq!(
-            effects.iter().find(|effect| effect.key == "right").unwrap().reminder_after_seconds,
+            effects
+                .iter()
+                .find(|effect| effect.key == "right")
+                .unwrap()
+                .reminder_after_seconds,
             Some(60)
         );
         assert_eq!(effects[0].reminder_after_seconds, None);

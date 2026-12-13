@@ -1201,7 +1201,9 @@ pub(super) fn normalize_task_nodes(
         .collect::<Vec<_>>();
     for node in &mut ordered {
         node.depends_on.sort_unstable();
-        let reminder = node.reminder_after_seconds.unwrap_or(input.reminder_after_seconds);
+        let reminder = node
+            .reminder_after_seconds
+            .unwrap_or(input.reminder_after_seconds);
         let due = node.due_after_seconds.unwrap_or(shortest_due);
         if reminder > due {
             return Err(invalid("ACTIVITIES_AUTOMATION_BRANCH_DEADLINE_INVALID"));

@@ -2162,7 +2162,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // Publish a new enabled revision before the second Task exists.
    // The original run must retain its admitted plan and authority.
    const serialRevision=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
-     ...serialRule,draftActions:[{...serialRule.draftActions[0],dueAfterSeconds:2400n,retryDelaySeconds:11n}],
+     ...serialRule,draftActions:[{...serialRule.draftActions[0],dueAfterSeconds:2400n,retryDelaySeconds:11n,reminderAfterSeconds:0n}],
      precondition:{...key("serial-deadline-v2"),expectedVersion:1n}
    });
    assert.equal(serialRevision.status,200,formatRpcFailure(serialRevision));
@@ -2170,6 +2170,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const serialPlanV2=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:serialRuleId,version:2n,interactionId:sourceId});
    assert.equal(serialPlanV2.status,200,formatRpcFailure(serialPlanV2));
    assert.deepEqual(serialPlanV2.body.hypotheticalEffects.map(node=>node.dueAfterSeconds),[900n,2400n]);
+   assert.deepEqual(serialPlanV2.body.hypotheticalEffects.map(node=>node.reminderAfterSeconds),[300n,0n]);
+   assert.equal(serialRevision.body.rule?.draftActions[0]?.reminderAfterSeconds,0n);
    assert.deepEqual(serialPlanV2.body.hypotheticalEffects.map(node=>node.retryDelaySeconds),[5n,11n]);
    const serialPlanV1=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:serialRuleId,version:1n,interactionId:sourceId});
    assert.equal(serialPlanV1.status,200,formatRpcFailure(serialPlanV1));
@@ -2179,6 +2181,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.ok(pinnedRead);
    assert.deepEqual(pinnedRead.actionEvidence.map(node=>[node.taskId,node.dueAfterSeconds,node.dependsOnTaskIds]),serialPlanV1.body.hypotheticalEffects.map(node=>[node.taskId,node.dueAfterSeconds,node.dependsOnTaskIds]));
    assert.deepEqual(pinnedRead.actionEvidence.map(node=>node.retryDelaySeconds),[5n,7n]);
+   assert.deepEqual(pinnedRead.actionEvidence.map(node=>node.reminderAfterSeconds),[300n,1200n]);
    assert.deepEqual(await simulationCounts(),pinnedReadBefore);
    assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",secondTask),[]);
    // Respect the original action deadline, including after rule publication.
@@ -2598,7 +2601,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const dagRuleId="w10-executable-diamond-"+suffix;
    const dagRule={...serialRule,ruleId:dagRuleId,draftActions:[
      {key:"c-join",dependsOn:["b-branch","a-branch"],subject:"DAG join "+suffix,priority:4,dueAfterSeconds:2700n},
-     {key:"b-branch",dependsOn:["primary"],subject:"DAG B "+suffix,priority:2,dueAfterSeconds:1800n},
+     {key:"b-branch",dependsOn:["primary"],subject:"DAG B "+suffix,priority:2,dueAfterSeconds:1800n,reminderAfterSeconds:0n},
      {key:"a-branch",dependsOn:["primary"],subject:"DAG A "+suffix,priority:1,dueAfterSeconds:1200n}
    ]};
    const dagDraft=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate:dagRule,baseVersion:0n,precondition:key("dag-draft")});
@@ -2613,6 +2616,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,dagPublish)).body.receipt?.replayed,true);
    const dagBefore=await simulationCounts();
    const dagPlan=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:dagRuleId,version:1n,interactionId:sourceId});
+   assert.deepEqual(dagPlan.body.hypotheticalEffects.map(node=>node.reminderAfterSeconds),[300n,300n,0n,300n]);
    assert.equal(dagPlan.status,200,formatRpcFailure(dagPlan));
    const dagEffects=dagPlan.body.hypotheticalEffects;
    assert.deepEqual(dagEffects.map(node=>node.key),["primary","a-branch","b-branch","c-join"]);
