@@ -433,7 +433,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .retry_attempt_limit
                                 .unwrap_or(attempt_limit)
                                 .min(attempt_limit),
-                            approval_required: preview.rule.approval_mode != "none",
+                            approval_required: preview.rule.approval_mode != "none" || effect.approval_policy.is_some(),
+                            action_approval_policy: effect.approval_policy.as_ref().map(Self::node_approval_wire).into(),
                             ..Default::default()
                         }
                     })
@@ -472,7 +473,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 response.due_after_seconds = plan.due_after_seconds.unwrap_or_default();
                 response.reminder_after_seconds = preview.rule.reminder_after_seconds;
                 response.wait_after_seconds = preview.rule.wait_after_seconds;
-                response.approval_required = preview.rule.approval_mode != "none";
+                response.approval_required = preview.rule.approval_mode != "none"
+                    || response.hypothetical_effects.iter().any(|effect| effect.approval_required);
             }
         }
         RpcResponse::ok(response)
@@ -922,6 +924,58 @@ impl auto_wire::AutomationService for AutomationV2Service {
 }
 
 impl AutomationV2Service {
+    fn node_approval_policy(
+        policy: &auto_wire::AutomationApprovalPolicy,
+    ) -> Result<crm_activities::automation_approvals::ActionApprovalPolicy, ConnectError> {
+        use crm_activities::automation_approvals::{ActionApprovalPolicy, ApprovalMode, ApprovalPolicy};
+        use auto_wire::AutomationApprovalMode as Mode;
+        let mode = match policy.mode {
+            buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_SINGLE) => ApprovalMode::Single,
+            buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_SERIAL) => ApprovalMode::Serial,
+            buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_PARALLEL) => ApprovalMode::Parallel,
+            _ => return Err(ConnectError::invalid_argument("ACTIVITIES_AUTOMATION_APPROVAL_POLICY_INVALID")),
+        };
+        let value = ActionApprovalPolicy {
+            policy: ApprovalPolicy {
+                mode,
+                first_approver: policy.first_approver.clone(),
+                second_approver: policy.second_approver.clone(),
+                delay_seconds: policy.delay_seconds,
+                expiry_seconds: policy.expiry_seconds,
+                join_any: policy.join_any,
+            },
+            escalation_slot: policy.escalation_slot,
+            escalation_approver: policy.escalation_approver.clone(),
+            escalation_after_seconds: policy.escalation_after_seconds,
+        };
+        value.validate().map_err(|error| ConnectError::invalid_argument(error.code))?;
+        Ok(value)
+    }
+
+    fn node_approval_wire(
+        value: &crm_activities::automation_approvals::ActionApprovalPolicy,
+    ) -> auto_wire::AutomationApprovalPolicy {
+        use crm_activities::automation_approvals::ApprovalMode;
+        use auto_wire::AutomationApprovalMode as Mode;
+        auto_wire::AutomationApprovalPolicy {
+            mode: match value.policy.mode {
+                ApprovalMode::None => Mode::AUTOMATION_APPROVAL_MODE_UNSPECIFIED,
+                ApprovalMode::Single => Mode::AUTOMATION_APPROVAL_MODE_SINGLE,
+                ApprovalMode::Serial => Mode::AUTOMATION_APPROVAL_MODE_SERIAL,
+                ApprovalMode::Parallel => Mode::AUTOMATION_APPROVAL_MODE_PARALLEL,
+            }.into(),
+            first_approver: value.policy.first_approver.clone(),
+            second_approver: value.policy.second_approver.clone(),
+            delay_seconds: value.policy.delay_seconds,
+            expiry_seconds: value.policy.expiry_seconds,
+            join_any: value.policy.join_any,
+            escalation_slot: value.escalation_slot,
+            escalation_approver: value.escalation_approver.clone(),
+            escalation_after_seconds: value.escalation_after_seconds,
+            ..Default::default()
+        }
+    }
+
     fn task_nodes(
         nodes: &[auto_wire::AutomationSimulationTaskNode],
     ) -> Result<Vec<crm_activities::automation::TaskActionNode>, ConnectError> {
@@ -954,6 +1008,7 @@ impl AutomationV2Service {
                         .then_some(node.retry_delay_seconds),
                     retry_attempt_limit: (node.retry_attempt_limit != 0)
                         .then_some(node.retry_attempt_limit),
+                    approval_policy: node.approval_policy.as_option().map(Self::node_approval_policy).transpose()?,
                 })
             })
             .collect::<Result<Vec<_>, ConnectError>>()
@@ -1532,6 +1587,7 @@ impl AutomationV2Service {
             decided_at_unix_millis: row.decided_at_unix_millis,
             original_request_id: row.request_id.clone(),
             delegate_email: row.delegate_email.clone(),
+            action_number: row.action_number,
             ..Default::default()
         })
     }
@@ -1666,6 +1722,7 @@ impl AutomationV2Service {
                         due_after_seconds: node.due_after_seconds.unwrap_or_default(),
                         retry_delay_seconds: node.retry_delay_seconds.unwrap_or_default(),
                         retry_attempt_limit: node.retry_attempt_limit.unwrap_or_default(),
+                        approval_policy: node.approval_policy.as_ref().map(Self::node_approval_wire).into(),
                         ..Default::default()
                     }
                 })
@@ -1755,6 +1812,7 @@ impl AutomationV2Service {
             request_id: row.request_id.clone(),
             at_unix_millis: row.at_unix_millis,
             error_code: row.error_code.clone(),
+            action_number: row.action_number,
             ..Default::default()
         })
     }
@@ -2030,9 +2088,16 @@ impl AutomationV2Service {
                             }
                         })
                         .collect();
-                    let approval_gate_status = approval_gate
+                    let action_approval_gate = action.approval_gate.as_ref()
+                        .map(Self::approval_gate)
+                        .transpose()?
+                        .map(|mut gate| {
+                            gate.covered_task_ids = vec![action.effect_key.clone()];
+                            gate
+                        });
+                    let approval_gate_status = action_approval_gate
                         .as_ref()
-                        .filter(|gate| gate.covered_task_ids.contains(&action.effect_key))
+                        .or(approval_gate.as_ref())
                         .map_or_else(Default::default, |gate| gate.status);
                     evidence.push(auto_wire::AutomationActionEvidence {
                         action_number: action.action_number,
@@ -2053,6 +2118,7 @@ impl AutomationV2Service {
                         attempt_limit: action.attempt_limit,
                         retry_not_before_unix_millis: action.retry_not_before_unix_millis,
                         approval_gate_status,
+                        action_approval_gate: action_approval_gate.into(),
                         attempt_count: action.effect_attempt_count,
                         receipt_observed: action.receipt_request_id.is_some(),
                         confirmed_request_id: action.confirmed_request_id.unwrap_or_default(),
