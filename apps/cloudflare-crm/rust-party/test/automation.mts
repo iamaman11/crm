@@ -2070,11 +2070,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(BigInt(String(deadline.due)),BigInt(String(deadline.task_due_anchor_millis))*1_000_000n+900_000_000_000n);
    assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,decisionRequest)).body.receipt?.replayed,true);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",decisionTaskId))[0]?.n,1);
-   const actionEvidence=()=>sql("SELECT e.action_number,e.action_kind,e.effect_key,e.intent_json,e.receipt_request_id,e.confirmed_request_id,e.run_status,e.attempt_count FROM crm_activity_automation_action_evidence e WHERE e.tenant=? AND e.effect_key=?","tenant-a",decisionTaskId);
+   const actionEvidence=()=>sql("SELECT e.action_number,e.action_kind,e.capability_version,e.effect_key,e.intent_json,e.receipt_request_id,e.confirmed_request_id,e.run_status,e.attempt_count FROM crm_activity_automation_action_evidence e WHERE e.tenant=? AND e.effect_key=?","tenant-a",decisionTaskId);
    const actions=await actionEvidence();
    assert.equal(actions.length,1);
    const action=actions[0];assert.ok(action);
    assert.equal(action.action_number,1);assert.equal(action.action_kind,"create_task");
+   assert.equal(action.capability_version,2);
    assert.equal(action.effect_key,decisionTaskId);assert.equal(action.run_status,"committed");
    assert.equal(action.attempt_count,1);
    assert.equal(JSON.parse(String(action.intent_json)).subject,decisionState.subject);
@@ -2089,6 +2090,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(typedActions.length,1);
    const typedAction=typedActions[0];assert.ok(typedAction);
    assert.equal(typedAction.actionNumber,1);assert.equal(typedAction.kind,1);
+   assert.equal(typedAction.capabilityVersion,2);
+   assert.equal(typedAction.capabilityMethod,"crm.activities.v2.TaskService/CreateTask");
    assert.equal(typedAction.taskId,decisionTaskId);assert.equal(typedAction.attemptCount,1n);
    assert.equal(typedAction.dueAfterSeconds,900n);
    assert.deepEqual(typedAction.dependsOnTaskIds,[]);
@@ -2104,6 +2107,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(listed.length,1);assert.deepEqual(listed[0]?.actionEvidence,typedActions);
    assert.deepEqual(await simulationCounts(),readBefore);
    await assert.rejects(()=>sql("UPDATE crm_activity_automation_action_intents SET intent_json='{}' WHERE tenant=? AND effect_key=?","tenant-a",decisionTaskId),/AUTOMATION_ACTION_INTENT_IMMUTABLE/);
+   await assert.rejects(()=>sql("UPDATE crm_activity_automation_action_intents SET capability_version=3 WHERE tenant=? AND effect_key=?","tenant-a",decisionTaskId),/AUTOMATION_ACTION_INTENT_IMMUTABLE/);
    await assert.rejects(()=>sql("DELETE FROM crm_activity_automation_action_intents WHERE tenant=? AND effect_key=?","tenant-a",decisionTaskId),/AUTOMATION_ACTION_INTENT_RETAINED/);
    await assert.rejects(()=>sql("INSERT INTO crm_activity_automation_action_intents(tenant,run_seq,action_number,action_kind,effect_key,intent_json) VALUES(?,?,2,'create_task',?,'{}')","tenant-a",Number(originalRun[0]?.seq),decisionTaskId+"-forged"),/AUTOMATION_ACTION_INTENT_MISMATCH/);
    assert.deepEqual(await sql("SELECT effect_key FROM crm_activity_automation_action_evidence WHERE tenant=? AND effect_key=?","tenant-b",decisionTaskId),[]);
@@ -2146,6 +2150,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const serialPlan=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:serialRuleId,version:1n,interactionId:sourceId});
    assert.equal(serialPlan.status,200,formatRpcFailure(serialPlan));
    assert.deepEqual(serialPlan.body.hypotheticalEffects.map(node=>node.key),["primary","follow-up"]);
+   assert.deepEqual(serialPlan.body.hypotheticalEffects.map(node=>node.capabilityVersion),[2,2]);
+   assert.ok(serialPlan.body.hypotheticalEffects.every(node=>node.capabilityMethod==="crm.activities.v2.TaskService/CreateTask"));
    assert.deepEqual(serialPlan.body.hypotheticalEffects.map(node=>node.priority),[4,1]);
    assert.deepEqual(serialPlan.body.hypotheticalEffects.map(node=>node.dueAfterSeconds),[900n,1800n]);
    assert.deepEqual(serialPlan.body.hypotheticalEffects.map(node=>node.reminderAfterSeconds),[300n,1200n]);
@@ -2269,6 +2275,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(serialRun.body.run?.ruleVersion,1n);
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.reminderAfterSeconds),[300n,1200n]);
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.assigneeEmail),[serialRule.assigneeEmail,"native-a@example.test"]);
+   assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>[node.capabilityMethod,node.capabilityVersion]),serialPlan.body.hypotheticalEffects.map(node=>[node.capabilityMethod,node.capabilityVersion]));
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.retryDelaySeconds),[5n,7n]);
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.dependsOnTaskIds),serialPlan.body.hypotheticalEffects.map(node=>node.dependsOnTaskIds));
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>[node.taskSubject,node.taskPriority,node.dueAfterSeconds]),serialPlan.body.hypotheticalEffects.map(node=>[node.subject,node.priority,node.dueAfterSeconds]));

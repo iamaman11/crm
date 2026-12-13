@@ -422,6 +422,10 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .map(|id| id.as_str().to_owned())
                                 .collect(),
                             subject: effect.subject,
+                            capability_version: automation::ActionKind::CreateTask.capability_version(),
+                            capability_method: automation::ActionKind::CreateTask
+                                .capability_method()
+                                .to_owned(),
                             assignee_email: match &effect.target {
                                 crm_activities::TaskOwner::Actor(actor) => actor.as_str().to_owned(),
                                 crm_activities::TaskOwner::Team(_) => String::new(),
@@ -2192,8 +2196,14 @@ impl AutomationV2Service {
                         .map_or_else(Default::default, |gate| gate.status);
                     evidence.push(auto_wire::AutomationActionEvidence {
                         action_number: action.action_number,
-                        kind: auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_TASK
-                            .into(),
+                        kind: match action.action_kind {
+                            automation::ActionKind::CreateTask => {
+                                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_TASK
+                            }
+                        }
+                        .into(),
+                        capability_version: action.capability_version,
+                        capability_method: action.action_kind.capability_method().to_owned(),
                         task_id: action.effect_key,
                         depends_on_task_ids: action.depends_on_task_ids,
                         task_subject: intent.subject,

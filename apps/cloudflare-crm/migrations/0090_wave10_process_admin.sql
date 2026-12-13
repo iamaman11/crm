@@ -1904,6 +1904,9 @@ CREATE TABLE crm_activity_automation_action_intents (
  run_seq INTEGER NOT NULL,
  action_number INTEGER NOT NULL CHECK(action_number BETWEEN 1 AND 16),
  action_kind TEXT NOT NULL CHECK(action_kind='create_task'),
+ -- create_task is permanently bound to the existing TaskService.CreateTask v2.
+ -- A future incompatible capability must have a distinct binding, not reinterpret this one.
+ capability_version INTEGER NOT NULL DEFAULT 2 CHECK(capability_version=2),
  effect_key TEXT NOT NULL,
  intent_json TEXT NOT NULL CHECK(json_valid(intent_json)),
  PRIMARY KEY(tenant,run_seq,action_number),
@@ -2135,7 +2138,7 @@ END;
 -- owner remains authoritative, even if a Worker stopped before reconciling
 -- the parent run. This view performs no writes.
 CREATE VIEW crm_activity_automation_action_evidence AS
- SELECT i.tenant,i.run_seq,i.action_number,i.action_kind,i.effect_key,i.intent_json,
+ SELECT i.tenant,i.run_seq,i.action_number,i.action_kind,i.capability_version,i.effect_key,i.intent_json,
  a.status AS run_status,a.cancel_request_id,e.attempt_count,
  e.lease_request_id,e.lease_until_unix_millis,e.next_attempt_at_unix_millis,
  e.due_anchor_millis,e.failure_kind,e.last_error_code,

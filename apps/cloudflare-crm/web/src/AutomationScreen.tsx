@@ -352,6 +352,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Название задачи ветви":["Branch task title","Tytuł zadania gałęzi"],
   "Приоритет задачи ветви":["Branch task priority","Priorytet zadania gałęzi"],
   "Ответственный действия":["Action assignee","Odpowiedzialny za działanie"],
+  "Операция владельца":["Owner operation","Operacja właściciela"],
   "Срок задачи ветви (секунды)":["Branch task deadline (seconds)","Termin zadania gałęzi (sekundy)"],
   "Напоминание ветви (секунды; пусто — как в правиле, 0 — отключить)":["Branch reminder (seconds; blank = inherit, 0 = disable)","Przypomnienie gałęzi (sekundy; puste = dziedzicz, 0 = wyłącz)"],
   "Напоминание ветви должно быть целым числом от 0 до 31 536 000.":["Branch reminder must be an integer from 0 to 31,536,000.","Przypomnienie gałęzi musi być liczbą całkowitą od 0 do 31 536 000."],
@@ -1405,6 +1406,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
           <h4>{tr("План пробного графа")}</h4>
           <ol>{result.hypotheticalEffects.map(effect=><li key={effect.key}>
             <strong>{effect.key}</strong> · {effect.subject} · {tr(actionPriorityLabel(effect.priority))} · {effect.dueAfterSeconds.toString()} {tr("сек.")}
+            <p>{tr("Операция владельца")}: {effect.capabilityMethod} · v{effect.capabilityVersion}</p>
             <p>{tr("Ответственный действия")}: {effect.ownerTeamId?tr("Команда")+": "+effect.ownerTeamId:effect.assigneeEmail}</p>
             <p>{tr("Напоминание")}: {effect.reminderAfterSeconds.toString()} {tr("сек.")}</p>
             <p>{tr("Базовая задержка повтора")}: {effect.retryDelaySeconds.toString()} {tr("сек.")} · {tr("Лимит попыток действия")}: {effect.attemptLimit.toString()}</p>
@@ -2480,6 +2482,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               {action.kind===AutomationActionKind.CREATE_TASK?tr("Создать задачу"):tr("Неизвестный тип действия")} · {action.taskId} · {tr("Попыток исполнения")}: {action.attemptCount.toString()}
               {action.taskSubject&&<p>{tr("Закреплённое действие")}: {action.taskSubject} · {tr(actionPriorityLabel(action.taskPriority))}
                 {action.dueAfterSeconds>0n&&<> · {tr("Относительный срок")}: {action.dueAfterSeconds.toString()} {tr("сек.")}</>}</p>}
+              <p>{tr("Операция владельца")}: {action.capabilityMethod} · v{action.capabilityVersion}</p>
               <p>{tr("Ответственный действия")}: {action.ownerTeamId?tr("Команда")+": "+action.ownerTeamId:action.assigneeEmail}</p>
               <p>{tr("Напоминание")}: {action.reminderAfterSeconds.toString()} {tr("сек.")}</p>
               <p>{tr("Базовая задержка повтора")}: {action.retryDelaySeconds.toString()} {tr("сек.")} · {tr("Лимит попыток действия")}: {action.attemptLimit.toString()}</p>

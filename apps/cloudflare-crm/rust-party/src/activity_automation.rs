@@ -385,10 +385,32 @@ pub(super) struct ActionRecoveryRow {
     pub authorized_at_unix_millis: i64,
 }
 
+/// The persisted kind is permanently bound to this owner contract.
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ActionKind {
+    CreateTask,
+}
+
+impl ActionKind {
+    pub(super) const fn capability_version(self) -> i32 {
+        match self {
+            Self::CreateTask => 2,
+        }
+    }
+
+    pub(super) const fn capability_method(self) -> &'static str {
+        match self {
+            Self::CreateTask => "crm.activities.v2.TaskService/CreateTask",
+        }
+    }
+}
+
 #[derive(Clone, Deserialize)]
 pub(super) struct ActionEvidenceRow {
     pub action_number: i32,
-    pub action_kind: String,
+    pub action_kind: ActionKind,
+    pub capability_version: i32,
     pub effect_key: String,
     pub depends_on_task_ids: Vec<String>,
     pub due_delay_seconds: i64,
@@ -455,6 +477,17 @@ impl ActionEvidenceRow {
     pub(super) fn task_intent(&self) -> Result<ActionTaskIntent, ConnectError> {
         serde_json::from_str(&self.intent_json).map_err(|_| storage())
     }
+
+    fn create_task_input(&self) -> Result<activity_tasks::CreateInput, ConnectError> {
+        if self.action_kind != ActionKind::CreateTask
+            || self.capability_version != self.action_kind.capability_version()
+        {
+            return Err(ConnectError::failed_precondition(
+                "ACTIVITIES_AUTOMATION_CAPABILITY_UNSUPPORTED",
+            ));
+        }
+        serde_json::from_str(&self.intent_json).map_err(|_| storage())
+    }
 }
 
 impl RunRow {
@@ -471,7 +504,7 @@ impl RunRow {
                 && actions.len() == intents.len() + 1
                 && actions.iter().enumerate().all(|(index, action)| {
                     action.action_number as usize == index + 1
-                        && action.action_kind == "create_task"
+                        && action.capability_version == action.action_kind.capability_version()
                         && (0..=action.due_delay_seconds).contains(&action.reminder_after_seconds)
                         && (index != 0
                             || action.reminder_after_seconds == self.reminder_after_seconds)
@@ -2050,6 +2083,7 @@ const RUN_SELECT: &str = concat!(
     " SELECT kind,attempt,request_id,at_unix_millis,error_code,action_number FROM crm_activity_automation_step_history",
     " WHERE tenant=a.tenant AND run_seq=a.seq ORDER BY seq) h) AS step_history_json,",
     "(SELECT json_group_array(json_object('action_number',e.action_number,'action_kind',e.action_kind,",
+    "'capability_version',e.capability_version,",
     "'effect_key',e.effect_key,'intent_json',e.intent_json,'attempt_count',e.attempt_count,",
     "'due_delay_seconds',CASE WHEN e.action_number=1 THEN a.task_due_delay_seconds ELSE COALESCE((SELECT",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].due_after_seconds')",
@@ -3255,8 +3289,7 @@ async fn execute_claimed(
     }
     let actions = row.action_evidence()?;
     let action = actions.first().ok_or_else(storage)?;
-    let mut input: activity_tasks::CreateInput =
-        serde_json::from_str(&action.intent_json).map_err(|_| storage())?;
+    let mut input = action.create_task_input()?;
     if input.id != row.task_id {
         return Err(ConnectError::unavailable(
             "ACTIVITIES_AUTOMATION_INTENT_MISMATCH",
@@ -3500,8 +3533,7 @@ async fn execute_graph_action(
     } else {
         action
     };
-    let mut input: activity_tasks::CreateInput =
-        serde_json::from_str(&action.intent_json).map_err(|_| storage())?;
+    let mut input = action.create_task_input()?;
     if input.id != action.effect_key {
         return Err(storage());
     }

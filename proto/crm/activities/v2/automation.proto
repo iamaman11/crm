@@ -543,6 +543,9 @@ message AutomationActionEvidence {
   // Original planned target, not the current Task owner.
   string assignee_email = 21;
   string owner_team_id = 22;
+  // Immutable owner contract of the admitted action.
+  int32 capability_version = 23;
+  string capability_method = 24;
 }
 message AutomationRun {
   string rule_id = 1;
@@ -806,6 +809,9 @@ message AutomationSimulationTaskEffect {
   int64 reminder_after_seconds = 11;
   string assignee_email = 12;
   string owner_team_id = 13;
+  // Exact owner contract used by the planned effect.
+  int32 capability_version = 14;
+  string capability_method = 15;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;
