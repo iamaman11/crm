@@ -15,6 +15,74 @@ import {SearchField} from "./SearchField";
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Автоматизация":["Automation","Automatyzacja"],
+  "Настройте, когда создавать задачу, кому её назначить и нужно ли согласование. Автоматические правила работают даже при закрытом CRM.":["Configure when to create a task, who owns it and whether approval is required. Automatic rules work even when CRM is closed.","Skonfiguruj, kiedy tworzyć zadanie, komu je przypisać i czy wymaga zatwierdzenia. Reguły automatyczne działają nawet po zamknięciu CRM."],
+  "Автоматические правила проверяются каждые пять минут. Решения, попытки, отмены и результаты видны в истории запусков.":["Automatic rules are checked every five minutes. Decisions, attempts, cancellations and results appear in run history.","Reguły automatyczne są sprawdzane co pięć minut. Decyzje, próby, anulowania i wyniki są widoczne w historii uruchomień."],
+  "Правила автоматизации":["Automation rules","Reguły automatyzacji"],
+  "Правила":["Rules","Reguły"],
+  "Правило":["Rule","Reguła"],
+  "Поля процесса":["Process fields","Pola procesu"],
+  "Активно":["Active","Aktywna"],
+  "Отключено":["Disabled","Wyłączona"],
+  "Событие":["Event","Zdarzenie"],
+  "Ответственный":["Owner","Odpowiedzialny"],
+  "Срок после начала создания задачи":["Deadline after task creation starts","Termin od rozpoczęcia tworzenia zadania"],
+  "Ожидание до выполнения":["Wait before execution","Oczekiwanie przed wykonaniem"],
+  "Условия: {count} групп (ИЛИ), внутри каждой — И.":["Conditions: {count} OR groups, with AND within each group.","Warunki: {count} grup LUB, wewnątrz każdej — ORAZ."],
+  "Ожидание":["Wait","Oczekiwanie"],
+  "срок согласования":["approval deadline","termin zatwierdzenia"],
+  "Эскалация шага {step} через {seconds} сек.":["Escalation of step {step} after {seconds} s.","Eskalacja kroku {step} po {seconds} s."],
+  "Редактировать":["Edit","Edytuj"],
+  "Выполнить для взаимодействия":["Run for interaction","Uruchom dla interakcji"],
+  "История этого правила":["History of this rule","Historia tej reguły"],
+  "Сохранённые черновики":["Saved drafts","Zapisane wersje robocze"],
+  "Черновик правила":["Rule draft","Wersja robocza reguły"],
+  "Черновик":["Draft","Wersja robocza"],
+  "Основа":["Base","Podstawa"],
+  "Открыть черновик":["Open draft","Otwórz wersję roboczą"],
+  "Перенести на текущую версию":["Rebase draft on current revision","Przenieś na bieżącą wersję"],
+  "Опубликовать сохранённый черновик":["Publish saved draft","Opublikuj zapisaną wersję roboczą"],
+  "Ручное исполнение":["Manual execution","Wykonanie ręczne"],
+  "Взаимодействие — источник":["Source interaction","Interakcja źródłowa"],
+  "ID существующего взаимодействия":["Existing interaction ID","ID istniejącej interakcji"],
+  "Выберите активное правило и запустите его. Повторный запуск не создаёт новую задачу: сервер использует идентичный Task receipt и зафиксированный источник события.":["Select an active rule and run it. A replay does not create another task: the server uses the same Task receipt and pinned event source.","Wybierz aktywną regułę i uruchom ją. Ponowienie nie tworzy kolejnego zadania: serwer używa tego samego potwierdzenia Task i utrwalonego źródła zdarzenia."],
+  "Выберите событие, название задачи и ответственного. При необходимости добавьте условия, ожидание и согласование. Отключение правила запрещает новые исполнения; история сохраняется.":["Select the event, task title and owner. Add conditions, waiting and approval as needed. Disabling a rule prevents new runs; history is preserved.","Wybierz zdarzenie, tytuł zadania i osobę odpowiedzialną. W razie potrzeby dodaj warunki, oczekiwanie i zatwierdzenie. Wyłączenie reguły blokuje nowe uruchomienia; historia zostaje zachowana."],
+  "Дополнительные поля процесса":["Additional process fields","Dodatkowe pola procesu"],
+  "Результаты проверки условий":["Condition evaluation results","Wyniki sprawdzania warunków"],
+  "Правило без условий.":["Rule has no conditions.","Reguła bez warunków."],
+  "Выполнено":["Matched","Spełniony"],
+  "Не выполнено":["Not matched","Niespełniony"],
+  "Неизвестный результат":["Unknown result","Nieznany wynik"],
+  "Для исторического запуска отдельные результаты условий не сохранены.":["Individual condition results were not saved for this historical run.","Dla historycznego uruchomienia nie zapisano wyników poszczególnych warunków."],
+  "Сделка":["Deal","Transakcja"],
+  "Обращение":["Case","Zgłoszenie"],
+  "Снимки здоровья":["Health snapshots","Migawki kondycji"],
+  "Исходная задача":["Source task","Zadanie źródłowe"],
+  "Оригинальный запрос":["Original request","Pierwotne żądanie"],
+  "Доказательства исходного запуска":["Original run evidence","Dowody pierwotnego uruchomienia"],
+  "Инициатор":["Initiator","Inicjator"],
+  "ID события":["Event ID","ID zdarzenia"],
+  "Создан":["Created","Utworzono"],
+  "Подтверждён":["Confirmed","Potwierdzono"],
+  "Не сохранён":["Not saved","Nie zapisano"],
+  "Не сохранено":["Not saved","Nie zapisano"],
+  "Нет отметки подтверждения":["No confirmation timestamp","Brak czasu potwierdzenia"],
+  "SHA-256 исходного намерения":["Original intent SHA-256","SHA-256 pierwotnego zamiaru"],
+  "Историческое доказательство отсутствует":["Historical evidence unavailable","Brak historycznego dowodu"],
+  "Хеш фиксирует исходное намерение запуска, а не все значения источника. Содержимое исходного запроса и ключ повторного исполнения не раскрываются.":["The hash identifies the original run intent, not every source value. The original request contents and replay key are not disclosed.","Skrót identyfikuje pierwotny zamiar uruchomienia, a nie wszystkie wartości źródła. Treść pierwotnego żądania i klucz ponowienia nie są ujawniane."],
+  "Согласуемая задача":["Task for approval","Zadanie do zatwierdzenia"],
+  "Исполнитель":["Assignee","Wykonawca"],
+  "Срок задачи после начала создания":["Task deadline after creation starts","Termin zadania od rozpoczęcia tworzenia"],
+  "Срок задачи":["Task deadline","Termin zadania"],
+  "Объединение":["Join","Połączenie"],
+  "достаточно одного одобрения":["one approval is sufficient","wystarczy jedna zgoda"],
+  "требуются оба одобрения":["both approvals required","wymagane są obie zgody"],
+  "Истекает":["Expires","Wygasa"],
+  "Одобрить запуск":["Approve run","Zatwierdź uruchomienie"],
+  "Отклонить запуск":["Reject run","Odrzuć uruchomienie"],
+  "Передать свой голос действующему администратору":["Delegate your vote to an active administrator","Przekaż swój głos aktywnemu administratorowi"],
+  "Передать согласование":["Delegate approval","Przekaż zatwierdzenie"],
+  "Подтверждённых запусков с измеренным временем: {count}. Включено ожидание согласований и сроков. Сводка — текущий снимок, не только текущая страница. История ошибок учитывает зафиксированные отклонённые, повторяемые и неопределённые результаты исполнения, даже после восстановления. Не включает ошибки до создания запуска. Денежные затраты не измеряются.":["Confirmed runs with measured duration: {count}. Approval and deadline waits are included. The summary is a current snapshot, not just the current page. Error history includes recorded rejected, retryable and unknown execution outcomes, even after recovery. Errors before run creation are excluded. Monetary costs are not measured.","Potwierdzone uruchomienia ze zmierzonym czasem: {count}. Uwzględniono oczekiwanie na zatwierdzenie i terminy. Podsumowanie to bieżąca migawka, a nie tylko bieżąca strona. Historia błędów obejmuje zapisane odrzucone, ponawialne i nieznane wyniki wykonania, również po odzyskaniu. Nie obejmuje błędów przed utworzeniem uruchomienia. Koszty pieniężne nie są mierzone."],
   "Текущая версия выбранного правила":["Current revision of selected rule","Bieżąca wersja wybranej reguły"],
   "Все правила":["All rules","Wszystkie reguły"],
   "Поиск по ID или названию черновика":["Search draft ID or title","Szukaj ID lub nazwy wersji roboczej"],
@@ -1988,13 +2056,13 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
       if(runFilter===ruleId&&runCursor==="")await runs.reload();
       else {setRunFilter(ruleId);setLookupDraft("");setLookupId("");setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRecoveryQueue("all");setRunCursor("");}
     });
-  return <div style={{minWidth:0,overflowWrap:"anywhere"}}>
-    <PageHeader title="Автоматизация"
-      description="Настройте, когда создавать задачу, кому её назначить и нужно ли согласование. Автоматические правила работают даже при закрытом CRM."/>
-    <p>Автоматические правила проверяются каждые пять минут. Решения, попытки, отмены и результаты видны в истории запусков.</p>
+  return <div lang={locale} style={{minWidth:0,overflowWrap:"anywhere"}}>
+    <PageHeader title={tr("Автоматизация")}
+      description={tr("Настройте, когда создавать задачу, кому её назначить и нужно ли согласование. Автоматические правила работают даже при закрытом CRM.")}/>
+    <p>{tr("Автоматические правила проверяются каждые пять минут. Решения, попытки, отмены и результаты видны в истории запусков.")}</p>
     <QueryNotice query={me}/>
-    <section aria-label="Правила автоматизации">
-      <h2>Правила</h2>
+    <section aria-label={tr("Правила автоматизации")}>
+      <h2>{tr("Правила")}</h2>
       {initialRuleId&&<p>{tr("Текущая версия выбранного правила")}: {initialRuleId} · <a href="#automation">{tr("Все правила")}</a></p>}
       {!initialRuleId&&<>
         <SearchField label={tr("Поиск по ID или названию правила")} submitted={ruleSearch}
@@ -2010,28 +2078,28 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
       </>}
       <QueryNotice query={rules}/>
       {rules.data?.rules.length===0&&<p>{tr("Правила не найдены")}</p>}
-      {rules.data?.rules.map(rule=><section key={rule.ruleId} aria-label={"Правило "+rule.ruleId}>
+      {rules.data?.rules.map(rule=><section key={rule.ruleId} aria-label={tr("Правило")+" "+rule.ruleId}>
       <Card title={rule.taskSubject}>
-        {rule.processMetadata&&<p>Поля процесса: {metadataDescription(rule)}</p>}
-        <p>ID: {rule.ruleId} · Версия: {rule.version.toString()} ·
-          {rule.retired?" "+tr("Выведено из эксплуатации"):rule.enabled?" Активно":" Отключено"}</p>
-        <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.ownerTeamId?"Команда: "+rule.ownerTeamId:rule.assigneeEmail} ·
-          {tr(actionPriorityLabel(rule.taskPriority))} · Срок после начала создания задачи: {rule.dueAfterSeconds.toString()} сек.</p>
-        {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>Клиент для задачи по импорту: {rule.importAccountId}</p>}
+        {rule.processMetadata&&<p>{tr("Поля процесса")}: {metadataDescription(rule)}</p>}
+        <p>ID: {rule.ruleId} · {tr("Версия")}: {rule.version.toString()} ·
+          {rule.retired?" "+tr("Выведено из эксплуатации"):rule.enabled?" "+tr("Активно"):" "+tr("Отключено")}</p>
+        <p>{tr("Событие")}: {tr(triggerLabel(rule.trigger))} · {tr("Ответственный")}: {rule.ownerTeamId?tr("Команда")+": "+rule.ownerTeamId:rule.assigneeEmail} ·
+          {tr(actionPriorityLabel(rule.taskPriority))} · {tr("Срок после начала создания задачи")}: {rule.dueAfterSeconds.toString()} сек.</p>
+        {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>{tr("Клиент для задачи по импорту")}: {rule.importAccountId}</p>}
       {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
         {rule.reminderAfterSeconds>0n&&<p>{tr("Напоминание")}: {rule.reminderAfterSeconds.toString()} {tr("сек.")}</p>}
         {rule.trigger===AutomationTrigger.TASK_OVERDUE&&<p>{tr("Порог просрочки (секунды после срока)")}: {rule.overdueGraceSeconds.toString()}</p>}
-        {rule.waitAfterSeconds>0n&&<p>Ожидание до выполнения: {rule.waitAfterSeconds.toString()} сек.
+        {rule.waitAfterSeconds>0n&&<p>{tr("Ожидание до выполнения")}: {rule.waitAfterSeconds.toString()} сек.
           {rule.waitCalendarId?" · Рабочий календарь "+rule.waitCalendarId+" · Версия "+rule.waitCalendarVersion.toString():" · UTC"}</p>}
-        {rule.conditions&&<p>Условия: {rule.conditions.anyOf.length} групп (ИЛИ), внутри каждой — И.</p>}
-        {rule.approvalPolicy&&<p>{approvalModeLabel(rule.approvalPolicy.mode)} ·
+        {rule.conditions&&<p>{tr("Условия: {count} групп (ИЛИ), внутри каждой — И.",{count:String(rule.conditions.anyOf.length)})}</p>}
+        {rule.approvalPolicy&&<p>{tr(approvalModeLabel(rule.approvalPolicy.mode))} ·
           {" "}{rule.approvalPolicy.firstApprover}{rule.approvalPolicy.secondApprover&&" / "+rule.approvalPolicy.secondApprover}
           {" · "}Ожидание {rule.approvalPolicy.delaySeconds.toString()} сек.;
           срок согласования {rule.approvalPolicy.expirySeconds.toString()} сек.</p>}
         {rule.approvalPolicy&&rule.approvalPolicy.escalationSlot>0n&&<p>Эскалация шага {rule.approvalPolicy.escalationSlot.toString()} через {rule.approvalPolicy.escalationAfterSeconds.toString()} сек. → {rule.approvalPolicy.escalationApprover}</p>}
         {isAdmin&&<>
           {!rule.retired&&<Button variant="secondary" disabled={pending}
-            onClick={()=>beginEdit(rule)}>Редактировать</Button>}{" "}
+            onClick={()=>beginEdit(rule)}>{tr("Редактировать")}</Button>}{" "}
           <RuleLifecycle key={rule.ruleId+":"+rule.version.toString()} rule={rule} locale={locale} pending={pending||rules.busy}
             onPublish={retire=>void ruleMutation.runIntent(()=>prepareMutation(
               api.automations.putAutomationRule,lifecycleInput(rule,ruleMutation.key,retire),rule.ruleId
@@ -2039,7 +2107,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           {rule.trigger===AutomationTrigger.INTERACTION_CREATED&&
             <Button disabled={pending||!rule.enabled||!interactionId.trim()}
               onClick={()=>void executeRun(rule.ruleId,interactionId.trim(),rule.version)}>
-              Выполнить для взаимодействия
+              {tr("Выполнить для взаимодействия")}
             </Button>}
         </>}
         <RuleRevisionComparison locale={locale} key={"revision:"+rule.ruleId+":"+rule.version.toString()} current={rule} canWrite={isAdmin} pending={pending}
@@ -2047,14 +2115,14 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
         <RuleSimulation key={"simulation:"+rule.ruleId+":"+rule.version.toString()} rule={rule} interactionId={interactionId} locale={locale}/>
         <p><Button variant="secondary" disabled={runs.busy} onClick={()=>{
           setRunFilter(rule.ruleId);setLookupDraft("");setLookupId("");setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRecoveryQueue("all");setRunCursor("");
-        }}>История этого правила</Button></p>
+        }}>{tr("История этого правила")}</Button></p>
       </Card></section>)}
       {!initialRuleId&&<Paging next={rules.data?.pageInfo?.nextPageToken??""} busy={rules.busy}
         onFirst={()=>setRuleCursor("")}
         onNext={()=>setRuleCursor(rules.data?.pageInfo?.nextPageToken??"")}/>} 
       {isAdmin&&<>
-        <section aria-label="Сохранённые черновики">
-          <h3>Сохранённые черновики</h3>
+        <section aria-label={tr("Сохранённые черновики")}>
+          <h3>{tr("Сохранённые черновики")}</h3>
           <SearchField label={tr("Поиск по ID или названию черновика")} submitted={draftSearch}
             searchLabel={tr("Найти черновик")} resetLabel={tr("Сбросить поиск черновика")} caseHint={tr("Поиск учитывает регистр букв.")}
             onSearch={value=>{setDraftSearch(value);setDraftCursor("");}}/>
@@ -2071,9 +2139,9 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
             const candidate=draft.candidate;
             if(!candidate)return null;
             const stale=draft.baseVersion!==draft.currentPublishedVersion;
-            return <section key={candidate.ruleId} aria-label={"Черновик правила "+candidate.ruleId}>
-            <Card title={"Черновик: "+candidate.taskSubject}>
-              <p>Черновик {draft.draftVersion.toString()} · Основа {draft.baseVersion.toString()} · {draft.currentRetired?tr("Архив черновиков выведенного правила"):stale?tr("Основа изменилась"):tr("Основа не изменилась")} · {draft.savedBy}</p>
+            return <section key={candidate.ruleId} aria-label={tr("Черновик правила")+" "+candidate.ruleId}>
+            <Card title={tr("Черновик")+": "+candidate.taskSubject}>
+              <p>{tr("Черновик")} {draft.draftVersion.toString()} · {tr("Основа")} {draft.baseVersion.toString()} · {draft.currentRetired?tr("Архив черновиков выведенного правила"):stale?tr("Основа изменилась"):tr("Основа не изменилась")} · {draft.savedBy}</p>
               <DraftHistory locale={locale} key={draft.draftVersion.toString()} latest={draft} pending={pending} onRestore={historical=>{
                 beginEdit(historical,draft.currentPublishedVersion===0n?"clone":"edit",{...candidate,version:draft.currentPublishedVersion});
                 setDraftId(candidate.ruleId);setDraftVersion(draft.draftVersion);setEnabled(historical.enabled);
@@ -2082,17 +2150,17 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
               <Button variant="secondary" disabled={pending} onClick={()=>{
                 beginEdit(candidate,draft.baseVersion===0n?"clone":"edit",{...candidate,version:draft.baseVersion});
                 setDraftId(candidate.ruleId);setDraftVersion(draft.draftVersion);setEnabled(candidate.enabled);
-              }}>Открыть черновик</Button>{" "}
+              }}>{tr("Открыть черновик")}</Button>{" "}
               {stale&&<Button variant="secondary" disabled={pending} onClick={()=>{
                 beginEdit(candidate,"edit",{...candidate,version:draft.currentPublishedVersion});
                 setDraftVersion(draft.draftVersion);
-              }}>Перенести на текущую версию</Button>}{" "}
+              }}>{tr("Перенести на текущую версию")}</Button>}{" "}
               {candidate.draftActions.length>0&&<p>{tr("Публикация поддерживает до 16 задач с зависимостями для всех поддерживаемых событий. Для отдельного срока задайте положительный основной срок.")}</p>}
               <Button disabled={pending||stale} onClick={()=>void ruleMutation.runIntent(()=>prepareMutation(
                 api.automations.publishAutomationDraft,{ruleId:candidate.ruleId,draftVersion:draft.draftVersion,
                   precondition:{idempotencyKey:ruleMutation.key,...(draft.baseVersion>0n?{expectedVersion:draft.baseVersion}:{})}},
                 candidate.ruleId),async()=>{reset();await rules.reload();await drafts.reload();})}>
-                Опубликовать сохранённый черновик
+                {tr("Опубликовать сохранённый черновик")}
               </Button></>}
             </Card></section>;
           })}
@@ -2211,8 +2279,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           });
         }}>
           <h3>{tr(editing?"Изменить правило":"Создать правило")}</h3>
-          <p>Выберите событие, название задачи и ответственного. При необходимости добавьте условия, ожидание и согласование.
-            Отключение правила запрещает новые исполнения; история сохраняется.</p>
+          <p>{tr("Выберите событие, название задачи и ответственного. При необходимости добавьте условия, ожидание и согласование. Отключение правила запрещает новые исполнения; история сохраняется.")}</p>
           <RuleFlow locale={locale} draft={{trigger,groups:conditions,wait:executionWait,
             approval:approvalMode,joinAny,firstApprover,secondApprover,subject,assigneeLabel,priority:taskPriority,reminder:reminderDelay,attempts:attemptLimit,enabled,omitPrimaryTask,actions:draftActions}}
             pending={pending} lockedActions={!!actionSource}
@@ -2268,7 +2335,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
             onChange={event=>{setOverdueGrace(event.target.value);changedRule();}}/>}
           </div>
           {(processTextLabel||processNumberLabel)&&<fieldset style={{minInlineSize:0}}>
-            <legend>Дополнительные поля процесса</legend>
+            <legend>{tr("Дополнительные поля процесса")}</legend>
             {processTextLabel&&<TextField label={processTextLabel} value={processTextValue} required
               onChange={event=>{setProcessTextValue(event.target.value);changedRule();}}/>}
             {processNumberLabel&&<>
@@ -2686,12 +2753,11 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
       <MutationNotice state={draftMutation}/>
       <MutationNotice state={ruleMutation}/>
     </section>
-    {isAdmin&&<section aria-label="Ручное исполнение">
-      <h2>Взаимодействие — источник</h2>
-      <TextField label="ID существующего взаимодействия" value={interactionId}
+    {isAdmin&&<section aria-label={tr("Ручное исполнение")}>
+      <h2>{tr("Взаимодействие — источник")}</h2>
+      <TextField label={tr("ID существующего взаимодействия")} value={interactionId}
         onChange={e=>{setInteractionId(e.target.value);runMutation.changed();}}/>
-      <p>Выберите активное правило и запустите его. Повторный запуск не создаёт новую задачу:
-        сервер использует идентичный Task receipt и зафиксированный источник события.</p>
+      <p>{tr("Выберите активное правило и запустите его. Повторный запуск не создаёт новую задачу: сервер использует идентичный Task receipt и зафиксированный источник события.")}</p>
       <MutationNotice state={runMutation}/>
     </section>}
     <section aria-label={tr("История автоматизации")}>
@@ -2769,7 +2835,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           <div><dt>{tr("Самый ранний незавершённый запуск")}</dt><dd>{runs.data.summary.oldestPendingCreatedAtUnixMillis===undefined?"—":
             dateMillisText(Number(runs.data.summary.oldestPendingCreatedAtUnixMillis))}</dd></div>
         </dl>
-        <p>Подтверждённых запусков с измеренным временем: {runs.data.summary.completionSamples.toString()}. Включено ожидание согласований и сроков. Сводка — текущий снимок, не только текущая страница. История ошибок учитывает зафиксированные отклонённые, повторяемые и неопределённые результаты исполнения, даже после восстановления. Не включает ошибки до создания запуска. Денежные затраты не измеряются.</p>
+        <p>{tr("Подтверждённых запусков с измеренным временем: {count}. Включено ожидание согласований и сроков. Сводка — текущий снимок, не только текущая страница. История ошибок учитывает зафиксированные отклонённые, повторяемые и неопределённые результаты исполнения, даже после восстановления. Не включает ошибки до создания запуска. Денежные затраты не измеряются.",{count:runs.data.summary.completionSamples.toString()})}</p>
       </section>}
       <Button variant="secondary" disabled={runs.busy}
         onClick={()=>void runs.reload().catch(()=>{})}>{tr("Обновить историю")}</Button>
@@ -2782,66 +2848,66 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           (email===(gate.secondDelegate||gate.secondApprover)&&gate.secondDecision===AutomationApprovalDecision.UNSPECIFIED&&
            (gate.mode===AutomationApprovalMode.PARALLEL||gate.firstDecision===AutomationApprovalDecision.APPROVE)));
         return <Card key={run.ruleId+"/"+run.sourceEventId} title={tr(state.title)}>
-        <p>Правило: {run.ruleId} · Версия: {run.ruleVersion.toString()}</p>
+        <p>{tr("Правило")}: {run.ruleId} · {tr("Версия")}: {run.ruleVersion.toString()}</p>
         <PinnedRuleInspector ruleId={run.ruleId} version={run.ruleVersion}/>
-        {run.conditionEvidenceAvailable?<details><summary>Результаты проверки условий</summary>
-          {run.conditionEvidence.length===0?<p>Правило без условий.</p>:
+        {run.conditionEvidenceAvailable?<details><summary>{tr("Результаты проверки условий")}</summary>
+          {run.conditionEvidence.length===0?<p>{tr("Правило без условий.")}</p>:
             run.conditionEvidence.map((group,index)=><section key={index}>
-              <h4>Группа {index+1}</h4>
+              <h4>{tr("Группа")} {index+1}</h4>
               <ol>{group.predicateOutcomes.map((outcome,predicate)=><li key={predicate}>
-                Условие {predicate+1}: {outcome===AutomationConditionOutcome.MATCHED?"Выполнено":
+                {tr("Условие")} {predicate+1}: {tr(outcome===AutomationConditionOutcome.MATCHED?"Выполнено":
                   outcome===AutomationConditionOutcome.FALSE?"Не выполнено":
-                    outcome===AutomationConditionOutcome.UNKNOWN?"Факт неизвестен":"Неизвестный результат"}
+                    outcome===AutomationConditionOutcome.UNKNOWN?"Факт неизвестен":"Неизвестный результат")}
               </li>)}</ol>
             </section>)}
-        </details>:<p>Для исторического запуска отдельные результаты условий не сохранены.</p>}
-        <p>Источник: {triggerLabel(run.sourceType)} · ID: {run.sourceId} · версия: {run.sourceVersion.toString()}</p>
-        {run.sourceType===AutomationTrigger.DEAL_CHANGED&&<p>Сделка: {run.sourceRecordId} · Событие: {run.sourceDealAction}</p>}
-        {run.sourceType===AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&<p>Обращение: {run.sourceRecordId}</p>}
-        {run.sourceType===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>Снимки здоровья: {run.sourcePreviousRecordId} → {run.sourceRecordId}</p>}
-        {(run.sourceType===AutomationTrigger.TASK_ASSIGNMENT_CHANGED||run.sourceType===AutomationTrigger.TASK_OVERDUE)&&run.sourceRecordId&&<p>Исходная задача: {run.sourceRecordId}</p>}
+        </details>:<p>{tr("Для исторического запуска отдельные результаты условий не сохранены.")}</p>}
+        <p>{tr("Источник")}: {tr(triggerLabel(run.sourceType))} · ID: {run.sourceId} · версия: {run.sourceVersion.toString()}</p>
+        {run.sourceType===AutomationTrigger.DEAL_CHANGED&&<p>{tr("Сделка")}: {run.sourceRecordId} · {tr("Событие")}: {run.sourceDealAction}</p>}
+        {run.sourceType===AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&<p>{tr("Обращение")}: {run.sourceRecordId}</p>}
+        {run.sourceType===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>{tr("Снимки здоровья")}: {run.sourcePreviousRecordId} → {run.sourceRecordId}</p>}
+        {(run.sourceType===AutomationTrigger.TASK_ASSIGNMENT_CHANGED||run.sourceType===AutomationTrigger.TASK_OVERDUE)&&run.sourceRecordId&&<p>{tr("Исходная задача")}: {run.sourceRecordId}</p>}
         {run.importResult&&<p>Импорт {run.sourceRecordId}: {run.importResult.outcome==="completed"?"Успешно":run.importResult.outcome==="partial"?"Частично":run.importResult.outcome==="rejected"?"Все строки отклонены":"Отменён"} · успешно {run.importResult.succeededRows.toString()} · отклонено {run.importResult.invalidRows.toString()} · всего {run.importResult.totalRows.toString()} · обработано {run.importResult.checkpoint.toString()}</p>}
         {run.sourceType===AutomationTrigger.SCHEDULE_DUE&&<p>Такт UTC: {new Date(Number(run.sourceVersion)).toISOString()}</p>}
-        <p>Оригинальный запрос: {run.originalRequestId}</p>
+        <p>{tr("Оригинальный запрос")}: {run.originalRequestId}</p>
         <details>
-          <summary>Доказательства исходного запуска</summary>
+          <summary>{tr("Доказательства исходного запуска")}</summary>
           <dl>
-            <div><dt>Инициатор</dt><dd>{run.requestedBy||"Не сохранён"}</dd></div>
-            <div><dt>ID события</dt><dd>{run.sourceEventId}</dd></div>
-            <div><dt>Создан</dt><dd>{run.createdAtUnixMillis>0n?dateMillisText(Number(run.createdAtUnixMillis)):"Не сохранено"}</dd></div>
-            <div><dt>Подтверждён</dt><dd>{run.completedAtUnixMillis>0n?dateMillisText(Number(run.completedAtUnixMillis)):"Нет отметки подтверждения"}</dd></div>
-            <div><dt>SHA-256 исходного намерения</dt><dd>{run.originalIntentDigest||"Историческое доказательство отсутствует"}</dd></div>
+            <div><dt>{tr("Инициатор")}</dt><dd>{run.requestedBy||tr("Не сохранён")}</dd></div>
+            <div><dt>{tr("ID события")}</dt><dd>{run.sourceEventId}</dd></div>
+            <div><dt>{tr("Создан")}</dt><dd>{run.createdAtUnixMillis>0n?dateMillisText(Number(run.createdAtUnixMillis)):tr("Не сохранено")}</dd></div>
+            <div><dt>{tr("Подтверждён")}</dt><dd>{run.completedAtUnixMillis>0n?dateMillisText(Number(run.completedAtUnixMillis)):tr("Нет отметки подтверждения")}</dd></div>
+            <div><dt>{tr("SHA-256 исходного намерения")}</dt><dd>{run.originalIntentDigest||tr("Историческое доказательство отсутствует")}</dd></div>
           </dl>
-          <p>Хеш фиксирует исходное намерение запуска, а не все значения источника. Содержимое исходного запроса и ключ повторного исполнения не раскрываются.</p>
+          <p>{tr("Хеш фиксирует исходное намерение запуска, а не все значения источника. Содержимое исходного запроса и ключ повторного исполнения не раскрываются.")}</p>
         </details>
-        {gate&&<section aria-label="Согласование запуска">
+        {gate&&<section aria-label={tr("Согласование запуска")}>
           <h3>{tr(approvalStatusLabel(gate.status))}</h3>
           {gate.coveredTaskIds.length>1&&<p>{tr("Согласование всего графа:")}</p>}
           <p>{tr("Действия, охваченные согласованием")}: {gate.coveredTaskIds.map(id=>run.actionEvidence.find(action=>action.taskId===id)?.taskSubject||id).join(" · ")}</p>
-          <p>Согласуемая задача: {gate.pinnedSubject} · Исполнитель: {gate.pinnedOwnerTeamId?tr("Команда")+": "+gate.pinnedOwnerTeamId:gate.pinnedAssigneeEmail} · {tr(actionPriorityLabel(gate.pinnedTaskPriority))}</p>
+          <p>{tr("Согласуемая задача")}: {gate.pinnedSubject} · {tr("Исполнитель")}: {gate.pinnedOwnerTeamId?tr("Команда")+": "+gate.pinnedOwnerTeamId:gate.pinnedAssigneeEmail} · {tr(actionPriorityLabel(gate.pinnedTaskPriority))}</p>
           {gate.pinnedReminderAfterSeconds>0n&&<p>{tr("Напоминание")}: {gate.pinnedReminderAfterSeconds.toString()} {tr("сек.")}</p>}
-          {gate.pinnedDueAfterSeconds>0n&&<p>Срок задачи после начала создания: {gate.pinnedDueAfterSeconds.toString()} сек.</p>}
-          {gate.pinnedDueAtUnixNanos!==undefined&&<p>Срок задачи: {dateMillisText(Number(gate.pinnedDueAtUnixNanos/1_000_000n))}</p>}
-          {gate.mode===AutomationApprovalMode.PARALLEL&&<p>Объединение: {gate.joinAny?"достаточно одного одобрения":"требуются оба одобрения"}</p>}
-          <p>{gate.firstApprover}{gate.firstDelegate&&" → "+gate.firstDelegate}: {decisionLabel(gate.firstDecision)}</p>
-          {gate.secondApprover&&<p>{gate.secondApprover}{gate.secondDelegate&&" → "+gate.secondDelegate}: {decisionLabel(gate.secondDecision)}</p>}
+          {gate.pinnedDueAfterSeconds>0n&&<p>{tr("Срок задачи после начала создания")}: {gate.pinnedDueAfterSeconds.toString()} сек.</p>}
+          {gate.pinnedDueAtUnixNanos!==undefined&&<p>{tr("Срок задачи")}: {dateMillisText(Number(gate.pinnedDueAtUnixNanos/1_000_000n))}</p>}
+          {gate.mode===AutomationApprovalMode.PARALLEL&&<p>{tr("Объединение")}: {tr(gate.joinAny?"достаточно одного одобрения":"требуются оба одобрения")}</p>}
+          <p>{gate.firstApprover}{gate.firstDelegate&&" → "+gate.firstDelegate}: {tr(decisionLabel(gate.firstDecision))}</p>
+          {gate.secondApprover&&<p>{gate.secondApprover}{gate.secondDelegate&&" → "+gate.secondDelegate}: {tr(decisionLabel(gate.secondDecision))}</p>}
           <p>Не ранее: {dateMillisText(Number(gate.notBeforeUnixMillis))} ·
-            Истекает: {dateMillisText(Number(gate.expiresAtUnixMillis))}</p>
+            {tr("Истекает")}: {dateMillisText(Number(gate.expiresAtUnixMillis))}</p>
           {gate.escalationSlot>0n&&<p>Эскалация: шаг {gate.escalationSlot.toString()} → {gate.escalationApprover} ·
             {gate.escalatedAtUnixMillis>0n?" передано "+new Date(Number(gate.escalatedAtUnixMillis)).toISOString():
               " срок "+new Date(Number(gate.escalationDueUnixMillis)).toISOString()}</p>}
           {canDecide&&<>
-            <Button disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.APPROVE)}>Одобрить запуск</Button>{" "}
-            <Button variant="secondary" disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.REJECT)}>Отклонить запуск</Button>
+            <Button disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.APPROVE)}>{tr("Одобрить запуск")}</Button>{" "}
+            <Button variant="secondary" disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.REJECT)}>{tr("Отклонить запуск")}</Button>
             {((email===gate.firstApprover&&!gate.firstDelegate)||(email===gate.secondApprover&&!gate.secondDelegate))&&<>
-              <SelectField label="Передать свой голос действующему администратору" value={delegateByRun[run.taskId]??""}
+              <SelectField label={tr("Передать свой голос действующему администратору")} value={delegateByRun[run.taskId]??""}
                 onChange={event=>setDelegateByRun(old=>({...old,[run.taskId]:event.target.value}))}>
-                <option value="">Выберите администратора</option>
+                <option value="">{tr("Выберите администратора")}</option>
                 {approvers.filter(m=>![gate.firstApprover,gate.secondApprover,gate.firstDelegate,gate.secondDelegate,gate.escalationApprover].includes(m.email))
                   .map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
               </SelectField>
               <Button variant="secondary" disabled={pending||!delegateByRun[run.taskId]}
-                onClick={()=>decide(run,AutomationApprovalDecision.DELEGATE,delegateByRun[run.taskId])}>Передать согласование</Button>
+                onClick={()=>decide(run,AutomationApprovalDecision.DELEGATE,delegateByRun[run.taskId])}>{tr("Передать согласование")}</Button>
             </>}
           </>}
         </section>}
@@ -2890,13 +2956,13 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
                     <Button disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.APPROVE,"",action.taskId)}>{tr("Одобрить действие")}</Button>{" "}
                     <Button variant="secondary" disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.REJECT,"",action.taskId)}>{tr("Отклонить действие")}</Button>
                     {((email===own.firstApprover&&!own.firstDelegate)||(email===own.secondApprover&&!own.secondDelegate))&&<>
-                      <SelectField label="Передать свой голос действующему администратору" value={delegateByRun[action.taskId]??""}
+                      <SelectField label={tr("Передать свой голос действующему администратору")} value={delegateByRun[action.taskId]??""}
                         onChange={event=>setDelegateByRun(old=>({...old,[action.taskId]:event.target.value}))}>
                         <option value="">—</option>{approvers.filter(m=>![own.firstApprover,own.secondApprover,own.firstDelegate,own.secondDelegate,own.escalationApprover].includes(m.email))
                           .map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
                       </SelectField>
                       <Button variant="secondary" disabled={pending||!delegateByRun[action.taskId]}
-                        onClick={()=>decide(run,AutomationApprovalDecision.DELEGATE,delegateByRun[action.taskId],action.taskId)}>Передать согласование</Button>
+                        onClick={()=>decide(run,AutomationApprovalDecision.DELEGATE,delegateByRun[action.taskId],action.taskId)}>{tr("Передать согласование")}</Button>
                     </>}
                   </>}
                 </section>;
