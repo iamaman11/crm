@@ -2184,13 +2184,16 @@ impl AutomationV2Service {
                         approval_gate_status,
                         action_approval_gate: action_approval_gate.into(),
                         can_recover: action.can_recover == 1,
-                        recovery: action.recovery.map(|grant| auto_wire::AutomationActionRecovery {
-                            actor: grant.actor,
-                            reason: grant.reason,
-                            original_request_id: grant.request_id,
-                            authorized_at_unix_millis: grant.authorized_at_unix_millis,
-                            ..Default::default()
-                        }).into(),
+                        recovery: action
+                            .recovery
+                            .map(|grant| auto_wire::AutomationActionRecovery {
+                                actor: grant.actor,
+                                reason: grant.reason,
+                                original_request_id: grant.request_id,
+                                authorized_at_unix_millis: grant.authorized_at_unix_millis,
+                                ..Default::default()
+                            })
+                            .into(),
                         attempt_count: action.effect_attempt_count,
                         receipt_observed: action.receipt_request_id.is_some(),
                         confirmed_request_id: action.confirmed_request_id.unwrap_or_default(),

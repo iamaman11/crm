@@ -377,7 +377,7 @@ pub(super) struct ActionAdmissionRow {
     pub retry_not_before_unix_millis: i64,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct ActionRecoveryRow {
     pub actor: String,
     pub reason: String,
@@ -5509,7 +5509,7 @@ pub(super) async fn recover_action(
 ) -> Result<RunSaved, ConnectError> {
     if identity.rule_version < 1
         || reason.is_empty()
-        || reason.len() > 240
+        || reason.chars().count() > 240
         || reason.trim() != reason
         || reason.chars().any(char::is_control)
     {
@@ -6113,13 +6113,12 @@ pub(super) async fn confirmed_request(
     if let Some(approval) = confirmed_approval(db, tenant, run, key).await? {
         return Ok(Some(approval.request_id));
     }
-    if let Some(binding) = run_request(db, tenant, key).await? {
-        if binding.rule_id == run.rule_id
+    if let Some(binding) = run_request(db, tenant, key).await?.filter(|binding| {
+        binding.rule_id == run.rule_id
             && binding.source_event_id == run.source_event_id
             && binding.recovery_action_number > 0
-        {
-            return Ok(Some(binding.recovery_request_id));
-        }
+    }) {
+        return Ok(Some(binding.recovery_request_id));
     }
     if run.cancel_key.as_deref() == Some(key) && run.cancel_request_id.is_some() {
         let binding = run_request(db, tenant, key).await?;

@@ -62,6 +62,11 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Исполнитель попытки":["Attempt actor","Wykonawca próby"],
   "Защитный предел циклов графа":["Graph coordination round ceiling","Limit bezpieczeństwa cykli grafu"],
   "Очередь восстановления":["Recovery queue","Kolejka odzyskiwania"],
+  "Причина восстановления действия":["Reason for action recovery","Powód wznowienia działania"],
+  "Разрешить одну дополнительную попытку":["Authorize one additional attempt","Zezwól na jedną dodatkową próbę"],
+  "Оператор разрешил дополнительную попытку":["Operator authorized an additional attempt","Operator zezwolił na dodatkową próbę"],
+  "Разрешение не является подтверждением исполнения. Срок, согласование и полномочия сохраняются.":["Authorization is not proof of execution. Deadlines, approvals and authority remain in force.","Zezwolenie nie potwierdza wykonania. Terminy, zatwierdzenia i uprawnienia pozostają w mocy."],
+  "Исчерпанный лимит допускает одну дополнительную попытку с причиной, если сервер разрешает восстановление. Отклонение и согласования не обходятся.":["An exhausted budget permits one additional attempt with a reason when the server allows recovery. Rejections and approvals cannot be bypassed.","Wyczerpany limit pozwala na jedną dodatkową próbę z uzasadnieniem, jeśli serwer zezwala na wznowienie. Odrzucenia i zatwierdzenia nie są pomijane."],
   "Все состояния":["All states","Wszystkie stany"],
   "Требуется сверка квитанции":["Receipt reconciliation needed","Wymagane uzgodnienie potwierdzenia"],
   "Отказ или исчерпанный лимит":["Rejected or exhausted budget","Odrzucone lub wyczerpany limit"],
@@ -1398,6 +1403,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [approvalMode,setApprovalMode]=useState(AutomationApprovalMode.UNSPECIFIED);
   const [joinAny,setJoinAny]=useState(false);
   const [delegateByRun,setDelegateByRun]=useState<Record<string,string>>({});
+  const [recoveryReasons,setRecoveryReasons]=useState<Record<string,string>>({});
   const [firstApprover,setFirstApprover]=useState("");
   const [secondApprover,setSecondApprover]=useState("");
   const [approvalDelay,setApprovalDelay]=useState("0");
@@ -1494,6 +1500,17 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     },
     refresh:async()=>{await runs.reload();}
   });
+  const recoveryMutation=useMutation({
+    storageKey:"crm.automation.action-recovery.pending.v1",
+    readOnlyRecovery:true,
+    lookup:async({resourceId,key},signal)=>{
+      const source=parseRunResource(resourceId);
+      return (await api.automations.getAutomationRun({
+        ...source,receiptIdempotencyKey:key
+      },{signal})).confirmedMutation;
+    },
+    refresh:async()=>{await runs.reload();}
+  });
   const approvalMutation=useMutation({
     storageKey:"crm.automation.approval.pending.v1",
     readOnlyRecovery:true,
@@ -1552,12 +1569,24 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setPreviewDraft(undefined);ruleMutation.changed();draftMutation.changed();
   }
   const pending=draftMutation.busy||draftMutation.pending||ruleMutation.busy||ruleMutation.pending||runMutation.busy||runMutation.pending||
-    cancelMutation.busy||cancelMutation.pending||approvalMutation.busy||approvalMutation.pending;
+    cancelMutation.busy||cancelMutation.pending||approvalMutation.busy||approvalMutation.pending||
+    recoveryMutation.busy||recoveryMutation.pending;
   const decide=(run:AutomationRun,decision:AutomationApprovalDecision,delegateEmail="",taskId=run.taskId)=>{
     void approvalMutation.runIntent(()=>prepareMutation(api.automations.decideAutomationApproval,{
       ruleId:run.ruleId,ruleVersion:run.ruleVersion,sourceId:run.sourceId,sourceType:run.sourceType,
       expectedTaskId:taskId,decision,delegateEmail,precondition:{idempotencyKey:approvalMutation.key}
     },runResource(run.ruleId,run.sourceType,run.sourceId,run.ruleVersion)),async()=>{await runs.reload();});
+  };
+  const recoverAction=(run:AutomationRun,taskId:string)=>{
+    const reason=(recoveryReasons[taskId]??"").trim();
+    if(!reason)return;
+    void recoveryMutation.runIntent(()=>prepareMutation(api.automations.recoverAutomationAction,{
+      ruleId:run.ruleId,sourceId:run.sourceId,sourceType:run.sourceType,expectedRuleVersion:run.ruleVersion,
+      expectedTaskId:taskId,reason,precondition:{idempotencyKey:recoveryMutation.key}
+    },runResource(run.ruleId,run.sourceType,run.sourceId,run.ruleVersion)),async()=>{
+      setRecoveryReasons(old=>({...old,[taskId]:""}));
+      await runs.reload();
+    });
   };
   const executeRun=(ruleId:string,sourceId:string,version:bigint)=>
     runMutation.runIntent(()=>prepareMutation(api.automations.runInteractionAutomation,{
@@ -2254,7 +2283,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         <option value="reconcile">{tr("Требуется сверка квитанции")}</option>
         <option value="stopped">{tr("Отказ или исчерпанный лимит")}</option>
       </SelectField>
-      {recoveryQueue!=="all"&&<p>{tr("Сверка использует исходную квитанцию. Отказ и исчерпание лимита не разрешают новую попытку.")}</p>}
+      {recoveryQueue!=="all"&&<p>{tr("Исчерпанный лимит допускает одну дополнительную попытку с причиной, если сервер разрешает восстановление. Отклонение и согласования не обходятся.")}</p>}
       {runFilter&&<TextField label={tr("Закреплённая версия правила")} type="number" value={runVersion}
         onChange={event=>{setRunVersion(event.target.value);setRunCursor("");}}/>}
       {!validRunVersion&&<p role="alert">{tr("Укажите положительный целый номер версии.")}</p>}
@@ -2402,6 +2431,17 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 </section>;
               })():action.approvalGateStatus!==AutomationApprovalGateStatus.UNSPECIFIED&&<p>{tr("Состояние общего согласования")}: {approvalStatusLabel(action.approvalGateStatus)}</p>}
               {action.retryNotBeforeUnixMillis>0n&&<p>{tr("Повтор не ранее")}: {dateMillisText(Number(action.retryNotBeforeUnixMillis))}</p>}
+              {action.recovery&&<div>
+                <p>{tr("Оператор разрешил дополнительную попытку")}: {action.recovery.actor} · {dateMillisText(Number(action.recovery.authorizedAtUnixMillis))}</p>
+                <p>{tr("Причина восстановления действия")}: {action.recovery.reason} · {action.recovery.originalRequestId}</p>
+              </div>}
+              {isAdmin&&humanMember(email)&&action.canRecover&&<div>
+                <p>{tr("Разрешение не является подтверждением исполнения. Срок, согласование и полномочия сохраняются.")}</p>
+                <TextField label={tr("Причина восстановления действия")} maxLength={240} value={recoveryReasons[action.taskId]??""}
+                  disabled={pending} onChange={event=>setRecoveryReasons(old=>({...old,[action.taskId]:event.target.value}))}/>
+                <Button variant="secondary" disabled={pending||!(recoveryReasons[action.taskId]??"").trim()}
+                  onClick={()=>recoverAction(run,action.taskId)}>{tr("Разрешить одну дополнительную попытку")}</Button>
+              </div>}
               {action.phase===AutomationActionPhase.CONFIRMED&&<p><a href={taskHref(action.taskId,"")}>{tr("Открыть задачу действия")}</a></p>}
               <p>{action.confirmedRequestId?tr("Квитанция подтверждена")+": "+action.confirmedRequestId:
                 action.receiptObserved?tr("Квитанция обнаружена, требуется сверка"):tr("Квитанция ещё не получена")}</p>
@@ -2432,7 +2472,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <ol>{run.stepHistory.map((step,index)=><li key={index}>
             {["","Намерение сохранено","Ожидание срока","Ожидание завершено","Попытка начата","Аренда истекла",
               "Действие отклонено","Повторяемая ошибка","Подтверждение неизвестно","Действие подтверждено","Отмена",
-              "Источник изменён","Условие ложно","Факт неизвестен","Согласование передано","Согласовано","Отклонено","Эскалация согласования","Срок согласования истёк"][step.kind]??"Неизвестный шаг"}{step.actionNumber>0&&<> · {tr("Согласование действия")}: {run.actionEvidence.find(action=>action.actionNumber===step.actionNumber)?.taskSubject??String(step.actionNumber)}</>} ·
+              "Источник изменён","Условие ложно","Факт неизвестен","Согласование передано","Согласовано","Отклонено","Эскалация согласования","Срок согласования истёк","Оператор разрешил дополнительную попытку"][step.kind]??"Неизвестный шаг"}{step.actionNumber>0&&<> · {tr("Закреплённое действие")}: {run.actionEvidence.find(action=>action.actionNumber===step.actionNumber)?.taskSubject??String(step.actionNumber)}</>} ·
             {" "}{step.attempt.toString()} · {new Date(Number(step.atUnixMillis)).toISOString()} · {step.requestId}
             {step.errorCode&&" · "+tr(automationErrorLabel(step.errorCode))}
           </li>)}</ol>
@@ -2462,6 +2502,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
       </Card>})}
       <MutationNotice state={cancelMutation}/>
       <MutationNotice state={approvalMutation}/>
+      <MutationNotice state={recoveryMutation}/>
       {!runs.busy&&runs.data?.runs.length===0&&<p>{tr("Запусков пока нет.")}</p>}
       <Paging next={runs.data?.pageInfo?.nextPageToken??""} busy={runs.busy}
         onFirst={()=>setRunCursor("")}

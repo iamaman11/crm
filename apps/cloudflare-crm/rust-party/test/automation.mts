@@ -2254,7 +2254,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // A node may exhaust its own budget before the shared run cap.
    await (async function verifyNodeCap(){
      const ruleId="w10-node-cap-"+suffix;
-     const candidate={...serialRule,ruleId,draftActions:[{...serialRule.draftActions[0],retryAttemptLimit:1n}]};
+     const candidate={...serialRule,ruleId,draftActions:[{...serialRule.draftActions[0],retryAttemptLimit:1n,retryDelaySeconds:1n}]};
      const invalid=await fixtureRpcError(dispatch,automation.saveAutomationDraft,admin,{
        candidate:{...candidate,draftActions:[{...candidate.draftActions[0],retryAttemptLimit:6n}]},baseVersion:0n,precondition:key("node-cap-invalid")
      });
@@ -2289,7 +2289,49 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      const retained=(await read()).body.run;
      assert.equal(retained?.attemptCount,1n);
      assert.deepEqual(retained?.actionEvidence,stopped.actionEvidence);
+     assert.deepEqual(stopped.actionEvidence.map(node=>node.canRecover),[false,true]);
+     const recovery={ruleId,sourceType:AutomationTrigger.INTERACTION_CREATED,sourceId,expectedRuleVersion:1n,
+       expectedTaskId:stopped.actionEvidence[1]!.taskId,reason:"Owner storage restored",precondition:key("node-cap-recovery")};
+     assert.equal((await fixtureRpcError(dispatch,automation.recoverAutomationAction,viewer,recovery)).status,403);
+     assert.equal((await fixtureRpcError(dispatch,automation.recoverAutomationAction,tenantB,recovery)).status,404);
+     assert.equal((await fixtureRpcError(dispatch,automation.recoverAutomationAction,admin,{...recovery,reason:""})).status,400);
+     assert.equal((await fixtureRpcError(dispatch,automation.recoverAutomationAction,admin,{...recovery,expectedTaskId:stopped.taskId})).status,400);
+     // A failed audit must roll back the authorization and its receipt.
+     await sql("CREATE TRIGGER fixture_fail_operator_recovery BEFORE INSERT ON crm_audit WHEN NEW.action='activities.automation.action.recovery' BEGIN SELECT RAISE(ABORT,'fixture operator audit failure'); END");
+     try{
+       assert.ok((await fixtureRpcError(dispatch,automation.recoverAutomationAction,admin,recovery)).status>=400);
+       assert.equal((await read()).body.run?.actionEvidence[1]?.recovery,undefined);
+       assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:sourceId,receiptIdempotencyKey:recovery.precondition.idempotencyKey})).body.confirmedMutation,undefined);
+     }finally{await sql("DROP TRIGGER fixture_fail_operator_recovery");}
+     const granted=await fixtureRpc(dispatch,automation.recoverAutomationAction,admin,recovery);
+     assert.equal(granted.status,200,formatRpcFailure(granted));
+     const authorized=granted.body.run;assert.ok(authorized);
+     assert.equal(authorized.attemptCount,1n);
+     assert.equal(authorized.attemptLimit,7n);
+     assert.deepEqual(authorized.actionEvidence.map(node=>node.attemptLimit),[5n,2n]);
+     assert.deepEqual(authorized.actionEvidence.map(node=>node.attemptCount),[1n,1n]);
+     assert.deepEqual(authorized.actionEvidence[0],stopped.actionEvidence[0]);
+     assert.deepEqual(authorized.actionEvidence[1]?.admissions,stopped.actionEvidence[1]?.admissions);
+     assert.equal(authorized.actionEvidence[1]?.recovery?.reason,recovery.reason);
+     assert.equal(authorized.actionEvidence[1]?.recovery?.originalRequestId,granted.body.receipt?.originalRequestId);
+     assert.equal(authorized.actionEvidence[1]?.canRecover,false);
+     assert.equal((await fixtureRpc(dispatch,automation.recoverAutomationAction,admin,recovery)).body.receipt?.replayed,true);
+     assert.equal((await fixtureRpcError(dispatch,automation.recoverAutomationAction,admin,{...recovery,reason:"Different reason"})).status,409);
+     assert.equal((await fixtureRpcError(dispatch,automation.recoverAutomationAction,admin,{...recovery,precondition:key("node-cap-recovery-duplicate")})).status,400);
+     const proof=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:sourceId,receiptIdempotencyKey:recovery.precondition.idempotencyKey});
+     assert.equal(proof.body.confirmedMutation?.originalRequestId,granted.body.receipt?.originalRequestId);
+     await awaitGraphRetry(ruleId);
+     await reloadAutomationWorker();
+     const done=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
+     assert.equal(done.status,200,formatRpcFailure(done));assert.equal(done.body.run?.status,2);
+     assert.deepEqual(done.body.run?.actionEvidence.map(node=>node.attemptCount),[1n,2n]);
+     assert.equal(done.body.run?.actionEvidence[0]?.confirmedRequestId,stopped.actionEvidence[0]?.confirmedRequestId);
+     assert.deepEqual(done.body.run?.actionEvidence[1]?.admissions[0],stopped.actionEvidence[1]?.admissions[0]);
+     assert.deepEqual(done.body.run?.actionEvidence[1]?.recovery,authorized.actionEvidence[1]?.recovery);
+     assert.equal(done.body.run?.stepHistory.filter(step=>step.kind===19&&step.actionNumber===2).length,1);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND action='activities.automation.action.recovery' AND subject_id=?","tenant-a",recovery.expectedTaskId))[0]?.n,1);
      console.log(JSON.stringify({event:"crm.native-w10-node-cap",result:"PASS",pinned_node_cap:true,global_cap_retained:true,stopped_queue:true,no_duplicate_effect:true,reload:true}));
+     console.log(JSON.stringify({event:"crm.native-w10-operator-recovery",result:"PASS",exact_action:true,one_grant:true,audit_rollback:true,readback:true,replay:true,confirmed_sibling_retained:true,original_failure_retained:true}));
    })();
 
    // More than five coordination rounds are legitimate when each effect
