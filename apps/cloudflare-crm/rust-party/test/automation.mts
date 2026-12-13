@@ -2267,7 +2267,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      const stopped=(await read()).body.run;
      assert.ok(stopped);
      assert.equal(stopped.attemptCount,1n);
-     assert.equal(stopped.attemptLimit,5n);
+     assert.equal(stopped.attemptLimit,6n);
      assert.deepEqual(stopped.actionEvidence.map(node=>[node.attemptCount,node.attemptLimit,node.phase]),[[1n,5n,5],[1n,1n,6]]);
      assert.ok(stopped.actionEvidence[0]?.confirmedRequestId);
      assert.equal(stopped.actionEvidence[1]?.receiptObserved,false);
@@ -2283,6 +2283,46 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal(retained?.attemptCount,1n);
      assert.deepEqual(retained?.actionEvidence,stopped.actionEvidence);
      console.log(JSON.stringify({event:"crm.native-w10-node-cap",result:"PASS",pinned_node_cap:true,global_cap_retained:true,stopped_queue:true,no_duplicate_effect:true,reload:true}));
+   })();
+
+   // More than five coordination rounds are legitimate when each effect
+   // remains within its own pinned admission cap. A chain isolates each
+   // failure so a later node cannot consume an earlier node's budget.
+   await (async function verifyIndependentBudgets(){
+     const ruleId="w10-independent-budget-"+suffix;
+     const draftActions=Array.from({length:6},(_,index)=>({
+       key:"step-"+(index+1),dependsOn:[index===0?"primary":"step-"+index],
+       subject:"Independent budget "+index,priority:1 as const,retryAttemptLimit:2n
+     }));
+     const candidate={...serialRule,ruleId,retryAttemptLimit:2n,draftActions};
+     const draft=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate,baseVersion:0n,precondition:key("independent-budget-save")});
+     assert.equal(draft.status,200,formatRpcFailure(draft));
+     const published=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{ruleId,draftVersion:1n,precondition:key("independent-budget-publish")});
+     assert.equal(published.status,200,formatRpcFailure(published));
+     const request={ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("independent-budget-run")};
+     const read=()=>fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:sourceId});
+     for(let failedNode=2;failedNode<=7;failedNode++){
+       await sql("CREATE TRIGGER fixture_fail_independent_budget BEFORE INSERT ON crm_activity_task_receipts WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key AND i.action_number="+failedNode+" AND a.rule_id LIKE 'w10-independent-budget-%') BEGIN SELECT RAISE(ABORT,'fixture node failure'); END");
+       try{assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request)).status>=400);}
+       finally{await sql("DROP TRIGGER fixture_fail_independent_budget");}
+       const run=(await read()).body.run;assert.ok(run);
+       assert.equal(run.attemptCount,BigInt(failedNode-1));
+       assert.equal(run.attemptLimit,14n);
+       assert.deepEqual(run.actionEvidence.map(node=>node.attemptLimit),Array(7).fill(2n));
+       assert.equal(run.actionEvidence.filter(node=>node.confirmedRequestId).length,failedNode-1);
+       assert.equal(run.actionEvidence[failedNode-1]?.attemptCount,1n);
+       await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",ruleId);
+     }
+     await reloadAutomationWorker();
+     const done=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
+     assert.equal(done.status,200,formatRpcFailure(done));
+     assert.equal(done.body.run?.status,2);
+     assert.equal(done.body.run?.attemptCount,7n);
+     assert.deepEqual(done.body.run?.actionEvidence.map(node=>node.attemptCount),[1n,2n,2n,2n,2n,2n,2n]);
+     assert.equal(new Set(done.body.run?.actionEvidence.map(node=>node.taskId)).size,7);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key WHERE a.tenant=? AND a.rule_id=?","tenant-a",ruleId))[0]?.n,7);
+     assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request)).body.receipt?.replayed,true);
+     console.log(JSON.stringify({event:"crm.native-w10-independent-action-budgets",result:"PASS",rounds:7,effects:7,per_node_cap:2,original_receipts:true,reload:true}));
    })();
 
    // A lost failure acknowledgement is not proof of either success or failure.

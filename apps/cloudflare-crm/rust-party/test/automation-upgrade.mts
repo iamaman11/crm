@@ -145,6 +145,28 @@ export async function verifyAutomationUpgrade(sourceSql:SourceSql,ruleId:string,
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE condition_evidence_json=''"))[0]?.n,5);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE condition_outcome='matched' AND wait_until_unix_millis=0 AND failure_kind=''"))[0]?.n,5);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  // Upgrade the same populated frozen automation FK family through W10.
+  // Snapshot every original column including the 0084 additions and sequences.
+  const wave10="0090_wave10_process_admin.sql";
+  const family=[...tables,"crm_activity_automation_approval_delegations","crm_activity_automation_approval_escalations","crm_activity_automation_step_history"];
+  const columns=await Promise.all(family.map(oldColumns));
+  const familySnapshot=async()=>Object.fromEntries(await Promise.all(family.map(async(table,index)=>[
+   table,(await sql("SELECT "+columns[index]?.join(",")+" FROM "+table)).map(row=>JSON.stringify(row)).sort()
+  ] as const)));
+  const beforeWave10=await familySnapshot();
+  const sequence=()=>sql("SELECT name,seq FROM sqlite_sequence WHERE name IN ('crm_activity_automation_runs','crm_activity_automation_step_history') ORDER BY name");
+  const beforeSequence=await sequence();
+  copyFileSync(join(source,wave10),join(migrations,wave10));
+  await worker.applyD1Migrations("DB");
+  assert.deepEqual(await familySnapshot(),beforeWave10);
+  assert.deepEqual(await sequence(),beforeSequence);
+  assert.deepEqual(await approvalState(),historicalApprovals);
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  assert.deepEqual(await sql("SELECT name FROM sqlite_schema WHERE name LIKE '%_w10_old'"),[]);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_action_confirmations"))[0]?.n,1);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE graph_task_intents_json='[]'"))[0]?.n,5);
+  await assert.rejects(sql("UPDATE crm_activity_automation_runs SET attempt_count=6 WHERE tenant=? AND task_id=?",tenant,taskId));
+  console.log(JSON.stringify({event:"crm.native-w10-populated-round-budget-upgrade",result:"PASS",preserved_tables:family.length,original_receipt:true,approval_history:true,sequences:true,foreign_keys:true}));
   console.log(JSON.stringify({event:"crm.automation.populated-d1-upgrade",result:"PASS",prior_migrations:names.length,
    preserved_tables:tables.length,legacy_runs:5,legacy_approval_gates:2,legacy_approval_decisions:2,
    partial_serial_parallel_preserved:true,legacy_evidence_not_invented:true,condition_evidence_immutable:true,committed_receipt:true,cancelled_receipt:true,foreign_key_check:true}));

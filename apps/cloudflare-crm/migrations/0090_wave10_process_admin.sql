@@ -1,3 +1,1295 @@
+-- Native SQLite schema migration: expand the coordination-round safety ceiling
+
+-- in proportion to the immutable graph (at most 16 actions). The per-action
+
+-- attempt policy is still enforced from original admissions. Frozen single
+
+-- action rows retain exactly the five-attempt physical ceiling.
+
+-- Rebuild the existing FK family in dependency order. No FK disabling,
+
+-- writable_schema, history rewrite, duplicate runtime or counter reset.
+
+-- Recreate the frozen views, indexes and triggers before any normal writes.
+
+DROP TRIGGER crm_activity_automation_run_claim_audit;
+
+DROP TRIGGER crm_activity_automation_run_commit_guard;
+
+DROP TRIGGER crm_activity_automation_run_commit_audit;
+
+DROP TRIGGER crm_activity_automation_run_request_guard;
+
+DROP TRIGGER crm_activity_automation_run_request_bind;
+
+DROP TRIGGER crm_activity_automation_run_request_immutable;
+
+DROP TRIGGER crm_activity_automation_attempt_audit;
+
+DROP TRIGGER crm_activity_automation_cancel_guard;
+
+DROP TRIGGER crm_activity_automation_cancel_receipt;
+
+DROP TRIGGER crm_activity_automation_cancelled_commit_guard;
+
+DROP TRIGGER crm_activity_automation_run_source_stale_audit;
+
+DROP TRIGGER crm_activity_automation_run_intent_immutable;
+
+DROP TRIGGER crm_activity_automation_approval_gate_no_update;
+
+DROP TRIGGER crm_activity_automation_approval_gate_no_delete;
+
+DROP TRIGGER crm_activity_automation_approval_decision_no_update;
+
+DROP TRIGGER crm_activity_automation_approval_decision_no_delete;
+
+DROP TRIGGER crm_activity_automation_run_request_approval_key_guard;
+
+DROP TRIGGER crm_activity_automation_approval_decision_audit;
+
+DROP TRIGGER crm_activity_automation_task_approval_guard;
+
+DROP TRIGGER crm_activity_automation_source_access_guard;
+
+DROP TRIGGER crm_activity_automation_attempt_source_access_guard;
+
+DROP TRIGGER crm_activity_task_automation_source_access_guard;
+
+DROP TRIGGER crm_activity_automation_import_source_immutable;
+
+DROP TRIGGER crm_activity_automation_schedule_source_immutable;
+
+DROP TRIGGER crm_activity_automation_case_source_immutable;
+
+DROP TRIGGER crm_activity_automation_health_source_immutable;
+
+DROP TRIGGER crm_activity_automation_task_assignment_source_immutable;
+
+DROP TRIGGER crm_activity_automation_changed_source_immutable;
+
+DROP TRIGGER crm_activity_automation_deal_source_guard;
+
+DROP TRIGGER crm_activity_automation_case_source_guard;
+
+DROP TRIGGER crm_activity_automation_health_source_guard;
+
+DROP TRIGGER crm_activity_automation_task_assignment_source_guard;
+
+DROP TRIGGER crm_activity_automation_manual_authority_claim;
+
+DROP TRIGGER crm_activity_automation_manual_authority_immutable;
+
+DROP TRIGGER crm_activity_automation_task_publisher_guard;
+
+DROP TRIGGER crm_activity_automation_approval_gate_claim;
+
+DROP TRIGGER crm_activity_automation_condition_no_action_audit;
+
+DROP TRIGGER crm_activity_automation_condition_immutable;
+
+DROP TRIGGER crm_activity_automation_condition_task_guard;
+
+DROP TRIGGER crm_activity_automation_wait_immutable;
+
+DROP TRIGGER crm_activity_automation_rejected_task_guard;
+
+DROP TRIGGER crm_activity_automation_wait_task_guard;
+
+DROP TRIGGER crm_activity_automation_task_rule_guard;
+
+DROP TRIGGER crm_activity_automation_task_lease_guard;
+
+DROP TRIGGER crm_activity_automation_delegation_immutable_update;
+
+DROP TRIGGER crm_activity_automation_delegation_immutable_delete;
+
+DROP TRIGGER crm_activity_automation_escalation_immutable_update;
+
+DROP TRIGGER crm_activity_automation_escalation_immutable_delete;
+
+DROP TRIGGER crm_activity_automation_escalation_guard;
+
+DROP TRIGGER crm_activity_automation_approval_expiry_guard;
+
+DROP TRIGGER crm_activity_automation_approval_expiry_audit;
+
+DROP TRIGGER crm_activity_automation_step_history_immutable_update;
+
+DROP TRIGGER crm_activity_automation_step_history_immutable_delete;
+
+DROP TRIGGER crm_activity_automation_step_claim;
+
+DROP TRIGGER crm_activity_automation_step_attempt;
+
+DROP TRIGGER crm_activity_automation_step_failure;
+
+DROP TRIGGER crm_activity_automation_step_commit;
+
+DROP TRIGGER crm_activity_automation_step_cancel;
+
+DROP TRIGGER crm_activity_automation_step_stale;
+
+DROP TRIGGER crm_activity_automation_approval_decision_guard;
+
+DROP TRIGGER crm_activity_automation_delegation_guard;
+
+DROP TRIGGER crm_activity_automation_run_request_delegation_key_guard;
+
+DROP TRIGGER crm_activity_automation_delegation_audit;
+
+DROP TRIGGER crm_activity_automation_escalation_audit;
+
+DROP TRIGGER crm_activity_automation_step_approval;
+
+DROP TRIGGER crm_activity_automation_schedule_task_guard;
+
+DROP TRIGGER crm_activity_automation_schedule_claim_guard;
+
+DROP TRIGGER crm_activity_automation_overdue_episode_immutable;
+
+DROP TRIGGER crm_activity_automation_task_overdue_source_guard;
+
+DROP TRIGGER crm_activity_automation_overdue_claim_guard;
+
+DROP TRIGGER crm_activity_automation_due_delay_guard;
+
+DROP TRIGGER crm_activity_automation_due_anchor_guard;
+
+DROP TRIGGER crm_activity_automation_due_effect_guard;
+
+DROP TRIGGER crm_activity_automation_import_claim_guard;
+
+DROP TRIGGER crm_activity_automation_import_task_guard;
+
+DROP VIEW crm_activity_automation_import_authority;
+
+DROP VIEW crm_activity_automation_schedule_authority;
+
+DROP VIEW crm_activity_automation_escalation_ready;
+
+DROP VIEW crm_activity_automation_approval_state;
+
+DROP VIEW crm_activity_automation_manual_authority;
+
+DROP INDEX idx_crm_activity_automation_run_tenant_seq;
+
+DROP INDEX idx_crm_activity_automation_run_source;
+
+DROP INDEX idx_crm_automation_run_tenant_seq_unique;
+
+DROP INDEX crm_automation_import_once;
+
+DROP INDEX crm_automation_schedule_occurrence;
+
+DROP INDEX crm_automation_changed_case_assignment_event;
+
+DROP INDEX crm_automation_health_threshold_event;
+
+DROP INDEX crm_automation_task_assignment_event;
+
+DROP INDEX crm_automation_changed_deal_event;
+
+DROP INDEX idx_crm_automation_step_history_run;
+
+DROP INDEX idx_crm_automation_approval_expired_once;
+
+DROP INDEX crm_automation_overdue_episode_once;
+
+ALTER TABLE crm_activity_automation_step_history RENAME TO crm_activity_automation_step_history_w10_old;
+
+ALTER TABLE crm_activity_automation_approval_escalations RENAME TO crm_activity_automation_approval_escalations_w10_old;
+
+ALTER TABLE crm_activity_automation_approval_delegations RENAME TO crm_activity_automation_approval_delegations_w10_old;
+
+ALTER TABLE crm_activity_automation_approval_decisions RENAME TO crm_activity_automation_approval_decisions_w10_old;
+
+ALTER TABLE crm_activity_automation_approval_gates RENAME TO crm_activity_automation_approval_gates_w10_old;
+
+ALTER TABLE crm_activity_automation_run_requests RENAME TO crm_activity_automation_run_requests_w10_old;
+
+ALTER TABLE crm_activity_automation_runs RENAME TO crm_activity_automation_runs_w10_old;
+
+CREATE TABLE crm_activity_automation_runs (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ rule_id TEXT NOT NULL,
+ rule_version INTEGER NOT NULL CHECK(rule_version>0),
+ source_event_id TEXT NOT NULL CHECK(length(source_event_id) BETWEEN 1 AND 180),
+ source_type TEXT NOT NULL CHECK(source_type IN ('interaction_created','deal_created','task_overdue')),
+ source_id TEXT NOT NULL CHECK(length(source_id) BETWEEN 1 AND 180),
+ source_version INTEGER NOT NULL CHECK(source_version>0),
+ source_checked_at_unix_nanos INTEGER NOT NULL DEFAULT 0 CHECK(source_checked_at_unix_nanos>=0),
+ interaction_id TEXT,
+ task_id TEXT NOT NULL,
+ task_intent TEXT NOT NULL CHECK(json_valid(task_intent)),
+ run_request_key TEXT NOT NULL CHECK(length(run_request_key) BETWEEN 8 AND 120),
+ run_request_digest TEXT NOT NULL CHECK(length(run_request_digest)=64),
+ status TEXT NOT NULL CHECK(status IN ('pending','committed')),
+ requested_by TEXT NOT NULL CHECK(length(trim(requested_by))>0),
+ original_request_id TEXT NOT NULL,
+ task_request_id TEXT,
+ created_at_unix_millis INTEGER NOT NULL,
+ completed_at_unix_millis INTEGER,
+ attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count BETWEEN 0 AND 5*(1+json_array_length(graph_task_intents_json))),
+ lease_request_id TEXT,
+ lease_actor TEXT,
+ lease_until_unix_millis INTEGER NOT NULL DEFAULT 0,
+ next_attempt_at_unix_millis INTEGER NOT NULL DEFAULT 0,
+ cancel_key TEXT,
+ cancel_digest TEXT,
+ cancel_request_id TEXT,
+ cancelled_by TEXT,
+ cancelled_at_unix_millis INTEGER,
+ source_stale INTEGER NOT NULL DEFAULT 0 CHECK(source_stale IN (0,1)),
+ last_error_code TEXT CHECK(last_error_code IS NULL OR length(last_error_code) BETWEEN 1 AND 120),
+ source_import_job_id TEXT NOT NULL DEFAULT '',
+ source_schedule_millis INTEGER NOT NULL DEFAULT 0
+ CHECK(source_schedule_millis>=0 AND (source_schedule_millis=0 OR
+ (source_type='deal_created' AND source_version=source_schedule_millis AND source_id='schedule-'||source_schedule_millis))),
+ source_case_id TEXT NOT NULL DEFAULT ''
+ CHECK(source_case_id='' OR (source_type='deal_created' AND source_version>1 AND length(source_case_id)<=180)),
+ source_deal_id TEXT NOT NULL DEFAULT ''
+ CHECK(source_deal_id='' OR (source_case_id='' AND source_type='deal_created' AND source_version>1 AND length(source_deal_id)<=180)),
+ source_deal_action TEXT NOT NULL DEFAULT ''
+ CHECK((source_deal_id='' AND source_deal_action='') OR
+ (source_deal_id<>'' AND source_deal_action IN ('updated','moved','closed','reopened'))),
+ source_health_id TEXT NOT NULL DEFAULT ''
+ CHECK(source_health_id='' OR (source_type='deal_created' AND source_version=1
+   AND source_deal_id='' AND source_case_id='' AND length(source_health_id)<=180)),
+ source_health_previous_id TEXT NOT NULL DEFAULT ''
+ CHECK((source_health_id='' AND source_health_previous_id='') OR
+   (source_health_id<>'' AND length(source_health_previous_id) BETWEEN 1 AND 180
+    AND source_health_previous_id<>source_health_id)),
+ source_task_assignment_id TEXT NOT NULL DEFAULT ''
+ CHECK(source_task_assignment_id='' OR (source_type='deal_created' AND source_version>1
+   AND source_deal_id='' AND source_case_id='' AND source_health_id=''
+   AND length(source_task_assignment_id)<=180)),
+ failure_kind TEXT NOT NULL DEFAULT '' CHECK(failure_kind IN ('','rejected','retryable','unknown')),
+ wait_until_unix_millis INTEGER NOT NULL DEFAULT 0 CHECK(wait_until_unix_millis>=0),
+ wait_released_at_unix_millis INTEGER NOT NULL DEFAULT 0 CHECK(wait_released_at_unix_millis>=0),
+ condition_outcome TEXT NOT NULL DEFAULT 'matched'
+ CHECK(condition_outcome IN ('matched','false','unknown')),
+ condition_evidence_json TEXT NOT NULL DEFAULT ''
+ CHECK(condition_evidence_json='' OR (json_valid(condition_evidence_json) AND json_type(condition_evidence_json)='array')),
+ manual_initiator_version INTEGER NOT NULL DEFAULT 0
+ CHECK(manual_initiator_version>=0 AND (manual_initiator_version=0 OR source_type='interaction_created')),
+ source_overdue_task_id TEXT NOT NULL DEFAULT '',
+ source_overdue_episode INTEGER NOT NULL DEFAULT 0
+ CHECK(source_overdue_episode>=0 AND ((source_overdue_episode=0 AND source_overdue_task_id='') OR
+ (source_overdue_episode>0 AND source_type='task_overdue' AND source_overdue_task_id<>'' AND source_overdue_episode<=source_version))),
+ task_due_delay_seconds INTEGER NOT NULL DEFAULT 0
+ CHECK(task_due_delay_seconds BETWEEN 0 AND 31536000),
+ task_due_anchor_millis INTEGER NOT NULL DEFAULT 0
+ CHECK(task_due_anchor_millis>=0 AND (task_due_anchor_millis=0 OR task_due_delay_seconds>0)),
+ graph_task_intents_json TEXT NOT NULL DEFAULT '[]'
+ CHECK(json_valid(graph_task_intents_json) AND json_type(graph_task_intents_json)='array'
+ AND graph_task_intents_json=json(graph_task_intents_json)
+ AND json_array_length(graph_task_intents_json) BETWEEN 0 AND 15),
+ UNIQUE(tenant,rule_id,source_event_id),
+ UNIQUE(tenant,rule_id,source_type,source_id,rule_version),
+ UNIQUE(tenant,task_id),
+ FOREIGN KEY(tenant,rule_id) REFERENCES crm_activity_automation_rules(tenant,id)
+);
+
+CREATE TABLE crm_activity_automation_run_requests (
+ tenant TEXT NOT NULL,
+ key TEXT NOT NULL CHECK(length(key) BETWEEN 8 AND 120),
+ rule_id TEXT NOT NULL,
+ source_event_id TEXT NOT NULL,
+ digest TEXT NOT NULL CHECK(length(digest)=64),
+ PRIMARY KEY(tenant,key),
+ FOREIGN KEY(tenant,rule_id,source_event_id)
+  REFERENCES crm_activity_automation_runs(tenant,rule_id,source_event_id)
+);
+
+CREATE TABLE crm_activity_automation_approval_gates (
+ tenant TEXT NOT NULL,
+ run_seq INTEGER NOT NULL,
+ mode TEXT NOT NULL CHECK(mode IN ('single','serial','parallel')),
+ first_approver TEXT NOT NULL,
+ second_approver TEXT NOT NULL,
+ first_member_version INTEGER NOT NULL CHECK(first_member_version>=0),
+ second_member_version INTEGER NOT NULL CHECK(second_member_version>=0),
+ not_before_unix_millis INTEGER NOT NULL,
+ expires_at_unix_millis INTEGER NOT NULL CHECK(expires_at_unix_millis>not_before_unix_millis),
+ PRIMARY KEY(tenant,run_seq),
+ FOREIGN KEY(tenant,run_seq) REFERENCES crm_activity_automation_runs(tenant,seq),
+ CHECK((mode='single' AND second_approver='') OR
+  (mode IN ('serial','parallel') AND second_approver<>'' AND second_approver<>first_approver))
+);
+
+ALTER TABLE crm_activity_automation_approval_gates
+ ADD COLUMN escalation_slot INTEGER NOT NULL DEFAULT 0 CHECK(escalation_slot IN (0,1,2));
+
+ALTER TABLE crm_activity_automation_approval_gates
+ ADD COLUMN escalation_approver TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE crm_activity_automation_approval_gates
+ ADD COLUMN escalation_member_version INTEGER NOT NULL DEFAULT 0 CHECK(escalation_member_version>=0);
+
+ALTER TABLE crm_activity_automation_approval_gates
+ ADD COLUMN escalation_due_unix_millis INTEGER NOT NULL DEFAULT 0 CHECK(escalation_due_unix_millis>=0);
+
+ALTER TABLE crm_activity_automation_approval_gates
+ ADD COLUMN join_any INTEGER NOT NULL DEFAULT 0 CHECK(join_any IN (0,1) AND (join_any=0 OR mode='parallel'));
+
+CREATE TABLE crm_activity_automation_approval_decisions (
+ tenant TEXT NOT NULL,
+ run_seq INTEGER NOT NULL,
+ slot INTEGER NOT NULL CHECK(slot IN (1,2)),
+ actor TEXT NOT NULL,
+ decision TEXT NOT NULL CHECK(decision IN ('approve','reject')),
+ idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120),
+ digest TEXT NOT NULL CHECK(length(digest)=64),
+ request_id TEXT NOT NULL CHECK(length(request_id)>0),
+ decided_at_unix_millis INTEGER NOT NULL CHECK(decided_at_unix_millis>=0),
+ PRIMARY KEY(tenant,run_seq,slot),
+ UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,run_seq) REFERENCES crm_activity_automation_approval_gates(tenant,run_seq)
+);
+
+CREATE TABLE crm_activity_automation_approval_delegations (
+ tenant TEXT NOT NULL,
+ run_seq INTEGER NOT NULL,
+ slot INTEGER NOT NULL CHECK(slot IN (1,2)),
+ actor TEXT NOT NULL,
+ delegate_email TEXT NOT NULL CHECK(delegate_email<>actor AND delegate_email NOT LIKE 'service:%'),
+ delegate_member_version INTEGER NOT NULL CHECK(delegate_member_version>0),
+ idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120),
+ digest TEXT NOT NULL CHECK(length(digest)=64),
+ request_id TEXT NOT NULL,
+ decided_at_unix_millis INTEGER NOT NULL CHECK(decided_at_unix_millis>=0),
+ PRIMARY KEY(tenant,run_seq,slot),
+ UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,run_seq) REFERENCES crm_activity_automation_approval_gates(tenant,run_seq)
+);
+
+CREATE TABLE crm_activity_automation_approval_escalations (
+ tenant TEXT NOT NULL,
+ run_seq INTEGER NOT NULL,
+ slot INTEGER NOT NULL CHECK(slot IN (1,2)),
+ approver TEXT NOT NULL,
+ member_version INTEGER NOT NULL CHECK(member_version>0),
+ request_id TEXT NOT NULL,
+ at_unix_millis INTEGER NOT NULL CHECK(at_unix_millis>0),
+ PRIMARY KEY(tenant,run_seq),
+ FOREIGN KEY(tenant,run_seq) REFERENCES crm_activity_automation_approval_gates(tenant,run_seq)
+);
+
+CREATE TABLE crm_activity_automation_step_history (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ tenant TEXT NOT NULL,
+ run_seq INTEGER NOT NULL,
+ attempt INTEGER NOT NULL CHECK(attempt>=0),
+ kind TEXT NOT NULL CHECK(kind IN ('claimed','waiting_time','wait_released','started','lease_expired',
+  'rejected','retryable','unknown','committed','cancelled','source_stale','condition_false','condition_unknown','approval_delegated','approval_granted','approval_rejected','approval_escalated','approval_expired')),
+ request_id TEXT NOT NULL,
+ at_unix_millis INTEGER NOT NULL CHECK(at_unix_millis>=0),
+ error_code TEXT NOT NULL DEFAULT '',
+ FOREIGN KEY(tenant,run_seq) REFERENCES crm_activity_automation_runs(tenant,seq)
+);
+
+CREATE INDEX idx_crm_activity_automation_run_tenant_seq
+ ON crm_activity_automation_runs(tenant,seq);
+
+CREATE INDEX idx_crm_activity_automation_run_source
+ ON crm_activity_automation_runs(tenant,rule_id,source_type,source_id);
+
+CREATE UNIQUE INDEX idx_crm_automation_run_tenant_seq_unique
+ ON crm_activity_automation_runs(tenant,seq);
+
+CREATE UNIQUE INDEX crm_automation_import_once
+ ON crm_activity_automation_runs(tenant,rule_id,source_import_job_id) WHERE source_import_job_id<>'';
+
+CREATE UNIQUE INDEX crm_automation_schedule_occurrence
+ ON crm_activity_automation_runs(tenant,rule_id,rule_version,source_schedule_millis)
+ WHERE source_schedule_millis>0;
+
+CREATE UNIQUE INDEX crm_automation_changed_case_assignment_event
+ ON crm_activity_automation_runs(tenant,rule_id,rule_version,source_case_id,source_version)
+ WHERE source_case_id<>'';
+
+CREATE UNIQUE INDEX crm_automation_health_threshold_event
+ ON crm_activity_automation_runs(tenant,rule_id,rule_version,source_health_id)
+ WHERE source_health_id<>'';
+
+CREATE UNIQUE INDEX crm_automation_task_assignment_event
+ ON crm_activity_automation_runs(tenant,rule_id,rule_version,source_task_assignment_id,source_version)
+ WHERE source_task_assignment_id<>'';
+
+CREATE UNIQUE INDEX crm_automation_changed_deal_event
+ ON crm_activity_automation_runs(tenant,rule_id,rule_version,source_deal_id,source_version)
+ WHERE source_deal_id<>'';
+
+CREATE INDEX idx_crm_automation_step_history_run ON crm_activity_automation_step_history(tenant,run_seq,seq);
+
+CREATE UNIQUE INDEX idx_crm_automation_approval_expired_once
+ ON crm_activity_automation_step_history(tenant,run_seq) WHERE kind='approval_expired';
+
+CREATE UNIQUE INDEX crm_automation_overdue_episode_once
+ ON crm_activity_automation_runs(tenant,rule_id,source_overdue_task_id,source_overdue_episode)
+ WHERE source_overdue_episode>0;
+
+INSERT INTO crm_activity_automation_runs(seq,tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,requested_by,original_request_id,task_request_id,created_at_unix_millis,completed_at_unix_millis,attempt_count,lease_request_id,lease_actor,lease_until_unix_millis,next_attempt_at_unix_millis,cancel_key,cancel_digest,cancel_request_id,cancelled_by,cancelled_at_unix_millis,source_stale,last_error_code,source_import_job_id,source_schedule_millis,source_case_id,source_deal_id,source_deal_action,source_health_id,source_health_previous_id,source_task_assignment_id,failure_kind,wait_until_unix_millis,wait_released_at_unix_millis,condition_outcome,condition_evidence_json,manual_initiator_version,source_overdue_task_id,source_overdue_episode,task_due_delay_seconds,task_due_anchor_millis,graph_task_intents_json)
+ SELECT seq,tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,requested_by,original_request_id,task_request_id,created_at_unix_millis,completed_at_unix_millis,attempt_count,lease_request_id,lease_actor,lease_until_unix_millis,next_attempt_at_unix_millis,cancel_key,cancel_digest,cancel_request_id,cancelled_by,cancelled_at_unix_millis,source_stale,last_error_code,source_import_job_id,source_schedule_millis,source_case_id,source_deal_id,source_deal_action,source_health_id,source_health_previous_id,source_task_assignment_id,failure_kind,wait_until_unix_millis,wait_released_at_unix_millis,condition_outcome,condition_evidence_json,manual_initiator_version,source_overdue_task_id,source_overdue_episode,task_due_delay_seconds,task_due_anchor_millis,'[]' FROM crm_activity_automation_runs_w10_old;
+
+INSERT INTO crm_activity_automation_run_requests SELECT * FROM crm_activity_automation_run_requests_w10_old;
+
+INSERT INTO crm_activity_automation_approval_gates SELECT * FROM crm_activity_automation_approval_gates_w10_old;
+
+INSERT INTO crm_activity_automation_approval_decisions SELECT * FROM crm_activity_automation_approval_decisions_w10_old;
+
+INSERT INTO crm_activity_automation_approval_delegations SELECT * FROM crm_activity_automation_approval_delegations_w10_old;
+
+INSERT INTO crm_activity_automation_approval_escalations SELECT * FROM crm_activity_automation_approval_escalations_w10_old;
+
+INSERT INTO crm_activity_automation_step_history SELECT * FROM crm_activity_automation_step_history_w10_old;
+
+INSERT INTO sqlite_sequence(name,seq) SELECT 'crm_activity_automation_runs',seq FROM sqlite_sequence WHERE name='crm_activity_automation_runs_w10_old' AND NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='crm_activity_automation_runs');
+
+UPDATE sqlite_sequence SET seq=max(seq,COALESCE((SELECT seq FROM sqlite_sequence WHERE name='crm_activity_automation_runs_w10_old'),seq)) WHERE name='crm_activity_automation_runs';
+
+INSERT INTO sqlite_sequence(name,seq) SELECT 'crm_activity_automation_step_history',seq FROM sqlite_sequence WHERE name='crm_activity_automation_step_history_w10_old' AND NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='crm_activity_automation_step_history');
+
+UPDATE sqlite_sequence SET seq=max(seq,COALESCE((SELECT seq FROM sqlite_sequence WHERE name='crm_activity_automation_step_history_w10_old'),seq)) WHERE name='crm_activity_automation_step_history';
+
+DROP TABLE crm_activity_automation_step_history_w10_old;
+
+DROP TABLE crm_activity_automation_approval_escalations_w10_old;
+
+DROP TABLE crm_activity_automation_approval_delegations_w10_old;
+
+DROP TABLE crm_activity_automation_approval_decisions_w10_old;
+
+DROP TABLE crm_activity_automation_approval_gates_w10_old;
+
+DROP TABLE crm_activity_automation_run_requests_w10_old;
+
+DROP TABLE crm_activity_automation_runs_w10_old;
+
+CREATE VIEW crm_activity_automation_manual_authority AS
+ SELECT a.tenant,a.seq AS run_seq
+ FROM crm_activity_automation_runs a
+ JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=a.requested_by
+ WHERE a.manual_initiator_version>0 AND u.version=a.manual_initiator_version
+ AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%';
+
+CREATE VIEW crm_activity_automation_approval_state AS
+ SELECT g.*,d1.decision AS first_decision,d2.decision AS second_decision,
+ COALESCE(l1.delegate_email,CASE WHEN x.slot=1 THEN x.approver END,'') AS first_delegate,
+ COALESCE(l2.delegate_email,CASE WHEN x.slot=2 THEN x.approver END,'') AS second_delegate,
+ COALESCE(x.at_unix_millis,0) AS escalated_at_unix_millis,
+ CASE
+  WHEN a.status='committed' THEN 'committed'
+  WHEN EXISTS(SELECT 1 FROM crm_activity_task_receipts t
+   WHERE t.tenant=a.tenant AND t.key=a.task_id) THEN 'reconciling'
+  WHEN a.cancel_request_id IS NOT NULL THEN 'cancelled'
+  WHEN (g.join_any=0 AND (d1.decision='reject' OR d2.decision='reject'))
+   OR (g.join_any=1 AND d1.decision='reject' AND d2.decision='reject') THEN 'rejected'
+  WHEN (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))>=g.expires_at_unix_millis THEN 'expired'
+  WHEN NOT EXISTS(SELECT 1 FROM crm_activity_automation_execution_version r WHERE r.tenant=a.tenant
+   AND r.rule_id=a.rule_id AND r.version=a.rule_version) THEN 'superseded'
+  WHEN NOT EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version) THEN 'authority_missing'
+  WHEN a.manual_initiator_version>0 AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority m
+   WHERE m.tenant=a.tenant AND m.run_seq=a.seq) THEN 'authority_missing'
+  WHEN NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=g.tenant
+   AND u.email=g.first_approver AND u.active=1 AND u.role='admin' AND u.version=g.first_member_version)
+   OR (g.second_approver<>'' AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=g.tenant
+    AND u.email=g.second_approver AND u.active=1 AND u.role='admin' AND u.version=g.second_member_version)) THEN 'authority_missing'
+  WHEN EXISTS(SELECT 1 FROM crm_activity_automation_approval_delegations l
+   WHERE l.tenant=g.tenant AND l.run_seq=g.run_seq
+   AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=l.tenant
+    AND u.email=l.delegate_email AND u.active=1 AND u.role='admin' AND u.version=l.delegate_member_version))
+   THEN 'authority_missing'
+  WHEN x.run_seq IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=x.tenant
+   AND u.email=x.approver AND u.active=1 AND u.role='admin' AND u.version=x.member_version)
+   THEN 'authority_missing'
+  WHEN (g.join_any=0 AND (d1.decision IS NOT 'approve'
+   OR (g.mode<>'single' AND d2.decision IS NOT 'approve')))
+   OR (g.join_any=1 AND d1.decision IS NOT 'approve' AND d2.decision IS NOT 'approve') THEN 'waiting_approval'
+  WHEN (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))<g.not_before_unix_millis THEN 'waiting_time'
+  ELSE 'ready'
+ END AS gate_status
+ FROM crm_activity_automation_approval_gates g
+ JOIN crm_activity_automation_runs a ON a.tenant=g.tenant AND a.seq=g.run_seq
+ LEFT JOIN crm_activity_automation_approval_decisions d1
+  ON d1.tenant=g.tenant AND d1.run_seq=g.run_seq AND d1.slot=1
+ LEFT JOIN crm_activity_automation_approval_decisions d2
+  ON d2.tenant=g.tenant AND d2.run_seq=g.run_seq AND d2.slot=2
+ LEFT JOIN crm_activity_automation_approval_delegations l1
+  ON l1.tenant=g.tenant AND l1.run_seq=g.run_seq AND l1.slot=1
+ LEFT JOIN crm_activity_automation_approval_delegations l2
+  ON l2.tenant=g.tenant AND l2.run_seq=g.run_seq AND l2.slot=2
+ LEFT JOIN crm_activity_automation_approval_escalations x
+  ON x.tenant=g.tenant AND x.run_seq=g.run_seq;
+
+CREATE VIEW crm_activity_automation_escalation_ready AS
+ SELECT g.tenant,g.run_seq,g.escalation_slot,g.escalation_approver,g.escalation_member_version,g.escalation_due_unix_millis
+ FROM crm_activity_automation_approval_state g
+ JOIN crm_activity_automation_runs a ON a.tenant=g.tenant AND a.seq=g.run_seq
+ WHERE g.escalation_slot>0 AND g.escalated_at_unix_millis=0 AND g.gate_status='waiting_approval'
+ AND a.status='pending' AND a.source_stale=0 AND a.cancel_request_id IS NULL
+ AND g.escalation_due_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))
+ AND ((g.escalation_slot=1 AND g.first_decision IS NULL AND g.first_delegate='')
+ OR (g.escalation_slot=2 AND g.second_decision IS NULL AND g.second_delegate=''
+  AND (g.mode='parallel' OR g.first_decision='approve')))
+ AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=g.tenant
+  AND u.email=g.escalation_approver AND u.active=1 AND u.role='admin' AND u.version=g.escalation_member_version);
+
+CREATE VIEW crm_activity_automation_schedule_authority AS
+ SELECT a.tenant,a.seq AS run_seq,a.task_id,json_extract(v.state,'$.schedule_account_id') AS account_id
+ FROM crm_activity_automation_runs a
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE a.source_schedule_millis>0 AND json_extract(v.state,'$.trigger')='schedule_due'
+ AND a.source_schedule_millis>=json_extract(v.state,'$.schedule_start_millis')
+ AND a.source_schedule_millis*1000000>=json_extract(v.state,'$.published_at_unix_nanos')
+ AND a.source_schedule_millis*1000000<=a.source_checked_at_unix_nanos
+ AND ((COALESCE(json_extract(v.state,'$.schedule_calendar_frequency'),0)>0 AND EXISTS(
+ SELECT 1 FROM json_each(json_extract(v.state,'$.schedule_occurrences_json'))
+ WHERE type='integer' AND value=a.source_schedule_millis))
+ OR (COALESCE(json_extract(v.state,'$.schedule_calendar_frequency'),0)=0 AND
+ (a.source_schedule_millis=json_extract(v.state,'$.schedule_start_millis') OR
+ (json_extract(v.state,'$.schedule_interval_seconds')>0 AND
+ (a.source_schedule_millis-json_extract(v.state,'$.schedule_start_millis'))%
+ (json_extract(v.state,'$.schedule_interval_seconds')*1000)=0))));
+
+CREATE VIEW crm_activity_automation_import_authority AS
+ SELECT a.tenant,a.seq AS run_seq,a.task_id,json_extract(v.state,'$.import_account_id') AS account_id
+ FROM crm_activity_automation_runs a
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ JOIN crm_activity_automation_import_results e ON e.tenant=a.tenant AND e.job_id=a.source_import_job_id AND e.version=a.source_version
+ WHERE a.source_type='deal_created' AND a.source_id=e.job_id
+ AND json_extract(v.state,'$.trigger')='import_finished'
+ AND e.seq>json_extract(v.state,'$.published_after_import_result_seq')
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_rule_versions n WHERE n.tenant=v.tenant
+ AND n.rule_id=v.rule_id AND n.version=v.version+1 AND e.seq>json_extract(n.state,'$.published_after_import_result_seq'));
+
+CREATE TRIGGER crm_activity_automation_run_claim_audit
+AFTER INSERT ON crm_activity_automation_runs
+BEGIN
+ SELECT CASE WHEN NEW.status<>'pending'
+ THEN RAISE(ABORT,'AUTOMATION_RUN_MUST_START_PENDING') END;
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,
+   'activities.automation.run.claim',NEW.task_id,datetime('now'),
+   NEW.original_request_id,NEW.requested_by);
+END;
+
+CREATE TRIGGER crm_activity_automation_run_commit_guard
+BEFORE UPDATE ON crm_activity_automation_runs
+WHEN NEW.status='committed'
+BEGIN
+ SELECT CASE WHEN OLD.status<>'pending'
+  OR NEW.task_id IS NOT OLD.task_id
+  OR NEW.task_intent IS NOT OLD.task_intent
+  OR NEW.run_request_key IS NOT OLD.run_request_key
+  OR NEW.run_request_digest IS NOT OLD.run_request_digest
+  OR NEW.requested_by IS NOT OLD.requested_by
+  OR NEW.original_request_id IS NOT OLD.original_request_id
+  OR NEW.interaction_id IS NOT OLD.interaction_id
+  OR NEW.source_type IS NOT OLD.source_type
+  OR NEW.source_id IS NOT OLD.source_id
+  OR NEW.source_version IS NOT OLD.source_version
+  OR NEW.source_checked_at_unix_nanos IS NOT OLD.source_checked_at_unix_nanos
+  OR NEW.source_stale<>0
+  OR NEW.last_error_code IS NOT NULL
+  OR NEW.rule_version IS NOT OLD.rule_version
+  OR NEW.source_event_id IS NOT OLD.source_event_id
+  OR NEW.task_request_id IS NULL
+  OR NOT EXISTS(
+   SELECT 1 FROM crm_activity_task_records t
+   WHERE t.tenant=NEW.tenant AND t.id=NEW.task_id
+  )
+  OR NOT EXISTS(
+   SELECT 1 FROM crm_activity_task_receipts r
+   WHERE r.tenant=NEW.tenant AND r.key=NEW.task_id
+   AND r.original_request_id=NEW.task_request_id
+  )
+ THEN RAISE(ABORT,'AUTOMATION_TASK_RECEIPT_REQUIRED') END;
+END;
+
+CREATE TRIGGER crm_activity_automation_run_commit_audit
+AFTER UPDATE ON crm_activity_automation_runs
+WHEN OLD.status='pending' AND NEW.status='committed'
+BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,
+   'activities.automation.run.committed',NEW.task_id,datetime('now'),
+   NEW.task_request_id,NEW.requested_by);
+END;
+
+CREATE TRIGGER crm_activity_automation_run_request_guard
+BEFORE INSERT ON crm_activity_automation_runs
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_run_requests k
+ WHERE k.tenant=NEW.tenant AND k.key=NEW.run_request_key
+ AND (k.rule_id<>NEW.rule_id OR k.source_event_id<>NEW.source_event_id
+      OR k.digest<>NEW.run_request_digest)
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_RUN_REQUEST_CONFLICT'); END;
+
+CREATE TRIGGER crm_activity_automation_run_request_bind
+AFTER INSERT ON crm_activity_automation_runs
+BEGIN
+ INSERT INTO crm_activity_automation_run_requests(tenant,key,rule_id,source_event_id,digest)
+ VALUES(NEW.tenant,NEW.run_request_key,NEW.rule_id,NEW.source_event_id,NEW.run_request_digest);
+END;
+
+CREATE TRIGGER crm_activity_automation_run_request_immutable
+BEFORE UPDATE ON crm_activity_automation_run_requests
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_RUN_REQUEST_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_attempt_audit
+AFTER UPDATE OF attempt_count ON crm_activity_automation_runs
+WHEN NEW.attempt_count>OLD.attempt_count
+BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'activities.automation.run.attempt',
+  NEW.task_id,datetime('now'),NEW.lease_request_id,NEW.lease_actor);
+END;
+
+CREATE TRIGGER crm_activity_automation_cancel_guard
+BEFORE UPDATE OF cancel_request_id,cancel_key,cancel_digest,cancelled_by,cancelled_at_unix_millis
+ON crm_activity_automation_runs
+WHEN OLD.cancel_request_id IS NOT NULL OR NEW.cancel_request_id IS NULL
+ OR OLD.status<>'pending' OR NEW.status<>'pending'
+ OR NEW.source_stale=1
+ OR NEW.cancel_key IS NULL OR length(NEW.cancel_key) NOT BETWEEN 8 AND 120
+ OR NEW.cancel_digest IS NULL OR length(NEW.cancel_digest)<>64
+ OR NEW.cancelled_by IS NULL OR NEW.cancelled_at_unix_millis IS NULL
+ OR EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=OLD.tenant AND t.id=OLD.task_id)
+ OR EXISTS(SELECT 1 FROM crm_activity_task_receipts t WHERE t.tenant=OLD.tenant AND t.key=OLD.task_id)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_CANCEL_NOT_ALLOWED'); END;
+
+CREATE TRIGGER crm_activity_automation_cancel_receipt
+AFTER UPDATE OF cancel_request_id ON crm_activity_automation_runs
+WHEN OLD.cancel_request_id IS NULL AND NEW.cancel_request_id IS NOT NULL
+BEGIN
+ INSERT INTO crm_activity_automation_run_requests(tenant,key,rule_id,source_event_id,digest)
+ VALUES(NEW.tenant,NEW.cancel_key,NEW.rule_id,NEW.source_event_id,NEW.cancel_digest);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'activities.automation.run.cancel',
+  NEW.task_id,datetime('now'),NEW.cancel_request_id,NEW.cancelled_by);
+END;
+
+CREATE TRIGGER crm_activity_automation_cancelled_commit_guard
+BEFORE UPDATE OF status ON crm_activity_automation_runs
+WHEN OLD.cancel_request_id IS NOT NULL AND NEW.status<>'pending'
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_RUN_CANCELLED'); END;
+
+CREATE TRIGGER crm_activity_automation_run_source_stale_audit
+AFTER UPDATE OF source_stale ON crm_activity_automation_runs
+WHEN OLD.source_stale=0 AND NEW.source_stale=1
+BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'activities.automation.run.source_stale',
+  NEW.task_id,datetime('now'),NEW.original_request_id,NEW.requested_by);
+END;
+
+CREATE TRIGGER crm_activity_automation_run_intent_immutable
+BEFORE UPDATE ON crm_activity_automation_runs
+WHEN NEW.seq IS NOT OLD.seq OR NEW.tenant IS NOT OLD.tenant
+ OR NEW.rule_id IS NOT OLD.rule_id OR NEW.rule_version IS NOT OLD.rule_version
+ OR NEW.source_event_id IS NOT OLD.source_event_id OR NEW.source_type IS NOT OLD.source_type
+ OR NEW.source_id IS NOT OLD.source_id OR NEW.source_version IS NOT OLD.source_version
+ OR NEW.source_checked_at_unix_nanos IS NOT OLD.source_checked_at_unix_nanos
+ OR NEW.interaction_id IS NOT OLD.interaction_id
+ OR NEW.task_id IS NOT OLD.task_id OR NEW.task_intent IS NOT OLD.task_intent
+ OR NEW.run_request_key IS NOT OLD.run_request_key OR NEW.run_request_digest IS NOT OLD.run_request_digest
+ OR NEW.requested_by IS NOT OLD.requested_by OR NEW.original_request_id IS NOT OLD.original_request_id
+ OR NEW.created_at_unix_millis IS NOT OLD.created_at_unix_millis
+ OR NEW.attempt_count<OLD.attempt_count OR NEW.attempt_count>OLD.attempt_count+1
+ OR NEW.source_stale<OLD.source_stale OR NEW.source_stale>1
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_RUN_INTENT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_approval_gate_no_update
+BEFORE UPDATE ON crm_activity_automation_approval_gates
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_GATE_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_approval_gate_no_delete
+BEFORE DELETE ON crm_activity_automation_approval_gates
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_GATE_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_approval_decision_no_update
+BEFORE UPDATE ON crm_activity_automation_approval_decisions
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_DECISION_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_approval_decision_no_delete
+BEFORE DELETE ON crm_activity_automation_approval_decisions
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_DECISION_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_run_request_approval_key_guard
+BEFORE INSERT ON crm_activity_automation_run_requests
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_approval_decisions d
+ WHERE d.tenant=NEW.tenant AND d.idem_key=NEW.key)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_REQUEST_KEY_CONFLICT'); END;
+
+CREATE TRIGGER crm_activity_automation_approval_decision_audit
+AFTER INSERT ON crm_activity_automation_approval_decisions
+BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ SELECT lower(hex(randomblob(16))),NEW.tenant,
+  CASE NEW.decision WHEN 'approve' THEN 'activities.automation.approval.approve'
+   ELSE 'activities.automation.approval.reject' END,
+  a.task_id,datetime('now'),NEW.request_id,NEW.actor
+ FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq;
+END;
+
+CREATE TRIGGER crm_activity_automation_task_approval_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id
+ AND COALESCE(json_extract(v.state,'$.approval_mode'),'none')<>'none'
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g
+  WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.gate_status='ready')
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_GATE_NOT_READY'); END;
+
+CREATE TRIGGER crm_activity_automation_source_access_guard
+BEFORE INSERT ON crm_activity_automation_runs
+WHEN NEW.source_type='interaction_created' AND EXISTS (
+ SELECT 1 FROM crm_activity_interactions i WHERE i.tenant=NEW.tenant
+   AND i.id=NEW.source_id AND json_extract(i.state,'$.kind')='telegram'
+)
+BEGIN
+ SELECT CASE WHEN NOT EXISTS (
+   SELECT 1 FROM crm_activity_telegram_interaction_readers r
+    WHERE r.tenant=NEW.tenant AND r.interaction_id=NEW.source_id
+      AND r.identity=NEW.requested_by
+ ) THEN RAISE(ABORT,'ACTIVITIES_SOURCE_ACCESS_DENIED') END;
+END;
+
+CREATE TRIGGER crm_activity_automation_attempt_source_access_guard
+BEFORE UPDATE OF lease_request_id ON crm_activity_automation_runs
+WHEN NEW.lease_request_id IS NOT OLD.lease_request_id
+ AND NEW.lease_request_id IS NOT NULL AND NEW.source_type='interaction_created'
+ AND EXISTS (SELECT 1 FROM crm_activity_interactions i WHERE i.tenant=NEW.tenant
+   AND i.id=NEW.source_id AND json_extract(i.state,'$.kind')='telegram')
+BEGIN
+ SELECT CASE WHEN NOT EXISTS (
+   SELECT 1 FROM crm_activity_telegram_interaction_readers r
+    WHERE r.tenant=NEW.tenant AND r.interaction_id=NEW.source_id
+      AND r.identity=NEW.lease_actor
+ ) THEN RAISE(ABORT,'ACTIVITIES_SOURCE_ACCESS_DENIED') END;
+END;
+
+CREATE TRIGGER crm_activity_task_automation_source_access_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS (
+ SELECT 1 FROM crm_activity_automation_runs run
+ JOIN crm_activity_interactions i ON i.tenant=run.tenant AND i.id=run.source_id
+ WHERE run.tenant=NEW.tenant AND run.task_id=NEW.id AND run.source_type='interaction_created'
+ AND json_extract(i.state,'$.kind')='telegram'
+ AND NOT EXISTS (SELECT 1 FROM crm_activity_telegram_interaction_readers r
+   WHERE r.tenant=run.tenant AND r.interaction_id=run.source_id AND r.identity=NEW.actor)
+)
+BEGIN SELECT RAISE(ABORT,'ACTIVITIES_SOURCE_ACCESS_DENIED'); END;
+
+CREATE TRIGGER crm_activity_automation_import_source_immutable
+ BEFORE UPDATE ON crm_activity_automation_runs WHEN NEW.source_import_job_id IS NOT OLD.source_import_job_id
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_SOURCE_EVENT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_schedule_source_immutable
+BEFORE UPDATE ON crm_activity_automation_runs
+WHEN NEW.source_schedule_millis IS NOT OLD.source_schedule_millis
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_SOURCE_EVENT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_case_source_immutable
+BEFORE UPDATE ON crm_activity_automation_runs
+WHEN NEW.source_case_id IS NOT OLD.source_case_id
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_SOURCE_EVENT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_health_source_immutable
+BEFORE UPDATE ON crm_activity_automation_runs
+WHEN NEW.source_health_id IS NOT OLD.source_health_id
+ OR NEW.source_health_previous_id IS NOT OLD.source_health_previous_id
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_SOURCE_EVENT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_task_assignment_source_immutable
+BEFORE UPDATE ON crm_activity_automation_runs
+WHEN NEW.source_task_assignment_id IS NOT OLD.source_task_assignment_id
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_SOURCE_EVENT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_changed_source_immutable
+BEFORE UPDATE ON crm_activity_automation_runs
+WHEN NEW.source_deal_id IS NOT OLD.source_deal_id OR NEW.source_deal_action IS NOT OLD.source_deal_action
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_SOURCE_EVENT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_deal_source_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.source_type='deal_created'
+ AND a.source_case_id='' AND a.source_health_id='' AND a.source_task_assignment_id='' AND a.source_import_job_id='' AND a.source_schedule_millis=0 AND NOT EXISTS(
+  SELECT 1 FROM crm_sales_deal_events e
+  WHERE e.tenant=a.tenant AND e.deal_id=COALESCE(NULLIF(a.source_deal_id,''),a.source_id)
+   AND e.deal_version=a.source_version AND e.action=COALESCE(NULLIF(a.source_deal_action,''),'created')
+ )
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_DEAL_SOURCE_MISSING'); END;
+
+CREATE TRIGGER crm_activity_automation_case_source_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.source_case_id<>''
+ AND NOT EXISTS(
+  SELECT 1 FROM crm_activity_automation_case_assignment_events e
+  WHERE e.tenant=a.tenant AND e.case_id=a.source_case_id
+   AND e.version=a.source_version AND e.account_id=NEW.account_id
+ )
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_CASE_SOURCE_MISSING'); END;
+
+CREATE TRIGGER crm_activity_automation_health_source_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.source_health_id<>''
+ AND NOT EXISTS(
+  SELECT 1 FROM crm_activity_automation_health_threshold_events e
+  WHERE e.tenant=a.tenant AND e.snapshot_id=a.source_health_id
+   AND e.previous_snapshot_id=a.source_health_previous_id
+   AND e.version=a.source_version AND e.account_id=NEW.account_id
+ )
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_HEALTH_SOURCE_MISSING'); END;
+
+CREATE TRIGGER crm_activity_automation_task_assignment_source_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.source_task_assignment_id<>''
+ AND NOT EXISTS(
+  SELECT 1 FROM crm_activity_automation_task_assignment_events e
+  WHERE e.tenant=a.tenant AND e.task_id=a.source_task_assignment_id
+   AND e.version=a.source_version AND e.account_id=NEW.account_id
+ )
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_ASSIGNMENT_SOURCE_MISSING'); END;
+
+CREATE TRIGGER crm_activity_automation_manual_authority_claim
+BEFORE INSERT ON crm_activity_automation_runs
+WHEN NEW.source_type='interaction_created' AND EXISTS(
+ SELECT 1 FROM crm_activity_automation_rules r
+ WHERE r.tenant=NEW.tenant AND r.id=NEW.rule_id AND r.version=NEW.rule_version
+ AND (r.wait_after_seconds>0 OR r.approval_mode<>'none'))
+ AND (NEW.manual_initiator_version<=0 OR NOT EXISTS(
+ SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.requested_by
+ AND u.version=NEW.manual_initiator_version AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_MANUAL_INITIATOR_AUTHORITY_MISSING'); END;
+
+CREATE TRIGGER crm_activity_automation_manual_authority_immutable
+BEFORE UPDATE ON crm_activity_automation_runs
+WHEN NEW.manual_initiator_version IS NOT OLD.manual_initiator_version
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_MANUAL_INITIATOR_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_task_publisher_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id
+ AND (
+  NOT EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v
+   WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version)
+  OR (a.manual_initiator_version>0 AND NOT EXISTS(
+   SELECT 1 FROM crm_activity_automation_manual_authority m WHERE m.tenant=a.tenant AND m.run_seq=a.seq))
+  OR (NEW.actor<>'service:crm-automation' AND NOT EXISTS(
+   SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor
+   AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'
+  ))
+ )
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_RULE_PUBLISHER_AUTHORITY_MISSING'); END;
+
+CREATE TRIGGER crm_activity_automation_approval_gate_claim
+AFTER INSERT ON crm_activity_automation_runs
+WHEN NEW.condition_outcome='matched' AND NEW.failure_kind<>'rejected' AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_versions r WHERE r.tenant=NEW.tenant
+ AND r.rule_id=NEW.rule_id AND r.version=NEW.rule_version AND json_extract(r.state,'$.approval_mode')<>'none')
+BEGIN
+ INSERT INTO crm_activity_automation_approval_gates
+ (tenant,run_seq,mode,first_approver,second_approver,first_member_version,second_member_version,
+  not_before_unix_millis,expires_at_unix_millis,join_any,
+  escalation_slot,escalation_approver,escalation_member_version,escalation_due_unix_millis)
+ SELECT NEW.tenant,NEW.seq,COALESCE(json_extract(r.state,'$.approval_mode'),'none'),COALESCE(json_extract(r.state,'$.first_approver'),''),COALESCE(json_extract(r.state,'$.second_approver'),''),
+  COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=COALESCE(json_extract(r.state,'$.first_approver'),'')
+   AND u.active=1 AND u.role='admin'),0),
+  COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=COALESCE(json_extract(r.state,'$.second_approver'),'')
+   AND u.active=1 AND u.role='admin'),0),
+  NEW.created_at_unix_millis+COALESCE(json_extract(r.state,'$.approval_delay_seconds'),0)*1000,
+  NEW.created_at_unix_millis+COALESCE(json_extract(r.state,'$.approval_expiry_seconds'),0)*1000,COALESCE(json_extract(r.state,'$.approval_join_any'),0),
+  COALESCE(json_extract(r.state,'$.approval_escalation_slot'),0),COALESCE(json_extract(r.state,'$.approval_escalation_approver'),''),
+  COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=COALESCE(json_extract(r.state,'$.approval_escalation_approver'),'')
+   AND u.active=1 AND u.role='admin'),0),
+  CASE WHEN COALESCE(json_extract(r.state,'$.approval_escalation_slot'),0)=0 THEN 0
+   ELSE NEW.created_at_unix_millis+COALESCE(json_extract(r.state,'$.approval_escalation_after_seconds'),0)*1000 END
+ FROM crm_activity_automation_rule_versions r
+ WHERE r.tenant=NEW.tenant AND r.rule_id=NEW.rule_id AND r.version=NEW.rule_version
+ AND COALESCE(json_extract(r.state,'$.approval_mode'),'none')<>'none';
+END;
+
+CREATE TRIGGER crm_activity_automation_condition_no_action_audit
+AFTER INSERT ON crm_activity_automation_runs
+WHEN NEW.condition_outcome<>'matched'
+BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,
+  CASE NEW.condition_outcome WHEN 'false' THEN 'activities.automation.run.condition_false'
+  ELSE 'activities.automation.run.condition_unknown' END,
+  NEW.task_id,datetime('now'),NEW.original_request_id,NEW.requested_by);
+END;
+
+CREATE TRIGGER crm_activity_automation_condition_immutable
+BEFORE UPDATE ON crm_activity_automation_runs
+WHEN NEW.condition_outcome IS NOT OLD.condition_outcome
+ OR NEW.condition_evidence_json IS NOT OLD.condition_evidence_json
+ OR (OLD.condition_outcome<>'matched' AND (
+  NEW.status IS NOT OLD.status OR NEW.attempt_count IS NOT OLD.attempt_count
+  OR NEW.cancel_request_id IS NOT OLD.cancel_request_id
+ ))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_CONDITION_OUTCOME_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_condition_task_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.condition_outcome<>'matched')
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_CONDITION_NOT_MATCHED'); END;
+
+CREATE TRIGGER crm_activity_automation_wait_immutable
+BEFORE UPDATE ON crm_activity_automation_runs
+WHEN NEW.wait_until_unix_millis IS NOT OLD.wait_until_unix_millis
+ OR (NEW.wait_released_at_unix_millis IS NOT OLD.wait_released_at_unix_millis AND
+ (OLD.wait_released_at_unix_millis<>0 OR OLD.wait_until_unix_millis=0
+  OR NEW.wait_released_at_unix_millis<OLD.wait_until_unix_millis
+  OR NEW.attempt_count<>OLD.attempt_count+1 OR OLD.condition_outcome<>'matched'))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_WAIT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_rejected_task_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.failure_kind='rejected')
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_INTENT_REJECTED'); END;
+
+CREATE TRIGGER crm_activity_automation_wait_task_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id
+ AND a.wait_released_at_unix_millis<a.wait_until_unix_millis)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_WAIT_NOT_DUE'); END;
+
+CREATE TRIGGER crm_activity_automation_task_rule_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id
+ AND (a.status<>'pending' OR a.source_stale=1 OR NEW.idem_key<>a.task_id OR NOT EXISTS(
+  SELECT 1 FROM crm_activity_automation_execution_version r
+  WHERE r.tenant=a.tenant AND r.rule_id=a.rule_id AND r.version=a.rule_version
+ ))
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_RULE_NOT_ENABLED_OR_STALE'); END;
+
+CREATE TRIGGER crm_activity_automation_task_lease_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id
+
+
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version r
+  WHERE r.tenant=a.tenant AND r.rule_id=a.rule_id AND r.version=a.rule_version)
+ AND (a.cancel_request_id IS NOT NULL OR a.lease_request_id IS NOT NEW.request_id
+      OR a.lease_actor IS NOT NEW.actor OR a.lease_until_unix_millis<=unixepoch('now')*1000)
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_LEASE_REQUIRED'); END;
+
+CREATE TRIGGER crm_activity_automation_delegation_immutable_update
+BEFORE UPDATE ON crm_activity_automation_approval_delegations
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_DELEGATION_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_delegation_immutable_delete
+BEFORE DELETE ON crm_activity_automation_approval_delegations
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_DELEGATION_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_escalation_immutable_update
+BEFORE UPDATE ON crm_activity_automation_approval_escalations
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ESCALATION_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_escalation_immutable_delete
+BEFORE DELETE ON crm_activity_automation_approval_escalations
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ESCALATION_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_escalation_guard
+BEFORE INSERT ON crm_activity_automation_approval_escalations
+WHEN NOT EXISTS(SELECT 1 FROM crm_activity_automation_escalation_ready g
+ WHERE g.tenant=NEW.tenant AND g.run_seq=NEW.run_seq AND g.escalation_slot=NEW.slot
+ AND g.escalation_approver=NEW.approver AND g.escalation_member_version=NEW.member_version
+ AND NEW.at_unix_millis>=g.escalation_due_unix_millis
+ AND NEW.at_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ESCALATION_NOT_ALLOWED'); END;
+
+CREATE TRIGGER crm_activity_automation_approval_expiry_guard
+BEFORE INSERT ON crm_activity_automation_step_history
+WHEN NEW.kind='approval_expired' AND NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_approval_state g
+ JOIN crm_activity_automation_runs a ON a.tenant=g.tenant AND a.seq=g.run_seq
+ WHERE g.tenant=NEW.tenant AND g.run_seq=NEW.run_seq AND g.gate_status='expired'
+ AND a.status='pending' AND a.cancel_request_id IS NULL AND NEW.attempt=0
+ AND NEW.at_unix_millis>=g.expires_at_unix_millis
+ AND NEW.at_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_EXPIRY_NOT_OBSERVED'); END;
+
+CREATE TRIGGER crm_activity_automation_approval_expiry_audit
+AFTER INSERT ON crm_activity_automation_step_history WHEN NEW.kind='approval_expired'
+BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ SELECT lower(hex(randomblob(16))),NEW.tenant,'activities.automation.approval.expire',
+ a.task_id,datetime('now'),NEW.request_id,'service:crm-automation'
+ FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq;
+END;
+
+CREATE TRIGGER crm_activity_automation_step_history_immutable_update
+BEFORE UPDATE ON crm_activity_automation_step_history
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_STEP_HISTORY_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_step_history_immutable_delete
+BEFORE DELETE ON crm_activity_automation_step_history
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_STEP_HISTORY_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_step_claim
+AFTER INSERT ON crm_activity_automation_runs
+BEGIN
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ VALUES(NEW.tenant,NEW.seq,0,'claimed',NEW.original_request_id,NEW.created_at_unix_millis);
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ SELECT NEW.tenant,NEW.seq,0,CASE NEW.condition_outcome
+ WHEN 'false' THEN 'condition_false' WHEN 'unknown' THEN 'condition_unknown' ELSE 'waiting_time' END,
+ NEW.original_request_id,NEW.created_at_unix_millis
+ WHERE NEW.condition_outcome<>'matched' OR NEW.wait_until_unix_millis>0;
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis,error_code)
+ SELECT NEW.tenant,NEW.seq,0,'rejected',NEW.original_request_id,NEW.created_at_unix_millis,COALESCE(NEW.last_error_code,'')
+ WHERE NEW.failure_kind='rejected';
+END;
+
+CREATE TRIGGER crm_activity_automation_step_attempt
+AFTER UPDATE ON crm_activity_automation_runs WHEN NEW.attempt_count=OLD.attempt_count+1
+BEGIN
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ SELECT OLD.tenant,OLD.seq,OLD.attempt_count,'lease_expired',COALESCE(OLD.lease_request_id,OLD.original_request_id),
+ unixepoch('now')*1000 WHERE OLD.lease_until_unix_millis>0;
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ SELECT NEW.tenant,NEW.seq,NEW.attempt_count,'wait_released',NEW.lease_request_id,NEW.wait_released_at_unix_millis
+ WHERE OLD.wait_released_at_unix_millis=0 AND NEW.wait_released_at_unix_millis>0;
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ VALUES(NEW.tenant,NEW.seq,NEW.attempt_count,'started',NEW.lease_request_id,unixepoch('now')*1000);
+END;
+
+CREATE TRIGGER crm_activity_automation_step_failure
+AFTER UPDATE ON crm_activity_automation_runs
+WHEN OLD.lease_until_unix_millis>0 AND NEW.lease_until_unix_millis=0
+ AND NEW.status='pending' AND NEW.cancel_request_id IS NULL AND NEW.source_stale=0 AND NEW.failure_kind<>''
+BEGIN
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis,error_code)
+ VALUES(NEW.tenant,NEW.seq,NEW.attempt_count,NEW.failure_kind,NEW.lease_request_id,
+ unixepoch('now')*1000,COALESCE(NEW.last_error_code,''));
+END;
+
+CREATE TRIGGER crm_activity_automation_step_commit
+AFTER UPDATE ON crm_activity_automation_runs WHEN OLD.status='pending' AND NEW.status='committed'
+BEGIN
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ VALUES(NEW.tenant,NEW.seq,NEW.attempt_count,'committed',NEW.task_request_id,NEW.completed_at_unix_millis);
+END;
+
+CREATE TRIGGER crm_activity_automation_step_cancel
+AFTER UPDATE ON crm_activity_automation_runs WHEN OLD.cancel_request_id IS NULL AND NEW.cancel_request_id IS NOT NULL
+BEGIN
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ VALUES(NEW.tenant,NEW.seq,NEW.attempt_count,'cancelled',NEW.cancel_request_id,NEW.cancelled_at_unix_millis);
+END;
+
+CREATE TRIGGER crm_activity_automation_step_stale
+AFTER UPDATE ON crm_activity_automation_runs WHEN OLD.source_stale=0 AND NEW.source_stale=1
+BEGIN
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis,error_code)
+ VALUES(NEW.tenant,NEW.seq,NEW.attempt_count,'source_stale',NEW.original_request_id,unixepoch('now')*1000,
+ COALESCE(NEW.last_error_code,''));
+END;
+
+CREATE TRIGGER crm_activity_automation_approval_decision_guard
+BEFORE INSERT ON crm_activity_automation_approval_decisions
+WHEN NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_approval_state g
+ JOIN crm_activity_automation_runs a ON a.tenant=g.tenant AND a.seq=g.run_seq
+ WHERE g.tenant=NEW.tenant AND g.run_seq=NEW.run_seq
+ AND g.gate_status='waiting_approval'
+ AND NEW.decided_at_unix_millis>=a.created_at_unix_millis
+ AND NEW.decided_at_unix_millis<g.expires_at_unix_millis
+ AND NEW.decided_at_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))
+ AND NEW.actor NOT LIKE 'service:%'
+ AND ((NEW.slot=1 AND NEW.actor=COALESCE(NULLIF(g.first_delegate,''),g.first_approver) AND g.first_decision IS NULL)
+ OR (NEW.slot=2 AND NEW.actor=COALESCE(NULLIF(g.second_delegate,''),g.second_approver) AND g.mode<>'single'
+  AND g.second_decision IS NULL AND (g.mode='parallel' OR g.first_decision='approve')))
+ AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+  AND u.email=NEW.actor AND u.active=1 AND u.role='admin')
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t WHERE t.tenant=a.tenant AND t.key=a.task_id)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_run_requests r WHERE r.tenant=NEW.tenant AND r.key=NEW.idem_key)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_delegations l WHERE l.tenant=NEW.tenant AND l.idem_key=NEW.idem_key)
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_DECISION_NOT_ALLOWED'); END;
+
+CREATE TRIGGER crm_activity_automation_delegation_guard
+BEFORE INSERT ON crm_activity_automation_approval_delegations
+WHEN NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_approval_state g
+ JOIN crm_activity_automation_runs a ON a.tenant=g.tenant AND a.seq=g.run_seq
+ WHERE g.tenant=NEW.tenant AND g.run_seq=NEW.run_seq AND g.gate_status='waiting_approval'
+ AND NEW.decided_at_unix_millis>=a.created_at_unix_millis
+ AND NEW.decided_at_unix_millis<g.expires_at_unix_millis
+ AND NEW.decided_at_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))
+ AND NEW.actor NOT LIKE 'service:%'
+ AND ((NEW.slot=1 AND NEW.actor=g.first_approver AND g.first_decision IS NULL AND g.first_delegate='')
+ OR (NEW.slot=2 AND NEW.actor=g.second_approver AND g.mode<>'single' AND g.second_decision IS NULL
+  AND g.second_delegate='' AND (g.mode='parallel' OR g.first_decision='approve')))
+ AND NEW.delegate_email NOT IN (g.first_approver,g.second_approver,g.first_delegate,g.second_delegate,g.escalation_approver)
+ AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.delegate_email
+  AND u.active=1 AND u.role='admin' AND u.version=NEW.delegate_member_version)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_run_requests r WHERE r.tenant=NEW.tenant AND r.key=NEW.idem_key)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_decisions d WHERE d.tenant=NEW.tenant AND d.idem_key=NEW.idem_key)
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_DELEGATION_NOT_ALLOWED'); END;
+
+CREATE TRIGGER crm_activity_automation_run_request_delegation_key_guard
+BEFORE INSERT ON crm_activity_automation_run_requests
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_approval_delegations l
+ WHERE l.tenant=NEW.tenant AND l.idem_key=NEW.key)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_REQUEST_KEY_CONFLICT'); END;
+
+CREATE TRIGGER crm_activity_automation_delegation_audit
+AFTER INSERT ON crm_activity_automation_approval_delegations
+BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ SELECT lower(hex(randomblob(16))),NEW.tenant,'activities.automation.approval.delegate',
+ a.task_id,datetime('now'),NEW.request_id,NEW.actor
+ FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq;
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ VALUES(NEW.tenant,NEW.run_seq,0,'approval_delegated',NEW.request_id,NEW.decided_at_unix_millis);
+END;
+
+CREATE TRIGGER crm_activity_automation_escalation_audit
+AFTER INSERT ON crm_activity_automation_approval_escalations
+BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ SELECT lower(hex(randomblob(16))),NEW.tenant,'activities.automation.approval.escalate',
+ a.task_id,datetime('now'),NEW.request_id,'service:crm-automation'
+ FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq;
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ VALUES(NEW.tenant,NEW.run_seq,0,'approval_escalated',NEW.request_id,NEW.at_unix_millis);
+END;
+
+CREATE TRIGGER crm_activity_automation_step_approval
+AFTER INSERT ON crm_activity_automation_approval_decisions
+BEGIN
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ VALUES(NEW.tenant,NEW.run_seq,0,CASE NEW.decision WHEN 'approve' THEN 'approval_granted' ELSE 'approval_rejected' END,
+ NEW.request_id,NEW.decided_at_unix_millis);
+END;
+
+CREATE TRIGGER crm_activity_automation_schedule_task_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.source_schedule_millis>0
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_schedule_authority v
+  WHERE v.tenant=a.tenant AND v.run_seq=a.seq AND v.account_id=NEW.account_id))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_SCHEDULE_SOURCE_INVALID'); END;
+
+CREATE TRIGGER crm_activity_automation_schedule_claim_guard
+AFTER INSERT ON crm_activity_automation_runs
+WHEN (NEW.source_schedule_millis>0 AND NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_schedule_authority v
+ WHERE v.tenant=NEW.tenant AND v.run_seq=NEW.seq
+ AND v.account_id=json_extract(NEW.task_intent,'$.account_id')))
+ OR (NEW.source_schedule_millis=0 AND EXISTS(
+ SELECT 1 FROM crm_activity_automation_rule_versions v
+ WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
+ AND json_extract(v.state,'$.trigger')='schedule_due'))
+ OR (NEW.source_schedule_millis>0 AND
+ (NEW.source_deal_id<>'' OR NEW.source_case_id<>'' OR NEW.source_health_id<>'' OR NEW.source_task_assignment_id<>''))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_SCHEDULE_SOURCE_INVALID'); END;
+
+CREATE TRIGGER crm_activity_automation_overdue_episode_immutable
+ BEFORE UPDATE ON crm_activity_automation_runs
+ WHEN NEW.source_overdue_task_id IS NOT OLD.source_overdue_task_id OR NEW.source_overdue_episode IS NOT OLD.source_overdue_episode
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_SOURCE_EVENT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_task_overdue_source_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.source_type='task_overdue'
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_overdue_episodes t
+ WHERE t.tenant=a.tenant AND t.id=COALESCE(NULLIF(a.source_overdue_task_id,''),a.source_id)
+ AND t.due_nanos<=a.source_checked_at_unix_nanos
+ AND ((a.source_overdue_episode=0 AND t.version=a.source_version)
+ OR (a.source_overdue_episode>0 AND t.episode=a.source_overdue_episode))))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_SOURCE_STALE'); END;
+
+CREATE TRIGGER crm_activity_automation_overdue_claim_guard
+AFTER INSERT ON crm_activity_automation_runs WHEN NEW.source_overdue_episode>0
+ AND (NOT EXISTS(SELECT 1 FROM crm_activity_automation_overdue_episodes t
+ WHERE t.tenant=NEW.tenant AND t.id=NEW.source_overdue_task_id AND t.episode=NEW.source_overdue_episode
+ AND t.version=NEW.source_version AND t.due_nanos<=NEW.source_checked_at_unix_nanos)
+ OR EXISTS(SELECT 1 FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.rule_id=NEW.rule_id
+ AND a.source_type='task_overdue' AND a.source_overdue_episode=0 AND a.source_id=NEW.source_overdue_task_id
+ AND a.source_version>=NEW.source_overdue_episode AND a.source_version<=NEW.source_version))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_OVERDUE_EPISODE_INVALID'); END;
+
+CREATE TRIGGER crm_activity_automation_due_delay_guard
+ AFTER INSERT ON crm_activity_automation_runs WHEN NEW.task_due_delay_seconds>0
+ AND (json_extract(NEW.task_intent,'$.due_at_unix_nanos') IS NOT NULL OR NEW.task_due_anchor_millis<>0
+ OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_rule_versions v WHERE v.tenant=NEW.tenant
+ AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
+ AND json_extract(v.state,'$.due_after_seconds')=NEW.task_due_delay_seconds))
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_DUE_POLICY_INVALID'); END;
+
+CREATE TRIGGER crm_activity_automation_due_anchor_guard
+ BEFORE UPDATE ON crm_activity_automation_runs
+ WHEN NEW.task_due_delay_seconds IS NOT OLD.task_due_delay_seconds OR
+ (NEW.task_due_anchor_millis IS NOT OLD.task_due_anchor_millis AND
+ (OLD.task_due_anchor_millis<>0 OR NEW.task_due_anchor_millis<=0
+ OR NEW.attempt_count<>OLD.attempt_count+1 OR OLD.task_due_delay_seconds=0))
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_DUE_ANCHOR_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_due_effect_guard
+ BEFORE INSERT ON crm_activity_task_records
+ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id
+ AND a.task_due_delay_seconds>0 AND a.lease_request_id=NEW.request_id AND a.lease_actor=NEW.actor
+ AND (a.task_due_anchor_millis<=0
+ OR json_extract(NEW.state,'$.due_at_unix_nanos') IS NOT
+ (a.task_due_anchor_millis*1000000+a.task_due_delay_seconds*1000000000)))
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_DUE_ANCHOR_MISMATCH'); END;
+
+CREATE TRIGGER crm_activity_automation_import_claim_guard
+ AFTER INSERT ON crm_activity_automation_runs WHEN
+ (NEW.source_import_job_id<>'' AND (NEW.source_schedule_millis<>0 OR NEW.source_deal_id<>'' OR NEW.source_case_id<>''
+ OR NEW.source_health_id<>'' OR NEW.source_task_assignment_id<>''
+ OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_import_authority v WHERE v.tenant=NEW.tenant
+ AND v.run_seq=NEW.seq AND v.account_id=json_extract(NEW.task_intent,'$.account_id'))))
+ OR (NEW.source_import_job_id='' AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_versions v
+ WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
+ AND json_extract(v.state,'$.trigger')='import_finished'))
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_IMPORT_SOURCE_INVALID'); END;
+
+CREATE TRIGGER crm_activity_automation_import_task_guard
+ BEFORE INSERT ON crm_activity_task_records WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.source_import_job_id<>''
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_import_authority v
+ WHERE v.tenant=a.tenant AND v.run_seq=a.seq AND v.account_id=NEW.account_id))
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_IMPORT_SOURCE_INVALID'); END;
+
 -- Original Access owner: one tenant-scoped immutable sequence of presentation
 -- publications. Version zero is built-in; each successful insert is its own receipt.
 CREATE TABLE crm_access_workspace_versions (
@@ -72,10 +1364,7 @@ CREATE INDEX idx_crm_audit_admin_history ON crm_audit(tenant_id,created_at DESC,
 -- Wave 10 migration has not been applied to the frozen or production schema.
 ALTER TABLE crm_activity_automation_rules ADD COLUMN draft_actions_json TEXT NOT NULL DEFAULT ''
  CHECK(draft_actions_json='' OR (json_valid(draft_actions_json) AND json_type(draft_actions_json)='array'));
-ALTER TABLE crm_activity_automation_runs ADD COLUMN graph_task_intents_json TEXT NOT NULL DEFAULT '[]'
- CHECK(json_valid(graph_task_intents_json) AND json_type(graph_task_intents_json)='array'
- AND graph_task_intents_json=json(graph_task_intents_json)
- AND json_array_length(graph_task_intents_json) BETWEEN 0 AND 15);
+-- graph_task_intents_json was installed by the preceding FK-safe rebuild.
 ALTER TABLE crm_activity_automation_rules ADD COLUMN retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1) AND (retired=0 OR enabled=0));
 CREATE TRIGGER crm_activity_automation_rule_retired_insert_guard BEFORE INSERT ON crm_activity_automation_rules
 WHEN NEW.retired<>0 BEGIN SELECT RAISE(ABORT,'AUTOMATION_RETIRE_EXISTING_RULE_ONLY'); END;
@@ -960,6 +2249,25 @@ CREATE VIEW crm_activity_automation_action_budget AS
  FROM crm_activity_automation_action_intents i
  JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
  LEFT JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version;
+
+-- A round is a coordination lease, not an individual effect attempt.
+-- A graph's ceiling is the sum of its pinned node caps. Empty/legacy
+-- single-action runs keep the rule limit; actual effects remain separately fenced.
+CREATE VIEW crm_activity_automation_run_budget AS
+ SELECT a.tenant,a.seq AS run_seq,
+ COALESCE((SELECT SUM(b.attempt_limit) FROM crm_activity_automation_action_budget b
+ WHERE b.tenant=a.tenant AND b.run_seq=a.seq),
+ NULLIF(json_extract(v.state,'$.retry_attempt_limit'),0),5) AS round_limit
+ FROM crm_activity_automation_runs a
+ LEFT JOIN crm_activity_automation_rule_versions v
+ ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version;
+
+CREATE TRIGGER crm_activity_automation_round_budget_guard
+BEFORE UPDATE OF attempt_count ON crm_activity_automation_runs
+WHEN NEW.attempt_count>OLD.attempt_count AND NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_run_budget b
+ WHERE b.tenant=NEW.tenant AND b.run_seq=NEW.seq AND NEW.attempt_count<=b.round_limit)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ROUND_BUDGET_EXHAUSTED'); END;
 
 -- Append-only effect admission journal. Keep the existing Task INSERT
 -- trigger chain and shared execution-state projection unchanged.

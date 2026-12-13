@@ -60,7 +60,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Только с неизвестными исходами допусков":["Only runs with unknown admission outcomes","Tylko uruchomienia z nieznanymi wynikami dopuszczeń"],
   "Допусков с неизвестным исходом":["Admissions with unknown outcome","Dopuszczenia z nieznanym wynikiem"],
   "Исполнитель попытки":["Attempt actor","Wykonawca próby"],
-  "Общий лимит попыток графа":["Shared graph attempt limit","Wspólny limit prób grafu"],
+  "Защитный предел циклов графа":["Graph coordination round ceiling","Limit bezpieczeństwa cykli grafu"],
   "Очередь восстановления":["Recovery queue","Kolejka odzyskiwania"],
   "Все состояния":["All states","Wszystkie stany"],
   "Требуется сверка квитанции":["Receipt reconciliation needed","Wymagane uzgodnienie potwierdzenia"],
@@ -2333,7 +2333,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               </details>}
             </li>)}</ol>}
         </section>
-        {run.actionEvidence.length>1?<p>{tr("Общий лимит попыток графа")}: {run.attemptCount.toString()} / {run.attemptLimit.toString()}</p>:
+        {run.actionEvidence.length>1?<p>{tr("Защитный предел циклов графа")}: {run.attemptCount.toString()} / {run.attemptLimit.toString()}</p>:
           <p>Попыток исполнения: {run.attemptCount.toString()} из {run.attemptLimit.toString()}</p>}
         {run.waitCalendarId&&<p>Рабочий календарь ожидания: {run.waitCalendarId} · Версия {run.waitCalendarVersion.toString()}</p>}
         {run.waitUntilUnixMillis>0n&&<p>Не ранее: {new Date(Number(run.waitUntilUnixMillis)).toISOString()}

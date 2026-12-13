@@ -510,9 +510,9 @@ message AutomationActionEvidence {
   // Exact predecessor Task identities from the pinned published graph.
   repeated string depends_on_task_ids = 12;
   // Effective base backoff pinned to the original rule revision.
-  // The graph still shares its run-level attempt budget and lease.
+  // The graph uses a shared coordination lease, not a shared effect budget.
   int64 retry_delay_seconds = 13;
-  // Per-effect admission cap, bounded by the current shared run cap.
+  // Per-effect admission cap, pinned to the original rule revision.
   int64 attempt_limit = 14;
 }
 message AutomationRun {
@@ -535,6 +535,8 @@ message AutomationRun {
   string cancelled_by = 17;
   string cancel_request_id = 18;
   int64 cancelled_at_unix_millis = 19;
+  // Coordination-round safety ceiling. For a graph, sum of pinned node caps.
+  // Each node separately enforces its own actual admission count.
   int64 attempt_limit = 20;
   // Canonical source identity for all triggers. interaction_id remains the
   // historical alias and is populated only for Interaction-created runs.
