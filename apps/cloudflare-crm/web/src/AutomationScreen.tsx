@@ -161,6 +161,8 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Используйте доступную задачу; повторная обработка зависит от журнала исполнений.":["Use an accessible task; reprocessing depends on execution history.","Użyj dostępnego zadania; ponowne przetwarzanie zależy od historii wykonania."],
   "Проверяется условное наступление выбранного времени, не очередь исполнения.":["This checks the hypothetical occurrence of the chosen time, not the execution queue.","Sprawdzane jest hipotetyczne wystąpienie wybranego czasu, a nie kolejka wykonania."],
   "Введите синтетические факты; они не меняют исходные записи.":["Enter synthetic facts; they do not change source records.","Wprowadź dane syntetyczne; nie zmieniają rekordów źródłowych."],
+  "Укажите задачу, клиента и версию назначения. Факты берутся из исходной квитанции.":["Enter the task, account and assignment revision. Facts come from the original receipt.","Podaj zadanie, klienta i wersję przypisania. Fakty pochodzą z pierwotnego potwierdzenia."],
+  "ID клиента исходной задачи":["Source task account ID","ID klienta zadania źródłowego"],
   "Взаимодействие для симуляции":["Interaction for simulation","Interakcja do symulacji"],
   "ID задачи":["Task ID","ID zadania"],
   "ID условной сделки":["Hypothetical deal ID","ID hipotetycznej szansy sprzedaży"],
@@ -1281,7 +1283,7 @@ function RuleLifecycle({rule,pending,onPublish,locale}:{rule:AutomationRule;pend
   </section>;
 }
 type SimulationRule=Pick<AutomationRule,"ruleId"|"version"|"trigger"|"scheduleStartMillis">&
-  Partial<Pick<AutomationRule,"conditions">>&{conditionLabels?:string[][]};
+  Partial<Pick<AutomationRule,"conditions"|"draftActions">>&{conditionLabels?:string[][]};
 
 // The trace presents returned evaluator evidence; it never evaluates predicates
 // or infers whether a real approval, wait or Task write has been performed.
@@ -1343,6 +1345,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
   const caseAssignment=rule.trigger===AutomationTrigger.CASE_ASSIGNMENT_CHANGED;
   const taskAssignment=rule.trigger===AutomationTrigger.TASK_ASSIGNMENT_CHANGED;
   const assignment=caseAssignment||taskAssignment;
+  const realAssignment=taskAssignment&&(draft?.draftActions??rule.draftActions??[]).some(node=>node.targetActionKey==="source-task");
   const health=rule.trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED;
   const imported=rule.trigger===AutomationTrigger.IMPORT_FINISHED;
   const schedule=rule.trigger===AutomationTrigger.SCHEDULE_DUE;
@@ -1393,12 +1396,14 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
             totalRows:BigInt(total),succeededRows:BigInt(succeeded),invalidRows:BigInt(invalid),checkpoint:BigInt(checkpoint)
           }}:assignment?{[caseAssignment?"caseAssignment":"taskAssignment"]:{
             recordId:sourceId.trim(),accountId:accountId.trim(),sourceVersion:BigInt(version),
-            ...(previousStage.trim()?{previousAssignment:previousStage.trim()}:{}),
-            ...(stage.trim()?{currentAssignment:stage.trim()}:{}),
-            ...(previousAssignee.trim()?{previousAssignee:previousAssignee.trim()}:{}),
-            ...(currentAssignee.trim()?{currentAssignee:currentAssignee.trim()}:{}),
-            ...(previousTeam.trim()?{previousTeam:previousTeam.trim()}:{}),
-            ...(currentTeam.trim()?{currentTeam:currentTeam.trim()}:{}),
+            ...(!realAssignment?{
+              ...(previousStage.trim()?{previousAssignment:previousStage.trim()}:{}),
+              ...(stage.trim()?{currentAssignment:stage.trim()}:{}),
+              ...(previousAssignee.trim()?{previousAssignee:previousAssignee.trim()}:{}),
+              ...(currentAssignee.trim()?{currentAssignee:currentAssignee.trim()}:{}),
+              ...(previousTeam.trim()?{previousTeam:previousTeam.trim()}:{}),
+              ...(currentTeam.trim()?{currentTeam:currentTeam.trim()}:{}),
+            }:{}),
           }}:{deal:{
           dealId:sourceId.trim(),accountId:accountId.trim(),sourceVersion:BigInt(version),
           ...(changed?{change:{action,stageId:stage.trim(),status:status.trim(),
@@ -1419,16 +1424,16 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
     {open&&<form aria-label={tr(draft?"Проверка черновика без записи":"Проверка без записи")} onChange={()=>{setResult(undefined);setError("");}}
       onSubmit={event=>{event.preventDefault();void simulate();}}>
       <p>{tr(draft?"Проверка неопубликованного черновика (предполагаемая версия {n})":"Проверка версии {n}",{n:(draft?rule.version+1n:rule.version).toString()})} {tr("без создания запуска, задачи или квитанции.")}{" "}
-        {tr(interaction?"Используйте доступное взаимодействие.":overdue?"Используйте доступную задачу; повторная обработка зависит от журнала исполнений.":schedule?"Проверяется условное наступление выбранного времени, не очередь исполнения.":"Введите синтетические факты; они не меняют исходные записи.")}</p>
-      {!schedule&&<TextField label={tr(interaction?"Взаимодействие для симуляции":overdue?"ID задачи":deal?"ID условной сделки":health?"ID условного снимка":imported?"ID условного импорта":"ID условной записи")} value={sourceId}
+        {tr(interaction?"Используйте доступное взаимодействие.":overdue?"Используйте доступную задачу; повторная обработка зависит от журнала исполнений.":schedule?"Проверяется условное наступление выбранного времени, не очередь исполнения.":realAssignment?"Укажите задачу, клиента и версию назначения. Факты берутся из исходной квитанции.":"Введите синтетические факты; они не меняют исходные записи.")}</p>
+      {!schedule&&<TextField label={tr(interaction?"Взаимодействие для симуляции":overdue||realAssignment?"ID задачи":deal?"ID условной сделки":health?"ID условного снимка":imported?"ID условного импорта":"ID условной записи")} value={sourceId}
         required disabled={busy} onChange={event=>setSourceId(event.target.value)}/>}
-      {needsAccount&&<TextField label={tr("ID условного клиента")} value={accountId} required disabled={busy}
+      {needsAccount&&<TextField label={tr(realAssignment?"ID клиента исходной задачи":"ID условного клиента")} value={accountId} required disabled={busy}
           onChange={event=>setAccountId(event.target.value)}/>}
       {(deal||assignment||imported)&&<TextField label={tr("Версия события")} value={version} required disabled={busy}
           onChange={event=>setVersion(event.target.value)}/>}
       {schedule&&<TextField label={tr("Время наступления (Unix мс)")} value={occurrence} required disabled={busy}
         onChange={event=>setOccurrence(event.target.value)}/>}
-      {assignment&&<>
+      {assignment&&!realAssignment&&<>
         <TextField label={tr(caseAssignment?"Предыдущая очередь":"Предыдущий владелец")} value={previousStage} disabled={busy} onChange={event=>setPreviousStage(event.target.value)}/>
         <TextField label={tr(caseAssignment?"Текущая очередь":"Текущий владелец")} value={stage} disabled={busy} onChange={event=>setStage(event.target.value)}/>
         <TextField label={tr("Предыдущий исполнитель")} value={previousAssignee} disabled={busy} onChange={event=>setPreviousAssignee(event.target.value)}/>

@@ -874,6 +874,8 @@ message SimulateAutomationRuleRequest {
   string interaction_id = 3;
   AutomationSimulationDeal deal = 4;
   AutomationSimulationAssignment case_assignment = 5;
+  // For a source-task mutation, record/account/version identify the original
+  // assignment receipt; supplied hypothetical assignment facts are ignored.
   AutomationSimulationAssignment task_assignment = 6;
   AutomationSimulationHealth health = 7;
   AutomationSimulationImport import_result = 8;

@@ -2674,21 +2674,47 @@ async fn verify_run_request(
 // Use the original assignment receipt, not the current Task revision or
 // a synthetic owner snapshot supplied by a caller. The event view proves
 // identity, account and adjacent owner transition.
+#[derive(Deserialize)]
+struct AssignmentTaskSnapshot {
+    state: String,
+    previous_assignment: Option<String>,
+    current_assignment: Option<String>,
+    previous_assignee: Option<String>,
+    current_assignee: Option<String>,
+    previous_team: Option<String>,
+    current_team: Option<String>,
+}
+
+impl AssignmentTaskSnapshot {
+    fn facts(&self) -> AssignmentChangeFacts<'_> {
+        AssignmentChangeFacts {
+            previous: self.previous_assignment.as_deref(),
+            current: self.current_assignment.as_deref(),
+            previous_assignee: self.previous_assignee.as_deref(),
+            current_assignee: self.current_assignee.as_deref(),
+            previous_team: self.previous_team.as_deref(),
+            current_team: self.current_team.as_deref(),
+        }
+    }
+
+    fn task(&self) -> Result<crm_activities::Task, ConnectError> {
+        activity_tasks::decode(&self.state).map_err(|_| storage())
+    }
+}
+
 async fn assignment_task_snapshot(
     db: &D1Database,
     tenant: &str,
     task_id: &str,
     account_id: &str,
     version: i64,
-) -> Result<Option<crm_activities::Task>, ConnectError> {
-    #[derive(Deserialize)]
-    struct Snapshot {
-        state: String,
-    }
-    let row = bind(
+) -> Result<Option<AssignmentTaskSnapshot>, ConnectError> {
+    bind(
         db,
         concat!(
-            "SELECT r.state FROM crm_activity_automation_task_assignment_events e",
+            "SELECT r.state,e.previous_assignment,e.current_assignment,",
+            "e.previous_assignee,e.current_assignee,e.previous_team,e.current_team",
+            " FROM crm_activity_automation_task_assignment_events e",
             " JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.rowid=e.event_rowid",
             " WHERE e.tenant=? AND e.task_id=? AND e.account_id=? AND e.version=?"
         ),
@@ -2700,11 +2726,9 @@ async fn assignment_task_snapshot(
         ],
     )
     .map_err(|_| storage())?
-    .first::<Snapshot>(None)
+    .first::<AssignmentTaskSnapshot>(None)
     .await
-    .map_err(|_| storage())?;
-    row.map(|row| activity_tasks::decode(&row.state).map_err(|_| storage()))
-        .transpose()
+    .map_err(|_| storage())
 }
 
 fn targets_source_task(nodes: &[crm_activities::automation::TaskActionNode]) -> bool {
@@ -2793,7 +2817,7 @@ pub(super) async fn simulate(
         (input, version, domain)
     };
     let now = now_nanos();
-    let synthetic = !matches!(
+    let mut synthetic = !matches!(
         &source,
         PreviewSource::Interaction(_) | PreviewSource::Overdue(_)
     );
@@ -2807,31 +2831,40 @@ pub(super) async fn simulate(
                 .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_SOURCE_NOT_FOUND"))?;
             domain.plan(AutomationSource::InteractionCreated(&original), now)
         }
-        PreviewSource::Synthetic(source) => {
-            let snapshot = match &source {
-                AutomationSource::TaskAssignmentChanged {
-                    task_id,
-                    account_id,
-                    source_version,
-                    ..
-                } if targets_source_task(&draft_actions(&rule.draft_actions_json)?) => {
-                    Some(
-                        assignment_task_snapshot(db, tenant, task_id, account_id, *source_version)
-                            .await?
-                            .ok_or_else(|| {
-                                ConnectError::not_found("ACTIVITIES_AUTOMATION_SOURCE_NOT_FOUND")
-                            })?,
-                    )
-                }
-                _ => None,
-            };
-            domain.plan(source, now).map(|mut plan| {
-                if let Some(plan) = plan.as_mut() {
-                    plan.source_task = snapshot;
-                }
-                plan
-            })
+        PreviewSource::Synthetic(AutomationSource::TaskAssignmentChanged {
+            task_id,
+            account_id,
+            source_version,
+            ..
+        }) if targets_source_task(&draft_actions(&rule.draft_actions_json)?) => {
+            // A real mutation target cannot be combined with invented event
+            // facts. Use the same immutable assignment evidence as dispatch.
+            let snapshot =
+                assignment_task_snapshot(db, tenant, task_id, account_id, source_version)
+                    .await?
+                    .ok_or_else(|| {
+                        ConnectError::not_found("ACTIVITIES_AUTOMATION_SOURCE_NOT_FOUND")
+                    })?;
+            let task = snapshot.task()?;
+            synthetic = false;
+            domain
+                .plan(
+                    AutomationSource::TaskAssignmentChanged {
+                        task_id,
+                        account_id,
+                        source_version,
+                        facts: snapshot.facts(),
+                    },
+                    now,
+                )
+                .map(|mut plan| {
+                    if let Some(plan) = plan.as_mut() {
+                        plan.source_task = Some(task);
+                    }
+                    plan
+                })
         }
+        PreviewSource::Synthetic(source) => domain.plan(source, now),
         PreviewSource::Import {
             job_id,
             source_version,
@@ -5264,7 +5297,8 @@ async fn dispatch_tenant(
                     candidate.source_version,
                 )
                 .await?
-                .ok_or_else(storage)?,
+                .ok_or_else(storage)?
+                .task()?,
             );
         }
         let effects = plan

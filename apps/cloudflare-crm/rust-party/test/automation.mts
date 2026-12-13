@@ -574,7 +574,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      draftActions:[{key:"assign-back",kind:2,targetActionKey:"source-task",dependsOn:["primary"],subject:"",
        assigneeEmail:"native-a@example.test",priority:TaskPriority.URGENT}],
      conditions:{anyOf:[{allOf:[{field:AutomationConditionField.ACCOUNT_ID,
-       operator:AutomationConditionOperator.EQUAL,textOperand:caseAccountId}]}]},
+       operator:AutomationConditionOperator.EQUAL,textOperand:caseAccountId},{
+       field:AutomationConditionField.CURRENT_ASSIGNEE_ID,
+       operator:AutomationConditionOperator.EQUAL,textOperand:person}]}]},
      precondition:key("source-mutation-rule")};
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,patchRule)).status,200);
    assert.equal((await fixtureRpc(dispatch,tasks.createTask,admin,{taskId:targetId,accountId:caseAccountId,
@@ -587,6 +589,14 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(sourcePreview.status,200,formatRpcFailure(sourcePreview));
    assert.equal(sourcePreview.body.hypotheticalEffects[1]?.resourceId,targetId);
    assert.equal(sourcePreview.body.hypotheticalEffects[1]?.expectedResourceVersion,2n);
+   assert.equal(sourcePreview.body.synthetic,false);
+   const forgedPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ...previewInput,taskAssignment:{...previewInput.taskAssignment,currentAssignee:"native-a@example.test"}
+   });
+   assert.equal(forgedPreview.status,200,formatRpcFailure(forgedPreview));
+   assert.equal(forgedPreview.body.synthetic,false);
+   assert.deepEqual(forgedPreview.body.conditionEvidence,sourcePreview.body.conditionEvidence);
+   assert.deepEqual(forgedPreview.body.hypotheticalEffects,sourcePreview.body.hypotheticalEffects);
    assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,viewer,{
      ...previewInput,taskAssignment:{...previewInput.taskAssignment,sourceVersion:99n}
    })).status,404);
