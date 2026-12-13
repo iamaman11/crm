@@ -2397,12 +2397,15 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal(long.retryNotBeforeUnixMillis-long.failedAtUnixMillis,3600000n);
      assert.equal(short.retryNotBeforeUnixMillis-short.failedAtUnixMillis,1000n);
      assert.equal(partial.nextAttemptAtUnixMillis,short.retryNotBeforeUnixMillis);
+     assert.deepEqual(partial.actionEvidence.map(node=>node.retryNotBeforeUnixMillis),[0n,long.retryNotBeforeUnixMillis,short.retryNotBeforeUnixMillis,0n,0n]);
+     assert.ok(partial.actionEvidence.every(node=>node.approvalGateStatus===0));
      await awaitGraphRetry(ruleId);
      await reloadAutomationWorker();
      assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request)).status>=400);
      const progressed=(await read()).body.run;assert.ok(progressed);
      assert.equal(progressed.attemptCount,2n);
      assert.equal(progressed.nextAttemptAtUnixMillis,long.retryNotBeforeUnixMillis);
+     assert.deepEqual(progressed.actionEvidence.map(node=>node.retryNotBeforeUnixMillis),[0n,long.retryNotBeforeUnixMillis,0n,0n,0n]);
      assert.deepEqual(progressed.actionEvidence.map(node=>node.attemptCount),[1n,1n,2n,1n,0n]);
      assert.deepEqual(progressed.actionEvidence.map(node=>Boolean(node.confirmedRequestId)),[true,false,true,true,false]);
      assert.deepEqual(progressed.actionEvidence[1]?.admissions,partial.actionEvidence[1]?.admissions);
@@ -2675,6 +2678,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal(pending.body.run?.approvalGate?.status,1);
      assert.equal(pending.body.run?.attemptCount,0n);
      assert.equal(pending.body.run?.actionEvidence.length,2);
+     const planned=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:approvedGraphId,version:1n,interactionId:sourceId});
+     assert.equal(planned.status,200,formatRpcFailure(planned));
+     assert.ok(planned.body.hypotheticalEffects.every(node=>node.approvalRequired));
+     const covered=pending.body.run!.actionEvidence.map(node=>node.taskId);
+     assert.deepEqual(pending.body.run?.approvalGate?.coveredTaskIds,covered);
+     assert.deepEqual(planned.body.hypotheticalEffects.map(node=>node.taskId),covered);
+     assert.deepEqual(pending.body.run?.actionEvidence.map(node=>node.approvalGateStatus),[1,1]);
      const physical=()=>sql("SELECT i.effect_key,r.original_request_id,c.receipt_request_id FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq LEFT JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key LEFT JOIN crm_activity_automation_action_confirmations c ON c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=i.action_number WHERE a.tenant=? AND a.rule_id=? ORDER BY i.action_number","tenant-a",approvedGraphId);
      const initial=await physical();
      assert.equal(initial.length,2);assert.ok(initial.every(row=>!row.original_request_id));
@@ -2689,6 +2699,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
        assert.deepEqual(await physical(),initial);
        const rejected=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:approvedGraphId,interactionId:sourceId})).body.run;
        assert.equal(rejected?.approvalGate?.status,4);assert.equal(rejected?.attemptCount,0n);
+       assert.deepEqual(rejected?.approvalGate?.coveredTaskIds,covered);
+       assert.deepEqual(rejected?.actionEvidence.map(node=>node.approvalGateStatus),[4,4]);
        continue;
      }
      await sql("CREATE TRIGGER fixture_fail_approved_graph_receipt BEFORE INSERT ON crm_activity_task_receipts WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key AND i.action_number=2 AND a.rule_id LIKE 'w10-approved-graph-1-%') BEGIN SELECT RAISE(ABORT,'fixture approved graph receipt rollback'); END");
@@ -2703,6 +2715,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      await reloadAutomationWorker();await tick();
      const complete=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:approvedGraphId,interactionId:sourceId})).body.run;
      assert.equal(complete?.status,2);assert.equal(complete?.approvalGate?.status,9);
+     assert.deepEqual(complete?.approvalGate?.coveredTaskIds,covered);
+     assert.deepEqual(complete?.actionEvidence.map(node=>node.approvalGateStatus),[9,9]);
      const receipts=await physical();
      assert.deepEqual(receipts[0],partial[0]);
      assert.ok(receipts.every(row=>row.original_request_id&&row.original_request_id===row.receipt_request_id));

@@ -381,6 +381,7 @@ pub(super) struct ActionEvidenceRow {
     pub due_delay_seconds: i64,
     pub retry_delay_seconds: i64,
     pub attempt_limit: i64,
+    pub retry_not_before_unix_millis: i64,
     retry_due: i64,
     intent_json: String,
     attempt_count: i64,
@@ -446,6 +447,7 @@ impl RunRow {
                         && (1..=MAX_ATTEMPTS).contains(&action.attempt_limit)
                         && action.attempt_limit <= self.attempt_limit
                         && (0..=1).contains(&action.retry_due)
+                        && action.retry_not_before_unix_millis >= 0
                         && action.effect_attempt_count >= 0
                         && action.effect_attempt_count <= action.attempt_limit
                         && action.effect_attempt_count <= self.attempt_count
@@ -1966,6 +1968,11 @@ const RUN_SELECT: &str = concat!(
     " NULLIF(json_extract(v.state,'$.retry_delay_seconds'),0)) FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5),",
     "'attempt_limit',(SELECT b.attempt_limit FROM crm_activity_automation_action_budget b",
+    " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
+    "'retry_not_before_unix_millis',(SELECT CASE WHEN b.receipt_exists=0 AND b.rejected=0",
+    " AND b.attempts<b.attempt_limit AND a.status='pending' AND a.cancel_request_id IS NULL AND a.source_stale=0",
+    " AND (a.graph_task_intents_json<>'[]' OR a.lease_until_unix_millis<=unixepoch('now')*1000)",
+    " THEN b.retry_not_before_unix_millis ELSE 0 END FROM crm_activity_automation_action_budget b",
     " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
     "'retry_due',(SELECT b.retry_not_before_unix_millis<=unixepoch('now')*1000 FROM crm_activity_automation_action_budget b",
     " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",

@@ -92,6 +92,9 @@ message AutomationApprovalGate {
   TaskPriority pinned_task_priority = 20;
   int64 pinned_reminder_after_seconds = 21;
   string pinned_owner_team_id = 22;
+  // Exact immutable effect identities governed by this gate. A shared
+  // gate covers the complete graph, not separate decisions for each node.
+  repeated string covered_task_ids = 23;
 }
 // Conditions use only frozen source facts. OR of AND groups with explicit
 // negation; incompatible operands and unknown enum values are rejected.
@@ -514,6 +517,12 @@ message AutomationActionEvidence {
   int64 retry_delay_seconds = 13;
   // Per-effect admission cap, pinned to the original rule revision.
   int64 attempt_limit = 14;
+  // Pinned retry deadline of this unconfirmed effect, not the shared
+  // coordination deadline. Zero when no retry is pending. Not authorization.
+  int64 retry_not_before_unix_millis = 15;
+  // Current status of the gate covering this effect, if configured.
+  // UNSPECIFIED means no gate covers it.
+  AutomationApprovalGateStatus approval_gate_status = 16;
 }
 message AutomationRun {
   string rule_id = 1;
@@ -746,6 +755,8 @@ message AutomationSimulationTaskEffect {
   // Effective base delay for an observed failure of this effect.
   int64 retry_delay_seconds = 7;
   int64 attempt_limit = 8;
+  // The planned effect requires approval; a simulation never grants it.
+  bool approval_required = 9;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

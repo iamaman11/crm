@@ -71,6 +71,8 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Попыток отдельных действий":["Individual action attempts","Próby poszczególnych działań"],
   "Зафиксировано ошибок действий":["Recorded action failures","Zarejestrowane błędy działań"],
   "Повтор не ранее":["Retry not before","Ponowienie nie wcześniej niż"],
+  "Состояние общего согласования":["Shared approval status","Stan wspólnego zatwierdzenia"],
+  "Действия, охваченные согласованием":["Actions covered by approval","Działania objęte zatwierdzeniem"],
   "Исполняемые действия отсутствуют":["No executable actions","Brak działań do wykonania"],
   "Шаблон действия":["Action template","Szablon działania"],
   "Повторно использовать действие":["Reuse action","Użyj ponownie działania"],
@@ -1333,6 +1335,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
             <strong>{effect.key}</strong> · {effect.subject} · {tr(actionPriorityLabel(effect.priority))} · {effect.dueAfterSeconds.toString()} {tr("сек.")}
             <p>{tr("Базовая задержка повтора")}: {effect.retryDelaySeconds.toString()} {tr("сек.")} · {tr("Лимит попыток действия")}: {effect.attemptLimit.toString()}</p>
             <p>{effect.dependsOnTaskIds.map(id=>result.hypotheticalEffects.find(node=>node.taskId===id)?.key??id).join(", ")||tr("Нет зависимостей")}</p>
+            <p>{tr(effect.approvalRequired?"нужно согласование":"без согласования")}</p>
           </li>)}</ol>
         </section>}
         <SimulationTrace result={result} rule={rule} locale={locale}/>
@@ -2266,7 +2269,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         </details>
         {gate&&<section aria-label="Согласование запуска">
           <h3>{approvalStatusLabel(gate.status)}</h3>
-          {run.actionEvidence.length>1&&<p>{tr("Согласование всего графа:")} {run.actionEvidence.map(action=>action.taskSubject).join(" · ")}</p>}
+          {gate.coveredTaskIds.length>1&&<p>{tr("Согласование всего графа:")}</p>}
+          <p>{tr("Действия, охваченные согласованием")}: {gate.coveredTaskIds.map(id=>run.actionEvidence.find(action=>action.taskId===id)?.taskSubject||id).join(" · ")}</p>
           <p>Согласуемая задача: {gate.pinnedSubject} · Исполнитель: {gate.pinnedOwnerTeamId?tr("Команда")+": "+gate.pinnedOwnerTeamId:gate.pinnedAssigneeEmail} · {tr(actionPriorityLabel(gate.pinnedTaskPriority))}</p>
           {gate.pinnedReminderAfterSeconds>0n&&<p>{tr("Напоминание")}: {gate.pinnedReminderAfterSeconds.toString()} {tr("сек.")}</p>}
           {gate.pinnedDueAfterSeconds>0n&&<p>Срок задачи после начала создания: {gate.pinnedDueAfterSeconds.toString()} сек.</p>}
@@ -2312,6 +2316,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 [AutomationActionPhase.STOPPED]:"Исполнение остановлено",
                 [AutomationActionPhase.UNSPECIFIED]:"Состояние неизвестно",
               } satisfies Record<AutomationActionPhase,string>)[action.phase]??"Состояние неизвестно")}</p>
+              {action.approvalGateStatus!==AutomationApprovalGateStatus.UNSPECIFIED&&<p>{tr("Состояние общего согласования")}: {approvalStatusLabel(action.approvalGateStatus)}</p>}
+              {action.retryNotBeforeUnixMillis>0n&&<p>{tr("Повтор не ранее")}: {dateMillisText(Number(action.retryNotBeforeUnixMillis))}</p>}
               {action.phase===AutomationActionPhase.CONFIRMED&&<p><a href={taskHref(action.taskId,"")}>{tr("Открыть задачу действия")}</a></p>}
               <p>{action.confirmedRequestId?tr("Квитанция подтверждена")+": "+action.confirmedRequestId:
                 action.receiptObserved?tr("Квитанция обнаружена, требуется сверка"):tr("Квитанция ещё не получена")}</p>

@@ -433,6 +433,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .retry_attempt_limit
                                 .unwrap_or(attempt_limit)
                                 .min(attempt_limit),
+                            approval_required: preview.rule.approval_mode != "none",
                             ..Default::default()
                         }
                     })
@@ -1891,6 +1892,22 @@ impl AutomationV2Service {
                 })
             })
             .transpose()?;
+        // Resolve the original immutable action identities once. The existing
+        // gate governs exactly these effects; never infer a decision from a
+        // Task receipt or expose a whole-run vote as an independent vote.
+        let actions = row.action_evidence()?;
+        let approval_gate = row
+            .approval_gate()?
+            .as_ref()
+            .map(Self::approval_gate)
+            .transpose()?
+            .map(|mut gate| {
+                gate.covered_task_ids = actions
+                    .iter()
+                    .map(|action| action.effect_key.clone())
+                    .collect();
+                gate
+            });
         Ok(auto_wire::AutomationRun {
             import_result: import_result.into(),
             condition_evidence_available,
@@ -1956,7 +1973,7 @@ impl AutomationV2Service {
                 use task_wire::TaskPriority as WirePriority;
                 let mut confirmed = std::collections::BTreeSet::new();
                 let mut evidence = Vec::new();
-                for action in row.action_evidence()? {
+                for action in actions {
                     let dependencies_confirmed = action
                         .depends_on_task_ids
                         .iter()
@@ -2013,6 +2030,10 @@ impl AutomationV2Service {
                             }
                         })
                         .collect();
+                    let approval_gate_status = approval_gate
+                        .as_ref()
+                        .filter(|gate| gate.covered_task_ids.contains(&action.effect_key))
+                        .map_or_else(Default::default, |gate| gate.status);
                     evidence.push(auto_wire::AutomationActionEvidence {
                         action_number: action.action_number,
                         kind: auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_TASK
@@ -2030,6 +2051,8 @@ impl AutomationV2Service {
                         due_after_seconds,
                         retry_delay_seconds: action.retry_delay_seconds,
                         attempt_limit: action.attempt_limit,
+                        retry_not_before_unix_millis: action.retry_not_before_unix_millis,
+                        approval_gate_status,
                         attempt_count: action.effect_attempt_count,
                         receipt_observed: action.receipt_request_id.is_some(),
                         confirmed_request_id: action.confirmed_request_id.unwrap_or_default(),
@@ -2047,12 +2070,7 @@ impl AutomationV2Service {
             cancelled_by: row.cancelled_by.clone().unwrap_or_default(),
             cancel_request_id: row.cancel_request_id.clone().unwrap_or_default(),
             cancelled_at_unix_millis: row.cancelled_at_unix_millis.unwrap_or_default(),
-            approval_gate: row
-                .approval_gate()?
-                .as_ref()
-                .map(Self::approval_gate)
-                .transpose()?
-                .into(),
+            approval_gate: approval_gate.into(),
             ..Default::default()
         })
     }
