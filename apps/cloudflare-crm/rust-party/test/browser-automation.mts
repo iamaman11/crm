@@ -628,6 +628,10 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await overdueCondition.getByLabel("Факт",{exact:true}).selectOption({label:"Приоритет исходной задачи"});
    await overdueCondition.getByLabel("Значение условия",{exact:true}).selectOption("normal");
    await expect(page.getByRole("region",{name:"Схема процесса"})).toContainText("Приоритет исходной задачи · Равно · normal");
+   await overdueCondition.getByRole("button",{name:"Добавить И",exact:true}).click();
+   await overdueCondition.getByLabel("Факт",{exact:true}).nth(1).selectOption({label:"Напоминание исходной задачи настроено"});
+   await overdueCondition.getByLabel("Сравнение",{exact:true}).nth(1).selectOption({label:"Ложь"});
+   await expect(page.getByRole("region",{name:"Схема процесса"})).toContainText("Напоминание исходной задачи настроено · Ложь");
    await page.getByLabel("Название новой задачи",{exact:true}).fill(overdueTitle);
    await page.getByLabel("Назначить сотруднику или команде",{exact:true})
      .selectOption("native-viewer@example.test");

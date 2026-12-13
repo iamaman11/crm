@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import {CustomerDataOperationsSourceService,CustomerDataOperationsService,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,ImportJobStatus} from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import type { ImportJob } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
-import { AutomationActionAdmissionOutcome, AutomationApprovalGateStatus, AutomationRunDisposition, AutomationConditionField, AutomationConditionOperator, AutomationRunStatus, AutomationService, AutomationTrigger, AutomationRuleLifecycle, AutomationDraftBaseState } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import { AutomationActionAdmissionOutcome, AutomationApprovalGateStatus, AutomationRunDisposition, AutomationConditionField, AutomationConditionOperator, AutomationConditionOutcome, AutomationRunStatus, AutomationService, AutomationTrigger, AutomationRuleLifecycle, AutomationDraftBaseState } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService, TaskPriority, TaskStatus } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
@@ -813,19 +813,32 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // waiting for its execution deadline. Both the real scheduler and the
    // atomic attempt boundary must observe the current episode.
    const waitRuleId="w10-overdue-live-wait-"+suffix;
-   const waitPut={ruleId:waitRuleId,trigger:AutomationTrigger.TASK_OVERDUE,enabled:true,
+   const waitPredicates=[
+     {field:AutomationConditionField.ACCOUNT_ID,operator:AutomationConditionOperator.EQUAL,textOperand:caseAccountId},
+     {field:AutomationConditionField.SOURCE_TASK_PRIORITY,operator:AutomationConditionOperator.EQUAL,textOperand:"urgent"}
+   ];
+   const waitCandidate={ruleId:waitRuleId,trigger:AutomationTrigger.TASK_OVERDUE,enabled:true,
      taskSubject:"Overdue after wait "+suffix,assigneeEmail:person,dueAfterSeconds:0n,waitAfterSeconds:120n,
-     conditions:{anyOf:[{allOf:[
-       {field:AutomationConditionField.ACCOUNT_ID,operator:AutomationConditionOperator.EQUAL,textOperand:caseAccountId},
-       {field:AutomationConditionField.SOURCE_TASK_PRIORITY,operator:AutomationConditionOperator.EQUAL,textOperand:"urgent"}
-     ]}]},precondition:key("overdue-live-wait")};
-   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,waitPut)).status,200);
+     conditions:{anyOf:[AutomationConditionOperator.IS_TRUE,AutomationConditionOperator.IS_FALSE].map(operator=>({
+       allOf:[...waitPredicates,{field:AutomationConditionField.SOURCE_TASK_HAS_REMINDER,operator}]
+     }))}};
+   const waitPut={...waitCandidate,precondition:key("overdue-live-wait")};
+   const waitPublished=await fixtureRpc(dispatch,automation.putAutomationRule,admin,waitPut);
+   assert.equal(waitPublished.status,200,formatRpcFailure(waitPublished));
+   assert.deepEqual(waitPublished.body.rule?.conditions?.anyOf.map(group=>group.allOf.at(-1)?.operator),
+     [AutomationConditionOperator.IS_TRUE,AutomationConditionOperator.IS_FALSE]);
+   assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{
+     baseVersion:0n,candidate:{...waitCandidate,ruleId:"wrong-reminder-trigger-"+suffix,trigger:AutomationTrigger.INTERACTION_CREATED,
+       conditions:{anyOf:[{allOf:[{field:AutomationConditionField.SOURCE_TASK_HAS_REMINDER,operator:AutomationConditionOperator.IS_FALSE}]}]}}
+   })).status,400);
    const liveSources=["w10-overdue-live-control-"+suffix,"w10-overdue-live-complete-"+suffix];
    const dueMillis=Math.ceil((Date.now()+60_000)/1000)*1000;
    for(const [index,taskId] of liveSources.entries()){
      assert.equal((await fixtureRpc(dispatch,tasks.createTask,admin,{
        taskId,accountId:caseAccountId,subject:"Overdue wait "+index,priority:TaskPriority.URGENT,
-       assigneeEmail:person,dueAt:{seconds:BigInt(dueMillis/1000),nanos:0},precondition:key("overdue-live-source-"+index)
+       assigneeEmail:person,dueAt:{seconds:BigInt(dueMillis/1000),nanos:0},
+       ...(index===0?{reminderAt:{seconds:BigInt(dueMillis/1000)-10n,nanos:0}}:{}),
+       precondition:key("overdue-live-source-"+index)
      })).status,200);
    }
    const liveTick=async(at:number)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
@@ -836,6 +849,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const control=await liveRead(liveSources[0]!);
    const invalidated=await liveRead(liveSources[1]!);
    assert.ok(control&&invalidated);
+   assert.deepEqual(control.conditionEvidence.map(group=>group.predicateOutcomes.at(-1)),
+     [AutomationConditionOutcome.MATCHED,AutomationConditionOutcome.FALSE]);
+   assert.deepEqual(invalidated.conditionEvidence.map(group=>group.predicateOutcomes.at(-1)),
+     [AutomationConditionOutcome.FALSE,AutomationConditionOutcome.MATCHED]);
+   console.log(JSON.stringify({event:"crm.native-w10-task-reminder-condition",result:"PASS",published_operators:true,
+     original_task_true_and_false:true,wrong_trigger_denied:true}));
    assert.equal(control.disposition,AutomationRunDisposition.WAITING_TIME);
    assert.equal(invalidated.disposition,AutomationRunDisposition.WAITING_TIME);
    assert.equal(control.attemptCount,0n);assert.equal(invalidated.attemptCount,0n);

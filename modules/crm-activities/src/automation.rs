@@ -74,6 +74,7 @@ pub enum ConditionField {
     ImportSuccessRateBps,
     SourceTaskPriority,
     SourceTaskDescriptionLength,
+    SourceTaskHasReminder,
     InteractionKind,
     TelegramDirection,
     ScheduleUtcWeekday,
@@ -91,6 +92,8 @@ pub enum ConditionOperator {
     AtMost,
     IsMissing,
     IsPresent,
+    IsTrue,
+    IsFalse,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -396,7 +399,8 @@ impl ConditionPredicate {
                         .integer_operand
                         .is_some_and(|value| (0..=16_384).contains(&value))
             }
-            (Field::SourceTaskDescriptionLength, Op::IsMissing | Op::IsPresent) => {
+            (Field::SourceTaskDescriptionLength, Op::IsMissing | Op::IsPresent)
+            | (Field::SourceTaskHasReminder, Op::IsTrue | Op::IsFalse) => {
                 self.text_operand.is_none() && self.integer_operand.is_none()
             }
             (Field::SourceVersion, Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost) => {
@@ -458,6 +462,9 @@ impl ConditionPredicate {
             (Field::SourceTaskDescriptionLength, Op::IsMissing | Op::IsPresent) => {
                 overdue.map(|task| task.description().is_some() == (self.operator == Op::IsPresent))
             }
+            (Field::SourceTaskHasReminder, Op::IsTrue | Op::IsFalse) => overdue.map(|task| {
+                task.reminder_at_unix_nanos().is_some() == (self.operator == Op::IsTrue)
+            }),
             (
                 field @ (Field::SourceVersion
                 | Field::SourceTaskDescriptionLength
@@ -586,6 +593,7 @@ impl ConditionPredicate {
                     Field::ImportOutcome => import.map(|f| f.outcome),
                     Field::SourceVersion
                     | Field::SourceTaskDescriptionLength
+                    | Field::SourceTaskHasReminder
                     | Field::PreviousHealthScore
                     | Field::CurrentHealthScore
                     | Field::HealthScoreDelta
@@ -1479,7 +1487,9 @@ impl AutomationRule {
                         Field::InteractionKind | Field::TelegramDirection => {
                             self.trigger != AutomationTrigger::InteractionCreated
                         }
-                        Field::SourceTaskPriority | Field::SourceTaskDescriptionLength => {
+                        Field::SourceTaskPriority
+                        | Field::SourceTaskDescriptionLength
+                        | Field::SourceTaskHasReminder => {
                             self.trigger != AutomationTrigger::TaskOverdue
                         }
                         Field::PreviousOwnerKind => {
@@ -2803,6 +2813,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn task_reminder_condition_preserves_known_false_and_unknown() {
+        use ConditionOperator as Op;
+        use ConditionOutcome as Outcome;
+        let task = task();
+        let mut snapshot = task.snapshot();
+        snapshot.reminder_at_unix_nanos = Some(5);
+        let with_reminder = Task::rehydrate(snapshot).unwrap();
+        let mut predicate = ConditionPredicate {
+            field: ConditionField::SourceTaskHasReminder,
+            operator: Op::IsFalse,
+            text_operand: None,
+            integer_operand: None,
+            negate: false,
+        };
+        assert!(predicate.validate().is_ok());
+        let evaluate = |predicate: &ConditionPredicate, source| {
+            predicate.evaluate("account-1", None, 1, source)
+        };
+        assert_eq!(
+            evaluate(&predicate, Some(SourceChangeFacts::Overdue(&task))),
+            Outcome::Matched
+        );
+        assert_eq!(evaluate(&predicate, None), Outcome::Unknown);
+        assert_eq!(
+            evaluate(&predicate, Some(SourceChangeFacts::Overdue(&with_reminder))),
+            Outcome::False
+        );
+        predicate.operator = Op::IsTrue;
+        assert_eq!(
+            evaluate(&predicate, Some(SourceChangeFacts::Overdue(&with_reminder))),
+            Outcome::Matched
+        );
+        predicate.negate = true;
+        assert_eq!(evaluate(&predicate, None), Outcome::Unknown);
+        predicate.integer_operand = Some(1);
+        assert!(predicate.validate().is_err());
     }
 
     #[test]

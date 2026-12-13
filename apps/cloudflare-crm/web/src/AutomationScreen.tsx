@@ -181,6 +181,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Поиск по точному ID:":["Exact ID search:","Wyszukiwanie według dokładnego ID:"],
   "Приоритет исходной задачи":["Source task priority","Priorytet zadania źródłowego"],
   "Длина описания исходной задачи (символы)":["Source task description length (characters)","Długość opisu zadania źródłowego (znaki)"],
+  "Напоминание исходной задачи настроено":["Source task has a reminder","Zadanie źródłowe ma przypomnienie"],
   "Тип взаимодействия":["Interaction type","Typ interakcji"],
   "Направление Telegram":["Telegram direction","Kierunek Telegram"],
   "Звонок":["Call","Rozmowa"],
@@ -536,6 +537,8 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Не больше":["At most","Co najwyżej"],
   "Отсутствует":["Missing","Brak"],
   "Присутствует":["Present","Obecne"],
+  "Истина":["True","Prawda"],
+  "Ложь":["False","Fałsz"],
   "НЕ":["NOT","NIE"],
   "Значение не задано":["Value not set","Nie ustawiono wartości"],
   "Неизвестный факт":["Unknown fact","Nieznany fakt"],
@@ -891,11 +894,14 @@ const groupDraft=(group:NonNullable<AutomationRule["conditions"]>["anyOf"][numbe
 });
 const sourceLabel=(source:GroupSource,locale="ru-RU")=>source.ruleId+" · v"+source.version.toString()+" · "+processText(locale,"группа")+" "+source.groupNumber;
 const newPredicate=():ConditionDraft=>({field:Field.ACCOUNT_ID,operator:Op.EQUAL,value:"",negate:false});
-const presence=(operator:Op)=>operator===Op.IS_MISSING||operator===Op.IS_PRESENT;
+const operandless=(operator:Op)=>operator===Op.IS_MISSING||operator===Op.IS_PRESENT||operator===Op.IS_TRUE||operator===Op.IS_FALSE;
 const healthScoreField=(field:Field)=>field===Field.PREVIOUS_HEALTH_SCORE||field===Field.CURRENT_HEALTH_SCORE||field===Field.HEALTH_SCORE_DELTA;
 const importCountField=(field:Field)=>[Field.IMPORT_SUCCEEDED_ROWS,Field.IMPORT_INVALID_ROWS,Field.IMPORT_TOTAL_ROWS,Field.IMPORT_CHECKPOINT,Field.IMPORT_UNPROCESSED_ROWS,Field.IMPORT_INVALID_RATE_BPS,Field.IMPORT_SUCCESS_RATE_BPS].includes(field);
 const integerField=(field:Field)=>field===Field.SOURCE_TASK_DESCRIPTION_LENGTH||field===Field.SOURCE_VERSION||healthScoreField(field)||importCountField(field)||field===Field.SCHEDULE_UTC_WEEKDAY||field===Field.SCHEDULE_UTC_HOUR||field===Field.SCHEDULE_LOCAL_WEEKDAY||field===Field.SCHEDULE_LOCAL_HOUR;
 function conditionOperators(field:Field) {
+  if(field===Field.SOURCE_TASK_HAS_REMINDER){
+    return [{value:Op.IS_TRUE,label:"Истина"},{value:Op.IS_FALSE,label:"Ложь"}];
+  }
   return [
     {value:Op.EQUAL,label:"Равно"},
     {value:Op.NOT_EQUAL,label:"Не равно"},
@@ -927,6 +933,7 @@ const conditionFieldLabels:Partial<Record<Field,string>>={
   [Field.SCHEDULE_LOCAL_HOUR]:"Местный час такта (0–23)",
   [Field.SOURCE_TASK_PRIORITY]:"Приоритет исходной задачи",
   [Field.SOURCE_TASK_DESCRIPTION_LENGTH]:"Длина описания исходной задачи (символы)",
+  [Field.SOURCE_TASK_HAS_REMINDER]:"Напоминание исходной задачи настроено",
   [Field.INTERACTION_KIND]:"Тип взаимодействия",[Field.TELEGRAM_DIRECTION]:"Направление Telegram",
 };
 function conditionDescription(field:Field,operator:Op,value:string,negate:boolean,locale="ru-RU"){
@@ -935,7 +942,7 @@ function conditionDescription(field:Field,operator:Op,value:string,negate:boolea
   const fact=fieldLabel?tr(fieldLabel):tr("Неизвестный факт")+" "+String(field);
   const label=conditionOperators(field).find(op=>op.value===operator)?.label;
   const comparison=label?tr(label):tr("Неизвестное сравнение")+" "+String(operator);
-  return (negate?tr("НЕ")+" ":"")+fact+" · "+comparison+(presence(operator)?"":" · "+(value||tr("Значение не задано")));
+  return (negate?tr("НЕ")+" ":"")+fact+" · "+comparison+(operandless(operator)?"":" · "+(value||tr("Значение не задано")));
 }
 
 // Read the exact published group via the original typed owner. No form
@@ -2123,7 +2130,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
             return;
           }
           if(conditions.some(group=>(!!group.taskDue&&!wireInteger(group.taskDue))||group.predicates.some(predicate=>
-            !presence(predicate.operator)&&integerField(predicate.field)&&!wireInteger(predicate.value)))||
+            !operandless(predicate.operator)&&integerField(predicate.field)&&!wireInteger(predicate.value)))||
             (processNumberLabel&&!wireInteger(processNumber))||
             draftActions.some(node=>![node.due||"0",node.reminder||"0",node.startAfter||"0",node.retry||"0",node.attempts||"0",
               ...(node.targetActionKey==="@existing-task"?[node.existingTaskVersion||"0"]:[]),
@@ -2158,7 +2165,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
             ...(executionSeconds>0&&waitCalendar?{waitCalendarId:waitCalendar.id,waitCalendarVersion:waitCalendar.version}:{}),
             ...(conditions.length?{conditions:{anyOf:conditions.map(group=>({...(group.source?{source:group.source}:{}),...((group.taskSubject?.trim()||group.taskPriority||group.taskDue)?{taskAction:{subject:group.taskSubject?.trim()??"",priority:group.taskPriority??TaskPriority.UNSPECIFIED,dueAfterSeconds:BigInt(group.taskDue||"0")}}:{}),allOf:group.predicates.map(predicate=>({
               field:predicate.field,operator:predicate.operator,negate:predicate.negate,
-              ...(presence(predicate.operator)?{}:integerField(predicate.field)?
+              ...(operandless(predicate.operator)?{}:integerField(predicate.field)?
                 {integerOperand:BigInt(predicate.value)}:{textOperand:predicate.value.trim()})
             }))}))}}:{}),
             ...(gated?{approvalPolicy:{mode:approvalMode,firstApprover,
@@ -2498,8 +2505,10 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
                   changedRule();
                 };
                 return <div key={predicateIndex}>
-                  <SelectField label={tr("Факт")} value={String(predicate.field)} onChange={event=>
-                    update({field:Number(event.target.value) as Field,operator:Op.EQUAL,value:""})}>
+                  <SelectField label={tr("Факт")} value={String(predicate.field)} onChange={event=>{
+                    const field=Number(event.target.value) as Field;
+                    update({field,operator:field===Field.SOURCE_TASK_HAS_REMINDER?Op.IS_TRUE:Op.EQUAL,value:""});
+                  }}>
                     <option value={Field.ACCOUNT_ID}>{tr("Клиент")}</option>
                     <option value={Field.DEAL_ID}>{tr("ID сделки")}</option>
                     <option value={Field.SOURCE_VERSION}>{tr("Версия источника")}</option>
@@ -2527,6 +2536,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
                     {trigger===AutomationTrigger.TASK_OVERDUE&&<>
                       <option value={Field.SOURCE_TASK_PRIORITY}>{tr("Приоритет исходной задачи")}</option>
                       <option value={Field.SOURCE_TASK_DESCRIPTION_LENGTH}>{tr("Длина описания исходной задачи (символы)")}</option>
+                      <option value={Field.SOURCE_TASK_HAS_REMINDER}>{tr("Напоминание исходной задачи настроено")}</option>
                       <option value={Field.CURRENT_OWNER_KIND}>{tr("Текущий тип владельца")}</option>
                       <option value={Field.CURRENT_ASSIGNEE_ID}>{tr("Текущий сотрудник (ID)")}</option>
                       <option value={Field.CURRENT_TEAM_ID}>{tr("Текущая команда (ID)")}</option>
@@ -2565,7 +2575,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
                     update({operator:Number(event.target.value) as Op,value:""})}>
                     {conditionOperators(predicate.field).map(option=><option key={option.value} value={option.value}>{tr(option.label)}</option>)}
                   </SelectField>
-                  {!presence(predicate.operator)&&(predicate.field===Field.ACCOUNT_ID?
+                  {!operandless(predicate.operator)&&(predicate.field===Field.ACCOUNT_ID?
                     <AccountPicker label={tr("Клиент условия")} required={false} value={predicate.value} onSelect={id=>update({value:id})}/>:
                     predicate.field===Field.INTERACTION_KIND||predicate.field===Field.TELEGRAM_DIRECTION?
                     <><SelectField label={tr("Значение условия")} value={predicate.value} onChange={event=>update({value:event.target.value})}>

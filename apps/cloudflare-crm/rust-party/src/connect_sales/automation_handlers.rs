@@ -1510,6 +1510,9 @@ impl AutomationV2Service {
                     buffa::EnumValue::Known(
                         Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_DESCRIPTION_LENGTH,
                     ) => ConditionField::SourceTaskDescriptionLength,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_HAS_REMINDER,
+                    ) => ConditionField::SourceTaskHasReminder,
                     buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_INTERACTION_KIND) => {
                         ConditionField::InteractionKind
                     }
@@ -1536,6 +1539,12 @@ impl AutomationV2Service {
                     }
                     buffa::EnumValue::Known(Op::AUTOMATION_CONDITION_OPERATOR_IS_PRESENT) => {
                         ConditionOperator::IsPresent
+                    }
+                    buffa::EnumValue::Known(Op::AUTOMATION_CONDITION_OPERATOR_IS_TRUE) => {
+                        ConditionOperator::IsTrue
+                    }
+                    buffa::EnumValue::Known(Op::AUTOMATION_CONDITION_OPERATOR_IS_FALSE) => {
+                        ConditionOperator::IsFalse
                     }
                     _ => return Err(invalid()),
                 };
@@ -1704,6 +1713,9 @@ impl AutomationV2Service {
                                     ConditionField::SourceTaskDescriptionLength => {
                                         Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_DESCRIPTION_LENGTH
                                     }
+                                    ConditionField::SourceTaskHasReminder => {
+                                        Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_HAS_REMINDER
+                                    }
                                     ConditionField::PreviousAssigneeId => {
                                         Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_ASSIGNEE_ID
                                     }
@@ -1772,6 +1784,12 @@ impl AutomationV2Service {
                                     }
                                     ConditionOperator::IsPresent => {
                                         Op::AUTOMATION_CONDITION_OPERATOR_IS_PRESENT
+                                    }
+                                    ConditionOperator::IsTrue => {
+                                        Op::AUTOMATION_CONDITION_OPERATOR_IS_TRUE
+                                    }
+                                    ConditionOperator::IsFalse => {
+                                        Op::AUTOMATION_CONDITION_OPERATOR_IS_FALSE
                                     }
                                 }
                                 .into(),
