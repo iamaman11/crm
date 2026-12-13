@@ -827,9 +827,9 @@ message AutomationSimulationTaskNode {
   int64 start_after_seconds = 13;
   // Requires wait_for_completion and at least two dependencies.
   bool completion_join_any = 14;
-  // UNSPECIFIED means CreateTask. UpdateTask is a terminal update to this
-  // run's primary Task, expected version 1. Empty subject, absent priority
-  // or owner means Keep; at least one patch field must be provided.
+  // UNSPECIFIED means CreateTask. UpdateTask modifies the primary Task.
+  // Each update must depend on its previous revision-producing action.
+  // Empty subject, absent priority or owner means Keep; a patch is required.
   AutomationActionKind kind = 15;
   // UpdateTask only: absent keeps description, empty clears it, otherwise set.
   optional string description_patch = 16;

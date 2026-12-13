@@ -2490,12 +2490,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    await (async function verifyManualTaskUpdate(){
      const ruleId="w10-task-update-"+suffix;
      const update={key:"patch",kind:2,dependsOn:["primary"],subject:"",descriptionPatch:"",clearDue:true};
-     const candidate={...serialRule,ruleId,draftActions:[update]};
+     const candidate={...serialRule,ruleId,draftActions:[update,{key:"next",kind:2,dependsOn:["patch"],subject:"Final task "+suffix,priority:TaskPriority.URGENT}]};
      for(const invalid of [
        {...candidate,draftActions:[{...update,dependsOn:[]}]},
        {...candidate,draftActions:[{key:"noop",kind:2,dependsOn:["primary"],subject:""}]},
        {...candidate,draftActions:[{...update,dueAfterSeconds:600n}]},
-       {...candidate,draftActions:[update,{...serialRule.draftActions[0],dependsOn:["patch"]}]}
+       {...candidate,draftActions:[update,{...serialRule.draftActions[0],dependsOn:["patch"],waitForCompletion:true}]},
+       {...candidate,draftActions:[update,{key:"parallel-patch",kind:2,dependsOn:["primary"],subject:"Unordered"}]}
      ]){
        assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:invalid,baseVersion:0n})).status,400);
      }
@@ -2503,9 +2504,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal(saved.status,200,formatRpcFailure(saved));
      const plan=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,interactionId:sourceId});
      assert.equal(plan.status,200,formatRpcFailure(plan));
-     assert.deepEqual(plan.body.hypotheticalEffects.map(node=>node.kind),[1,2]);
-     const [primary,mutation]=plan.body.hypotheticalEffects;
-     assert.ok(primary&&mutation);
+     assert.deepEqual(plan.body.hypotheticalEffects.map(node=>node.kind),[1,2,2]);
+     const [primary,mutation,next]=plan.body.hypotheticalEffects;
+     assert.ok(primary&&mutation&&next);
+     assert.equal(next.expectedResourceVersion,2n);
+     assert.equal(next.resourceId,primary.taskId);
+     assert.deepEqual(next.dependsOnTaskIds,[mutation.taskId]);
      assert.equal(mutation.resourceId,primary.taskId);
      assert.notEqual(mutation.taskId,mutation.resourceId);
      assert.equal(mutation.expectedResourceVersion,1n);
@@ -2518,8 +2522,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      const effect=ran.body.run?.actionEvidence[1];assert.ok(effect);
      assert.equal(effect.kind,2);assert.equal(effect.resourceId,primary.taskId);
      const [record]=await sql("SELECT version,state FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",primary.taskId);
-     assert.equal(Number(record?.version),2);
-     assert.equal(JSON.parse(String(record?.state)).subject,primary.subject);
+     assert.equal(Number(record?.version),3);
+     assert.equal(JSON.parse(String(record?.state)).subject,"Final task "+suffix);
+     assert.equal(JSON.parse(String(record?.state)).priority,"urgent");
+     assert.equal(ran.body.run?.actionEvidence[2]?.expectedResourceVersion,2n);
      assert.equal(JSON.parse(String(record?.state)).description??null,null);
      assert.equal(JSON.parse(String(record?.state)).due_at_unix_nanos??null,null);
      assert.equal(effect.descriptionPatch,"");
@@ -2530,6 +2536,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal(receipt?.digest,effect.confirmedInputDigest);
      assert.equal(JSON.parse(String(receipt?.state)).task_id,primary.taskId);
      assert.equal(JSON.parse(String(receipt?.state)).version,2);
+     assert.equal(JSON.parse(String(receipt?.state)).subject,primary.subject);
+     const [nextReceipt]=await sql("SELECT state,original_request_id FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",next.taskId);
+     assert.equal(JSON.parse(String(nextReceipt?.state)).version,3);
+     assert.equal(nextReceipt?.original_request_id,ran.body.run?.actionEvidence[2]?.confirmedRequestId);
      await reloadAutomationWorker();
      const replay=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
      assert.equal(replay.status,200,formatRpcFailure(replay));

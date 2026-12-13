@@ -75,7 +75,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Новый срок (секунды от первого допуска; 0 — не изменять)":["New due date (seconds from first admission; 0 keeps it)","Nowy termin (sekundy od pierwszego dopuszczenia; 0 bez zmian)"],
   "Описание будет очищено":["Description will be cleared","Opis zostanie usunięty"],
   "Срок будет очищен":["Due date will be cleared","Termin zostanie usunięty"],
-  "Изменение основной задачи версии 1.":["Updates the primary task at version 1.","Aktualizuje główne zadanie w wersji 1."],
+  "Каждое изменение зависит от предыдущей версии задачи.":["Each update depends on the preceding task revision.","Każda zmiana zależy od poprzedniej wersji zadania."],
   "Целевой ресурс":["Target resource","Zasób docelowy"],
   "Время подтверждения":["Confirmation time","Czas potwierdzenia"],
   "Контрольная сумма исходного запроса владельца":["Original owner request digest","Skrót pierwotnego żądania właściciela"],
@@ -1499,7 +1499,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
             {effect.waitForCompletion&&<p>{tr(effect.completionJoinAny?"Достаточно завершения любой предыдущей задачи":"Ждать завершения предыдущих задач")}</p>}
             {effect.startAfterSeconds>0n&&<p>{tr("Начало действия (секунды от запуска)")}: {effect.startAfterSeconds.toString()}</p>}
             <p>{tr("Операция владельца")}: {effect.capabilityMethod} · v{effect.capabilityVersion}</p>
-            {effect.kind===AutomationActionKind.UPDATE_TASK&&<p>{tr("Целевой ресурс")}: {effect.resourceId} · {tr("Версия")} {effect.expectedResourceVersion.toString()} · {tr("Изменение основной задачи версии 1.")}</p>}
+            {effect.kind===AutomationActionKind.UPDATE_TASK&&<p>{tr("Целевой ресурс")}: {effect.resourceId} · {tr("Версия")} {effect.expectedResourceVersion.toString()} · {tr("Каждое изменение зависит от предыдущей версии задачи.")}</p>}
             {effect.descriptionPatch!==undefined&&<p>{effect.descriptionPatch||tr("Описание будет очищено")}</p>}
             {effect.clearDue&&<p>{tr("Срок будет очищен")}</p>}
             <p>{tr("Ответственный действия")}: {effect.ownerTeamId?tr("Команда")+": "+effect.ownerTeamId:effect.assigneeEmail}</p>
@@ -2112,7 +2112,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 <option value={AutomationActionKind.CREATE_TASK}>{tr("Создать задачу")}</option>
                 <option value={AutomationActionKind.UPDATE_TASK}>{tr("Изменить основную задачу")}</option>
               </SelectField>
-              {node.kind===AutomationActionKind.UPDATE_TASK&&<p>{tr("Изменение основной задачи версии 1.")}</p>}
+              {node.kind===AutomationActionKind.UPDATE_TASK&&<p>{tr("Каждое изменение зависит от предыдущей версии задачи.")}</p>}
               <TextField label={tr("Ключ действия")} value={node.key} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,key:event.target.value}:n));changedRule();}}/>
               <TextField label={tr("Зависимости (ключи через запятую)")} value={node.dependencies} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,dependencies:event.target.value}:n));changedRule();}}/>
               <label><input type="checkbox" checked={node.waitForCompletion} disabled={pending||node.kind===AutomationActionKind.UPDATE_TASK}

@@ -429,13 +429,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                             start_after_seconds: effect.start_after_seconds.unwrap_or_default(),
                             kind: Self::action_kind_wire(effect.kind).into(),
                             resource_id: effect.resource_id.as_str().to_owned(),
-                            expected_resource_version: if effect.kind
-                                == automation::ActionKind::UpdateTask
-                            {
-                                1
-                            } else {
-                                0
-                            },
+                            expected_resource_version: effect.expected_resource_version,
                             capability_version: effect.kind.capability_version(),
                             capability_method: effect.kind.capability_method().to_owned(),
                             assignee_email: match &effect.target {
@@ -2266,13 +2260,7 @@ impl AutomationV2Service {
                         action_number: action.action_number,
                         kind: Self::action_kind_wire(action.action_kind).into(),
                         resource_id: action.resource_id,
-                        expected_resource_version: if action.action_kind
-                            == automation::ActionKind::UpdateTask
-                        {
-                            1
-                        } else {
-                            0
-                        },
+                        expected_resource_version: action.expected_resource_version,
                         capability_version: action.capability_version,
                         wait_for_completion: action.wait_for_completion == 1,
                         completion_join_any: action.completion_join_any == 1,

@@ -765,6 +765,7 @@ pub struct PlannedTaskEffect {
     /// Unique effect identity, not necessarily a new Task resource.
     pub task_id: RecordId,
     pub resource_id: RecordId,
+    pub expected_resource_version: i64,
     pub depends_on: Vec<RecordId>,
     pub account_id: String,
     pub deal_id: Option<String>,
@@ -877,25 +878,17 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_DUPLICATE"));
         }
     }
-    // Initial governed mutation scope: one terminal Task update to the
-    // primary Task at version 1. No dependency may refer to a mutation as
-    // though its distinct effect ID were another created Task.
-    if additional
-        .iter()
-        .filter(|node| node.kind == TaskActionKind::UpdateTask)
-        .count()
-        > 1
-    {
-        return Err(invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"));
-    }
+    // A mutation receipt is a dependency, not a newly created Task.
+    // Human completion waits can only refer to Task creation nodes.
     for node in additional {
-        if node.kind == TaskActionKind::UpdateTask
-            && (!node.depends_on.iter().any(|key| key == PRIMARY)
-                || node.reminder_after_seconds.is_some()
-                || node.wait_for_completion
-                || additional
-                    .iter()
-                    .any(|other| other.depends_on.contains(&node.key)))
+        if (node.kind == TaskActionKind::UpdateTask
+            && (node.reminder_after_seconds.is_some() || node.wait_for_completion))
+            || (node.wait_for_completion
+                && node.depends_on.iter().any(|key| {
+                    pending
+                        .get(key)
+                        .is_some_and(|other| other.kind == TaskActionKind::UpdateTask)
+                }))
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"));
         }
@@ -928,6 +921,17 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
         resolved.insert(ready);
         ordered.push(node);
     }
+    // Mutations of one resource must form a single explicit dependency
+    // chain. The published order pins CAS versions; no runtime rebasing.
+    let mut previous = PRIMARY;
+    for node in &ordered {
+        if node.kind == TaskActionKind::UpdateTask {
+            if !node.depends_on.iter().any(|key| key == previous) {
+                return Err(invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"));
+            }
+            previous = &node.key;
+        }
+    }
     Ok(ordered)
 }
 
@@ -948,6 +952,7 @@ impl PlannedAutomationTask {
             key: PRIMARY.to_owned(),
             task_id: self.task_id.clone(),
             resource_id: self.task_id.clone(),
+            expected_resource_version: 0,
             depends_on: Vec::new(),
             account_id: self.account_id.clone(),
             deal_id: self.deal_id.clone(),
@@ -965,6 +970,7 @@ impl PlannedAutomationTask {
             completion_join_any: false,
             start_after_seconds: None,
         }];
+        let mut primary_revision = 0;
         for node in ordered {
             let identity = serde_json::to_vec(&(self.task_id.as_str(), node.key.as_str()))
                 .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
@@ -982,6 +988,23 @@ impl PlannedAutomationTask {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             identities.insert(node.key.clone(), task_id.clone());
+            let update = node.kind == TaskActionKind::UpdateTask;
+            let base = &effects[if update { primary_revision } else { 0 }];
+            let expected_resource_version = if update {
+                base.expected_resource_version + 1
+            } else {
+                0
+            };
+            let subject = if node.subject.is_empty() {
+                base.subject.clone()
+            } else {
+                node.subject.clone()
+            };
+            let target = node.target_override()?.unwrap_or_else(|| base.target.clone());
+            let priority = node.priority.map_or(base.priority, TaskPriority::from);
+            if update {
+                primary_revision = effects.len();
+            }
             effects.push(PlannedTaskEffect {
                 kind: node.kind,
                 key: node.key.clone(),
@@ -990,21 +1013,16 @@ impl PlannedAutomationTask {
                 } else {
                     task_id.clone()
                 },
+                expected_resource_version,
                 task_id,
                 depends_on,
                 account_id: self.account_id.clone(),
                 deal_id: self.deal_id.clone(),
-                subject: if node.subject.is_empty() {
-                    self.subject.clone()
-                } else {
-                    node.subject.clone()
-                },
+                subject,
                 description_patch: node.description_patch.clone(),
                 clear_due: node.clear_due,
-                target: node
-                    .target_override()?
-                    .unwrap_or_else(|| self.target.clone()),
-                priority: node.priority.map_or(self.priority, TaskPriority::from),
+                target,
+                priority,
                 due_after_seconds: if node.kind == TaskActionKind::UpdateTask {
                     node.due_after_seconds
                 } else {

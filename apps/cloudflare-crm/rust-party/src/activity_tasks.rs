@@ -470,6 +470,7 @@ pub(super) async fn update_automation_typed(
     struct PinnedNode {
         node: String,
         first_admission_millis: i64,
+        expected_version: i64,
     }
     let pinned = bind(
         db,
@@ -478,7 +479,9 @@ pub(super) async fn update_automation_typed(
             "'$['||(i.action_number-2)||']') AS node, ",
             "COALESCE((SELECT MIN(d.admitted_at_unix_millis) ",
             "FROM crm_activity_automation_action_admissions d WHERE d.tenant=i.tenant ",
-            "AND d.run_seq=i.run_seq AND d.action_number=i.action_number),0) AS first_admission_millis ",
+            "AND d.run_seq=i.run_seq AND d.action_number=i.action_number),0) AS first_admission_millis, ",
+            "1+(SELECT COUNT(*) FROM crm_activity_automation_action_intents p WHERE p.tenant=i.tenant ",
+            "AND p.run_seq=i.run_seq AND p.action_kind='update_task' AND p.action_number<i.action_number) AS expected_version ",
             "FROM crm_activity_automation_action_intents i ",
             "JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq ",
             "JOIN crm_activity_automation_rule_versions v ",
@@ -546,7 +549,7 @@ pub(super) async fn update_automation_typed(
     };
     update_typed_inner(
         UpdateInput {
-            expected_version: 1,
+            expected_version: pinned.expected_version,
             subject: if node.subject.is_empty() {
                 Change::Keep
             } else {
