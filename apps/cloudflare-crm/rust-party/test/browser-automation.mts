@@ -873,7 +873,8 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      const editNode=await addSelected("1","2","edit","");
      await editNode.getByLabel("Новое название (пусто — не изменять)",{exact:true}).fill(selectedTitle);
      const reminderNode=await addSelected("2","3","remind","edit");
-     await reminderNode.getByLabel("Напоминание (секунды от первого допуска)",{exact:true}).fill("600");
+     const actionReminder=reminderNode.getByLabel("Напоминание (секунды от первого допуска)",{exact:true});
+     await actionReminder.fill("600");
      const finishNode=await addSelected("3","4","finish","remind");
      const readCurrent=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(TaskService.method.getTask)
        && response.request().method()==="POST");
@@ -882,6 +883,14 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await expect(selectedGraph.getByText("Закреплённая версия задачи: "+timerTitle+" · v1",{exact:true})).toHaveCount(3);
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND json_extract(state,'$.task_id')=?",tenantA,selectedTaskId))[0]?.n,1);
      await page.getByLabel("Активировать правило",{exact:true}).check();
+     // A valid int64 outside the owner's reminder range reaches Rust.
+     await actionReminder.fill("31536001");
+     const invalidNode=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(AutomationService.method.previewAutomationDraft)
+       &&response.request().method()==="POST");
+     await page.getByRole("button",{name:"Проверить структуру и зависимости",exact:true}).click();
+     assert.equal((await invalidNode).status(),400);
+     assert.deepEqual(await sql("SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,selectedTitle),[]);
+     await actionReminder.fill("600");
      await mutation(page.getByRole("button",{name:"Сохранить черновик",exact:true}),AutomationService.method.saveAutomationDraft);
      const selectedDraft=(await sql("SELECT rule_id,state FROM crm_activity_automation_draft_versions WHERE tenant=? AND json_extract(state,'$.task_subject')=?",tenantA,selectedTitle))[0];
      assert.ok(selectedDraft);

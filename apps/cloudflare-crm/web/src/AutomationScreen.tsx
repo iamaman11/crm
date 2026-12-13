@@ -1127,6 +1127,12 @@ type FlowStep="source"|"conditions"|"wait"|"approval"|"task"|"retry";
 const taskOperationLabel=(kind:AutomationActionKind)=>kind===AutomationActionKind.CREATE_TASK||kind===AutomationActionKind.UNSPECIFIED?"Создать задачу":kind===AutomationActionKind.UPDATE_TASK?"Изменить задачу":kind===AutomationActionKind.SCHEDULE_REMINDER?"Запланировать напоминание":kind===AutomationActionKind.COMPLETE_TASK?"Завершить задачу":"Неизвестный тип действия";
 type FlowAction={kind:AutomationActionKind;key:string;dependencies:string;subject:string;reminder:string;owner:string;waitForCompletion:boolean;completionJoinAny:boolean;startAfter:string};
 const dependencyKeys=(value:string)=>value.split(",").map(key=>key.trim()).filter(Boolean);
+// Protobuf int64 representation only; never encode a domain range here.
+const wireInteger=(value:string)=>{
+  if(!/^-?\d+$/.test(value.trim()))return false;
+  const integer=BigInt(value);
+  return integer>=-9_223_372_036_854_775_808n&&integer<=9_223_372_036_854_775_807n;
+};
 type FlowDraft={trigger:AutomationTrigger;groups:GroupDraft[];wait:string;approval:AutomationApprovalMode;
   joinAny:boolean;firstApprover:string;secondApprover:string;subject:string;assigneeLabel:string;priority:TaskPriority;reminder:string;attempts:string;enabled:boolean;omitPrimaryTask:boolean;actions:readonly FlowAction[]};
 function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,onAddAction,onFocusAction,onConnect,onDisconnect,pending,lockedActions,locale}:{draft:FlowDraft;locale:string;onFocus:(step:FlowStep)=>void;
@@ -1968,63 +1974,28 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             void ruleMutation.reportError(new Error(tr("Введите целые числа, допустимые для передачи на сервер.")));
             return;
           }
-          if(conditions.some(group=>group.predicates.length===0||group.predicates.some(predicate=>
-            !presence(predicate.operator)&&(!predicate.value.trim()||
-              (predicate.field===Field.SOURCE_VERSION&&(!/^[1-9][0-9]*$/.test(predicate.value)||
-                BigInt(predicate.value)>9_223_372_036_854_775_807n))||
-              (healthScoreField(predicate.field)&&(!/^(0|[1-9][0-9]?)$|^100$/.test(predicate.value)))||
-              (importCountField(predicate.field)&&(!/^(0|[1-9][0-9]{0,4}|100000)$/.test(predicate.value))))))){
-            void ruleMutation.reportError(new Error(tr("Заполните условия совместимыми идентификаторами, положительными версиями или баллами от 0 до 100.")));
-            return;
-          }
-          if(conditions.some(group=>group.taskDue&&!/^-?\d{1,15}$/.test(group.taskDue))){
-            void ruleMutation.reportError(new Error(tr("Введите целые числа, допустимые для передачи на сервер.")));
-            return;
-          }
           const scheduled=trigger===AutomationTrigger.SCHEDULE_DUE;
           const importFinished=trigger===AutomationTrigger.IMPORT_FINISHED;
-          if(importFinished&&!scheduleAccount.trim()){
-            void ruleMutation.reportError(new Error(tr("Выберите клиента для задачи по результату импорта.")));return;
-          }
           const calendarSeries=calendarFrequency!==AutomationCalendarFrequency.UNSPECIFIED;
           const localSeries=calendarSeries&&scheduleTimezone.trim()!=="";
           const scheduleMillis=localSeries?0:Date.parse(scheduleStart),interval=calendarSeries?0:Number(scheduleInterval);
           const civilInterval=Number(calendarInterval),civilCount=Number(calendarCount);
-          if(scheduled&&(!scheduleAccount.trim()||
-            (localSeries?!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(scheduleLocalStart):
-              (!scheduleStart.endsWith("Z")||!Number.isSafeInteger(scheduleMillis)||scheduleMillis<=0||scheduleMillis>8_000_000_000_000))||
-            !Number.isSafeInteger(interval)||interval<0||interval>31_536_000)){
+          // UTC strings must be convertible to an instant; civil strings are
+          // transmitted unchanged for the Rust calendar owner to interpret.
+          if(scheduled&&(!localSeries&&(!scheduleStart.endsWith("Z")||!Number.isSafeInteger(scheduleMillis))||
+            !Number.isSafeInteger(interval)||(calendarSeries&&![civilInterval,civilCount].every(Number.isSafeInteger)))){
             void ruleMutation.reportError(new Error(tr("Выберите клиента, укажите дату UTC с Z или местное время с секундами и допустимый интервал повторения.")));
             return;
           }
-          if(scheduled&&calendarSeries&&(!Number.isSafeInteger(civilInterval)||civilInterval<1||civilInterval>120||
-            !Number.isSafeInteger(civilCount)||civilCount<1||civilCount>256)){
-            void ruleMutation.reportError(new Error(tr("Календарный интервал: 1–120, количество дат: 1–256.")));
+          if(conditions.some(group=>(!!group.taskDue&&!wireInteger(group.taskDue))||group.predicates.some(predicate=>
+            !presence(predicate.operator)&&integerField(predicate.field)&&!wireInteger(predicate.value)))||
+            (processNumberLabel&&!wireInteger(processNumber))||
+            draftActions.some(node=>![node.due||"0",node.reminder||"0",node.startAfter||"0",node.retry||"0",node.attempts||"0",
+              ...(node.targetActionKey==="@existing-task"?[node.existingTaskVersion||"0"]:[]),
+              ...(node.approval.mode!==AutomationApprovalMode.UNSPECIFIED?[node.approval.delay,node.approval.expiry,node.approval.escalationAfter,node.approval.escalationSlot]:[])
+            ].every(wireInteger))){
+            void ruleMutation.reportError(new Error(tr("Введите целые числа, допустимые для передачи на сервер.")));
             return;
-          }
-          if((processTextLabel&&(!processTextValue.trim()||processTextValue.trim().length>240))||
-            (processNumberLabel&&(!/^\d{1,7}$/.test(processNumber)||Number(processNumber)<processNumberMin||Number(processNumber)>processNumberMax))){
-            void ruleMutation.reportError(new Error("Заполните допустимые дополнительные поля процесса."));
-            return;
-          }
-          if(draftActions.some(node=>!/^(0|[1-9][0-9]{0,7})$/.test(node.due||"0"))){
-            void ruleMutation.reportError(new Error(tr("Срок ветви: положительное число до 31536000 и не меньше напоминания.")));return;
-          }
-          if(draftActions.some(node=>node.reminder!==""&&(!/^(0|[1-9][0-9]{0,7})$/.test(node.reminder)||Number(node.reminder)>31536000))){
-            void ruleMutation.reportError(new Error(tr("Напоминание ветви должно быть целым числом от 0 до 31 536 000.")));return;
-          }
-          if(draftActions.some(node=>!/^(0|[1-9][0-9]{0,7})$/.test(node.startAfter||"0")||Number(node.startAfter)>31536000)){
-            void ruleMutation.reportError(new Error(tr("Начало действия: целое число от 0 до 31 536 000.")));return;
-          }
-          if(draftActions.some(node=>!/^(0|[1-9][0-9]{0,3})$/.test(node.retry||"0")||Number(node.retry)>3600)){
-            void ruleMutation.reportError(new Error(tr("Задержка повтора ветви: от 0 до 3600 секунд.")));return;
-          }
-          if(draftActions.some(node=>!/^[0-5]$/.test(node.attempts||"0"))){
-            void ruleMutation.reportError(new Error(tr("Лимит попыток ветви: от 0 до 5.")));return;
-          }
-          if(draftActions.some(node=>node.approval.mode!==AutomationApprovalMode.UNSPECIFIED&&
-            [node.approval.delay,node.approval.expiry,node.approval.escalationAfter].some(value=>!/^\d{1,7}$/.test(value)))){
-            void ruleMutation.reportError(new Error(tr("Сроки согласования действия должны быть целыми неотрицательными числами.")));return;
           }
           const id=editing?.ruleId??draftId;
           const input:RuleDraftInput={
