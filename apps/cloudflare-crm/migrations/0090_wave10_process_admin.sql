@@ -2299,6 +2299,11 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;
 -- A mutation effect has its own receipt key, never a new Task identity.
 -- The original owner performs the versioned update. This additional fence
 -- restricts the automation key to the exact signed human lease and subject.
+CREATE TRIGGER crm_activity_automation_task_update_key_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
+ WHERE i.tenant=NEW.tenant AND i.action_kind='update_task' AND i.effect_key=NEW.idem_key)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_UPDATE_EFFECT_FENCE'); END;
 CREATE TRIGGER crm_activity_automation_task_update_effect_guard
 BEFORE UPDATE ON crm_activity_task_records
 WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i

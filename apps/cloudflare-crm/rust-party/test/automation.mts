@@ -1739,7 +1739,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(partialRun.actionEvidence.map(node=>node.taskId),partialPreview.body.hypotheticalEffects.map(node=>node.taskId));
    assert.ok(partialRun.actionEvidence[0]?.confirmedRequestId);assert.ok(!partialRun.actionEvidence[1]?.confirmedRequestId);
    assert.equal((await fixtureRpc(dispatch,tasks.completeTask,knownService,{taskId:partialSource,precondition:{expectedVersion:1n,idempotencyKey:"complete-graph-source-"+suffix}})).status,200);
-   const staleReady=()=>sql("SELECT a.attempt_count,a.seq FROM crm_activity_automation_overdue_stale_ready r JOIN crm_activity_automation_runs a ON a.tenant=r.tenant AND a.run_seq=r.run_seq WHERE a.tenant=? AND a.rule_id=? AND a.source_id=?","tenant-a",overdueRuleId,partialSource);
+   const staleReady=()=>sql("SELECT a.attempt_count,a.seq FROM crm_activity_automation_overdue_stale_ready r JOIN crm_activity_automation_runs a ON a.tenant=r.tenant AND a.seq=r.run_seq WHERE a.tenant=? AND a.rule_id=? AND a.source_id=?","tenant-a",overdueRuleId,partialSource);
    assert.equal((await staleReady()).length,1,"source invalidation must not depend on next action retry eligibility");
    await reloadAutomationWorker();await tick();
    const stopped=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,partialRead)).body.run;
