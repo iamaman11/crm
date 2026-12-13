@@ -343,10 +343,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 }
                 hypothetical_actions = saved;
             }
-            hypothetical_actions = automation::normalize_task_nodes(
-                &hypothetical_actions,
-                candidate,
-            )?;
+            hypothetical_actions =
+                automation::normalize_task_nodes(&hypothetical_actions, candidate)?;
         }
         let preview = automation::simulate(
             &self.d1()?,

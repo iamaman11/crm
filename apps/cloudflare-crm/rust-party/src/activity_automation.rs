@@ -471,7 +471,8 @@ impl RunRow {
                     action.action_number as usize == index + 1
                         && action.action_kind == "create_task"
                         && (0..=action.due_delay_seconds).contains(&action.reminder_after_seconds)
-                        && (index != 0 || action.reminder_after_seconds == self.reminder_after_seconds)
+                        && (index != 0
+                            || action.reminder_after_seconds == self.reminder_after_seconds)
                         && (1..=3600).contains(&action.retry_delay_seconds)
                         && (index != 0 || action.retry_delay_seconds == self.retry_delay_seconds)
                         && action.attempt_count == self.attempt_count
@@ -1187,8 +1188,8 @@ pub(super) fn normalize_task_nodes(
     actions: &[crm_activities::automation::TaskActionNode],
     input: &RuleInput,
 ) -> Result<Vec<crm_activities::automation::TaskActionNode>, ConnectError> {
-    let conditions = RuleConditions::decode(&input.conditions_json)
-        .map_err(|error| invalid_code(error.code))?;
+    let conditions =
+        RuleConditions::decode(&input.conditions_json).map_err(|error| invalid_code(error.code))?;
     let shortest_due = conditions
         .iter()
         .flat_map(|conditions| &conditions.any_of)
@@ -3482,8 +3483,11 @@ async fn execute_graph_action(
     }
     if action.reminder_after_seconds > 0 {
         input.reminder_at_unix_nanos = Some(
-            crm_activities::automation::deadline_from_attempt(anchor, action.reminder_after_seconds)
-                .map_err(|error| invalid_code(error.code))?,
+            crm_activities::automation::deadline_from_attempt(
+                anchor,
+                action.reminder_after_seconds,
+            )
+            .map_err(|error| invalid_code(error.code))?,
         );
     }
     let result = if context.system_actor {
