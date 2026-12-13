@@ -1,7 +1,7 @@
 import {useCallback,useRef,useState} from "react";
 import {AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationActionAdmissionOutcome,AutomationStepKind,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
-  AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility,TaskPriority} from "@ultimate-crm/client/cloudflare";
+  AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility,TaskPriority,TaskStatus} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,newId,dateMillisText} from "./api";
@@ -10,6 +10,7 @@ import {taskHref} from "./routes";
 import {allMembers,humanMember} from "./memberCatalog";
 import {allTeams} from "./teamCatalog";
 import {AccountPicker} from "./Pickers";
+import {SearchField} from "./SearchField";
 
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
@@ -40,9 +41,15 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Создать задачу":["Create task","Utwórz zadanie"],
   "Запланировать напоминание":["Schedule reminder","Zaplanuj przypomnienie"],
   "Существующая задача":["Existing task","Istniejące zadanie"],
-  "ID существующей задачи":["Existing task ID","ID istniejącego zadania"],
-  "Версия существующей задачи":["Existing task version","Wersja istniejącego zadania"],
-  "Укажите точную версию задачи и ограничьте правило её клиентом.":["Enter the exact task version and restrict the rule to its account.","Podaj dokładną wersję zadania i ogranicz regułę do jego klienta."],
+  "Найти открытую задачу":["Find an open task","Znajdź otwarte zadanie"],
+  "Выберите клиента в расписании, импорте или во всех ветвях условий.":["Select the account in the schedule, import or every condition branch.","Wybierz klienta w harmonogramie, imporcie lub każdej gałęzi warunków."],
+  "Закреплённая версия задачи":["Pinned task revision","Utrwalona wersja zadania"],
+  "Текущая версия отличается. Правило не будет автоматически изменено.":["The current revision differs. The rule will not be changed automatically.","Bieżąca wersja jest inna. Reguła nie zostanie automatycznie zmieniona."],
+  "Использовать текущую версию":["Use current revision","Użyj bieżącej wersji"],
+  "Задача недоступна для выбранного клиента.":["Task unavailable for the selected account.","Zadanie niedostępne dla wybranego klienta."],
+  "Открытых задач нет.":["No open tasks.","Brak otwartych zadań."],
+  "Другие задачи":["More tasks","Więcej zadań"],
+  "В начало задач":["First task page","Pierwsza strona zadań"],
   "Завершить задачу":["Complete task","Zakończ zadanie"],
   "Напоминание (секунды от первого допуска)":["Reminder (seconds from first admission)","Przypomnienie (sekundy od pierwszego dopuszczenia)"],
   "Неизвестный тип действия":["Unknown action type","Nieznany typ działania"],
@@ -1547,6 +1554,53 @@ function nodeApprovalDraft(policy?:AutomationRule["approvalPolicy"]):NodeApprova
 
 const actionGraphDraft=(rule:AutomationRule)=>rule.draftActions.map(node=>({kind:node.kind===AutomationActionKind.UNSPECIFIED?AutomationActionKind.CREATE_TASK:node.kind,key:node.key,dependencies:node.dependsOn.join(", "),subject:node.subject,targetActionKey:node.existingTask?"@existing-task":node.targetActionKey,existingTaskId:node.existingTask?.taskId??"",existingTaskVersion:node.existingTask?.version.toString()??"",descriptionPatch:node.descriptionPatch,clearDue:node.clearDue,priority:node.priority,due:node.dueAfterSeconds.toString(),reminder:node.reminderAfterSeconds?.toString()??"",owner:node.ownerTeamId?"team:"+node.ownerTeamId:node.assigneeEmail,waitForCompletion:node.waitForCompletion,completionJoinAny:node.completionJoinAny,startAfter:node.startAfterSeconds.toString(),retry:node.retryDelaySeconds.toString(),attempts:node.retryAttemptLimit.toString(),approval:nodeApprovalDraft(node.approvalPolicy)}));
 
+// The existing Task owner provides names, account scope and the exact revision.
+function ExistingTaskPicker({accountId,taskId,version,disabled,locale,onSelect}:{
+  accountId:string;taskId:string;version:string;disabled:boolean;locale:string;
+  onSelect:(taskId:string,version:string)=>void;
+}){
+  const tr=(source:string)=>processText(locale,source);
+  const [cursor,setCursor]=useState("");
+  const [search,setSearch]=useState("");
+  const query=useQuery(useCallback((signal:AbortSignal)=>accountId
+    ?api.tasks.listTasks({accountId,status:TaskStatus.OPEN,search,page:{pageSize:25,pageToken:cursor}},{signal})
+    :Promise.resolve(undefined),[accountId,search,cursor]));
+  const selected=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!accountId||!taskId)return undefined;
+    const task=(await api.tasks.getTask({taskId},{signal})).task;
+    if(!task||task.accountId!==accountId)throw Error("Задача недоступна для выбранного клиента.");
+    return task;
+  },[accountId,taskId]));
+  const current=selected.data;
+  return <div>
+    {!accountId?<p>{tr("Выберите клиента в расписании, импорте или во всех ветвях условий.")}</p>:<>
+      <SearchField label={tr("Найти открытую задачу")} onSearch={text=>{setSearch(text);setCursor("");}}/>
+      <SelectField label={tr("Существующая задача")} value="" required={!taskId||!version}
+        disabled={disabled||query.busy||!!query.error} onChange={event=>{
+          const task=query.data?.tasks.find(item=>item.taskId===event.target.value);
+          if(task?.accountId===accountId&&task.status===TaskStatus.OPEN)onSelect(task.taskId,task.version.toString());
+        }}>
+        <option value="">{tr("Выберите задачу")}</option>
+        {query.data?.tasks.map(task=><option key={task.taskId} value={task.taskId}>{task.subject} · v{task.version.toString()}</option>)}
+      </SelectField>
+      <QueryNotice query={query}/>
+      {!query.busy&&!query.error&&query.data?.tasks.length===0&&<p>{tr("Открытых задач нет.")}</p>}
+      {query.data?.pageInfo?.nextPageToken&&<Button variant="secondary" disabled={disabled||query.busy}
+        onClick={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}>{tr("Другие задачи")}</Button>}
+      {cursor&&<Button variant="secondary" disabled={disabled||query.busy} onClick={()=>setCursor("")}>{tr("В начало задач")}</Button>}
+    </>}
+    {taskId&&<div>
+      <p>{tr("Закреплённая версия задачи")}: {current?.subject??taskId} · v{version}</p>
+      {accountId&&<QueryNotice query={selected}/>}
+      {current&&current.version.toString()!==version&&<>
+        <p>{tr("Текущая версия отличается. Правило не будет автоматически изменено.")}</p>
+        <Button variant="secondary" disabled={disabled||selected.busy||!!selected.error||current.status!==TaskStatus.OPEN}
+          onClick={()=>onSelect(current.taskId,current.version.toString())}>{tr("Использовать текущую версию")} · v{current.version.toString()}</Button>
+      </>}
+    </div>}
+  </div>;
+}
+
 export function AutomationScreen({initialInteractionId="",initialScheduleAccountId="",locale="ru-RU",initialHistoryView="",workspace}:{initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string;initialHistoryView?:string;workspace?:WorkspaceSettings|undefined}) {
   const processTextLabel=workspace?.values?.processTextField??"";
   const processNumberLabel=workspace?.values?.processNumberField??"";
@@ -1595,6 +1649,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [trigger,setTrigger]=useState<AutomationTrigger>(initialScheduleAccountId?AutomationTrigger.SCHEDULE_DUE:AutomationTrigger.INTERACTION_CREATED);
   const [interactionId,setInteractionId]=useState(initialInteractionId);
   const [scheduleAccount,setScheduleAccount]=useState(initialScheduleAccountId);
+  const targetAccount=trigger===AutomationTrigger.SCHEDULE_DUE||trigger===AutomationTrigger.IMPORT_FINISHED
+    ?scheduleAccount.trim()
+    :(conditions[0]?.predicates.find(predicate=>predicate.field===Field.ACCOUNT_ID&&predicate.operator===Op.EQUAL&&!predicate.negate&&predicate.value.trim()
+      &&conditions.every(group=>group.predicates.some(item=>item.field===Field.ACCOUNT_ID&&item.operator===Op.EQUAL&&!item.negate&&item.value.trim()===predicate.value.trim())))?.value.trim()??"");
   const [scheduleStart,setScheduleStart]=useState("");
   const [scheduleInterval,setScheduleInterval]=useState("0");
   const [calendarFrequency,setCalendarFrequency]=useState(AutomationCalendarFrequency.UNSPECIFIED);
@@ -2147,11 +2205,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                   {(trigger===AutomationTrigger.TASK_OVERDUE||trigger===AutomationTrigger.TASK_ASSIGNMENT_CHANGED)&&<option value="source-task">{tr("Исходная задача процесса")}</option>}
                   {draftActions.filter((candidate,i)=>i!==index&&candidate.kind===AutomationActionKind.CREATE_TASK&&candidate.key.trim()).map(candidate=><option key={candidate.key} value={candidate.key.trim()}>{candidate.subject||candidate.key}</option>)}
                 </SelectField>
-                {node.targetActionKey==="@existing-task"&&<>
-                  <TextField label={tr("ID существующей задачи")} value={node.existingTaskId} required onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,existingTaskId:event.target.value}:n));changedRule();}}/>
-                  <TextField label={tr("Версия существующей задачи")} value={node.existingTaskVersion} type="number" required onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,existingTaskVersion:event.target.value}:n));changedRule();}}/>
-                  <p>{tr("Укажите точную версию задачи и ограничьте правило её клиентом.")}</p>
-                </>}
+                {node.targetActionKey==="@existing-task"&&<ExistingTaskPicker key={targetAccount} accountId={targetAccount} taskId={node.existingTaskId}
+                  version={node.existingTaskVersion} disabled={pending} locale={locale}
+                  onSelect={(existingTaskId,existingTaskVersion)=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,existingTaskId,existingTaskVersion}:n));changedRule();}}/>}
                 {node.targetActionKey==="source-task"&&<p>{tr("Изменение исходной задачи выполняется после всех остальных действий.")}</p>}
               </>}
               <TextField label={tr("Ключ действия")} value={node.key} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,key:event.target.value}:n));changedRule();}}/>
