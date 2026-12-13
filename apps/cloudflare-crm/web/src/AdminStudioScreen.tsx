@@ -108,6 +108,13 @@ const auditLabels:Record<string,string>={
   "automation.draft.save":"Сохранение черновика процесса",
   "activities.automation.rule.create":"Публикация правила",
   "activities.automation.rule.update":"Изменение правила",
+  "activities.automation.run.cancel":"Отмена запуска",
+  "activities.automation.approval.approve":"Одобрение действия или запуска",
+  "activities.automation.approval.reject":"Отказ в согласовании",
+  "activities.automation.approval.delegate":"Передача согласования",
+  "activities.automation.approval.escalate":"Эскалация согласования",
+  "activities.automation.approval.expire":"Истечение срока согласования",
+  "activities.automation.action.recovery":"Разрешение дополнительной попытки действия",
 };
 
 // The existing audit owner emits UTC timestamps. Preserve the exact source
@@ -129,7 +136,7 @@ function AdministrativeAudit({version}:{version:bigint}){
     api.members.listAdministrativeAudit({scope,operationId,page:{pageSize:25,pageToken:cursor}},{signal}),[scope,cursor,version,operationId]));
   return <section aria-label="Журнал администрирования" style={{minWidth:0,overflowWrap:"anywhere"}}>
     <Card title="Журнал администрирования">
-      <p>Подтверждённые операции из исходного журнала CRM. Показаны настройки, доступ и публикации процессов; содержимое записей и секреты не выдаются.</p>
+      <p>Подтверждённые операции из исходного журнала CRM: настройки, доступ, публикации, согласования, отмены и разрешения восстановления. Обычные попытки исполнения доступны в <a href="#automation">журнале процессов</a>. Содержимое записей и секреты не выдаются.</p>
       <SelectField label="Область журнала" value={String(scope)} onChange={event=>{
         setScope(Number(event.target.value) as AdministrativeAuditScope);setCursor("");
       }}>

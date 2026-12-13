@@ -12,7 +12,7 @@ import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/par
 import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import { CustomerSuccessService, HealthSnapshotStatus } from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
 import { dealCreationInput } from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
-import { MemberRole, MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import { AdministrativeAuditScope, MemberRole, MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import { fixtureRpc, fixtureRpcError, fixtureRpcRace, collectFixturePages } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { formatRpcFailure } from "../../scripts/rpc-error-response.mts";
@@ -30,6 +30,27 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
  const interaction=InteractionService.method;
  const tasks=TaskService.method;
  const member=MemberService.method;
+ const assertAdministrativeDecision=async(requestId:string|undefined,action:string,subjectId:string)=>{
+   assert.ok(requestId);
+   const audit=()=>sql("SELECT id,action,subject_id,request_id,actor FROM crm_audit WHERE tenant_id=? AND request_id=? ORDER BY id","tenant-a",requestId);
+   const before=await audit();
+   const original=before.filter(row=>row.action===action);
+   assert.equal(original.length,1);
+   const filter={scope:AdministrativeAuditScope.AUTOMATION,operationId:requestId};
+   const scoped=await fixtureRpc(dispatch,member.listAdministrativeAudit,admin,filter);
+   assert.equal(scoped.status,200,formatRpcFailure(scoped));
+   const event=scoped.body.events.find(row=>row.action===action);
+   assert.ok(event);assert.equal(event.subjectId,subjectId);
+   assert.equal(event.auditId,original[0]?.id);
+   assert.equal(event.actor,original[0]?.actor);assert.equal(event.requestId,requestId);
+   assert.deepEqual((await fixtureRpc(dispatch,member.listAdministrativeAudit,admin,{operationId:event.auditId})).body.events,[event]);
+   assert.deepEqual((await fixtureRpc(dispatch,member.listAdministrativeAudit,admin,{...filter,scope:AdministrativeAuditScope.ACCESS})).body.events,[]);
+   assert.equal((await fixtureRpcError(dispatch,member.listAdministrativeAudit,viewer,filter)).status,403);
+   const foreign=await fixtureRpcRace(dispatch,member.listAdministrativeAudit,tenantB,filter);
+   assert.ok(foreign.status===200||foreign.status===403);
+   if(foreign.status===200)assert.deepEqual(foreign.body?.events,[]);
+   assert.deepEqual(await audit(),before);
+ };
  const awaitGraphRetry=async(ruleId:string)=>{
    const [state]=await sql("SELECT MIN(d.retry_not_before_unix_millis) deadline,unixepoch('now')*1000 now FROM crm_activity_automation_action_budget_ready d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? AND a.status='pending'","tenant-a",ruleId);
    assert.ok(state?.deadline!==null&&state?.deadline!==undefined,"expected an eligible graph action");
@@ -859,6 +880,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(cancelled.body.run?.status,3);
    assert.equal(cancelled.body.run?.disposition,9);
    assert.equal(cancelled.body.run?.canCancel,false);
+   assert.ok(cancelled.body.run);
+   await assertAdministrativeDecision(cancelled.body.receipt?.originalRequestId,"activities.automation.run.cancel",cancelled.body.run.taskId);
    const afterCancelQueue=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,stoppedQueue);
    assert.deepEqual(afterCancelQueue.body.runs,[]);assert.equal(afterCancelQueue.body.summary?.total,0n);
    const cancelledErrors=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{...errorSummaryQuery,status:AutomationRunStatus.CANCELLED});
@@ -2344,6 +2367,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.deepEqual(done.body.run?.actionEvidence[1]?.recovery,authorized.actionEvidence[1]?.recovery);
      assert.equal(done.body.run?.stepHistory.filter(step=>step.kind===19&&step.actionNumber===2).length,1);
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND action='activities.automation.action.recovery' AND subject_id=?","tenant-a",recovery.expectedTaskId))[0]?.n,1);
+     await assertAdministrativeDecision(granted.body.receipt?.originalRequestId,"activities.automation.action.recovery",recovery.expectedTaskId);
      console.log(JSON.stringify({event:"crm.native-w10-node-cap",result:"PASS",pinned_node_cap:true,global_cap_retained:true,stopped_queue:true,no_duplicate_effect:true,reload:true}));
      console.log(JSON.stringify({event:"crm.native-w10-operator-recovery",result:"PASS",exact_action:true,one_grant:true,audit_rollback:true,readback:true,replay:true,confirmed_sibling_retained:true,original_failure_retained:true}));
    })();
@@ -2754,6 +2778,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      const voted=await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,vote);
      assert.equal(voted.status,200,formatRpcFailure(voted));assert.equal(voted.body.evidence?.actionNumber,2);
      assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,vote)).body.receipt?.replayed,true);
+     await assertAdministrativeDecision(voted.body.receipt?.originalRequestId,firstDecision===1?"activities.automation.approval.approve":"activities.automation.approval.reject",first.taskId);
      assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,admin,{...vote,expectedTaskId:second.taskId})).status,409);
      await reloadAutomationWorker();await tick();
      const progressed=(await read()).body.run;assert.ok(progressed);

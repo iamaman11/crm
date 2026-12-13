@@ -181,17 +181,21 @@ pub(super) enum AuditScope {
 }
 
 impl AuditScope {
-    fn predicate(self) -> &'static str {
+    fn predicate(self) -> String {
+        const ACCESS: &str = "action IN ('access.member.provision','access.member.update','access.team.create','access.team.update','access.workspace.publish')";
+        // Include governed operator decisions, not ordinary automated Task
+        // writes or the high-volume scheduler admission journal.
+        const AUTOMATION: &str = concat!(
+            "action IN ('automation.draft.save','activities.automation.rule.create',",
+            "'activities.automation.rule.update','activities.automation.run.cancel',",
+            "'activities.automation.approval.approve','activities.automation.approval.reject',",
+            "'activities.automation.approval.delegate','activities.automation.approval.escalate',",
+            "'activities.automation.approval.expire','activities.automation.action.recovery')"
+        );
         match self {
-            Self::All => {
-                "action IN ('access.member.provision','access.member.update','access.team.create','access.team.update','access.workspace.publish','automation.draft.save','activities.automation.rule.create','activities.automation.rule.update')"
-            }
-            Self::Access => {
-                "action IN ('access.member.provision','access.member.update','access.team.create','access.team.update','access.workspace.publish')"
-            }
-            Self::Automation => {
-                "action IN ('automation.draft.save','activities.automation.rule.create','activities.automation.rule.update')"
-            }
+            Self::All => format!("({ACCESS} OR {AUTOMATION})"),
+            Self::Access => ACCESS.to_owned(),
+            Self::Automation => AUTOMATION.to_owned(),
         }
     }
 }
