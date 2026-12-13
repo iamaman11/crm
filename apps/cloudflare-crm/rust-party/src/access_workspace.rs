@@ -67,7 +67,14 @@ impl Values {
             )
             || !matches!(
                 self.automation_history_view.as_str(),
-                "" | "pending" | "errors" | "cancelled"
+                "" | "pending"
+                    | "errors"
+                    | "cancelled"
+                    | "committed"
+                    | "no_action"
+                    | "unknown_admissions"
+                    | "reconcile"
+                    | "stopped"
             )
         {
             return Err("ACCESS_WORKSPACE_VALUES_INVALID");

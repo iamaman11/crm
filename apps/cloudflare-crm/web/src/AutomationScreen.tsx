@@ -1764,11 +1764,15 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
   const hasPeriod=!!(createdFrom||createdBefore);
   const validPeriod=!hasPeriod||(Number.isSafeInteger(fromMillis)&&Number.isSafeInteger(beforeMillis)&&fromMillis>=0&&beforeMillis>fromMillis);
   const includeSummary=!!runFilter||(hasPeriod&&validPeriod&&beforeMillis-fromMillis<=31*86_400_000);
-  const [runStatus,setRunStatus]=useState(initialHistoryView==="pending"?AutomationRunStatus.PENDING:initialHistoryView==="cancelled"?AutomationRunStatus.CANCELLED:AutomationRunStatus.UNSPECIFIED);
+  const [runStatus,setRunStatus]=useState(initialHistoryView==="pending"?AutomationRunStatus.PENDING:
+    initialHistoryView==="cancelled"?AutomationRunStatus.CANCELLED:
+    initialHistoryView==="committed"?AutomationRunStatus.COMMITTED:
+    initialHistoryView==="no_action"?AutomationRunStatus.NO_ACTION:AutomationRunStatus.UNSPECIFIED);
   const [historyErrorsOnly,setHistoryErrorsOnly]=useState(initialHistoryView==="errors");
-  const [unknownAdmissionsOnly,setUnknownAdmissionsOnly]=useState(false);
+  const [unknownAdmissionsOnly,setUnknownAdmissionsOnly]=useState(initialHistoryView==="unknown_admissions");
   const [awaitingMyApproval,setAwaitingMyApproval]=useState(false);
-  const [recoveryQueue,setRecoveryQueue]=useState<"all"|"reconcile"|"stopped">("all");
+  const [recoveryQueue,setRecoveryQueue]=useState<"all"|"reconcile"|"stopped">(
+    initialHistoryView==="reconcile"||initialHistoryView==="stopped"?initialHistoryView:"all");
   const [lookupDraft,setLookupDraft]=useState("");
   const [lookupId,setLookupId]=useState("");
   const [runVersion,setRunVersion]=useState("");

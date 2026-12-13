@@ -11,7 +11,9 @@ const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"acc
 const homeLabels:Record<string,string>={accounts:"Клиенты",workday:"Рабочий день",sales:"Сделки",tasks:"Задачи",service:"Обращения",projects:"Проекты","customer-success":"Успех клиентов",insights:"Аналитика бизнеса"};
 const navigationLabels:Record<string,string>={standard:"Стандартный",sales:"Продажи",service:"Сервис",operations:"Операции"};
 const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard",displayTimezone:settings.values.displayTimezone??"",automationHistoryView:settings.values.automationHistoryView??"",processTextField:settings.values.processTextField??"",processNumberField:settings.values.processNumberField??"",processNumberMin:settings.values.processNumberMin,processNumberMax:settings.values.processNumberMax,processTextMaxLength:settings.values.processTextMaxLength}:defaults;
-const historyViewLabels:Record<string,string>={"":"Все запуски",pending:"Незавершённые",errors:"С ошибками в истории",cancelled:"Отменённые"};
+const historyViewLabels:Record<string,string>={"":"Все запуски",pending:"Незавершённые",errors:"С ошибками в истории",cancelled:"Отменённые",
+  committed:"Подтверждённые",no_action:"Без действия",unknown_admissions:"С неизвестными исходами допусков",
+  reconcile:"Требуется сверка квитанции",stopped:"Отказ или исчерпанный лимит"};
 const historyViewLabel=(value:string)=>historyViewLabels[value]??value;
 const timezoneLabel=(value:string)=>value||"Часовой пояс браузера";
 const workspaceFields:ReadonlyArray<{key:keyof Values;label:string;display?:(value:string)=>string}>=[

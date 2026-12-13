@@ -47,6 +47,13 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,admin,{
     ...put,values:{...values,automationHistoryView:"arbitrary"}
   })).status,400);
+  for(const view of ["committed","no_action","unknown_admissions","reconcile","stopped"]){
+    const checked=await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:0n,values:{...values,automationHistoryView:view}});
+    assert.equal(checked.status,200,formatRpcFailure(checked));
+    assert.equal(checked.body.candidate?.automationHistoryView,view);
+    assert.equal(checked.body.automationHistoryViewChanged,true);
+  }
+  assert.deepEqual(await snapshots(),before);assert.deepEqual(await audit(),beforeAudit);
   const saved=await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,put);
   assert.equal(saved.status,200,formatRpcFailure(saved));
   assert.equal(saved.body.settings?.version,1n);
@@ -98,9 +105,12 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.deepEqual(firstPage.body.settings.map(item=>item.version),[2n]);
   assert.equal(firstPage.body.nextBeforeVersion,2n);
   const third=await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,{
-    values,precondition:{idempotencyKey:"workspace-v3-"+suffix,expectedVersion:2n}
+    values:{...values,automationHistoryView:"reconcile"},precondition:{idempotencyKey:"workspace-v3-"+suffix,expectedVersion:2n}
   });
   assert.equal(third.status,200,formatRpcFailure(third));
+  assert.equal(third.body.settings?.values?.automationHistoryView,"reconcile");
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{})).body.settings?.values?.automationHistoryView,"reconcile");
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,tenantB,{})).body.settings?.values?.automationHistoryView,"");
   const afterThird=await snapshots(),afterThirdAudit=await audit();
   assert.deepEqual(afterThird.slice(0,2),beforeList);
   assert.equal(afterThirdAudit.length,beforeListAudit.length+1);

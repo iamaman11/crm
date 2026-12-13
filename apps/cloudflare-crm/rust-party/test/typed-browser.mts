@@ -4496,6 +4496,20 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(catalog.locator('section[aria-label^="Правило "]')).toHaveCount(0);
        checkpoint("W10 localized published rule controls, exact rule link, filtered catalog and read-only revision comparison");
        await navigate("admin-studio","Администрирование");
+       await workspaceForm.getByLabel("Представление журнала процессов").selectOption("reconcile");
+       await workspaceForm.getByRole("button",{name:"Проверить влияние",exact:true}).click();
+       await expect(workspaceForm.getByRole("status")).toContainText("Проверено без записи");
+       await mutation(workspaceForm.getByRole("button",{name:"Опубликовать настройки",exact:true}),MemberService.method.publishWorkspaceSettings);
+       const recoveryViewer=await emailViewer.newPage();
+       try{
+         await recoveryViewer.goto(base+"/#automation");
+         const recoveryView=recoveryViewer.getByLabel("Kolejka odzyskiwania",{exact:true});
+         await expect(recoveryView).toHaveValue("reconcile");
+         await recoveryView.selectOption("all");
+         await expect(recoveryView).toHaveValue("all");
+         await recoveryViewer.reload();
+         await expect(recoveryView).toHaveValue("reconcile");
+       }finally{await recoveryViewer.close();}
        await page.setViewportSize({width:390,height:844});
        assert.ok(await page.getByRole("region",{name:"Настройки рабочей области"}).evaluate(el=>el.getBoundingClientRect().width<=innerWidth+1));
        await workspaceForm.getByLabel("Название рабочей области").fill("CRM");

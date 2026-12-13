@@ -1341,7 +1341,7 @@ CREATE TABLE crm_access_workspace_versions (
  home_section TEXT NOT NULL CHECK(home_section IN ('accounts','workday','sales','tasks','service','projects','customer-success','insights')),
  navigation_profile TEXT NOT NULL DEFAULT 'standard' CHECK(navigation_profile IN ('standard','sales','service','operations')),
  display_timezone TEXT NOT NULL DEFAULT '' CHECK(display_timezone IN ('','UTC','Europe/Warsaw','Europe/Minsk','Europe/London','America/New_York','America/Los_Angeles','Asia/Dubai','Asia/Singapore')),
- automation_history_view TEXT NOT NULL DEFAULT '' CHECK(automation_history_view IN ('','pending','errors','cancelled')),
+ automation_history_view TEXT NOT NULL DEFAULT '' CHECK(automation_history_view IN ('','pending','errors','cancelled','committed','no_action','unknown_admissions','reconcile','stopped')),
  process_text_field TEXT NOT NULL DEFAULT '' CHECK(length(process_text_field)<=60 AND trim(process_text_field)=process_text_field),
  process_number_field TEXT NOT NULL DEFAULT '' CHECK(length(process_number_field)<=60 AND trim(process_number_field)=process_number_field AND (process_number_field='' OR lower(process_number_field)<>lower(process_text_field))),
  process_number_min INTEGER CHECK(process_number_min IS NULL OR (typeof(process_number_min)='integer' AND process_number_min BETWEEN 0 AND 1000000 AND process_number_field<>'')),
