@@ -773,6 +773,10 @@ message AutomationRunSummary {
   int64 action_failure_events = 16;
   // Unknown journaled admissions; never inferred from old run-only records.
   int64 unknown_action_admissions = 17;
+  // Maximum observed wall-clock time in the same valid completion samples.
+  int64 max_completion_millis = 18;
+  // Absent if the filtered set has no pending run; includes waits and stopped runs.
+  optional int64 oldest_pending_created_at_unix_millis = 19;
 }
 message ListAutomationRunsResponse {
   repeated AutomationRun runs = 1;

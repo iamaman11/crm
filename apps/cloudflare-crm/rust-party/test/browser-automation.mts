@@ -131,6 +131,9 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await expect(summary.getByText("Всего запусков",{exact:true}).locator("..").getByRole("definition")).toHaveText("1");
    await expect(summary.getByText("Ошибок исполнения в истории",{exact:true}).locator("..").getByRole("definition")).toHaveText("0");
    await expect(summary.getByText("Подтверждено после ошибки",{exact:true}).locator("..").getByRole("definition")).toHaveText("0");
+   const completion=await sql("SELECT completed_at_unix_millis-created_at_unix_millis AS elapsed FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?",tenantA,autoTaskId);
+   await expect(summary.getByText("Максимальное время до подтверждения (мс)",{exact:true}).locator("..").getByRole("definition")).toHaveText(String(completion[0]?.elapsed));
+   await expect(summary.getByText("Самый ранний незавершённый запуск",{exact:true}).locator("..").getByRole("definition")).toHaveText("—");
    const historyErrors=historyFilter.getByLabel("Только с ошибками в истории",{exact:true});
    await historyErrors.check();
    await expect(historyFilter.getByText("Запусков пока нет.",{exact:true})).toBeVisible();

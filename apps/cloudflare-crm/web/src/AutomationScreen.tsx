@@ -673,6 +673,8 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Запусков с ошибками в истории":["Runs with historical errors","Uruchomienia z błędami w historii"],
   "Подтверждено после ошибки":["Committed after error","Potwierdzono po błędzie"],
   "Среднее время до подтверждения (мс)":["Mean time to commit (ms)","Średni czas do potwierdzenia (ms)"],
+  "Максимальное время до подтверждения (мс)":["Maximum time to commit (ms)","Maksymalny czas do potwierdzenia (ms)"],
+  "Самый ранний незавершённый запуск":["Oldest pending run","Najstarsze niezakończone uruchomienie"],
   "Обновить историю":["Refresh history","Odśwież historię"],
   "Запусков пока нет.":["No runs yet.","Brak uruchomień."],
   "Причина последней попытки:":["Last attempt reason:","Przyczyna ostatniej próby:"],
@@ -2742,6 +2744,10 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           <div><dt>{tr("Подтверждено после ошибки")}</dt><dd>{runs.data.summary.committedAfterHistoryError.toString()}</dd></div>
           <div><dt>{tr("Среднее время до подтверждения (мс)")}</dt><dd>{runs.data.summary.completionSamples>0n?
             runs.data.summary.meanCompletionMillis.toString():"—"}</dd></div>
+          <div><dt>{tr("Максимальное время до подтверждения (мс)")}</dt><dd>{runs.data.summary.completionSamples>0n?
+            runs.data.summary.maxCompletionMillis.toString():"—"}</dd></div>
+          <div><dt>{tr("Самый ранний незавершённый запуск")}</dt><dd>{runs.data.summary.oldestPendingCreatedAtUnixMillis===undefined?"—":
+            dateMillisText(Number(runs.data.summary.oldestPendingCreatedAtUnixMillis))}</dd></div>
         </dl>
         <p>Подтверждённых запусков с измеренным временем: {runs.data.summary.completionSamples.toString()}. Включено ожидание согласований и сроков. Сводка — текущий снимок, не только текущая страница. История ошибок учитывает зафиксированные отклонённые, повторяемые и неопределённые результаты исполнения, даже после восстановления. Не включает ошибки до создания запуска. Денежные затраты не измеряются.</p>
       </section>}

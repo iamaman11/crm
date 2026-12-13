@@ -920,11 +920,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(paused.status,200,formatRpcFailure(paused));
    assert.equal(paused.body.settings?.values?.automationPaused,true);
    assert.equal((await fixtureRpc(dispatch,member.getWorkspaceSettings,tenantB,{})).body.settings?.values?.automationPaused,false);
-   const blockedSource="automation-paused-"+suffix;
-   assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,interactionInput(blockedSource,"module-paused"))).status,200);
-   const blockedInput=runInput(blockedSource,"module-paused-run");
-   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,blockedInput)).status,400);
-   assert.deepEqual(await sql("SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",ruleId,blockedSource),[]);
+   const moduleBlockedSource="automation-paused-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,interactionInput(moduleBlockedSource,"module-paused"))).status,200);
+   const moduleBlockedInput=runInput(moduleBlockedSource,"module-paused-run");
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,moduleBlockedInput)).status,400);
+   assert.deepEqual(await sql("SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",ruleId,moduleBlockedSource),[]);
    const pausedReplay=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,firstRun);
    assert.equal(pausedReplay.status,200,formatRpcFailure(pausedReplay));
    assert.equal(pausedReplay.body.receipt?.replayed,true);
@@ -936,7 +936,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(resumed.status,200,formatRpcFailure(resumed));
    assert.equal(resumed.body.settings?.values?.automationPaused,false);
    assert.equal((await fixtureRpc(dispatch,member.getWorkspaceSettings,viewer,{version:workspace.version+1n})).body.settings?.values?.automationPaused,true);
-   const afterResume=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,blockedInput);
+   const afterResume=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,moduleBlockedInput);
    assert.equal(afterResume.status,200,formatRpcFailure(afterResume));
    assert.equal(afterResume.body.run?.status,2);
    console.log(JSON.stringify({event:"crm.native-w10-automation-module-policy",result:"PASS",manual_denied:true,original_receipt_replayed:true,tenant_isolation:true,immutable_restore:true,resumed:true}));
@@ -2175,6 +2175,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(summary.body.summary?.attempts,matched.attemptCount);
    assert.equal(summary.body.summary?.completionSamples,1n);
    assert.equal(summary.body.summary?.meanCompletionMillis,matched.completedAtUnixMillis-matched.createdAtUnixMillis);
+   assert.equal(summary.body.summary?.maxCompletionMillis,matched.completedAtUnixMillis-matched.createdAtUnixMillis);
+   assert.equal(summary.body.summary?.oldestPendingCreatedAtUnixMillis,undefined);
    const pastPage=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{...summaryQuery,page:{pageSize:1,pageToken:"9007199254740991"}});
    assert.deepEqual(pastPage.body.runs,[]);
    assert.deepEqual(pastPage.body.summary,summary.body.summary);
@@ -2183,8 +2185,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(noActionSummary.body.summary?.attempts,0n);
    assert.equal(noActionSummary.body.summary?.historyErrorEvents,0n);
    assert.equal(noActionSummary.body.summary?.completionSamples,0n);
+   assert.equal(noActionSummary.body.summary?.maxCompletionMillis,0n);
+   assert.equal(noActionSummary.body.summary?.oldestPendingCreatedAtUnixMillis,undefined);
    const hiddenSummary=await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,summaryQuery);
    assert.equal(hiddenSummary.body.summary?.total,0n);
+   assert.equal(hiddenSummary.body.summary?.oldestPendingCreatedAtUnixMillis,undefined);
    assert.equal((await fixtureRpcError(dispatch,automation.listAutomationRuns,admin,{includeSummary:true})).status,400);
    const from=matched.createdAtUnixMillis<skipped.createdAtUnixMillis?matched.createdAtUnixMillis:skipped.createdAtUnixMillis;
    const before=(matched.createdAtUnixMillis>skipped.createdAtUnixMillis?matched.createdAtUnixMillis:skipped.createdAtUnixMillis)+1n;
@@ -4269,6 +4274,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(pausedPending?.disposition,AutomationRunDisposition.MODULE_PAUSED);
    assert.equal(pausedPending?.attemptCount,0n);
    assert.equal(pausedPending?.ruleVersion,1n);
+   const pendingSummary=(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId,includeSummary:true,status:AutomationRunStatus.PENDING})).body.summary;
+   assert.equal(pendingSummary?.pending,1n);
+   assert.equal(pendingSummary?.oldestPendingCreatedAtUnixMillis,pending.createdAtUnixMillis);
+   assert.equal(pendingSummary?.completionSamples,0n);
+   assert.equal(pendingSummary?.maxCompletionMillis,0n);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId))[0]?.n,0);
    const enabledModule=await fixtureRpc(dispatch,member.publishWorkspaceSettings,admin,{
      values:policy.values,precondition:{...key("resume-module"),expectedVersion:policy.version+1n}

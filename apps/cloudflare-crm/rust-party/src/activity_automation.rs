@@ -8,8 +8,8 @@ use connectrpc::{ConnectError, ErrorCode};
 use crm_activities::automation::{
     AssignmentChangeFacts, AutomationRule, AutomationSource, AutomationTrigger, ConditionField,
     ConditionOperator, ConditionOutcome, DealChangeFacts, ExistingTaskTarget, HealthChangeFacts,
-    ImportResultFacts, PlannedAutomationTask, PlannedTaskEffect, RuleConditions, ScheduleLocalFacts,
-    TaskActionNode,
+    ImportResultFacts, PlannedAutomationTask, PlannedTaskEffect, RuleConditions,
+    ScheduleLocalFacts, TaskActionNode,
 };
 use crm_activities::automation_approvals::{ApprovalMode, ApprovalPolicy};
 use crm_activities::{TaskOwner, TaskPriority, TaskStatus, TeamId};
@@ -2771,6 +2771,8 @@ pub(super) struct RunSummary {
     pub unknown_action_admissions: i64,
     pub completion_samples: i64,
     pub mean_completion_millis: i64,
+    pub max_completion_millis: i64,
+    pub oldest_pending_created_at_unix_millis: Option<i64>,
 }
 
 pub(super) async fn summarize_runs(
@@ -2804,7 +2806,10 @@ pub(super) async fn summarize_runs(
                AND d.run_seq=visible.seq AND d.outcome='unknown')),0) AS unknown_action_admissions, \
              COUNT(CASE WHEN visible_status='committed' AND completed_at_unix_millis>=created_at_unix_millis THEN 1 END) AS completion_samples, \
              COALESCE(CAST(AVG(CASE WHEN visible_status='committed' AND completed_at_unix_millis>=created_at_unix_millis \
-                 THEN completed_at_unix_millis-created_at_unix_millis END) AS INTEGER),0) AS mean_completion_millis FROM visible"
+                 THEN completed_at_unix_millis-created_at_unix_millis END) AS INTEGER),0) AS mean_completion_millis, \
+             COALESCE(MAX(CASE WHEN visible_status='committed' AND completed_at_unix_millis>=created_at_unix_millis \
+                 THEN completed_at_unix_millis-created_at_unix_millis END),0) AS max_completion_millis, \
+             MIN(CASE WHEN visible_status='pending' THEN created_at_unix_millis END) AS oldest_pending_created_at_unix_millis FROM visible"
         ),
         &run_filter_bindings(principal, criteria),
     )
@@ -3459,7 +3464,9 @@ pub(super) async fn execute_interaction(
             .map_err(|_| storage())?
             .is_some_and(|settings| settings.values.automation_paused != 0)
         {
-            return Err(ConnectError::failed_precondition("AUTOMATION_MODULE_PAUSED"));
+            return Err(ConnectError::failed_precondition(
+                "AUTOMATION_MODULE_PAUSED",
+            ));
         }
         let rule = get(db, tenant, rule_id.as_str())
             .await?
@@ -3759,7 +3766,9 @@ async fn execute_claimed(
             });
         }
         RunDisposition::ModulePaused => {
-            return Err(ConnectError::failed_precondition("AUTOMATION_MODULE_PAUSED"));
+            return Err(ConnectError::failed_precondition(
+                "AUTOMATION_MODULE_PAUSED",
+            ));
         }
         RunDisposition::RuleSuperseded => {
             return Err(ConnectError::failed_precondition(

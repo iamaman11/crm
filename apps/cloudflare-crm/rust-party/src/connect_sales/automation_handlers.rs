@@ -999,7 +999,10 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 "AUTOMATION_RECOVERY_FILTER_CONFLICT",
             ));
         }
-        let period = match (input.created_from_unix_millis, input.created_before_unix_millis) {
+        let period = match (
+            input.created_from_unix_millis,
+            input.created_before_unix_millis,
+        ) {
             (None, None) => None,
             (Some(from), Some(before))
                 if from >= 0 && before > from && before <= 9_007_199_254_740_991 =>
@@ -1067,6 +1070,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 unknown_action_admissions: counts.unknown_action_admissions,
                 completion_samples: counts.completion_samples,
                 mean_completion_millis: counts.mean_completion_millis,
+                max_completion_millis: counts.max_completion_millis,
+                oldest_pending_created_at_unix_millis: counts.oldest_pending_created_at_unix_millis,
                 ..Default::default()
             })
         } else {
@@ -1489,9 +1494,9 @@ impl AutomationV2Service {
                     buffa::EnumValue::Known(
                         Field::AUTOMATION_CONDITION_FIELD_SCHEDULE_UTC_WEEKDAY,
                     ) => ConditionField::ScheduleUtcWeekday,
-                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_SCHEDULE_UTC_HOUR) => {
-                        ConditionField::ScheduleUtcHour
-                    }
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_SCHEDULE_UTC_HOUR,
+                    ) => ConditionField::ScheduleUtcHour,
                     buffa::EnumValue::Known(
                         Field::AUTOMATION_CONDITION_FIELD_SCHEDULE_LOCAL_WEEKDAY,
                     ) => ConditionField::ScheduleLocalWeekday,
