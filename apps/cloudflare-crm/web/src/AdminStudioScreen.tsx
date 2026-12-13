@@ -5,11 +5,11 @@ import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate
 import {api,dateMillisText,workspaceDisplayTimezones} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 
-type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string;processTextField:string;processNumberField:string;processNumberMin?:number;processNumberMax?:number};
-const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:"",automationHistoryView:"",processTextField:"",processNumberField:""};
+type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string;processTextField:string;processNumberField:string;processNumberMin:number|undefined;processNumberMax:number|undefined};
+const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:"",automationHistoryView:"",processTextField:"",processNumberField:"",processNumberMin:undefined,processNumberMax:undefined};
 const homeLabels:Record<string,string>={accounts:"Клиенты",workday:"Рабочий день",sales:"Сделки",tasks:"Задачи",service:"Обращения",projects:"Проекты","customer-success":"Успех клиентов",insights:"Аналитика бизнеса"};
 const navigationLabels:Record<string,string>={standard:"Стандартный",sales:"Продажи",service:"Сервис",operations:"Операции"};
-const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard",displayTimezone:settings.values.displayTimezone??"",automationHistoryView:settings.values.automationHistoryView??"",processTextField:settings.values.processTextField??"",processNumberField:settings.values.processNumberField??""}:defaults;
+const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard",displayTimezone:settings.values.displayTimezone??"",automationHistoryView:settings.values.automationHistoryView??"",processTextField:settings.values.processTextField??"",processNumberField:settings.values.processNumberField??"",processNumberMin:settings.values.processNumberMin,processNumberMax:settings.values.processNumberMax}:defaults;
 const historyViewLabels:Record<string,string>={"":"Все запуски",pending:"Незавершённые",errors:"С ошибками в истории",cancelled:"Отменённые"};
 const historyViewLabel=(value:string)=>historyViewLabels[value]??value;
 const timezoneLabel=(value:string)=>value||"Часовой пояс браузера";

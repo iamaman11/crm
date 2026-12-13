@@ -4333,6 +4333,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Представление журнала процессов").selectOption("pending");
        await workspaceForm.getByLabel("Название текстового поля процесса").fill("Kod procesu");
        await workspaceForm.getByLabel("Название числового поля процесса").fill("Minuty");
+       await workspaceForm.getByLabel("Минимальное число (включительно)").fill("0");
+       await workspaceForm.getByLabel("Максимальное число (включительно)").fill("120");
        await workspaceForm.getByLabel("Профиль навигации").selectOption("service");
        await workspaceForm.getByLabel("Стартовый раздел").selectOption("service");
        const beforeWorkspace=await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA);
@@ -4343,6 +4345,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await reloadDocument();
        await expect(page.getByRole("region",{name:"Настройки рабочей области"})).toContainText("CRM "+runId);
        await expect(page.locator("[data-workspace-locale]")).toHaveAttribute("data-workspace-locale","pl-PL");
+       await expect(workspaceForm.getByLabel("Минимальное число (включительно)")).toHaveValue("0");
+       await expect(workspaceForm.getByLabel("Максимальное число (включительно)")).toHaveValue("120");
        await expect(page.locator("[data-workspace-timezone]")).toHaveAttribute("data-workspace-timezone","Europe/Warsaw");
        const workspaceDate=page.locator("[data-workspace-date-example]");
        const expectedWorkspaceDate=await workspaceDate.evaluate(el=>new Date(el.getAttribute("datetime")??"").toLocaleString("pl-PL",{timeZone:"Europe/Warsaw"}));
@@ -4385,8 +4389,19 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(workspaceDiff).toContainText("Все запуски → Незавершённые");
        await expect(workspaceDiff).toContainText("Выключено → Kod procesu");
        await expect(workspaceDiff).toContainText("Выключено → Minuty");
+       await expect(workspaceDiff).toContainText("0 (по умолчанию) → 0");
+       await expect(workspaceDiff).toContainText("1 000 000 (по умолчанию) → 120");
        await expect(workspaceDiff).toContainText("Клиенты → Обращения");
        await expect(workspaceDiff).toContainText("Стандартный → Сервис");
+       await page.getByRole("button",{name:"Восстановить в черновике"}).click();
+       await expect(workspaceForm.getByLabel("Название числового поля процесса")).toHaveValue("");
+       await workspaceForm.getByLabel("Название числового поля процесса").fill("Trial number");
+       await expect(workspaceForm.getByLabel("Минимальное число (включительно)")).toHaveValue("");
+       await expect(workspaceForm.getByLabel("Максимальное число (включительно)")).toHaveValue("");
+       await publishedList.getByRole("button").first().click();
+       await page.getByRole("button",{name:"Восстановить в черновике"}).click();
+       await expect(workspaceForm.getByLabel("Минимальное число (включительно)")).toHaveValue("0");
+       await expect(workspaceForm.getByLabel("Максимальное число (включительно)")).toHaveValue("120");
        assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA),publishedBeforeRead);
        const workspaceViewer=await emailViewer.newPage();
        await workspaceViewer.goto(base+"/");
