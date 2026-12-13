@@ -246,6 +246,43 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
     $typeName:"crm.access.v2.WorkspaceProcessRuleImpact",ruleId,ruleVersion:1n,
     textLabelMismatch:false,numberLabelMismatch:false,numberRangeMismatch:true
   });
+  // Inspect all impacted definitions, not only the first bounded page.
+  // A second actual rule uses the same valid schema and an independent key.
+  const secondRuleId="w10-metadata-page-"+suffix;
+  const secondRule={...valid,ruleId:secondRuleId};
+  await fixtureRpc(dispatch,auto.putAutomationRule,admin,{
+    ...secondRule,precondition:{idempotencyKey:"metadata-page-create-"+suffix}
+  });
+  const pageInput={baseVersion:5n,values:{...schema,processNumberMin:1},impactPageSize:1};
+  const pageBefore=await snapshots(),pageAuditBefore=await audit();
+  const activeBefore=await sql("SELECT id,version,process_metadata_json FROM crm_activity_automation_rules WHERE tenant=? ORDER BY id","tenant-a");
+  const expectedImpact=await sql("SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND enabled=1 AND (COALESCE(json_extract(NULLIF(process_metadata_json,''),'$.text_label'),'')<>? OR COALESCE(json_extract(NULLIF(process_metadata_json,''),'$.number_label'),'')<>? OR COALESCE(json_extract(NULLIF(process_metadata_json,''),'$.number_value') NOT BETWEEN 1 AND 120,0)) ORDER BY id","tenant-a",schema.processTextField,schema.processNumberField);
+  const seen:string[]=[];
+  let afterRuleId="";
+  for(let index=0;index<=expectedImpact.length;index++){
+    const page=(await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{...pageInput,impactAfterRuleId:afterRuleId})).body;
+    assert.equal(page.incompatibleActiveRuleCount,BigInt(expectedImpact.length));
+    assert.ok(page.incompatibleActiveRules.length<=1);
+    seen.push(...page.incompatibleActiveRules.map(rule=>rule.ruleId));
+    if(!page.nextImpactAfterRuleId)break;
+    assert.equal(page.nextImpactAfterRuleId,page.incompatibleActiveRules[0]?.ruleId);
+    assert.ok(page.nextImpactAfterRuleId!==afterRuleId);
+    afterRuleId=page.nextImpactAfterRuleId;
+  }
+  assert.deepEqual(seen,expectedImpact.map(row=>String(row.id)));
+  assert.ok(seen.includes(ruleId)&&seen.includes(secondRuleId));
+  const emptyPage=(await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{...pageInput,impactAfterRuleId:seen[seen.length-1]!})).body;
+  assert.equal(emptyPage.incompatibleActiveRuleCount,BigInt(seen.length));
+  assert.deepEqual(emptyPage.incompatibleActiveRules,[]);
+  assert.equal(emptyPage.nextImpactAfterRuleId,"");
+  assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,admin,{...pageInput,impactPageSize:26})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,viewer,pageInput)).status,403);
+  assert.deepEqual(await snapshots(),pageBefore);assert.deepEqual(await audit(),pageAuditBefore);
+  assert.deepEqual(await sql("SELECT id,version,process_metadata_json FROM crm_activity_automation_rules WHERE tenant=? ORDER BY id","tenant-a"),activeBefore);
+  await fixtureRpc(dispatch,auto.putAutomationRule,admin,{
+    ...secondRule,enabled:false,precondition:{idempotencyKey:"metadata-page-disable-"+suffix,expectedVersion:1n}
+  });
+  console.log(JSON.stringify({event:"crm.native-w10-workspace-impact-pages",result:"PASS",complete_coverage:true,exact_total_on_empty_page:true,no_writes:true,viewer_denial:true}));
   const renamed=await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{
     baseVersion:5n,values:{...schema,processTextField:"New code",processNumberField:"New estimate"}
   });

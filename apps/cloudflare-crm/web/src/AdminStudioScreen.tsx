@@ -173,6 +173,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
   const [preview,setPreview]=useState<PreviewWorkspaceSettingsResponse>();
   const [previewBusy,setPreviewBusy]=useState(false);
   const [previewError,setPreviewError]=useState("");
+  const [impactAfter,setImpactAfter]=useState("");
   const [historyVersion,setHistoryVersion]=useState(current.version>0n?(current.version-1n).toString():"0");
   const [history,setHistory]=useState<WorkspaceSettings>();
   const [historyError,setHistoryError]=useState("");
@@ -192,20 +193,21 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
   useEffect(()=>{
     previewGeneration.current++;historyGeneration.current++;
     setPreviewBusy(false);setHistoryBusy(false);
-    setValues(readValues(current));setPreview(undefined);setPreviewError("");
+    setValues(readValues(current));setPreview(undefined);setPreviewError("");setImpactAfter("");
     setHistoryVersion(current.version>0n?(current.version-1n).toString():"0");
     setHistory(undefined);setHistoryError("");setBeforeVersion(undefined);
   },[current]);
   const change=(patch:Partial<Values>)=>{
     previewGeneration.current++;setPreviewBusy(false);
-    setValues(old=>({...old,...patch}));setPreview(undefined);setPreviewError("");mutation.changed();
+    setValues(old=>({...old,...patch}));setPreview(undefined);setPreviewError("");setImpactAfter("");mutation.changed();
   };
-  const validate=async()=>{
+  const validate=async(afterRuleId="")=>{
     const generation=++previewGeneration.current;
-    setPreviewBusy(true);setPreview(undefined);setPreviewError("");
+    setPreviewBusy(true);setPreviewError("");
+    if(!afterRuleId)setPreview(undefined);
     try{
-      const result=await api.members.previewWorkspaceSettings({baseVersion:current.version,values});
-      if(generation===previewGeneration.current)setPreview(result);
+      const result=await api.members.previewWorkspaceSettings({baseVersion:current.version,values,impactAfterRuleId:afterRuleId});
+      if(generation===previewGeneration.current){setPreview(result);setImpactAfter(afterRuleId);}
     }
     catch(error){if(generation===previewGeneration.current)setPreviewError(api.describeError(error));}
     finally{if(generation===previewGeneration.current)setPreviewBusy(false);}
@@ -331,15 +333,18 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
               ].filter(Boolean).join("; ")}
             </li>)}
           </ul>}
-          {preview.incompatibleActiveRuleCount>BigInt(preview.incompatibleActiveRules.length)&&
-            <p>Показаны первые {preview.incompatibleActiveRules.length} правил по ID.</p>}
+          {preview.incompatibleActiveRules.length===0&&<p>На этой странице нет несовместимых правил.</p>}
+          <p>Показано правил на странице: {preview.incompatibleActiveRules.length}. Список отражает текущие активные версии.</p>
+          {impactAfter&&<Button type="button" variant="secondary" disabled={pending||previewBusy} onClick={()=>void validate()}>Первая страница влияния</Button>}{" "}
+          {preview.nextImpactAfterRuleId&&<Button type="button" variant="secondary" disabled={pending||previewBusy}
+            onClick={()=>void validate(preview.nextImpactAfterRuleId)}>Следующие правила влияния</Button>}
           <p>Действующие версии не изменяются. Перед следующей активной публикацией потребуется привести указанные поля в соответствие со схемой.</p>
         </section>
         <p>Стартовый раздел: {preview.homeChanged?original.homeSection+" → "+preview.candidate.homeSection:"без изменений"}</p>
         <p>Профиль навигации: {preview.navigationChanged?(navigationLabels[original.navigationProfile]??original.navigationProfile)+" → "+(navigationLabels[preview.candidate.navigationProfile]??preview.candidate.navigationProfile):"без изменений"}</p>
         <p>Роли, записи и активные процессы не изменяются.</p>
       </div>}
-      <Button type="submit" disabled={pending||previewBusy||!preview?.candidate||preview.current?.version!==current.version}>Опубликовать настройки</Button>
+      <Button type="submit" disabled={pending||previewBusy||!!previewError||!preview?.candidate||preview.current?.version!==current.version}>Опубликовать настройки</Button>
       <p>Восстановление прежней конфигурации создаёт новую версию. Предыдущие версии и квитанции сохраняются.</p>
     </form>}
     <MutationNotice state={mutation}/>

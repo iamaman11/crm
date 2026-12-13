@@ -268,15 +268,37 @@ impl member_wire::MemberService for MemberV2Service {
             || current.values.process_number_field != candidate.process_number_field
             || current.values.process_number_min != candidate.process_number_min
             || current.values.process_number_max != candidate.process_number_max;
+        let page_size = if input.impact_page_size == 0 {
+            25
+        } else {
+            input.impact_page_size
+        };
+        if page_size > 25
+            || input.impact_after_rule_id.len() > 200
+            || input.impact_after_rule_id.chars().any(char::is_control)
+        {
+            return Err(ConnectError::invalid_argument(
+                "ACCESS_WORKSPACE_IMPACT_PAGE_INVALID",
+            ));
+        }
         let impact = crate::activity_automation::metadata_impact(
             &self.d1()?,
             &self.actor.tenant,
             &candidate,
+            &input.impact_after_rule_id,
+            page_size,
         )
         .await?;
         let incompatible_active_rule_count = impact.first().map_or(0, |row| row.total);
+        let next_impact_after_rule_id = if impact.len() > page_size as usize {
+            impact[page_size as usize - 1].rule_id.clone()
+        } else {
+            String::new()
+        };
         let incompatible_active_rules = impact
             .into_iter()
+            .filter(|row| !row.rule_id.is_empty())
+            .take(page_size as usize)
             .map(|row| member_wire::WorkspaceProcessRuleImpact {
                 rule_id: row.rule_id,
                 rule_version: row.rule_version,
@@ -298,6 +320,7 @@ impl member_wire::MemberService for MemberV2Service {
             process_fields_changed,
             incompatible_active_rule_count,
             incompatible_active_rules,
+            next_impact_after_rule_id,
             ..Default::default()
         })
     }

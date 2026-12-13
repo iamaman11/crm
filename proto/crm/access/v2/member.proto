@@ -182,6 +182,10 @@ message ListWorkspaceSettingsResponse {
 message PreviewWorkspaceSettingsRequest {
   int64 base_version = 1;
   WorkspaceSettingsInput values = 2;
+  // Zero selects 25; otherwise 1..25. Impact reflects current active rule heads.
+  uint32 impact_page_size = 3;
+  // Exclusive rule ID cursor returned by a previous preview of this candidate.
+  string impact_after_rule_id = 4;
 }
 // Advisory read-only impact on an active immutable rule revision. Existing
 // execution is unchanged; the reported differences affect future publication.
@@ -203,8 +207,10 @@ message PreviewWorkspaceSettingsResponse {
   bool automation_history_view_changed = 8;
   bool process_fields_changed = 9;
   int64 incompatible_active_rule_count = 10;
-  // First 25 incompatible active rules in stable rule ID order, no field values.
+  // Bounded page in stable rule ID order, no field values.
   repeated WorkspaceProcessRuleImpact incompatible_active_rules = 11;
+  // Empty when the current active rule heads have no further matching page.
+  string next_impact_after_rule_id = 12;
 }
 message PublishWorkspaceSettingsRequest {
   WorkspaceSettingsInput values = 1;

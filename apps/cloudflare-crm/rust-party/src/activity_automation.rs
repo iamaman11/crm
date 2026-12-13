@@ -2228,6 +2228,8 @@ pub(super) async fn metadata_impact(
     db: &D1Database,
     tenant: &str,
     candidate: &super::access_workspace::Values,
+    after_rule_id: &str,
+    page_size: u32,
 ) -> Result<Vec<MetadataImpact>, ConnectError> {
     bind(
         db,
@@ -2237,9 +2239,15 @@ pub(super) async fn metadata_impact(
             " COALESCE(json_extract(NULLIF(process_metadata_json,''),'$.number_label'),'')<>?3 AS number_label_mismatch,",
             " COALESCE(json_extract(NULLIF(process_metadata_json,''),'$.number_value') NOT BETWEEN ?4 AND ?5,0) AS number_range_mismatch",
             " FROM crm_activity_automation_rules WHERE tenant=?1 AND enabled=1)",
-            " SELECT *,COUNT(*) OVER() AS total FROM compared",
-            " WHERE text_label_mismatch=1 OR number_label_mismatch=1 OR number_range_mismatch=1",
-            " ORDER BY rule_id LIMIT 25"
+            ", mismatched AS (SELECT * FROM compared",
+            " WHERE text_label_mismatch=1 OR number_label_mismatch=1 OR number_range_mismatch=1)",
+            " SELECT COALESCE(p.rule_id,'') AS rule_id,COALESCE(p.rule_version,0) AS rule_version,",
+            " COALESCE(p.text_label_mismatch,0) AS text_label_mismatch,",
+            " COALESCE(p.number_label_mismatch,0) AS number_label_mismatch,",
+            " COALESCE(p.number_range_mismatch,0) AS number_range_mismatch,t.total",
+            " FROM (SELECT COUNT(*) AS total FROM mismatched) t",
+            " LEFT JOIN (SELECT * FROM mismatched WHERE rule_id>?6 ORDER BY rule_id LIMIT ?7) p ON 1",
+            " ORDER BY p.rule_id"
         ),
         &[
             JsValue::from_str(tenant),
@@ -2247,6 +2255,8 @@ pub(super) async fn metadata_impact(
             JsValue::from_str(&candidate.process_number_field),
             JsValue::from_f64(f64::from(candidate.process_number_min.unwrap_or(0))),
             JsValue::from_f64(f64::from(candidate.process_number_max.unwrap_or(1_000_000))),
+            JsValue::from_str(after_rule_id),
+            JsValue::from_f64(f64::from(page_size + 1)),
         ],
     )
     .map_err(|_| storage())?
