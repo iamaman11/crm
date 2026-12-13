@@ -2214,7 +2214,9 @@ WHEN NOT EXISTS(
  JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key
  WHERE i.tenant=NEW.tenant AND i.run_seq=NEW.run_seq AND i.action_number=NEW.action_number
  AND r.original_request_id=NEW.receipt_request_id
- AND (i.action_kind='create_task' OR (json_extract(r.state,'$.task_id')=a.task_id AND json_extract(r.state,'$.version')=2))
+ AND (i.action_kind='create_task' OR (json_extract(r.state,'$.task_id')=a.task_id
+ AND json_extract(r.state,'$.version')=2+(SELECT COUNT(*) FROM crm_activity_automation_action_intents p
+ WHERE p.tenant=i.tenant AND p.run_seq=i.run_seq AND p.action_kind='update_task' AND p.action_number<i.action_number)))
  AND ((a.graph_task_intents_json='[]' AND a.status='committed'
  AND a.task_request_id=NEW.receipt_request_id AND a.completed_at_unix_millis=NEW.confirmed_at_unix_millis)
  OR (a.graph_task_intents_json<>'[]' AND a.status='pending' AND a.cancel_request_id IS NULL

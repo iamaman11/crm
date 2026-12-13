@@ -1867,6 +1867,28 @@ mod tests {
         assert!(plan.plan_effects(&[invalid_retry]).is_err());
         override_node.due_after_seconds = Some(0);
         assert!(plan.plan_effects(&[override_node]).is_err());
+
+        let mut first = node("first", &["primary"]);
+        first.kind = TaskActionKind::UpdateTask;
+        first.subject = "Renamed".into();
+        first.priority = Some(ConditionTaskPriority::Urgent);
+        first.assignee_email = Some("other@example.test".into());
+        let mut second = node("second", &["first"]);
+        second.kind = TaskActionKind::UpdateTask;
+        second.subject.clear();
+        second.description_patch = Some("New description".into());
+        let effects = plan.plan_effects(&[second.clone(), first.clone()]).unwrap();
+        assert_eq!(effects[1].resource_id, plan.task_id);
+        assert_eq!(effects[2].resource_id, plan.task_id);
+        assert_eq!(effects[1].expected_resource_version, 1);
+        assert_eq!(effects[2].expected_resource_version, 2);
+        assert_eq!(effects[2].subject, first.subject);
+        assert_eq!(effects[2].priority, TaskPriority::Urgent);
+        assert_eq!(effects[2].target, effects[1].target);
+        assert_eq!(effects[2].depends_on, vec![effects[1].task_id.clone()]);
+        assert_ne!(effects[1].task_id, effects[2].task_id);
+        second.depends_on = vec!["primary".into()];
+        assert!(plan.plan_effects(&[first, second]).is_err());
     }
 
     #[test]
