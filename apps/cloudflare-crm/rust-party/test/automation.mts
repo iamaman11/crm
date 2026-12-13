@@ -2532,6 +2532,52 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      console.log(JSON.stringify({event:"crm.native-w10-human-completion-wait",result:"PASS",original_task_completion:true,no_wait_attempts:true,cron:true,reload:true,original_receipts:true}));
    })();
 
+   // ANY human completion still requires every predecessor creation receipt.
+   await (async function verifyAnyCompletionJoin(){
+     const ruleId="w10-any-completion-"+suffix;
+     const branch={...serialRule.draftActions[0],key:"branch",dependsOn:["primary"]};
+     const join={...branch,key:"join",dependsOn:["primary","branch"],subject:"Any completion join "+suffix,waitForCompletion:true,completionJoinAny:true};
+     const candidate={...serialRule,ruleId,draftActions:[branch,join]};
+     for(const invalid of [{...join,waitForCompletion:false},{...join,dependsOn:["primary"]}]){
+       assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:{...candidate,draftActions:[branch,invalid]},baseVersion:0n})).status,400);
+     }
+     const saved=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate,baseVersion:0n,precondition:key("any-completion-save")});
+     assert.equal(saved.status,200,formatRpcFailure(saved));
+     const published=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{ruleId,draftVersion:1n,precondition:key("any-completion-publish")});
+     assert.equal(published.status,200,formatRpcFailure(published));
+     const plan=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,interactionId:sourceId});
+     assert.equal(plan.status,200,formatRpcFailure(plan));
+     assert.deepEqual(plan.body.hypotheticalEffects.map(node=>node.completionJoinAny),[false,false,true]);
+     const read=async()=>(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:sourceId})).body.run;
+     const started=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,{ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("any-completion-run")});
+     assert.equal(started.status,200,formatRpcFailure(started));
+     const waiting=started.body.run;assert.ok(waiting);
+     assert.equal(waiting.disposition,19);
+     assert.deepEqual(waiting.actionEvidence.map(node=>node.attemptCount),[1n,1n,0n]);
+     assert.equal(waiting.actionEvidence[2]?.completionPending,true);
+     assert.equal(waiting.actionEvidence[2]?.unfinishedPredecessorIds.length,2);
+     await reloadAutomationWorker();await tick();
+     assert.deepEqual((await read())?.actionEvidence,waiting.actionEvidence);
+     const complete=await fixtureRpc(dispatch,tasks.completeTask,admin,{taskId:waiting.actionEvidence[1]!.taskId,precondition:{...key("any-completion-branch"),expectedVersion:1n}});
+     assert.equal(complete.status,200,formatRpcFailure(complete));
+     await tick();
+     const done=await read();assert.ok(done);
+     assert.equal(done.status,2);
+     assert.deepEqual(done.actionEvidence.map(node=>node.attemptCount),[1n,1n,1n]);
+     assert.equal(done.actionEvidence[2]?.completionPending,false);
+     assert.deepEqual(done.actionEvidence[2]?.unfinishedPredecessorIds,[waiting.taskId]);
+     assert.ok(done.actionEvidence[2]?.confirmedRequestId);
+     assert.equal(done.actionEvidence[0]?.confirmedRequestId,waiting.actionEvidence[0]?.confirmedRequestId);
+     const primary=await fixtureRpc(dispatch,tasks.completeTask,admin,{taskId:waiting.taskId,precondition:{...key("any-completion-primary"),expectedVersion:1n}});
+     assert.equal(primary.status,200,formatRpcFailure(primary));
+     await tick();
+     const final=await read();assert.ok(final);
+     assert.deepEqual(final.actionEvidence[2]?.unfinishedPredecessorIds,[]);
+     assert.equal(final.actionEvidence[2]?.confirmedRequestId,done.actionEvidence[2]?.confirmedRequestId);
+     assert.deepEqual(final.actionEvidence.map(node=>node.attemptCount),[1n,1n,1n]);
+     console.log(JSON.stringify({event:"crm.native-w10-any-completion-join",result:"PASS",reverse_completion:true,remaining_task_retained:true,one_successor_receipt:true,reload:true}));
+   })();
+
    // An individual timer is pinned to run creation, not the Task deadline
    // or retry. A future Cron timestamp cannot bypass the actual D1 clock.
    await (async function verifyIndividualActionTimer(){

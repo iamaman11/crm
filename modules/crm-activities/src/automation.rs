@@ -700,6 +700,9 @@ pub struct TaskActionNode {
     pub owner_team_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wait_for_completion: bool,
+    // Any completion satisfies the human wait, but all creation receipts remain required.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub completion_join_any: bool,
     /// Optional earliest start relative to immutable run creation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_after_seconds: Option<i64>,
@@ -739,6 +742,7 @@ pub struct PlannedTaskEffect {
     pub approval_policy: Option<crate::automation_approvals::ActionApprovalPolicy>,
     pub reminder_after_seconds: Option<i64>,
     pub wait_for_completion: bool,
+    pub completion_join_any: bool,
     pub start_after_seconds: Option<i64>,
 }
 
@@ -751,10 +755,20 @@ impl PlannedTaskEffect {
 
     pub fn ready_with_completion(&self, confirmed: &[RecordId], completed: &[RecordId]) -> bool {
         !confirmed.contains(&self.task_id)
-            && self.depends_on.iter().all(|dependency| {
-                confirmed.contains(dependency)
-                    && (!self.wait_for_completion || completed.contains(dependency))
-            })
+            && self
+                .depends_on
+                .iter()
+                .all(|dependency| confirmed.contains(dependency))
+            && (!self.wait_for_completion
+                || if self.completion_join_any {
+                    self.depends_on
+                        .iter()
+                        .any(|dependency| completed.contains(dependency))
+                } else {
+                    self.depends_on
+                        .iter()
+                        .all(|dependency| completed.contains(dependency))
+                })
     }
 }
 
@@ -798,7 +812,9 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"));
         }
         node.target_override()?;
-        if node.wait_for_completion && node.depends_on.is_empty() {
+        if (node.wait_for_completion && node.depends_on.is_empty())
+            || (node.completion_join_any && (!node.wait_for_completion || node.depends_on.len() < 2))
+        {
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_DEPENDENCY_INVALID"));
         }
         if let Some(policy) = &node.approval_policy {
@@ -868,6 +884,7 @@ impl PlannedAutomationTask {
             approval_policy: None,
             reminder_after_seconds: None,
             wait_for_completion: false,
+            completion_join_any: false,
             start_after_seconds: None,
         }];
         for node in ordered {
@@ -904,6 +921,7 @@ impl PlannedAutomationTask {
                 approval_policy: node.approval_policy.clone(),
                 reminder_after_seconds: node.reminder_after_seconds,
                 wait_for_completion: node.wait_for_completion,
+                completion_join_any: node.completion_join_any,
                 start_after_seconds: node.start_after_seconds,
             });
         }
@@ -1573,6 +1591,7 @@ mod tests {
             assignee_email: None,
             owner_team_id: None,
             wait_for_completion: false,
+            completion_join_any: false,
             start_after_seconds: None,
         };
         let mut left = node("left", &["primary"]);
@@ -1651,6 +1670,18 @@ mod tests {
         assert!(!effects[4].ready(&predecessors));
         assert!(!effects[4].ready_with_completion(&predecessors, &predecessors[..1]));
         assert!(effects[4].ready_with_completion(&predecessors, &predecessors));
+        let mut any_join = join.clone();
+        any_join.completion_join_any = true;
+        let any_effects = plan
+            .plan_effects(&[left.clone(), right.clone(), any_join.clone()])
+            .unwrap();
+        let any_effect = any_effects.last().unwrap();
+        assert_eq!(any_effect.task_id, effects[4].task_id);
+        assert!(!any_effect.ready(&predecessors));
+        assert!(!any_effect.ready_with_completion(&predecessors[..1], &predecessors[1..]));
+        assert!(any_effect.ready_with_completion(&predecessors, &predecessors[1..]));
+        any_join.wait_for_completion = false;
+        assert!(plan.plan_effects(&[left.clone(), right.clone(), any_join]).is_err());
         assert_eq!(effects[4].account_id, plan.account_id);
         assert_eq!(effects[4].target, plan.target);
         assert_eq!(effects[4].due_after_seconds, plan.due_after_seconds);
@@ -1681,6 +1712,7 @@ mod tests {
             assignee_email: None,
             owner_team_id: None,
             wait_for_completion: false,
+            completion_join_any: false,
             start_after_seconds: None,
         };
         for nodes in [

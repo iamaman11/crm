@@ -420,6 +420,8 @@ pub(super) struct ActionEvidenceRow {
     pub effect_key: String,
     pub depends_on_task_ids: Vec<String>,
     pub wait_for_completion: i64,
+    pub completion_join_any: i64,
+    pub completion_pending: i64,
     pub unfinished_predecessor_ids: Vec<String>,
     pub due_delay_seconds: i64,
     pub reminder_after_seconds: i64,
@@ -519,6 +521,19 @@ impl RunRow {
                     action.action_number as usize == index + 1
                         && action.capability_version == action.action_kind.capability_version()
                         && (0..=1).contains(&action.wait_for_completion)
+                        && (0..=1).contains(&action.completion_join_any)
+                        && (0..=1).contains(&action.completion_pending)
+                        && (action.completion_join_any == 0
+                            || (action.wait_for_completion == 1
+                                && action.depends_on_task_ids.len() >= 2))
+                        && (action.completion_pending == 1)
+                            == (action.wait_for_completion == 1
+                                && if action.completion_join_any == 1 {
+                                    action.unfinished_predecessor_ids.len()
+                                        == action.depends_on_task_ids.len()
+                                } else {
+                                    !action.unfinished_predecessor_ids.is_empty()
+                                })
                         && (action.wait_for_completion == 1
                             || action.unfinished_predecessor_ids.is_empty())
                         && action
@@ -696,7 +711,7 @@ impl RunRow {
         {
             return Ok(ActionPhase::Stopped);
         }
-        if !dependencies_confirmed || !action.unfinished_predecessor_ids.is_empty() {
+        if !dependencies_confirmed || action.completion_pending == 1 {
             return Ok(ActionPhase::WaitingDependency);
         }
         if action.start_due == 0 && action.approval_ready() {
@@ -2257,6 +2272,11 @@ const RUN_SELECT: &str = concat!(
     "'wait_for_completion',EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies d",
     " WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number",
     " AND d.wait_for_completion=1),",
+    "'completion_join_any',EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies d",
+    " WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number",
+    " AND d.completion_join_any=1),",
+    "'completion_pending',COALESCE((SELECT d.completion_pending FROM crm_activity_automation_action_dependency_state d",
+    " WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number),0),",
     "'unfinished_predecessor_ids',json((SELECT json_group_array(d.predecessor_key) FROM (",
     " SELECT predecessor_key FROM crm_activity_automation_action_dependencies",
     " WHERE tenant=e.tenant AND run_seq=e.run_seq AND action_number=e.action_number",
@@ -3334,7 +3354,7 @@ async fn execute_claimed(
                 || action.effect_attempt_count >= action.attempt_limit
                 || action.rejected()
                 || !action.approval_ready()
-                || !action.unfinished_predecessor_ids.is_empty()
+                || action.completion_pending == 1
                 || action.retry_due != 1
                 || action.start_due != 1
                 || !action

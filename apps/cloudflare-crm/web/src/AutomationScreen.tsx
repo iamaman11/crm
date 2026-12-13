@@ -364,6 +364,11 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Действия шаблона":["Template actions","Działania szablonu"],
   "Граф закреплён за версией шаблона. Отвяжите шаблон для редактирования.":["The graph is pinned to the template version. Detach the template to edit.","Graf jest przypięty do wersji szablonu. Odłącz szablon, aby edytować. "],
   "Ждать завершения предыдущих задач":["Wait for predecessor tasks to be completed","Czekaj na ukończenie poprzednich zadań"],
+  "Достаточно завершения любой предыдущей задачи":["Any predecessor completion is sufficient","Wystarczy ukończenie dowolnego poprzedniego zadania"],
+  "Условие завершения выполнено":["Completion condition satisfied","Warunek ukończenia spełniony"],
+  "Условие завершения ещё не выполнено":["Completion condition still pending","Warunek ukończenia nie został jeszcze spełniony"],
+  "Незавершённые предыдущие задачи":["Unfinished predecessor tasks","Nieukończone poprzednie zadania"],
+  "Все предыдущие задачи должны быть созданы и подтверждены. Остальные задачи не отменяются.":["All predecessor tasks must be created and confirmed. Remaining tasks are not cancelled.","Wszystkie poprzednie zadania muszą zostać utworzone i potwierdzone. Pozostałe zadania nie są anulowane."],
   "Ожидает завершения задач":["Waiting for task completion","Oczekuje na ukończenie zadań"],
   "После выполнения предыдущих задач процесс продолжится автоматически.":["The process resumes automatically after predecessor tasks are completed.","Proces wznowi się automatycznie po ukończeniu poprzednich zadań."],
   "Срок задачи ветви (секунды)":["Branch task deadline (seconds)","Termin zadania gałęzi (sekundy)"],
@@ -971,7 +976,7 @@ function revisionFields(rule:AutomationRule):[string,string][] {
       node.key+" ["+node.dependsOn.join(", ")+"] "+JSON.stringify(node.subject)+" · "+
       (node.priority?actionPriorityLabel(node.priority):"Как в правиле")+" · "+
       (node.dueAfterSeconds>0n?node.dueAfterSeconds.toString()+" сек.":"Как в правиле")+" · "+
-      (node.waitForCompletion?"Ждать завершения предыдущих задач · ":"")+
+      (node.waitForCompletion?(node.completionJoinAny?"Достаточно завершения любой предыдущей задачи":"Ждать завершения предыдущих задач")+" · ":"")+
       (node.startAfterSeconds>0n?"Начало действия (секунды от запуска): "+node.startAfterSeconds.toString()+" · ":"")+
       "Ответственный действия: "+(node.ownerTeamId||node.assigneeEmail||"Как в правиле")+" · "+
       "Напоминание: "+(node.reminderAfterSeconds===undefined?"Как в правиле":node.reminderAfterSeconds.toString()+" сек.")+" · "+
@@ -1079,7 +1084,7 @@ function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
 // The screen is ONLY a generated Connect/Rust projection. No browser rule
 // interpreter, callback that mutates Tasks, tenant field, or stored second state.
 type FlowStep="source"|"conditions"|"wait"|"approval"|"task"|"retry";
-type FlowAction={key:string;dependencies:string;subject:string;reminder:string;owner:string;waitForCompletion:boolean;startAfter:string};
+type FlowAction={key:string;dependencies:string;subject:string;reminder:string;owner:string;waitForCompletion:boolean;completionJoinAny:boolean;startAfter:string};
 const dependencyKeys=(value:string)=>value.split(",").map(key=>key.trim()).filter(Boolean);
 type FlowDraft={trigger:AutomationTrigger;groups:GroupDraft[];wait:string;approval:AutomationApprovalMode;
   joinAny:boolean;firstApprover:string;secondApprover:string;subject:string;assigneeLabel:string;priority:TaskPriority;reminder:string;attempts:string;enabled:boolean;actions:readonly FlowAction[]};
@@ -1188,7 +1193,7 @@ function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,onAddAction,onFocu
           onDrop={event=>{const from=draggedAction.current;draggedAction.current=undefined;if(pending||lockedActions||from===undefined||!available.includes(from))return;event.preventDefault();onConnect(from,index);}}>
           <p>{key||tr("Ключ ещё не задан")} · {node.subject||tr("Укажите название задачи")}</p>
           <Button type="button" variant="secondary" onClick={()=>onFocusAction(index)}>{tr("Изменить параметры действия")}</Button>
-          {node.waitForCompletion&&<p>{tr("Ждать завершения предыдущих задач")}</p>}
+          {node.waitForCompletion&&<p>{tr(node.completionJoinAny?"Достаточно завершения любой предыдущей задачи":"Ждать завершения предыдущих задач")}</p>}
           {Number(node.startAfter)>0&&<p>{tr("Начало действия (секунды от запуска)")}: {node.startAfter}</p>}
           <p>{tr("Ответственный действия")}: {node.owner?(node.owner.startsWith("team:")?tr("Команда")+": "+node.owner.slice(5):node.owner):tr("Как в правиле")}</p>
           <p>{tr("Напоминание")}: {node.reminder===""?tr("Как в правиле"):node.reminder+" "+tr("сек.")}</p>
@@ -1480,7 +1485,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
           <h4>{tr("План пробного графа")}</h4>
           <ol>{result.hypotheticalEffects.map(effect=><li key={effect.key}>
             <strong>{effect.key}</strong> · {effect.subject} · {tr(actionPriorityLabel(effect.priority))} · {effect.dueAfterSeconds.toString()} {tr("сек.")}
-            {effect.waitForCompletion&&<p>{tr("Ждать завершения предыдущих задач")}</p>}
+            {effect.waitForCompletion&&<p>{tr(effect.completionJoinAny?"Достаточно завершения любой предыдущей задачи":"Ждать завершения предыдущих задач")}</p>}
             {effect.startAfterSeconds>0n&&<p>{tr("Начало действия (секунды от запуска)")}: {effect.startAfterSeconds.toString()}</p>}
             <p>{tr("Операция владельца")}: {effect.capabilityMethod} · v{effect.capabilityVersion}</p>
             <p>{tr("Ответственный действия")}: {effect.ownerTeamId?tr("Команда")+": "+effect.ownerTeamId:effect.assigneeEmail}</p>
@@ -1504,7 +1509,7 @@ function nodeApprovalDraft(policy?:AutomationRule["approvalPolicy"]):NodeApprova
     escalationSlot:String(policy?.escalationSlot??0n),escalationApprover:policy?.escalationApprover??"",escalationAfter:String(policy?.escalationAfterSeconds??0n)};
 }
 
-const actionGraphDraft=(rule:AutomationRule)=>rule.draftActions.map(node=>({key:node.key,dependencies:node.dependsOn.join(", "),subject:node.subject,priority:node.priority,due:node.dueAfterSeconds.toString(),reminder:node.reminderAfterSeconds?.toString()??"",owner:node.ownerTeamId?"team:"+node.ownerTeamId:node.assigneeEmail,waitForCompletion:node.waitForCompletion,startAfter:node.startAfterSeconds.toString(),retry:node.retryDelaySeconds.toString(),attempts:node.retryAttemptLimit.toString(),approval:nodeApprovalDraft(node.approvalPolicy)}));
+const actionGraphDraft=(rule:AutomationRule)=>rule.draftActions.map(node=>({key:node.key,dependencies:node.dependsOn.join(", "),subject:node.subject,priority:node.priority,due:node.dueAfterSeconds.toString(),reminder:node.reminderAfterSeconds?.toString()??"",owner:node.ownerTeamId?"team:"+node.ownerTeamId:node.assigneeEmail,waitForCompletion:node.waitForCompletion,completionJoinAny:node.completionJoinAny,startAfter:node.startAfterSeconds.toString(),retry:node.retryDelaySeconds.toString(),attempts:node.retryAttemptLimit.toString(),approval:nodeApprovalDraft(node.approvalPolicy)}));
 
 export function AutomationScreen({initialInteractionId="",initialScheduleAccountId="",locale="ru-RU",initialHistoryView="",workspace}:{initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string;initialHistoryView?:string;workspace?:WorkspaceSettings|undefined}) {
   const processTextLabel=workspace?.values?.processTextField??"";
@@ -1522,7 +1527,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const validationGeneration=useRef(0);
   const [draftId,setDraftId]=useState<string>(newId);
   const [draftVersion,setDraftVersion]=useState<bigint>();
-  const [draftActions,setDraftActions]=useState<{key:string;dependencies:string;subject:string;priority:TaskPriority;due:string;reminder:string;retry:string;attempts:string;owner:string;waitForCompletion:boolean;startAfter:string;approval:NodeApprovalDraft}[]>([]);
+  const [draftActions,setDraftActions]=useState<{key:string;dependencies:string;subject:string;priority:TaskPriority;due:string;reminder:string;retry:string;attempts:string;owner:string;waitForCompletion:boolean;completionJoinAny:boolean;startAfter:string;approval:NodeApprovalDraft}[]>([]);
   const [draftCursor,setDraftCursor]=useState("");
   const [subject,setSubject]=useState("");
   const [processTextValue,setProcessTextValue]=useState("");
@@ -1712,7 +1717,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     recoveryMutation.busy||recoveryMutation.pending;
   const addDraftAction=()=>{
     if(pending||actionSource)return;
-    setDraftActions(old=>old.length>=15?old:[...old,{key:"",dependencies:"primary",subject:"",priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",retry:"0",attempts:"0",owner:"",waitForCompletion:false,startAfter:"0",approval:nodeApprovalDraft()}]);
+    setDraftActions(old=>old.length>=15?old:[...old,{key:"",dependencies:"primary",subject:"",priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",retry:"0",attempts:"0",owner:"",waitForCompletion:false,completionJoinAny:false,startAfter:"0",approval:nodeApprovalDraft()}]);
     changedRule();
   };
   const changeDraftLink=(key:string,index:number,connect:boolean)=>{
@@ -1949,7 +1954,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             dueAfterSeconds:BigInt(seconds),reminderAfterSeconds:BigInt(reminderSeconds),waitAfterSeconds:BigInt(executionSeconds),
             draftActions:draftActions.map(node=>({key:node.key.trim(),dependsOn:dependencyKeys(node.dependencies),subject:node.subject.trim(),priority:node.priority,dueAfterSeconds:BigInt(node.due||"0"),retryDelaySeconds:BigInt(node.retry||"0"),retryAttemptLimit:BigInt(node.attempts||"0"),
               ...(node.reminder===""?{}:{reminderAfterSeconds:BigInt(node.reminder)}),
-              assigneeEmail:node.owner.startsWith("team:")?"":node.owner,ownerTeamId:node.owner.startsWith("team:")?node.owner.slice(5):"",waitForCompletion:node.waitForCompletion,startAfterSeconds:BigInt(node.startAfter||"0"),
+              assigneeEmail:node.owner.startsWith("team:")?"":node.owner,ownerTeamId:node.owner.startsWith("team:")?node.owner.slice(5):"",waitForCompletion:node.waitForCompletion,completionJoinAny:node.completionJoinAny,startAfterSeconds:BigInt(node.startAfter||"0"),
               ...(node.approval.mode===AutomationApprovalMode.UNSPECIFIED?{}:{approvalPolicy:{
                 mode:node.approval.mode,firstApprover:node.approval.first,secondApprover:node.approval.mode===AutomationApprovalMode.SINGLE?"":node.approval.second,
                 delaySeconds:BigInt(node.approval.delay),expirySeconds:BigInt(node.approval.expiry),joinAny:node.approval.mode===AutomationApprovalMode.PARALLEL&&node.approval.joinAny,
@@ -2091,7 +2096,12 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               <TextField label={tr("Ключ действия")} value={node.key} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,key:event.target.value}:n));changedRule();}}/>
               <TextField label={tr("Зависимости (ключи через запятую)")} value={node.dependencies} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,dependencies:event.target.value}:n));changedRule();}}/>
               <label><input type="checkbox" checked={node.waitForCompletion} disabled={pending}
-                onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,waitForCompletion:event.target.checked}:n));changedRule();}}/> {tr("Ждать завершения предыдущих задач")}</label>
+                onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,waitForCompletion:event.target.checked,completionJoinAny:event.target.checked&&n.completionJoinAny}:n));changedRule();}}/> {tr("Ждать завершения предыдущих задач")}</label>
+              {node.waitForCompletion&&<>
+                <label><input type="checkbox" checked={node.completionJoinAny} disabled={pending}
+                  onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,completionJoinAny:event.target.checked}:n));changedRule();}}/> {tr("Достаточно завершения любой предыдущей задачи")}</label>
+                {node.completionJoinAny&&<p>{tr("Все предыдущие задачи должны быть созданы и подтверждены. Остальные задачи не отменяются.")}</p>}
+              </>}
               <TextField label={tr("Начало действия (секунды от запуска)")} value={node.startAfter} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,startAfter:event.target.value}:n));changedRule();}}/>
               <TextField label={tr("Название пробной задачи")} value={node.subject} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,subject:event.target.value}:n));changedRule();}}/>
               <SelectField label={tr("Приоритет задачи ветви")} value={node.priority} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,priority:Number(event.target.value) as TaskPriority}:n));changedRule();}}>
@@ -2578,7 +2588,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               {action.kind===AutomationActionKind.CREATE_TASK?tr("Создать задачу"):tr("Неизвестный тип действия")} · {action.taskId} · {tr("Попыток исполнения")}: {action.attemptCount.toString()}
               {action.taskSubject&&<p>{tr("Закреплённое действие")}: {action.taskSubject} · {tr(actionPriorityLabel(action.taskPriority))}
                 {action.dueAfterSeconds>0n&&<> · {tr("Относительный срок")}: {action.dueAfterSeconds.toString()} {tr("сек.")}</>}</p>}
-              {action.waitForCompletion&&<p>{tr("Ждать завершения предыдущих задач")}: {action.unfinishedPredecessorIds.join(", ")||"—"}</p>}
+              {action.waitForCompletion&&<>
+                <p>{tr(action.completionJoinAny?"Достаточно завершения любой предыдущей задачи":"Ждать завершения предыдущих задач")}: {tr(action.completionPending?"Условие завершения ещё не выполнено":"Условие завершения выполнено")}</p>
+                <p>{tr("Незавершённые предыдущие задачи")}: {action.unfinishedPredecessorIds.join(", ")||"—"}</p>
+              </>}
               <p>{tr("Операция владельца")}: {action.capabilityMethod} · v{action.capabilityVersion}</p>
               <p>{tr("Ответственный действия")}: {action.ownerTeamId?tr("Команда")+": "+action.ownerTeamId:action.assigneeEmail}</p>
               <p>{tr("Напоминание")}: {action.reminderAfterSeconds.toString()} {tr("сек.")}</p>

@@ -423,6 +423,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .collect(),
                             subject: effect.subject,
                             wait_for_completion: effect.wait_for_completion,
+                            completion_join_any: effect.completion_join_any,
                             start_after_seconds: effect.start_after_seconds.unwrap_or_default(),
                             capability_version: automation::ActionKind::CreateTask
                                 .capability_version(),
@@ -1092,6 +1093,7 @@ impl AutomationV2Service {
                         .then_some(node.retry_attempt_limit),
                     reminder_after_seconds: node.reminder_after_seconds,
                     wait_for_completion: node.wait_for_completion,
+                    completion_join_any: node.completion_join_any,
                     start_after_seconds: (node.start_after_seconds != 0)
                         .then_some(node.start_after_seconds),
                     assignee_email: (!node.assignee_email.is_empty())
@@ -1819,6 +1821,7 @@ impl AutomationV2Service {
                         retry_attempt_limit: node.retry_attempt_limit.unwrap_or_default(),
                         reminder_after_seconds: node.reminder_after_seconds,
                         wait_for_completion: node.wait_for_completion,
+                        completion_join_any: node.completion_join_any,
                         start_after_seconds: node.start_after_seconds.unwrap_or_default(),
                         assignee_email: node.assignee_email.unwrap_or_default(),
                         owner_team_id: node.owner_team_id.unwrap_or_default(),
@@ -2226,6 +2229,8 @@ impl AutomationV2Service {
                         .into(),
                         capability_version: action.capability_version,
                         wait_for_completion: action.wait_for_completion == 1,
+                        completion_join_any: action.completion_join_any == 1,
+                        completion_pending: action.completion_pending == 1,
                         start_not_before_unix_millis: action.start_not_before_unix_millis,
                         confirmed_input_digest: action.confirmed_input_digest.unwrap_or_default(),
                         confirmed_at_unix_millis: action.confirmed_at_unix_millis,

@@ -1670,6 +1670,10 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (json_type(n.value,'$.wait_for_completion') IS NOT NULL AND (
  json_type(n.value,'$.wait_for_completion') NOT IN ('true','false')
  OR (json_extract(n.value,'$.wait_for_completion')=1 AND json_array_length(n.value,'$.depends_on')=0)))
+ OR (json_type(n.value,'$.completion_join_any') IS NOT NULL AND (
+ json_type(n.value,'$.completion_join_any') NOT IN ('true','false')
+ OR (json_extract(n.value,'$.completion_join_any')=1 AND (
+ json_extract(n.value,'$.wait_for_completion') IS NOT 1 OR json_array_length(n.value,'$.depends_on')<2))))
  OR (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) k
  WHERE json_extract(k.value,'$.key')=json_extract(n.value,'$.key'))<>1
  OR EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') d
@@ -1752,6 +1756,10 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (json_type(n.value,'$.wait_for_completion') IS NOT NULL AND (
  json_type(n.value,'$.wait_for_completion') NOT IN ('true','false')
  OR (json_extract(n.value,'$.wait_for_completion')=1 AND json_array_length(n.value,'$.depends_on')=0)))
+ OR (json_type(n.value,'$.completion_join_any') IS NOT NULL AND (
+ json_type(n.value,'$.completion_join_any') NOT IN ('true','false')
+ OR (json_extract(n.value,'$.completion_join_any')=1 AND (
+ json_extract(n.value,'$.wait_for_completion') IS NOT 1 OR json_array_length(n.value,'$.depends_on')<2))))
  OR (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) k
  WHERE json_extract(k.value,'$.key')=json_extract(n.value,'$.key'))<>1
  OR EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') d
@@ -2088,6 +2096,7 @@ CREATE VIEW crm_activity_automation_action_dependencies AS
  SELECT i.tenant,i.run_seq,i.action_number,p.action_number AS predecessor_number,
  p.effect_key AS predecessor_key,d.value AS dependency_key,
  COALESCE(json_extract(n.value,'$.wait_for_completion'),0) AS wait_for_completion,
+ COALESCE(json_extract(n.value,'$.completion_join_any'),0) AS completion_join_any,
  EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=p.tenant AND t.id=p.effect_key
  AND json_extract(t.state,'$.status')='completed') AS task_completed
  FROM crm_activity_automation_action_intents i
@@ -2103,6 +2112,19 @@ CREATE VIEW crm_activity_automation_action_dependencies AS
  AND p.action_number=CASE WHEN d.value='primary' THEN 1 ELSE CAST(predecessor.key AS INTEGER)+2 END
  AND p.action_number<i.action_number;
 
+-- A human completion condition is independent from confirmation of creation.
+-- Aggregate once from the original dependency rows; ANY never waives a receipt.
+CREATE VIEW crm_activity_automation_action_dependency_state AS
+ SELECT d.tenant,d.run_seq,d.action_number,
+ MIN(c.action_number IS NOT NULL) AS confirmations_ready,
+ CASE WHEN MAX(d.wait_for_completion)=0 THEN 0
+ WHEN MAX(d.completion_join_any)=1 THEN MAX(d.task_completed)=0
+ ELSE MIN(d.task_completed)=0 END AS completion_pending
+ FROM crm_activity_automation_action_dependencies d
+ LEFT JOIN crm_activity_automation_action_confirmations c
+ ON c.tenant=d.tenant AND c.run_seq=d.run_seq AND c.action_number=d.predecessor_number
+ GROUP BY d.tenant,d.run_seq,d.action_number;
+
 CREATE VIEW crm_activity_automation_action_dependencies_ready AS
  SELECT i.tenant,i.run_seq,i.action_number
  FROM crm_activity_automation_action_intents i
@@ -2111,11 +2133,9 @@ CREATE VIEW crm_activity_automation_action_dependencies_ready AS
  WHERE (CASE WHEN i.action_number=1 THEN 1 ELSE
  json_type(COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]'),
  '$['||(i.action_number-2)||'].depends_on')='array' END)
- AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies d
- LEFT JOIN crm_activity_automation_action_confirmations c
- ON c.tenant=d.tenant AND c.run_seq=d.run_seq AND c.action_number=d.predecessor_number
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_dependency_state d
  WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number
- AND (c.action_number IS NULL OR (d.wait_for_completion=1 AND d.task_completed=0)));
+ AND (d.confirmations_ready=0 OR d.completion_pending=1));
 
 CREATE TRIGGER crm_activity_automation_action_confirmation_guard
 BEFORE INSERT ON crm_activity_automation_action_confirmations
@@ -2496,14 +2516,9 @@ CREATE VIEW crm_activity_automation_action_human_wait AS
  FROM crm_activity_automation_action_budget b
  WHERE b.receipt_exists=0 AND b.attempts<b.attempt_limit AND b.rejected=0
  AND b.approval_status NOT IN ('rejected','expired','superseded','cancelled')
- AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies d
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependency_state d
  WHERE d.tenant=b.tenant AND d.run_seq=b.run_seq AND d.action_number=b.action_number
- AND d.wait_for_completion=1 AND d.task_completed=0)
- AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies d
- LEFT JOIN crm_activity_automation_action_confirmations c ON c.tenant=d.tenant
- AND c.run_seq=d.run_seq AND c.action_number=d.predecessor_number
- WHERE d.tenant=b.tenant AND d.run_seq=b.run_seq AND d.action_number=b.action_number
- AND c.action_number IS NULL);
+ AND d.confirmations_ready=1 AND d.completion_pending=1);
 
 -- A rejected claim (or legacy single effect) is a run-wide rejection.
 -- A recorded graph rejection is terminal only after every independent
