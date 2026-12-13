@@ -58,6 +58,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Ошибка допуска зафиксирована":["Admission failure recorded","Zapisano błąd dopuszczenia"],
   "Исход допуска неизвестен":["Admission outcome unknown","Wynik dopuszczenia nieznany"],
   "Только с неизвестными исходами допусков":["Only runs with unknown admission outcomes","Tylko uruchomienia z nieznanymi wynikami dopuszczeń"],
+  "Ожидают моего согласования":["Awaiting my approval","Oczekują na moje zatwierdzenie"],
   "Допусков с неизвестным исходом":["Admissions with unknown outcome","Dopuszczenia z nieznanym wynikiem"],
   "Исполнитель попытки":["Attempt actor","Wykonawca próby"],
   "Защитный предел циклов графа":["Graph coordination round ceiling","Limit bezpieczeństwa cykli grafu"],
@@ -1551,6 +1552,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [runStatus,setRunStatus]=useState(initialHistoryView==="pending"?AutomationRunStatus.PENDING:initialHistoryView==="cancelled"?AutomationRunStatus.CANCELLED:AutomationRunStatus.UNSPECIFIED);
   const [historyErrorsOnly,setHistoryErrorsOnly]=useState(initialHistoryView==="errors");
   const [unknownAdmissionsOnly,setUnknownAdmissionsOnly]=useState(false);
+  const [awaitingMyApproval,setAwaitingMyApproval]=useState(false);
   const [recoveryQueue,setRecoveryQueue]=useState<"all"|"reconcile"|"stopped">("all");
   const [lookupDraft,setLookupDraft]=useState("");
   const [lookupId,setLookupId]=useState("");
@@ -1586,10 +1588,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   });
   const runs=useQuery(useCallback(async(signal:AbortSignal)=>
     validRunVersion?api.automations.listAutomationRuns({
-      ruleId:runFilter,status:runStatus,withHistoryErrors:historyErrorsOnly,withUnknownAdmissions:unknownAdmissionsOnly,lookupId,includeSummary:!!runFilter,
+      ruleId:runFilter,status:runStatus,withHistoryErrors:historyErrorsOnly,withUnknownAdmissions:unknownAdmissionsOnly,awaitingMyApproval,lookupId,includeSummary:!!runFilter,
       needsReconciliation:recoveryQueue==="reconcile",stoppedFailuresOnly:recoveryQueue==="stopped",...(runFilter&&runVersion?{ruleVersion:BigInt(runVersion)}:{}),
       page:{pageSize:25,pageToken:runCursor}
-    },{signal}):undefined,[runFilter,runCursor,runStatus,runVersion,validRunVersion,historyErrorsOnly,unknownAdmissionsOnly,lookupId,recoveryQueue]));
+    },{signal}):undefined,[runFilter,runCursor,runStatus,runVersion,validRunVersion,historyErrorsOnly,unknownAdmissionsOnly,awaitingMyApproval,lookupId,recoveryQueue]));
   const ruleMutation=useMutation({
     storageKey:"crm.automation.rule.pending.v1",
     lookup:async({resourceId,key},signal)=>
@@ -2438,10 +2440,14 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
       <label><input type="checkbox" checked={unknownAdmissionsOnly} onChange={event=>{
         setUnknownAdmissionsOnly(event.target.checked);setRunCursor("");
       }}/> {tr("Только с неизвестными исходами допусков")}</label>
+      {isAdmin&&humanMember(me.data?.email??"")&&<label><input type="checkbox" checked={awaitingMyApproval} onChange={event=>{
+        setAwaitingMyApproval(event.target.checked);setRunStatus(AutomationRunStatus.UNSPECIFIED);setHistoryErrorsOnly(false);
+        setUnknownAdmissionsOnly(false);setRecoveryQueue("all");setRunCursor("");
+      }}/> {tr("Ожидают моего согласования")}</label>}
       <SelectField label={tr("Очередь восстановления")} value={recoveryQueue} onChange={event=>{
         const value=event.target.value;
         setRecoveryQueue(value==="reconcile"||value==="stopped"?value:"all");
-        setRunStatus(AutomationRunStatus.UNSPECIFIED);setHistoryErrorsOnly(false);setRunCursor("");
+        setRunStatus(AutomationRunStatus.UNSPECIFIED);setHistoryErrorsOnly(false);setAwaitingMyApproval(false);setRunCursor("");
       }}>
         <option value="all">{tr("Все состояния")}</option>
         <option value="reconcile">{tr("Требуется сверка квитанции")}</option>

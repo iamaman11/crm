@@ -674,6 +674,9 @@ message ListAutomationRunsRequest {
   // Historical admissions without a receipt, failure or live lease.
   // Includes recovered runs, and composes with the other filters.
   bool with_unknown_admissions = 10;
+  // Runs with an undecided approval slot currently assigned to the signed human admin.
+  // Read-only filter; does not authorize a decision. Applied before pagination and summary.
+  bool awaiting_my_approval = 11;
 }
 message AutomationRunSummary {
   int64 total = 1;

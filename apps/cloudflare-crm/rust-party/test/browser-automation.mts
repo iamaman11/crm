@@ -738,7 +738,12 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await page.goto(dealReturnUrl.toString());
      await page.getByRole("button",{name:"Одобрить запуск",exact:true}).waitFor();
      await reloadDocument();
+     const approvalQueue=page.getByRole("region",{name:"История автоматизации"}).getByLabel("Ожидают моего согласования",{exact:true});
+     await approvalQueue.check();
+     await expect(page.getByRole("button",{name:"Одобрить запуск",exact:true})).toBeVisible();
      await mutation(page.getByRole("button",{name:"Одобрить запуск",exact:true}),AutomationService.method.decideAutomationApproval);
+     await expect(page.getByRole("button",{name:"Одобрить запуск",exact:true})).toHaveCount(0);
+     await approvalQueue.uncheck();
      await page.getByText("Готово к исполнению",{exact:true}).waitFor();
      await reloadDocument();await page.getByText("Готово к исполнению",{exact:true}).waitFor();
      await page.getByRole("heading",{name:"Ожидает срока",exact:true}).waitFor();

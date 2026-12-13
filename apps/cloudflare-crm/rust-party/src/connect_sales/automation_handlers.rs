@@ -940,6 +940,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             needs_reconciliation: input.needs_reconciliation,
             stopped_failures_only: input.stopped_failures_only,
             with_unknown_admissions: input.with_unknown_admissions,
+            awaiting_my_approval: input.awaiting_my_approval,
         };
         let mut rows = automation::list_runs(&db, &self.actor, &criteria, after, size + 1).await?;
         let next = if rows.len() > size as usize {

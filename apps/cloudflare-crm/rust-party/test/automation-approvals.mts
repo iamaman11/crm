@@ -178,6 +178,20 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   // Serial: no second vote before the first; no service, Viewer or cross-tenant vote.
   const serial=await scenario("serial",Mode.SERIAL,12n);
   const a=serial.input("first"),b=serial.input("second");
+  const assertMyQueue=async(identity:string,ruleId:string,expected:string[])=>{
+    const response=await fixtureRpc(dispatch,methods.listAutomationRuns,identity,{
+      ruleId,awaitingMyApproval:true,includeSummary:true,page:{pageSize:1}
+    });
+    assert.equal(response.status,200);
+    assert.deepEqual(response.body.runs.map(run=>run.taskId),expected);
+    assert.equal(response.body.summary?.total,BigInt(expected.length));
+    assert.equal(response.body.pageInfo?.nextPageToken??"","");
+  };
+  await assertMyQueue(admin,a.ruleId,[serial.run.taskId]);
+  await assertMyQueue(reviewer,a.ruleId,[]);
+  await assertMyQueue(viewer,a.ruleId,[]);
+  await assertMyQueue(knownService,a.ruleId,[]);
+  await assertMyQueue(tenantB,a.ruleId,[]);
   assert.equal((await fixtureRpcError(dispatch,methods.decideAutomationApproval,viewer,a)).status,403);
   assert.equal((await fixtureRpcError(dispatch,methods.decideAutomationApproval,knownService,a)).status,403);
   assert.equal((await fixtureRpcError(dispatch,methods.decideAutomationApproval,tenantB,a)).status,404);
@@ -186,12 +200,16 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   const saved=await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,a);
   assert.equal(saved.status,200);assert.equal(saved.body.evidence?.actor,first);
   assert.equal(saved.body.evidence?.slot,1);
+  await assertMyQueue(admin,a.ruleId,[]);
+  await assertMyQueue(reviewer,a.ruleId,[serial.run.taskId]);
   assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,a)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,methods.decideAutomationApproval,admin,{...a,decision:Decision.REJECT})).status,409);
   const proof=await serial.get(a.precondition.idempotencyKey);
   assert.deepEqual(proof.confirmedApproval,saved.body.evidence);assert.equal(proof.confirmedMutation?.resourceVersion,1n);
   await tick();assert.equal(await count(serial.run.taskId),0);
   assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,b)).status,200);
+  await assertMyQueue(admin,a.ruleId,[]);
+  await assertMyQueue(reviewer,a.ruleId,[]);
   const gate=(await serial.get()).run?.approvalGate;assert.ok(gate);
   if(gate.status===Gate.WAITING_TIME){await tick();assert.equal(await count(serial.run.taskId),0);}
   await new Promise(resolve=>setTimeout(resolve,Math.max(0,Number(gate.notBeforeUnixMillis)-Date.now()+150)));
@@ -202,8 +220,12 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   // Parallel join: independently authorized distinct slots, reverse ordering.
   const parallel=await scenario("parallel",Mode.PARALLEL);
   const secondVote=parallel.input("second");
+  await assertMyQueue(admin,secondVote.ruleId,[parallel.run.taskId]);
+  await assertMyQueue(reviewer,secondVote.ruleId,[parallel.run.taskId]);
   const secondSaved=await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,secondVote);
   assert.equal(secondSaved.status,200);
+  await assertMyQueue(admin,secondVote.ruleId,[parallel.run.taskId]);
+  await assertMyQueue(reviewer,secondVote.ruleId,[]);
   await tick();assert.equal(await count(parallel.run.taskId),0);
   const readJoin=()=>parallel.get(secondVote.precondition.idempotencyKey);
   const beforeReload=await readJoin();
@@ -302,6 +324,8 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   assert.equal((await fixtureRpcError(dispatch,methods.decideAutomationApproval,reviewer,transfer)).status,403);
   const transferred=await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,transfer);
   assert.equal(transferred.status,200);assert.equal(transferred.body.evidence?.delegateEmail,second);
+  await assertMyQueue(admin,transfer.ruleId,[]);
+  await assertMyQueue(reviewer,transfer.ruleId,[delegated.run.taskId]);
   assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,transfer)).body.receipt?.replayed,true);
   assert.equal((await delegated.get(transfer.precondition.idempotencyKey)).confirmedApproval?.delegateEmail,second);
   assert.equal((await any.get(transfer.precondition.idempotencyKey)).confirmedApproval,undefined);

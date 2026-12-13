@@ -2298,7 +2298,12 @@ fn run_filter() -> String {
              AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_human_wait h \
                WHERE h.tenant=a.tenant AND h.run_seq=a.seq)))) \
          AND (?=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_admission_evidence d \
-           WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.outcome='unknown'))"
+           WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.outcome='unknown')) \
+         AND (?=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g \
+           WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.gate_status='waiting_approval' \
+           AND ((COALESCE(NULLIF(g.first_delegate,''),g.first_approver)=? AND g.first_decision IS NULL) \
+             OR (COALESCE(NULLIF(g.second_delegate,''),g.second_approver)=? AND g.second_approver<>'' \
+               AND g.second_decision IS NULL AND (g.mode='parallel' OR g.first_decision='approve')))))"
     )
 }
 
@@ -2311,9 +2316,18 @@ pub(super) struct RunFilter<'a> {
     pub needs_reconciliation: bool,
     pub stopped_failures_only: bool,
     pub with_unknown_admissions: bool,
+    pub awaiting_my_approval: bool,
 }
 
 fn run_filter_bindings(principal: &access::Actor, filter: &RunFilter<'_>) -> Vec<JsValue> {
+    let approval_actor = if principal.role == "admin"
+        && principal.scope_grant_id.is_none()
+        && !principal.identity.starts_with("service:")
+    {
+        principal.identity.as_str()
+    } else {
+        ""
+    };
     vec![
         JsValue::from_str(&principal.tenant),
         JsValue::from_str(&principal.identity),
@@ -2348,6 +2362,9 @@ fn run_filter_bindings(principal: &access::Actor, filter: &RunFilter<'_>) -> Vec
         } else {
             0.0
         }),
+        JsValue::from_f64(if filter.awaiting_my_approval { 1.0 } else { 0.0 }),
+        JsValue::from_str(approval_actor),
+        JsValue::from_str(approval_actor),
     ]
 }
 
