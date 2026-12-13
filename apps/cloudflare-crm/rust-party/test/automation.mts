@@ -120,7 +120,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(list.status,200,formatRpcFailure(list));
    assert.equal(list.body.drafts.find(item=>item.candidate?.ruleId===ruleId)?.draftVersion,2n);
    assert.equal((await fixtureRpcError(dispatch,automation.listAutomationDrafts,viewer,{})).status,403);
-   const draftCatalog=(baseState:AutomationDraftBaseState,search=suffix,pageToken="")=>
+   const draftCatalog=(baseState:AutomationDraftBaseState,search:string=suffix,pageToken="")=>
      fixtureRpc(dispatch,automation.listAutomationDrafts,admin,{baseState,search,page:{pageSize:1,pageToken}});
    const currentDraft=await draftCatalog(AutomationDraftBaseState.CURRENT,"Second "+suffix);
    assert.equal(currentDraft.status,200,formatRpcFailure(currentDraft));
@@ -207,7 +207,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      ...active,precondition:{idempotencyKey:"catalog-active-"+suffix}
    })).status,200);
    const beforeCatalog=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
-   const catalog=(lifecycle:AutomationRuleLifecycle,search=suffix,pageToken="")=>
+   const catalog=(lifecycle:AutomationRuleLifecycle,search:string=suffix,pageToken="")=>
      fixtureRpc(dispatch,automation.listAutomationRules,viewer,{lifecycle,search,page:{pageSize:1,pageToken}});
    for(const [state,id] of [[AutomationRuleLifecycle.ACTIVE,activeId],
      [AutomationRuleLifecycle.DISABLED,"clone-"+suffix],[AutomationRuleLifecycle.RETIRED,ruleId]] as const){
@@ -246,7 +246,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      auditCursor=result.body.pageInfo?.nextPageToken??"";
    }while(auditCursor);
    assert.deepEqual(auditIds,subjectAudit.map(row=>row.id));
-   assert.equal((await fixtureRpcError(dispatch,member.listAdministrativeAudit,admin,{...auditFilter,subjectId:otherDraftId,page:{pageToken:auditIds[0]}})).status,400);
+   const wrongSubjectCursor=auditIds[0];
+   assert.ok(wrongSubjectCursor);
+   assert.equal((await fixtureRpcError(dispatch,member.listAdministrativeAudit,admin,{...auditFilter,subjectId:otherDraftId,page:{pageToken:wrongSubjectCursor}})).status,400);
    assert.equal((await fixtureRpcError(dispatch,member.listAdministrativeAudit,admin,{subjectId:"x".repeat(201)})).status,400);
    assert.equal((await fixtureRpcError(dispatch,member.listAdministrativeAudit,viewer,auditFilter)).status,403);
    const foreignAudit=await fixtureRpcRace(dispatch,member.listAdministrativeAudit,tenantB,auditFilter);
