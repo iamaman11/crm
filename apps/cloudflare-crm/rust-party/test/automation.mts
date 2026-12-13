@@ -3863,6 +3863,59 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      native_reload:true,original_task_receipts:true,tenant_isolation:true,disable_fence:true}));
  })();
 
+ // A human edit after publication must win over the pinned stale Task CAS.
+ // No downstream reminder/completion and no retry can overwrite the newer owner revision.
+ await (async function staleSelectedTask() {
+   const suffix=randomUUID(),ruleId="w10-stale-target-"+suffix,taskId="w10-stale-task-"+suffix;
+   const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"stale-"+label+"-"+suffix,...(expectedVersion===undefined?{}:{expectedVersion})});
+   const start=Date.now()+120_000;
+   assert.equal((await fixtureRpc(dispatch,tasks.createTask,admin,{
+     taskId,accountId,subject:"Initial title",priority:TaskPriority.NORMAL,
+     assigneeEmail:"native-a@example.test",precondition:key("create")
+   })).status,200);
+   const target={taskId,version:1n};
+   const rule={ruleId,trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,omitPrimaryTask:true,
+     taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",dueAfterSeconds:0n,
+     scheduleAccountId:accountId,scheduleStartMillis:BigInt(start),scheduleIntervalSeconds:0n,
+     draftActions:[
+       {key:"edit",kind:2,existingTask:target,dependsOn:[],subject:"Automation title"},
+       {key:"finish",kind:4,existingTask:target,dependsOn:["edit"],subject:""}
+     ]};
+   const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,precondition:key("publish")});
+   assert.equal(published.status,200,formatRpcFailure(published));
+   const changed=await fixtureRpc(dispatch,tasks.updateTask,admin,{
+     taskId,subject:{operation:{case:"set",value:"Human title"}},precondition:key("human",1n)
+   });
+   assert.equal(changed.status,200,formatRpcFailure(changed));
+   assert.equal(changed.body.task?.version,2n);
+   const readTask=()=>sql("SELECT version,state,actor FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",taskId);
+   const [before]=await readTask();
+   assert.equal(JSON.parse(String(before?.state)).subject,"Human title");
+   const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(start)})).outcome,"ok");
+   await tick();await tick();
+   const read={ruleId,sourceType:AutomationTrigger.SCHEDULE_DUE,sourceId:"schedule-"+start,expectedRuleVersion:1n};
+   const first=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read);
+   assert.equal(first.status,200,formatRpcFailure(first));
+   const run=first.body.run;assert.ok(run);
+   assert.notEqual(run.status,AutomationRunStatus.COMMITTED);
+   assert.deepEqual(run.actionEvidence.map(action=>action.expectedResourceVersion),[1n,2n]);
+   assert.ok(run.actionEvidence.every(action=>!action.confirmedRequestId));
+   const failures=()=>sql("SELECT f.action_number,f.failure_kind,f.error_code FROM crm_activity_automation_action_failures f JOIN crm_activity_automation_runs a ON a.tenant=f.tenant AND a.seq=f.run_seq WHERE a.tenant=? AND a.rule_id=? ORDER BY f.action_number,f.run_attempt","tenant-a",ruleId);
+   const failure=await failures();
+   assert.deepEqual(failure,[{action_number:2,failure_kind:"rejected",error_code:"ACTIVITIES_TASK_VERSION_CONFLICT"}]);
+   const admissions=()=>sql("SELECT d.action_number,d.run_attempt FROM crm_activity_automation_action_admissions d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? ORDER BY d.action_number,d.run_attempt","tenant-a",ruleId);
+   const initialAdmissions=await admissions();
+   assert.equal(initialAdmissions.length,1);assert.equal(initialAdmissions[0]?.action_number,2);
+   await reloadAutomationWorker();await tick();await tick();
+   assert.deepEqual(await readTask(),[before]);
+   assert.deepEqual(await failures(),failure);
+   assert.deepEqual(await admissions(),initialAdmissions);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND json_extract(state,'$.task_id')=?","tenant-a",taskId))[0]?.n,2);
+   assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",run.taskId),[]);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:key("disable",1n)})).status,200);
+   console.log(JSON.stringify({event:"crm.native-w10-stale-selected-task",result:"PASS",human_cas_preserved:true,terminal_rejection:true,no_downstream_effect:true,no_retry_after_reload:true}));
+ })();
+
  // A native wait is independent of approval and persists across rule revisions.
  await (async function durableWait() {
    const suffix=randomUUID(),person="w8-wait-"+suffix+"@example.test";

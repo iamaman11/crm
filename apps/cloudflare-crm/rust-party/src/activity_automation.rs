@@ -534,9 +534,10 @@ impl RunRow {
                                 action.action_number > 1
                                     && action.effect_key != action.resource_id
                                     && (if let Some(target) = &action.existing_task {
-                                        let mut prior = actions[..index].iter().filter(|previous| {
-                                            previous.existing_task.as_ref() == Some(target)
-                                        });
+                                        let mut prior =
+                                            actions[..index].iter().filter(|previous| {
+                                                previous.existing_task.as_ref() == Some(target)
+                                            });
                                         action.resource_id == target.task_id
                                             && action.expected_resource_version
                                                 == target.version + prior.clone().count() as i64
