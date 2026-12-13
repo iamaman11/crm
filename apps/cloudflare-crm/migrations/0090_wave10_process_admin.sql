@@ -1675,7 +1675,8 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task')
  OR (json_extract(n.value,'$.kind')='update_task' AND (
  (json_extract(n.value,'$.target_action_key')='source-task' AND (
- NEW.trigger_kind NOT IN ('task_overdue','task_assignment_changed') OR CAST(n.key AS INTEGER)<>json_array_length(NEW.draft_actions_json)-1
+ (NEW.trigger_kind<>'task_overdue' AND NEW.is_task_assignment_changed<>1)
+ OR CAST(n.key AS INTEGER)<>json_array_length(NEW.draft_actions_json)-1
  OR json_array_length(n.value,'$.depends_on')<>json_array_length(NEW.draft_actions_json)
  OR NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value='primary')
  OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) p WHERE p.key<>n.key
@@ -1802,7 +1803,8 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task')
  OR (json_extract(n.value,'$.kind')='update_task' AND (
  (json_extract(n.value,'$.target_action_key')='source-task' AND (
- NEW.trigger_kind NOT IN ('task_overdue','task_assignment_changed') OR CAST(n.key AS INTEGER)<>json_array_length(NEW.draft_actions_json)-1
+ (NEW.trigger_kind<>'task_overdue' AND NEW.is_task_assignment_changed<>1)
+ OR CAST(n.key AS INTEGER)<>json_array_length(NEW.draft_actions_json)-1
  OR json_array_length(n.value,'$.depends_on')<>json_array_length(NEW.draft_actions_json)
  OR NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value='primary')
  OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) p WHERE p.key<>n.key

@@ -566,6 +566,51 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      original_task_receipts:true,actor_reassignment:true,team_reassignment:true,
      read_and_subject_ignored:true,replay_once:true,tenant_isolation:true}));
 
+   // The new assignment-triggered mutation operates on the original
+   // source revision, not on the follow-up task or an invented snapshot.
+   const sourceMutationId="w10-assignment-mutation-"+suffix;
+   const targetId="w10-assignment-target-"+suffix;
+   const patchRule={...taskPut,ruleId:sourceMutationId,
+     draftActions:[{key:"assign-back",kind:2,targetActionKey:"source-task",dependsOn:["primary"],subject:"",
+       assigneeEmail:"native-a@example.test",priority:TaskPriority.URGENT}],
+     conditions:{anyOf:[{allOf:[{field:AutomationConditionField.ACCOUNT_ID,
+       operator:AutomationConditionOperator.EQUAL,textOperand:caseAccountId}]}]},
+     precondition:key("source-mutation-rule")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,patchRule)).status,200);
+   assert.equal((await fixtureRpc(dispatch,tasks.createTask,admin,{taskId:targetId,accountId:caseAccountId,
+     subject:"Existing assigned task",assigneeEmail:"native-a@example.test",priority:2,precondition:key("source-mutation-task")})).status,200);
+   assert.equal((await fixtureRpc(dispatch,tasks.updateTask,admin,{taskId:targetId,assigneeEmail:person,
+     precondition:key("source-mutation-assign",1n)})).status,200);
+   const previewInput={ruleId:sourceMutationId,version:1n,taskAssignment:{recordId:targetId,accountId:caseAccountId,sourceVersion:2n,
+     previousAssignment:"actor",currentAssignment:"actor",previousAssignee:"native-a@example.test",currentAssignee:person}};
+   const sourcePreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,previewInput);
+   assert.equal(sourcePreview.status,200,formatRpcFailure(sourcePreview));
+   assert.equal(sourcePreview.body.hypotheticalEffects[1]?.resourceId,targetId);
+   assert.equal(sourcePreview.body.hypotheticalEffects[1]?.expectedResourceVersion,2n);
+   assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,viewer,{
+     ...previewInput,taskAssignment:{...previewInput.taskAssignment,sourceVersion:99n}
+   })).status,404);
+   await tick();await tick();
+   const sourceRuns=()=>sql("SELECT source_version,source_id,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_task_assignment_id=? ORDER BY source_version","tenant-a",sourceMutationId,targetId);
+   const originalRuns=await sourceRuns();
+   assert.deepEqual(originalRuns.map(row=>[row.source_version,row.status]),[[2,"committed"]]);
+   const originalRead={ruleId:sourceMutationId,sourceType:7,sourceId:String(originalRuns[0]?.source_id),expectedRuleVersion:1n};
+   const originalRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,originalRead)).body.run;
+   const originalEffect=originalRun?.actionEvidence[1];assert.ok(originalEffect);
+   assert.equal(originalEffect.resourceId,targetId);assert.equal(originalEffect.expectedResourceVersion,2n);
+   const [targetRecord]=await sql("SELECT version,state,actor FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",targetId);
+   assert.equal(Number(targetRecord?.version),3);
+   const targetState=JSON.parse(String(targetRecord?.state));
+   assert.equal(targetState.owner.actor_id,"native-a@example.test");assert.equal(targetState.priority,"urgent");
+   assert.equal(targetState.subject,"Existing assigned task");assert.equal(targetRecord?.actor,"service:crm-automation");
+   const [originalReceipt]=await sql("SELECT state,original_request_id FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",originalEffect.taskId);
+   assert.equal(originalReceipt?.original_request_id,originalEffect.confirmedRequestId);
+   assert.equal(JSON.parse(String(originalReceipt?.state)).task_id,targetId);
+   await reloadAutomationWorker();await tick();
+   assert.deepEqual(await sourceRuns(),originalRuns,"a rule cannot consume its own reassignment receipt");
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...patchRule,enabled:false,precondition:key("source-mutation-disable",1n)})).status,200);
+   console.log(JSON.stringify({event:"crm.native-w10-existing-assigned-task",result:"PASS",source_version:2,original_owner_receipt:true,no_self_retrigger:true,reload:true}));
+
    // Approval is also available for an actual overdue timer. Use a dedicated
    // Account condition so the rule cannot authorize unrelated fixture Tasks.
    const overdueRuleId="w8-overdue-gate-"+suffix;
