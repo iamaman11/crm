@@ -1971,7 +1971,7 @@ const RUN_SELECT: &str = concat!(
     " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
     "'retry_not_before_unix_millis',(SELECT CASE WHEN b.receipt_exists=0 AND b.rejected=0",
     " AND b.attempts<b.attempt_limit AND a.status='pending' AND a.cancel_request_id IS NULL AND a.source_stale=0",
-    " AND (a.graph_task_intents_json<>'[]' OR a.lease_until_unix_millis<=unixepoch('now')*1000)",
+    " AND (a.graph_task_intents_json<>'[]' OR (a.failure_kind<>'rejected' AND a.lease_until_unix_millis<=unixepoch('now')*1000))",
     " THEN b.retry_not_before_unix_millis ELSE 0 END FROM crm_activity_automation_action_budget b",
     " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
     "'retry_due',(SELECT b.retry_not_before_unix_millis<=unixepoch('now')*1000 FROM crm_activity_automation_action_budget b",
