@@ -392,6 +392,7 @@ pub(super) struct ActionEvidenceRow {
     pub effect_key: String,
     pub depends_on_task_ids: Vec<String>,
     pub due_delay_seconds: i64,
+    pub reminder_after_seconds: i64,
     pub retry_delay_seconds: i64,
     pub attempt_limit: i64,
     pub retry_not_before_unix_millis: i64,
@@ -469,6 +470,8 @@ impl RunRow {
                 && actions.iter().enumerate().all(|(index, action)| {
                     action.action_number as usize == index + 1
                         && action.action_kind == "create_task"
+                        && (0..=action.due_delay_seconds).contains(&action.reminder_after_seconds)
+                        && (index != 0 || action.reminder_after_seconds == self.reminder_after_seconds)
                         && (1..=3600).contains(&action.retry_delay_seconds)
                         && (index != 0 || action.retry_delay_seconds == self.retry_delay_seconds)
                         && action.attempt_count == self.attempt_count
@@ -1182,8 +1185,15 @@ pub(super) fn draft_actions(
 /// even if the representative source does not produce an executable plan.
 pub(super) fn normalize_task_nodes(
     actions: &[crm_activities::automation::TaskActionNode],
-    reminder_after_seconds: i64,
+    input: &RuleInput,
 ) -> Result<Vec<crm_activities::automation::TaskActionNode>, ConnectError> {
+    let conditions = RuleConditions::decode(&input.conditions_json)
+        .map_err(|error| invalid_code(error.code))?;
+    let shortest_due = conditions
+        .iter()
+        .flat_map(|conditions| &conditions.any_of)
+        .filter_map(|group| group.task_action.as_ref()?.due_after_seconds)
+        .fold(input.due_after_seconds, i64::min);
     let mut ordered = crm_activities::automation::ordered_task_nodes(actions)
         .map_err(|error| invalid_code(error.code))?
         .into_iter()
@@ -1191,10 +1201,9 @@ pub(super) fn normalize_task_nodes(
         .collect::<Vec<_>>();
     for node in &mut ordered {
         node.depends_on.sort_unstable();
-        if node
-            .due_after_seconds
-            .is_some_and(|seconds| seconds < reminder_after_seconds)
-        {
+        let reminder = node.reminder_after_seconds.unwrap_or(input.reminder_after_seconds);
+        let due = node.due_after_seconds.unwrap_or(shortest_due);
+        if reminder > due {
             return Err(invalid("ACTIVITIES_AUTOMATION_BRANCH_DEADLINE_INVALID"));
         }
     }
@@ -1204,7 +1213,7 @@ pub(super) fn normalize_task_nodes(
 fn normalize_rule(input: &mut RuleInput, version: i64) -> Result<AutomationRule, ConnectError> {
     if !input.draft_actions_json.is_empty() {
         let actions = draft_actions(&input.draft_actions_json)?;
-        let ordered = normalize_task_nodes(&actions, input.reminder_after_seconds)?;
+        let ordered = normalize_task_nodes(&actions, input)?;
         input.draft_actions_json = if ordered.is_empty() {
             String::new()
         } else {
@@ -2023,6 +2032,10 @@ const RUN_SELECT: &str = concat!(
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].due_after_seconds')",
     " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant",
     " AND v.rule_id=a.rule_id AND v.version=a.rule_version),a.task_due_delay_seconds) END,",
+    "'reminder_after_seconds',COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
+    " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].reminder_after_seconds') END,",
+    " json_extract(v.state,'$.reminder_after_seconds')) FROM crm_activity_automation_rule_versions v",
+    " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0),",
     "'retry_delay_seconds',COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].retry_delay_seconds') END,",
     " NULLIF(json_extract(v.state,'$.retry_delay_seconds'),0)) FROM crm_activity_automation_rule_versions v",
@@ -2058,7 +2071,8 @@ const RUN_SELECT: &str = concat!(
     "'pinned_due_after_seconds',COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].due_after_seconds'),a.task_due_delay_seconds),",
     "'pinned_task_priority',json_extract(e.intent_json,'$.priority'),",
-    "'pinned_reminder_after_seconds',COALESCE(json_extract(v.state,'$.reminder_after_seconds'),0))",
+    "'pinned_reminder_after_seconds',COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
+    " '$['||(e.action_number-2)||'].reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0))",
     " FROM crm_activity_automation_approval_state g JOIN crm_activity_automation_rule_versions v",
     " ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version",
     " WHERE g.tenant=e.tenant AND g.run_seq=e.run_seq AND g.action_number=e.action_number)),",
@@ -3464,9 +3478,9 @@ async fn execute_graph_action(
                 .map_err(|error| invalid_code(error.code))?,
         );
     }
-    if row.reminder_after_seconds > 0 {
+    if action.reminder_after_seconds > 0 {
         input.reminder_at_unix_nanos = Some(
-            crm_activities::automation::deadline_from_attempt(anchor, row.reminder_after_seconds)
+            crm_activities::automation::deadline_from_attempt(anchor, action.reminder_after_seconds)
                 .map_err(|error| invalid_code(error.code))?,
         );
     }

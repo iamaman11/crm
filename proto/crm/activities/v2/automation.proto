@@ -538,6 +538,8 @@ message AutomationActionEvidence {
   AutomationApprovalGate action_approval_gate = 17;
   bool can_recover = 18;
   AutomationActionRecovery recovery = 19;
+  // Effective reminder offset pinned to the original action; zero = none.
+  int64 reminder_after_seconds = 20;
 }
 message AutomationRun {
   string rule_id = 1;
@@ -779,6 +781,8 @@ message AutomationSimulationTaskNode {
   // Zero inherits the rule cap; 1..5 may further restrict an action.
   int64 retry_attempt_limit = 7;
   AutomationApprovalPolicy approval_policy = 8;
+  // Absent inherits rule reminder; zero explicitly disables it.
+  optional int64 reminder_after_seconds = 9;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -793,6 +797,7 @@ message AutomationSimulationTaskEffect {
   // The planned effect requires approval; a simulation never grants it.
   bool approval_required = 9;
   AutomationApprovalPolicy action_approval_policy = 10;
+  int64 reminder_after_seconds = 11;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

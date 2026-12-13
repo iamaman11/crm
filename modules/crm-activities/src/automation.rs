@@ -691,6 +691,9 @@ pub struct TaskActionNode {
     pub retry_attempt_limit: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_policy: Option<crate::automation_approvals::ActionApprovalPolicy>,
+    // None inherits the rule. Some(0) explicitly disables the reminder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminder_after_seconds: Option<i64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -707,6 +710,7 @@ pub struct PlannedTaskEffect {
     pub retry_delay_seconds: Option<i64>,
     pub retry_attempt_limit: Option<i64>,
     pub approval_policy: Option<crate::automation_approvals::ActionApprovalPolicy>,
+    pub reminder_after_seconds: Option<i64>,
 }
 
 impl PlannedTaskEffect {
@@ -744,6 +748,10 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
             || node
                 .due_after_seconds
                 .is_some_and(|seconds| !(1..=31_536_000).contains(&seconds))
+            || node.reminder_after_seconds.is_some_and(|seconds| {
+                !(0..=31_536_000).contains(&seconds)
+                    || node.due_after_seconds.is_some_and(|due| seconds > due)
+            })
             || node
                 .retry_delay_seconds
                 .is_some_and(|seconds| !(1..=3600).contains(&seconds))
@@ -818,6 +826,7 @@ impl PlannedAutomationTask {
             retry_delay_seconds: None,
             retry_attempt_limit: None,
             approval_policy: None,
+            reminder_after_seconds: None,
         }];
         for node in ordered {
             let identity = serde_json::to_vec(&(self.task_id.as_str(), node.key.as_str()))
@@ -849,6 +858,7 @@ impl PlannedAutomationTask {
                 retry_delay_seconds: node.retry_delay_seconds,
                 retry_attempt_limit: node.retry_attempt_limit,
                 approval_policy: node.approval_policy.clone(),
+                reminder_after_seconds: node.reminder_after_seconds,
             });
         }
         if self.condition_outcome != ConditionOutcome::Matched {
@@ -1513,6 +1523,7 @@ mod tests {
             retry_delay_seconds: None,
             retry_attempt_limit: None,
             approval_policy: None,
+            reminder_after_seconds: None,
         };
         let left = node("left", &["primary"]);
         let right = node("right", &["primary"]);
@@ -1574,6 +1585,7 @@ mod tests {
             retry_delay_seconds: None,
             retry_attempt_limit: None,
             approval_policy: None,
+            reminder_after_seconds: None,
         };
         for nodes in [
             vec![node("a", &["b"]), node("b", &["a"])],

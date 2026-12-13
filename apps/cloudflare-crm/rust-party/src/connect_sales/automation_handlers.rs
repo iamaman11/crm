@@ -345,7 +345,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             }
             hypothetical_actions = automation::normalize_task_nodes(
                 &hypothetical_actions,
-                candidate.reminder_after_seconds,
+                candidate,
             )?;
         }
         let preview = automation::simulate(
@@ -426,6 +426,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
                             }
                             .into(),
                             due_after_seconds: effect.due_after_seconds.unwrap_or_default(),
+                            reminder_after_seconds: effect
+                                .reminder_after_seconds
+                                .unwrap_or(preview.rule.reminder_after_seconds),
                             retry_delay_seconds: effect
                                 .retry_delay_seconds
                                 .unwrap_or(retry_delay_seconds),
@@ -1061,6 +1064,7 @@ impl AutomationV2Service {
                         .then_some(node.retry_delay_seconds),
                     retry_attempt_limit: (node.retry_attempt_limit != 0)
                         .then_some(node.retry_attempt_limit),
+                    reminder_after_seconds: node.reminder_after_seconds,
                     approval_policy: node
                         .approval_policy
                         .as_option()
@@ -1779,6 +1783,7 @@ impl AutomationV2Service {
                         due_after_seconds: node.due_after_seconds.unwrap_or_default(),
                         retry_delay_seconds: node.retry_delay_seconds.unwrap_or_default(),
                         retry_attempt_limit: node.retry_attempt_limit.unwrap_or_default(),
+                        reminder_after_seconds: node.reminder_after_seconds,
                         approval_policy: node
                             .approval_policy
                             .as_ref()
@@ -2178,6 +2183,7 @@ impl AutomationV2Service {
                         }
                         .into(),
                         due_after_seconds,
+                        reminder_after_seconds: action.reminder_after_seconds,
                         retry_delay_seconds: action.retry_delay_seconds,
                         attempt_limit: action.attempt_limit,
                         retry_not_before_unix_millis: action.retry_not_before_unix_millis,
