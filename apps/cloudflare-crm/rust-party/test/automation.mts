@@ -3738,6 +3738,33 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      {...work,draftActions:work.draftActions.map(node=>node.key==="finish"?{...node,subject:"Forbidden patch"}:node)},
      {...work,draftActions:work.draftActions.map(node=>node.key==="finish"?{...node,dependsOn:["prepare"]}:node)}
    ])assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:invalid,baseVersion:0n})).status,400);
+   // A selected Task is neither the source event nor a graph-created Task.
+   const selectedTaskId="w10-selected-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,tasks.createTask,admin,{
+     taskId:selectedTaskId,accountId,subject:"Existing task "+suffix,description:"Existing notes",
+     priority:TaskPriority.NORMAL,assigneeEmail:"native-a@example.test",precondition:key("selected-task")
+   })).status,200);
+   const target={taskId:selectedTaskId,version:1n};
+   const selected={...work,ruleId:"w10-selected-rule-"+suffix,
+     draftActions:[
+       {key:"edit",kind:2,existingTask:target,dependsOn:[],subject:"Updated existing task"},
+       {key:"remind",kind:3,existingTask:target,dependsOn:["edit"],subject:"",reminderAfterSeconds:600n},
+       {key:"finish",kind:4,existingTask:target,dependsOn:["remind"],subject:""}
+     ],precondition:key("selected-rule")};
+   for(const invalid of [
+     {...selected,draftActions:selected.draftActions.map(node=>({...node,existingTask:{...target,version:99n}}))},
+     {...selected,draftActions:selected.draftActions.map(node=>node.key==="finish"?{...node,dependsOn:["edit"]}:node)},
+     {...selected,draftActions:selected.draftActions.map(node=>node.key==="edit"?{...node,targetActionKey:"source-task"}:node)},
+     {...selected,trigger:AutomationTrigger.INTERACTION_CREATED,scheduleAccountId:"",scheduleStartMillis:0n}
+   ])assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:invalid,baseVersion:0n})).status,400);
+   const selectedPublished=await fixtureRpc(dispatch,automation.putAutomationRule,admin,selected);
+   assert.equal(selectedPublished.status,200,formatRpcFailure(selectedPublished));
+   const selectedPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:selected.ruleId,version:1n,scheduleOccurrenceMillis:BigInt(start)});
+   assert.equal(selectedPreview.status,200,formatRpcFailure(selectedPreview));
+   assert.deepEqual(selectedPreview.body.hypotheticalEffects.map(node=>node.resourceId),[selectedTaskId,selectedTaskId,selectedTaskId]);
+   assert.deepEqual(selectedPreview.body.hypotheticalEffects.map(node=>node.expectedResourceVersion),[1n,2n,3n]);
+   assert.deepEqual(selectedPreview.body.hypotheticalEffects.map(node=>node.subject),["Updated existing task","Updated existing task","Updated existing task"]);
+   assert.equal((await sql("SELECT version FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",selectedTaskId))[0]?.version,1);
    const workPublished=await fixtureRpc(dispatch,automation.putAutomationRule,admin,work);
    assert.equal(workPublished.status,200,formatRpcFailure(workPublished));
    const workPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:work.ruleId,version:1n,scheduleOccurrenceMillis:BigInt(start)});
@@ -3765,6 +3792,21 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const runs=await rows(ruleId);
    assert.deepEqual(runs.map(row=>row.source_schedule_millis),[start,start+60_000,start+120_000,start+180_000]);
    assert.equal((await rows(once.ruleId)).length,1);
+   const selectedRead={ruleId:selected.ruleId,sourceType:AutomationTrigger.SCHEDULE_DUE,sourceId:"schedule-"+start,expectedRuleVersion:1n};
+   const selectedRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,selectedRead)).body.run;
+   assert.ok(selectedRun);assert.equal(selectedRun.status,2);assert.equal(selectedRun.omitPrimaryTask,true);
+   assert.deepEqual(selectedRun.actionEvidence.map(node=>node.taskId),selectedPreview.body.hypotheticalEffects.map(node=>node.taskId));
+   assert.deepEqual(selectedRun.actionEvidence.map(node=>node.expectedResourceVersion),[1n,2n,3n]);
+   assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",selectedRun.taskId),[]);
+   const [selectedRecord]=await sql("SELECT state,version,actor FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",selectedTaskId);
+   assert.equal(selectedRecord?.version,4);
+   const selectedState=JSON.parse(String(selectedRecord?.state));
+   assert.equal(selectedState.subject,"Updated existing task");
+   assert.equal(selectedState.description,"Existing notes");
+   assert.equal(selectedState.status,"completed");
+   assert.equal(selectedState.reminder_at_unix_nanos??null,null);
+   assert.equal(selectedRecord?.actor,"service:crm-automation");
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,selectedRead)).status,404);
    const workRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:work.ruleId,sourceType:AutomationTrigger.SCHEDULE_DUE,sourceId:"schedule-"+start,expectedRuleVersion:1n})).body.run;
    assert.ok(workRun);assert.equal(workRun.status,2);assert.equal(workRun.omitPrimaryTask,true);
    const workEffects=workRun.actionEvidence;
@@ -3803,7 +3845,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    for(const node of onceRun.actionEvidence)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",node.taskId))[0]?.n,1);
    console.log(JSON.stringify({event:"crm.native-w10-schedule-graph",result:"PASS",preview_parity:true,original_receipts:true,duplicate_tick:true,reload:true}));
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
-   for(const rule of [put,once,work])assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+   assert.deepEqual(await sql("SELECT state,version,actor FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",selectedTaskId),[selectedRecord]);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND json_extract(state,'$.task_id')=?","tenant-a",selectedTaskId))[0]?.n,4);
+   console.log(JSON.stringify({event:"crm.native-w10-selected-existing-task",result:"PASS",exact_owner_revision:true,existing_resource_chain:true,account_scope:true,preview_parity:true,tenant_isolation:true,no_implicit_task:true,reload:true}));
+   for(const rule of [put,once,work,selected])assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...rule,enabled:false,precondition:{...key("disable-"+rule.ruleId),expectedVersion:1n}
    })).status,200);
    await tick(start+240_000);assert.equal((await rows(ruleId)).length,4);

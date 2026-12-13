@@ -812,6 +812,10 @@ message AutomationSimulationImport {
   int64 checkpoint = 7;
 }
 // Hypothetical graph nodes are accepted only in admin draft simulation.
+message AutomationExistingTaskTarget {
+  string task_id = 1;
+  int64 version = 2;
+}
 message AutomationSimulationTaskNode {
   string key = 1;
   repeated string depends_on = 2;
@@ -847,6 +851,8 @@ message AutomationSimulationTaskNode {
   // UpdateTask: empty selects primary, a creation key selects a graph Task,
   // and source-task selects the original overdue or reassigned Task (final action).
   string target_action_key = 18;
+  // Alternative to a graph/source key: immutable owner revision in the source account.
+  AutomationExistingTaskTarget existing_task = 19;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;

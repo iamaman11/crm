@@ -661,6 +661,7 @@ pub enum AutomationSource<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlannedAutomationTask {
     pub source_task: Option<Task>,
+    pub existing_tasks: BTreeMap<String, Task>,
     pub task_id: RecordId,
     pub idempotency_key: String,
     pub source_id: String,
@@ -708,6 +709,12 @@ impl TaskActionKind {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ExistingTaskTarget {
+    pub task_id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TaskActionNode {
     #[serde(default, skip_serializing_if = "TaskActionKind::is_create_task")]
     pub kind: TaskActionKind,
@@ -717,6 +724,9 @@ pub struct TaskActionNode {
     // UpdateTask: absent selects primary; otherwise a named creation node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_action_key: Option<String>,
+    // Exact existing owner revision, independent of source and graph creation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_task: Option<ExistingTaskTarget>,
     // UpdateTask: absent = Keep, empty = Clear, nonempty = Set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description_patch: Option<String>,
@@ -867,13 +877,19 @@ pub fn ordered_task_nodes(
         }
         node.target_override()?;
         crate::domain::validate_optional_description(node.description_patch.as_deref())?;
-        if (node.kind == TaskActionKind::CreateTask && node.target_action_key.is_some())
+        if node.existing_task.as_ref().is_some_and(|target| {
+            node.kind.is_create_task()
+                || node.target_action_key.is_some()
+                || target.version < 1
+                || RecordId::try_new(target.task_id.as_str()).is_err()
+        }) || (node.kind == TaskActionKind::CreateTask && node.target_action_key.is_some())
             || (node.kind != TaskActionKind::UpdateTask
                 && (node.description_patch.is_some() || node.clear_due))
             || node.target_action_key.as_deref() == Some(PRIMARY)
             || (!include_primary
                 && !node.kind.is_create_task()
-                && node.target_action_key.is_none())
+                && node.target_action_key.is_none()
+                && node.existing_task.is_none())
             || (node.clear_due && node.due_after_seconds.is_some())
             || (node.kind == TaskActionKind::UpdateTask
                 && node.subject.is_empty()
@@ -889,15 +905,16 @@ pub fn ordered_task_nodes(
         if matches!(
             node.kind,
             TaskActionKind::ScheduleReminder | TaskActionKind::CompleteTask
-        )
-            && (!node.subject.is_empty()
-                || node.priority.is_some()
-                || node.assignee_email.is_some()
-                || node.owner_team_id.is_some()
-                || node.due_after_seconds.is_some()
-                || (node.kind == TaskActionKind::ScheduleReminder
-                    && !node.reminder_after_seconds.is_some_and(|seconds| seconds > 0))
-                || (node.kind == TaskActionKind::CompleteTask && node.reminder_after_seconds.is_some()))
+        ) && (!node.subject.is_empty()
+            || node.priority.is_some()
+            || node.assignee_email.is_some()
+            || node.owner_team_id.is_some()
+            || node.due_after_seconds.is_some()
+            || (node.kind == TaskActionKind::ScheduleReminder
+                && !node
+                    .reminder_after_seconds
+                    .is_some_and(|seconds| seconds > 0))
+            || (node.kind == TaskActionKind::CompleteTask && node.reminder_after_seconds.is_some()))
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_TASK_MUTATION_SCOPE_INVALID"));
         }
@@ -967,7 +984,20 @@ pub fn ordered_task_nodes(
     if include_primary {
         previous.insert(PRIMARY, PRIMARY);
     }
+    let mut existing_previous = BTreeMap::<&str, (&str, i64)>::new();
     for node in &ordered {
+        if let Some(target) = &node.existing_task {
+            if let Some((prior, version)) = existing_previous.get(target.task_id.as_str())
+                && (*version != target.version || !node.depends_on.iter().any(|key| key == prior))
+            {
+                return Err(invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"));
+            }
+            existing_previous.insert(
+                target.task_id.as_str(),
+                (node.key.as_str(), target.version),
+            );
+            continue;
+        }
         if node.kind == TaskActionKind::CreateTask {
             previous.insert(node.key.as_str(), node.key.as_str());
         } else {
@@ -997,6 +1027,11 @@ pub fn ordered_task_nodes(
     Ok(ordered)
 }
 
+fn ordered_source_collision(nodes: &[TaskActionNode], id: &str, source: Option<&Task>) -> bool {
+    source.is_some_and(|task| task.task_id().as_str() == id)
+        && nodes.iter().any(|node| node.target_action_key.as_deref() == Some(SOURCE_TASK_TARGET))
+}
+
 impl PlannedAutomationTask {
     /// A bounded DAG of Task effects, in canonical topological order. Node
     /// keys, not editor position, determine retry identity. The same source
@@ -1009,6 +1044,10 @@ impl PlannedAutomationTask {
     ) -> Result<Vec<PlannedTaskEffect>, SdkError> {
         const PRIMARY: &str = "primary";
         let ordered = ordered_task_nodes(include_primary, additional)?;
+        if self.condition_outcome != ConditionOutcome::Matched {
+            return Ok(Vec::new());
+        }
+        let mut existing_revisions = BTreeMap::<&str, usize>::new();
         let mut identities = BTreeMap::new();
         let primary = PlannedTaskEffect {
             source_task: None,
@@ -1060,7 +1099,21 @@ impl PlannedAutomationTask {
             identities.insert(node.key.clone(), task_id.clone());
             let update = !node.kind.is_create_task();
             let target_key = node.target_action_key.as_deref().unwrap_or(PRIMARY);
-            let source_task = if target_key == SOURCE_TASK_TARGET {
+            let existing_prior = node.existing_task.as_ref().and_then(|target| {
+                existing_revisions.get(target.task_id.as_str()).copied()
+            });
+            let source_task = if let Some(target) = &node.existing_task {
+                let snapshot = self
+                    .existing_tasks
+                    .get(&target.task_id)
+                    .filter(|task| task.version() == target.version)
+                    .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_TARGET_REVISION_NOT_FOUND"))?;
+                if ordered_source_collision(additional, &target.task_id, self.source_task.as_ref())
+                {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"));
+                }
+                existing_prior.is_none().then_some(snapshot)
+            } else if target_key == SOURCE_TASK_TARGET {
                 Some(
                     self.source_task
                         .as_ref()
@@ -1069,7 +1122,9 @@ impl PlannedAutomationTask {
             } else {
                 None
             };
-            let base = if update && source_task.is_none() {
+            let base = if let Some(index) = existing_prior {
+                &effects[index]
+            } else if update && source_task.is_none() {
                 &effects[*revisions
                     .get(target_key)
                     .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"))?]
@@ -1102,14 +1157,18 @@ impl PlannedAutomationTask {
                 || source_task.map_or(base.priority, Task::priority),
                 TaskPriority::from,
             );
-            revisions.insert(
-                if update {
-                    target_key
-                } else {
-                    node.key.as_str()
-                },
-                effects.len(),
-            );
+            if let Some(target) = &node.existing_task {
+                existing_revisions.insert(target.task_id.as_str(), effects.len());
+            } else {
+                revisions.insert(
+                    if update {
+                        target_key
+                    } else {
+                        node.key.as_str()
+                    },
+                    effects.len(),
+                );
+            }
             effects.push(PlannedTaskEffect {
                 source_task: source_task.cloned(),
                 kind: node.kind,
@@ -1138,9 +1197,6 @@ impl PlannedAutomationTask {
                 completion_join_any: node.completion_join_any,
                 start_after_seconds: node.start_after_seconds,
             });
-        }
-        if self.condition_outcome != ConditionOutcome::Matched {
-            effects.clear();
         }
         Ok(effects)
     }
@@ -1548,6 +1604,7 @@ impl AutomationRule {
                 .and_then(|group| group.task_action.as_ref())
         });
         Ok(Some(PlannedAutomationTask {
+            existing_tasks: BTreeMap::new(),
             source_task: match change {
                 Some(SourceChangeFacts::Overdue(task)) => Some(task.clone()),
                 _ => None,
@@ -1802,6 +1859,7 @@ mod tests {
             depends_on: dependencies.iter().map(|value| (*value).into()).collect(),
             subject: format!("Task {key}"),
             target_action_key: None,
+            existing_task: None,
             description_patch: None,
             clear_due: false,
             priority: None,
@@ -1933,6 +1991,7 @@ mod tests {
             depends_on: dependencies.iter().map(|value| (*value).into()).collect(),
             subject: "Follow up".into(),
             target_action_key: None,
+            existing_task: None,
             description_patch: None,
             clear_due: false,
             priority: None,

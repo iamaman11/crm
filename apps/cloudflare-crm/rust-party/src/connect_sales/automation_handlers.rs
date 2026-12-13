@@ -1134,6 +1134,12 @@ impl AutomationV2Service {
                     subject: node.subject.clone(),
                     target_action_key: (!node.target_action_key.is_empty())
                         .then(|| node.target_action_key.clone()),
+                    existing_task: node.existing_task.as_option().map(|target| {
+                        crm_activities::automation::ExistingTaskTarget {
+                            task_id: target.task_id.clone(),
+                            version: target.version,
+                        }
+                    }),
                     description_patch: node.description_patch.clone(),
                     clear_due: node.clear_due,
                     priority,
@@ -1864,6 +1870,14 @@ impl AutomationV2Service {
                         depends_on: node.depends_on,
                         subject: node.subject,
                         target_action_key: node.target_action_key.unwrap_or_default(),
+                        existing_task: node
+                            .existing_task
+                            .map(|target| auto_wire::AutomationExistingTaskTarget {
+                                task_id: target.task_id,
+                                version: target.version,
+                                ..Default::default()
+                            })
+                            .into(),
                         description_patch: node.description_patch,
                         clear_due: node.clear_due,
                         priority: match node.priority {

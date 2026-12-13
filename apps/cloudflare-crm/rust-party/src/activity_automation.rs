@@ -7,7 +7,8 @@ use super::{access, activity_interactions, activity_tasks, bind, now_nanos};
 use connectrpc::{ConnectError, ErrorCode};
 use crm_activities::automation::{
     AssignmentChangeFacts, AutomationRule, AutomationSource, AutomationTrigger, ConditionOutcome,
-    DealChangeFacts, HealthChangeFacts, ImportResultFacts, PlannedTaskEffect, RuleConditions,
+    ConditionField, ConditionOperator, DealChangeFacts, ExistingTaskTarget, HealthChangeFacts,
+    ImportResultFacts, PlannedAutomationTask, PlannedTaskEffect, RuleConditions, TaskActionNode,
 };
 use crm_activities::automation_approvals::{ApprovalMode, ApprovalPolicy};
 use crm_activities::{TaskOwner, TaskPriority, TeamId};
@@ -407,6 +408,7 @@ pub(super) struct ActionEvidenceRow {
     pub effect_key: String,
     pub resource_id: String,
     pub expected_resource_version: i64,
+    existing_task: Option<ExistingTaskTarget>,
     pub description_patch: Option<String>,
     pub clear_due: i64,
     pub depends_on_task_ids: Vec<String>,
@@ -531,7 +533,17 @@ impl RunRow {
                             | ActionKind::CompleteTask => {
                                 action.action_number > 1
                                     && action.effect_key != action.resource_id
-                                    && (if (self.source_type == "task_overdue"
+                                    && (if let Some(target) = &action.existing_task {
+                                        let prior = actions[..index].iter().filter(|previous| {
+                                            previous.existing_task.as_ref() == Some(target)
+                                        });
+                                        action.resource_id == target.task_id
+                                            && action.expected_resource_version
+                                                == target.version + prior.clone().count() as i64
+                                            && prior.last().is_none_or(|previous| {
+                                                action.depends_on_task_ids.contains(&previous.effect_key)
+                                            })
+                                    } else if (self.source_type == "task_overdue"
                                         && action.resource_id == self.source_overdue_task_id)
                                         || (self.source_type == "task_assignment_changed"
                                             && action.resource_id == self.source_task_assignment_id)
@@ -1433,6 +1445,7 @@ async fn validate_dependencies(
     tenant: &str,
     input: &RuleInput,
 ) -> Result<(), ConnectError> {
+    validate_existing_targets(db, tenant, input).await?;
     let metadata = ProcessMetadata::decode(&input.process_metadata_json)?;
     if let Some(metadata) = &metadata {
         let schema = super::access_workspace::read(db, tenant, Some(metadata.workspace_version))
@@ -2295,6 +2308,9 @@ const RUN_SELECT: &str = concat!(
     "'effect_key',e.effect_key,'resource_id',COALESCE(json_extract(e.intent_json,'$.resource_id'),e.effect_key),",
     "'expected_resource_version',COALESCE(json_extract(e.intent_json,'$.expected_resource_version'),0),",
     "'intent_json',e.intent_json,'attempt_count',e.attempt_count,",
+    "'existing_task',json((SELECT json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
+    " '$['||(e.action_number-2)||'].existing_task') FROM crm_activity_automation_rule_versions v",
+    " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version AND e.action_number>1)),",
     "'description_patch',(SELECT json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].description_patch') FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version AND e.action_number>1),",
@@ -2764,6 +2780,101 @@ async fn assignment_task_snapshot(
     .map_err(|_| storage())
 }
 
+#[derive(Deserialize)]
+struct ExistingTaskSnapshot {
+    account_id: String,
+    state: String,
+}
+
+async fn existing_task_snapshot(
+    db: &D1Database,
+    tenant: &str,
+    target: &ExistingTaskTarget,
+) -> Result<ExistingTaskSnapshot, ConnectError> {
+    bind(
+        db,
+        concat!(
+            "SELECT t.account_id,r.state FROM crm_activity_task_records t ",
+            "JOIN crm_activity_task_receipts r ON r.tenant=t.tenant ",
+            "AND json_extract(r.state,'$.task_id')=t.id ",
+            "WHERE t.tenant=? AND t.id=? AND json_extract(r.state,'$.version')=?"
+        ),
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(&target.task_id),
+            JsValue::from_f64(target.version as f64),
+        ],
+    )
+    .map_err(|_| storage())?
+    .first::<ExistingTaskSnapshot>(None)
+    .await
+    .map_err(|_| storage())?
+    .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_TARGET_REVISION_NOT_FOUND"))
+}
+
+async fn validate_existing_targets(
+    db: &D1Database,
+    tenant: &str,
+    input: &RuleInput,
+) -> Result<(), ConnectError> {
+    // All possible matching condition branches must stay inside the target's
+    // account. Schedule and import already bind their destination account.
+    let conditions = RuleConditions::decode(&input.conditions_json)
+        .map_err(|error| invalid_code(error.code))?;
+    for node in draft_actions(&input.draft_actions_json)? {
+        let Some(target) = node.existing_task.as_ref() else {
+            continue;
+        };
+        let snapshot = existing_task_snapshot(db, tenant, target).await?;
+        let scoped = match input.trigger.as_str() {
+            "schedule_due" => input.schedule_account_id == snapshot.account_id,
+            "import_finished" => input.import_account_id == snapshot.account_id,
+            _ => conditions.as_ref().is_some_and(|conditions| {
+                !conditions.any_of.is_empty()
+                    && conditions.any_of.iter().all(|group| {
+                        group.all_of.iter().any(|predicate| {
+                            predicate.field == ConditionField::AccountId
+                                && predicate.operator == ConditionOperator::Equal
+                                && !predicate.negate
+                                && predicate.text_operand.as_deref()
+                                    == Some(snapshot.account_id.as_str())
+                        })
+                    })
+            }),
+        };
+        if !scoped {
+            return Err(invalid("ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED"));
+        }
+    }
+    Ok(())
+}
+
+async fn bind_existing_tasks(
+    db: &D1Database,
+    tenant: &str,
+    plan: &mut PlannedAutomationTask,
+    nodes: &[TaskActionNode],
+) -> Result<(), ConnectError> {
+    if plan.condition_outcome != ConditionOutcome::Matched {
+        return Ok(());
+    }
+    for node in nodes {
+        let Some(target) = node.existing_task.as_ref() else {
+            continue;
+        };
+        if plan.existing_tasks.contains_key(&target.task_id) {
+            continue;
+        }
+        let snapshot = existing_task_snapshot(db, tenant, target).await?;
+        if snapshot.account_id != plan.account_id {
+            return Err(invalid("ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED"));
+        }
+        let task = activity_tasks::decode(&snapshot.state).map_err(|_| storage())?;
+        plan.existing_tasks.insert(target.task_id.clone(), task);
+    }
+    Ok(())
+}
+
 fn targets_source_task(nodes: &[crm_activities::automation::TaskActionNode]) -> bool {
     nodes.iter().any(|node| {
         node.target_action_key.as_deref() == Some(crm_activities::automation::SOURCE_TASK_TARGET)
@@ -2854,7 +2965,7 @@ pub(super) async fn simulate(
         &source,
         PreviewSource::Interaction(_) | PreviewSource::Overdue(_)
     );
-    let plan = match source {
+    let mut plan = match source {
         PreviewSource::Interaction(interaction_id) => {
             crm_activities::interactions::validate_identifier(interaction_id)
                 .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
@@ -3045,6 +3156,9 @@ pub(super) async fn simulate(
         ),
     }
     .map_err(|error| invalid_code(error.code))?;
+    if let Some(plan) = plan.as_mut() {
+        bind_existing_tasks(db, tenant, plan, &draft_actions(&rule.draft_actions_json)?).await?;
+    }
     let current_revision = !draft
         && get(db, tenant, id.as_str())
             .await?
@@ -3175,13 +3289,14 @@ pub(super) async fn execute_interaction(
         }
         let domain = check(&wire_input(&rule), rule.version)?;
         let now = now_nanos();
-        let plan = domain
+        let mut plan = domain
             .plan(AutomationSource::InteractionCreated(&original), now)
             .map_err(|error| ConnectError::invalid_argument(error.code))?
             .ok_or_else(|| {
                 ConnectError::failed_precondition("ACTIVITIES_AUTOMATION_NOT_ELIGIBLE")
             })?;
         let graph = draft_actions(&rule.draft_actions_json)?;
+        bind_existing_tasks(db, tenant, &mut plan, &graph).await?;
         let effects = plan
             .plan_effects(rule.omit_primary_task == 0, &graph)
             .map_err(|error| invalid_code(error.code))?;
@@ -4926,7 +5041,7 @@ async fn dispatch_tenant(
         }
         let occurrence_id = format!("schedule-{}", candidate.occurrence_millis);
         let domain = check(&wire_input(&rule), rule.version)?;
-        let Some(plan) = domain
+        let Some(mut plan) = domain
             .plan(
                 AutomationSource::ScheduleDue {
                     occurrence_id: &occurrence_id,
@@ -4939,11 +5054,10 @@ async fn dispatch_tenant(
         else {
             continue;
         };
+        let nodes = draft_actions(&rule.draft_actions_json)?;
+        bind_existing_tasks(db, tenant, &mut plan, &nodes).await?;
         let effects = plan
-            .plan_effects(
-                rule.omit_primary_task == 0,
-                &draft_actions(&rule.draft_actions_json)?,
-            )
+            .plan_effects(rule.omit_primary_task == 0, &nodes)
             .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
@@ -5069,15 +5183,14 @@ async fn dispatch_tenant(
         let plan = domain
             .plan(source, now)
             .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_INVALID"))?;
-        let Some(plan) = plan else {
+        let Some(mut plan) = plan else {
             continue;
         };
         let condition_outcome = plan.condition_outcome;
+        let nodes = draft_actions(&rule.draft_actions_json)?;
+        bind_existing_tasks(db, tenant, &mut plan, &nodes).await?;
         let effects = plan
-            .plan_effects(
-                rule.omit_primary_task == 0,
-                &draft_actions(&rule.draft_actions_json)?,
-            )
+            .plan_effects(rule.omit_primary_task == 0, &nodes)
             .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
@@ -5187,7 +5300,7 @@ async fn dispatch_tenant(
             continue;
         }
         let domain = check(&wire_input(&rule), rule.version)?;
-        let Some(plan) = domain
+        let Some(mut plan) = domain
             .plan(
                 AutomationSource::CaseAssignmentChanged {
                     case_id: &candidate.source_id,
@@ -5208,11 +5321,10 @@ async fn dispatch_tenant(
         else {
             continue;
         };
+        let nodes = draft_actions(&rule.draft_actions_json)?;
+        bind_existing_tasks(db, tenant, &mut plan, &nodes).await?;
         let effects = plan
-            .plan_effects(
-                rule.omit_primary_task == 0,
-                &draft_actions(&rule.draft_actions_json)?,
-            )
+            .plan_effects(rule.omit_primary_task == 0, &nodes)
             .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
@@ -5362,6 +5474,7 @@ async fn dispatch_tenant(
                 .task()?,
             );
         }
+        bind_existing_tasks(db, tenant, &mut plan, &nodes).await?;
         let effects = plan
             .plan_effects(rule.omit_primary_task == 0, &nodes)
             .map_err(|error| invalid_code(error.code))?;
@@ -5472,7 +5585,7 @@ async fn dispatch_tenant(
             continue;
         }
         let domain = check(&wire_input(&rule), rule.version)?;
-        let Some(plan) = domain
+        let Some(mut plan) = domain
             .plan(
                 AutomationSource::HealthThresholdCrossed {
                     snapshot_id: &candidate.source_id,
@@ -5491,11 +5604,10 @@ async fn dispatch_tenant(
         else {
             continue;
         };
+        let nodes = draft_actions(&rule.draft_actions_json)?;
+        bind_existing_tasks(db, tenant, &mut plan, &nodes).await?;
         let effects = plan
-            .plan_effects(
-                rule.omit_primary_task == 0,
-                &draft_actions(&rule.draft_actions_json)?,
-            )
+            .plan_effects(rule.omit_primary_task == 0, &nodes)
             .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
@@ -5608,7 +5720,7 @@ async fn dispatch_tenant(
             continue;
         };
         let domain = check(&wire_input(&rule), rule.version)?;
-        let Some(plan) = domain
+        let Some(mut plan) = domain
             .plan(
                 AutomationSource::ImportFinished {
                     job_id: &candidate.job_id,
@@ -5628,11 +5740,10 @@ async fn dispatch_tenant(
         else {
             continue;
         };
+        let nodes = draft_actions(&rule.draft_actions_json)?;
+        bind_existing_tasks(db, tenant, &mut plan, &nodes).await?;
         let effects = plan
-            .plan_effects(
-                rule.omit_primary_task == 0,
-                &draft_actions(&rule.draft_actions_json)?,
-            )
+            .plan_effects(rule.omit_primary_task == 0, &nodes)
             .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
@@ -5772,11 +5883,10 @@ async fn dispatch_tenant(
             .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_INVALID"))?;
         plan.idempotency_key = plan.task_id.as_str().to_owned();
         plan.source_id = source_id.clone();
+        let nodes = draft_actions(&rule.draft_actions_json)?;
+        bind_existing_tasks(db, tenant, &mut plan, &nodes).await?;
         let effects = plan
-            .plan_effects(
-                rule.omit_primary_task == 0,
-                &draft_actions(&rule.draft_actions_json)?,
-            )
+            .plan_effects(rule.omit_primary_task == 0, &nodes)
             .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
