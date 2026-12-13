@@ -836,7 +836,7 @@ message AutomationSimulationTaskNode {
   // UpdateTask only: clear due date instead of setting a relative deadline.
   bool clear_due = 17;
   // UpdateTask: empty selects primary, a creation key selects a graph Task,
-  // and source-task selects the original overdue Task (final action).
+  // and source-task selects the original overdue or reassigned Task (final action).
   string target_action_key = 18;
 }
 message AutomationSimulationTaskEffect {

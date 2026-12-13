@@ -71,7 +71,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Изменить описание":["Change description","Zmień opis"],
   "Целевая задача действия":["Target task","Zadanie docelowe"],
   "Основная задача":["Primary task","Główne zadanie"],
-  "Исходная просроченная задача":["Original overdue task","Pierwotne zaległe zadanie"],
+  "Исходная задача процесса":["Original source task","Pierwotne zadanie procesu"],
   "Изменение исходной задачи выполняется после всех остальных действий.":["Update the original task after all other actions.","Zmień pierwotne zadanie po wszystkich pozostałych działaniach."],
   "Новое название (пусто — не изменять)":["New subject (empty keeps it)","Nowa nazwa (puste bez zmian)"],
   "Новое описание (пусто — очистить)":["New description (empty clears it)","Nowy opis (puste usuwa opis)"],
@@ -2121,7 +2121,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 <SelectField label={tr("Целевая задача действия")} value={node.targetActionKey} disabled={pending}
                   onChange={event=>{const targetActionKey=event.target.value;setDraftActions(old=>old.map((n,i)=>i===index?{...n,targetActionKey,...(targetActionKey==="source-task"?{dependencies:["primary",...old.filter((other,j)=>j!==index&&other.key.trim()).map(other=>other.key.trim())].join(", ")}:{})}:n));changedRule();}}>
                   <option value="">{tr("Основная задача")}</option>
-                  {trigger===AutomationTrigger.TASK_OVERDUE&&<option value="source-task">{tr("Исходная просроченная задача")}</option>}
+                  {(trigger===AutomationTrigger.TASK_OVERDUE||trigger===AutomationTrigger.TASK_ASSIGNMENT_CHANGED)&&<option value="source-task">{tr("Исходная задача процесса")}</option>}
                   {draftActions.filter((candidate,i)=>i!==index&&candidate.kind===AutomationActionKind.CREATE_TASK&&candidate.key.trim()).map(candidate=><option key={candidate.key} value={candidate.key.trim()}>{candidate.subject||candidate.key}</option>)}
                 </SelectField>
                 {node.targetActionKey==="source-task"&&<p>{tr("Изменение исходной задачи выполняется после всех остальных действий.")}</p>}

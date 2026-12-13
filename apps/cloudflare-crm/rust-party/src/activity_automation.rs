@@ -514,8 +514,10 @@ impl RunRow {
                             ActionKind::UpdateTask => {
                                 index > 0
                                     && action.effect_key != action.resource_id
-                                    && (if self.source_type == "task_overdue"
-                                        && action.resource_id == self.source_overdue_task_id
+                                    && (if (self.source_type == "task_overdue"
+                                        && action.resource_id == self.source_overdue_task_id)
+                                        || (self.source_type == "task_assignment_changed"
+                                            && action.resource_id == self.source_task_assignment_id)
                                     {
                                         index + 1 == actions.len()
                                             && action.expected_resource_version
@@ -1342,7 +1344,7 @@ pub(super) fn normalize_task_nodes(
         if node.kind == ActionKind::UpdateTask {
             if node.target_action_key.as_deref()
                 == Some(crm_activities::automation::SOURCE_TASK_TARGET)
-                && input.trigger != "task_overdue"
+                && !matches!(input.trigger.as_str(), "task_overdue" | "task_assignment_changed")
             {
                 return Err(invalid("ACTIVITIES_AUTOMATION_SOURCE_TASK_REQUIRED"));
             }
@@ -2669,6 +2671,48 @@ async fn verify_run_request(
     }
 }
 
+// Use the original assignment receipt, not the current Task revision or
+// a synthetic owner snapshot supplied by a caller. The event view proves
+// identity, account and adjacent owner transition.
+async fn assignment_task_snapshot(
+    db: &D1Database,
+    tenant: &str,
+    task_id: &str,
+    account_id: &str,
+    version: i64,
+) -> Result<Option<crm_activities::Task>, ConnectError> {
+    #[derive(Deserialize)]
+    struct Snapshot {
+        state: String,
+    }
+    let row = bind(
+        db,
+        concat!(
+            "SELECT r.state FROM crm_activity_automation_task_assignment_events e",
+            " JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.rowid=e.event_rowid",
+            " WHERE e.tenant=? AND e.task_id=? AND e.account_id=? AND e.version=?"
+        ),
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(task_id),
+            JsValue::from_str(account_id),
+            JsValue::from_f64(version as f64),
+        ],
+    )
+    .map_err(|_| storage())?
+    .first::<Snapshot>(None)
+    .await
+    .map_err(|_| storage())?;
+    row.map(|row| activity_tasks::decode(&row.state).map_err(|_| storage()))
+        .transpose()
+}
+
+fn targets_source_task(nodes: &[crm_activities::automation::TaskActionNode]) -> bool {
+    nodes.iter().any(|node| {
+        node.target_action_key.as_deref() == Some(crm_activities::automation::SOURCE_TASK_TARGET)
+    })
+}
+
 /// Simulation accepts only immutable representative reads and synthetic facts.
 pub(super) enum PreviewSource<'a> {
     Interaction(&'a str),
@@ -2763,7 +2807,31 @@ pub(super) async fn simulate(
                 .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_SOURCE_NOT_FOUND"))?;
             domain.plan(AutomationSource::InteractionCreated(&original), now)
         }
-        PreviewSource::Synthetic(source) => domain.plan(source, now),
+        PreviewSource::Synthetic(source) => {
+            let snapshot = match &source {
+                AutomationSource::TaskAssignmentChanged {
+                    task_id,
+                    account_id,
+                    source_version,
+                    ..
+                } if targets_source_task(&draft_actions(&rule.draft_actions_json)?) => {
+                    Some(
+                        assignment_task_snapshot(db, tenant, task_id, account_id, *source_version)
+                            .await?
+                            .ok_or_else(|| {
+                                ConnectError::not_found("ACTIVITIES_AUTOMATION_SOURCE_NOT_FOUND")
+                            })?,
+                    )
+                }
+                _ => None,
+            };
+            domain.plan(source, now).map(|mut plan| {
+                if let Some(plan) = plan.as_mut() {
+                    plan.source_task = snapshot;
+                }
+                plan
+            })
+        }
         PreviewSource::Import {
             job_id,
             source_version,
@@ -5131,6 +5199,10 @@ async fn dispatch_tenant(
             " JOIN crm_activity_automation_task_assignment_events e ON e.tenant=r.tenant",
             " WHERE r.tenant=? AND r.trigger='task_assignment_changed'",
             " AND e.event_rowid>r.start_position AND (r.version=r.current_version OR e.event_rowid<=r.end_position)",
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts receipt",
+            " JOIN crm_activity_automation_action_intents i ON i.tenant=receipt.tenant AND i.effect_key=receipt.key",
+            " JOIN crm_activity_automation_runs origin ON origin.tenant=i.tenant AND origin.seq=i.run_seq",
+            " WHERE receipt.tenant=e.tenant AND receipt.rowid=e.event_rowid AND origin.rule_id=r.id)",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_runs a",
             "  WHERE a.tenant=r.tenant AND a.rule_id=r.id AND a.rule_version=r.version",
             "   AND a.source_task_assignment_id=e.task_id AND a.source_version=e.version)",
@@ -5160,7 +5232,7 @@ async fn dispatch_tenant(
             continue;
         }
         let domain = check(&wire_input(&rule), rule.version)?;
-        let Some(plan) = domain
+        let Some(mut plan) = domain
             .plan(
                 AutomationSource::TaskAssignmentChanged {
                     task_id: &candidate.source_id,
@@ -5181,8 +5253,22 @@ async fn dispatch_tenant(
         else {
             continue;
         };
+        let nodes = draft_actions(&rule.draft_actions_json)?;
+        if targets_source_task(&nodes) {
+            plan.source_task = Some(
+                assignment_task_snapshot(
+                    db,
+                    tenant,
+                    &candidate.source_id,
+                    &candidate.account_id,
+                    candidate.source_version,
+                )
+                .await?
+                .ok_or_else(storage)?,
+            );
+        }
         let effects = plan
-            .plan_effects(&draft_actions(&rule.draft_actions_json)?)
+            .plan_effects(&nodes)
             .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
