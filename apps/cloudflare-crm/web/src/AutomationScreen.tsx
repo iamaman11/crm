@@ -15,6 +15,12 @@ import {SearchField} from "./SearchField";
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Связанная сделка изменилась во время запуска. Повторите проверку правила.":["The linked deal changed during initiation. Check the rule again.","Powiązana transakcja zmieniła się podczas uruchamiania. Sprawdź regułę ponownie."],
+  "Текущий статус связанной сделки":["Current linked deal status","Bieżący stan powiązanej transakcji"],
+  "Открыта":["Open","Otwarta"],
+  "Выиграна":["Won","Wygrana"],
+  "Проиграна":["Lost","Przegrana"],
+  "Статус берётся из связанной сделки при проверке или первом запуске. Без доступной сделки результат неизвестен.":["Status comes from the linked deal at preview or first run. Without an accessible deal the result is unknown.","Stan pochodzi z powiązanej transakcji podczas sprawdzenia lub pierwszego uruchomienia. Bez dostępnej transakcji wynik jest nieznany."],
   "Область сервисного запуска":["Service initiation scope","Zakres uruchomienia usługowego"],
   "Одна задача из обычного взаимодействия в своей организации":["One task from an ordinary interaction within this workspace","Jedno zadanie ze zwykłej interakcji we własnej organizacji"],
   "Закреплённая версия членства":["Pinned membership revision","Utrwalona wersja członkostwa"],
@@ -894,6 +900,8 @@ function triggerLabel(trigger:AutomationTrigger) {
 }
 function automationErrorLabel(code:string) {
   switch(code) {
+    case "ACTIVITIES_AUTOMATION_RELATED_DEAL_STALE":
+      return "Связанная сделка изменилась во время запуска. Повторите проверку правила.";
     case "AUTOMATION_SERVICE_START_SCOPE_DENIED":
       return "Сервисный запуск недоступен для этого источника или правила. Требуется штатный администратор.";
     case "ACTIVITIES_AUTOMATION_ACTION_CYCLE":
@@ -1017,6 +1025,7 @@ const conditionFieldLabels:Partial<Record<Field,string>>={
   [Field.SOURCE_TASK_DESCRIPTION_LENGTH]:"Длина описания исходной задачи (символы)",
   [Field.SOURCE_TASK_HAS_REMINDER]:"Напоминание исходной задачи настроено",
   [Field.INTERACTION_KIND]:"Тип взаимодействия",[Field.TELEGRAM_DIRECTION]:"Направление Telegram",
+  [Field.RELATED_DEAL_STATUS]:"Текущий статус связанной сделки",
 };
 function conditionDescription(field:Field,operator:Op,value:string,negate:boolean,locale="ru-RU"){
   const tr=(source:string)=>processText(locale,source);
@@ -2612,6 +2621,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
                     </>}
                     {trigger===AutomationTrigger.INTERACTION_CREATED&&<>
                       <option value={Field.INTERACTION_KIND}>{tr("Тип взаимодействия")}</option>
+                      <option value={Field.RELATED_DEAL_STATUS}>{tr("Текущий статус связанной сделки")}</option>
                       <option value={Field.TELEGRAM_DIRECTION}>{tr("Направление Telegram")}</option>
                     </>}
                     {trigger===AutomationTrigger.TASK_OVERDUE&&<>
@@ -2667,6 +2677,13 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
                         <option key={code} value={code}>{tr(label)}</option>)}
                     </SelectField>
                     {predicate.field===Field.TELEGRAM_DIRECTION&&<p>{tr("Для взаимодействия без Telegram направление неизвестно.")}</p>}</>:
+                    predicate.field===Field.RELATED_DEAL_STATUS?
+                    <><SelectField label={tr("Значение условия")} value={predicate.value} onChange={event=>update({value:event.target.value})}>
+                      <option value="">{tr("Значение не задано")}</option>
+                      {([["open","Открыта"],["won","Выиграна"],["lost","Проиграна"]] as const).map(([code,label])=>
+                        <option key={code} value={code}>{tr(label)}</option>)}
+                    </SelectField>
+                    <p>{tr("Статус берётся из связанной сделки при проверке или первом запуске. Без доступной сделки результат неизвестен.")}</p></>:
                     predicate.field===Field.SOURCE_TASK_PRIORITY?
                     <SelectField label={tr("Значение условия")} value={predicate.value} onChange={event=>update({value:event.target.value})}>
                       <option value="">{tr("Значение не задано")}</option>

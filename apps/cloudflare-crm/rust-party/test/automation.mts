@@ -2533,6 +2533,79 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request)).body.receipt?.replayed,true);
    }
 
+   // P198: actual linked Sales owner read, not the current Deal event or
+   // caller-supplied synthetic facts. Use an isolated Deal and two sources.
+   const relatedDealId="w10-related-deal-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+     ...dealCreationInput(relatedDealId,accountId,contactId),precondition:key("related-deal")
+   })).status,200);
+   const relatedRuleId="w10-related-rule-"+suffix;
+   const relatedCandidate={...baseRule,ruleId:relatedRuleId,trigger:AutomationTrigger.INTERACTION_CREATED,
+     conditions:{anyOf:[{allOf:[{field:AutomationConditionField.RELATED_DEAL_STATUS,
+       operator:AutomationConditionOperator.NOT_EQUAL,textOperand:"lost"}]}]}};
+   assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{
+     baseVersion:0n,candidate:{...relatedCandidate,trigger:AutomationTrigger.DEAL_CREATED}
+   })).status,400);
+   const relatedPut=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...relatedCandidate,precondition:key("related-rule")
+   });
+   assert.equal(relatedPut.status,200,formatRpcFailure(relatedPut));
+   const relatedSource=async(label:string)=>{
+     const interactionId="w10-related-"+label+"-"+suffix;
+     const created=await fixtureRpc(dispatch,interaction.createInteraction,admin,{
+       interactionId,accountId,dealId:relatedDealId,kind:1,text:"Related "+label,
+       occurredAt:{seconds:1700000000n,nanos:0},precondition:key("related-source-"+label)
+     });
+     assert.equal(created.status,200,formatRpcFailure(created));
+     return interactionId;
+   };
+   const openSource=await relatedSource("open"),changedSource=await relatedSource("changed");
+   const relatedPreview=(interactionId:string,token=viewer)=>fixtureRpc(dispatch,automation.simulateAutomationRule,token,{
+     ruleId:relatedRuleId,version:1n,interactionId
+   });
+   const relatedRun=(interactionId:string,label:string)=>fixtureRpc(dispatch,automation.runInteractionAutomation,admin,{
+     ruleId:relatedRuleId,interactionId,expectedRuleVersion:1n,precondition:key("related-run-"+label)
+   });
+   const relatedBefore=await simulationCounts();
+   const openPreview=await relatedPreview(openSource);
+   assert.equal(openPreview.body.conditionOutcome,1);
+   assert.equal(openPreview.body.synthetic,false);
+   const missingPreview=await relatedPreview(sourceId);
+   assert.equal(missingPreview.body.conditionOutcome,3);
+   assert.equal(missingPreview.body.actionPlanned,false);
+   assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,tenantB,{
+     ruleId:relatedRuleId,version:1n,interactionId:openSource
+   })).status,404);
+   assert.deepEqual(await simulationCounts(),relatedBefore);
+   const openRun=await relatedRun(openSource,"open");
+   assert.equal(openRun.status,200,formatRpcFailure(openRun));
+   assert.equal(openRun.body.run?.status,2);
+   assert.deepEqual(openRun.body.run?.conditionEvidence,openPreview.body.conditionEvidence);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",openRun.body.run!.taskId))[0]?.n,1);
+   assert.equal((await relatedPreview(changedSource)).body.conditionOutcome,1);
+   const closed=await fixtureRpc(dispatch,DealService.method.closeDeal,admin,{
+     dealId:relatedDealId,outcome:3,reasonCode:"w10.related_test",
+     precondition:{...key("related-close"),expectedVersion:1n}
+   });
+   assert.equal(closed.status,200,formatRpcFailure(closed));
+   const closedPreview=await relatedPreview(changedSource);
+   assert.equal(closedPreview.body.conditionOutcome,2);
+   const closedRun=await relatedRun(changedSource,"closed");
+   assert.equal(closedRun.status,200,formatRpcFailure(closedRun));
+   assert.equal(closedRun.body.run?.attemptCount,0n);
+   assert.deepEqual(closedRun.body.run?.conditionEvidence,closedPreview.body.conditionEvidence);
+   const missingRun=await relatedRun(sourceId,"missing");
+   assert.equal(missingRun.status,200,formatRpcFailure(missingRun));
+   assert.equal(missingRun.body.run?.attemptCount,0n);
+   assert.deepEqual(missingRun.body.run?.conditionEvidence,missingPreview.body.conditionEvidence);
+   for(const run of [closedRun,missingRun]){
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",run.body.run!.taskId))[0]?.n,0);
+   }
+   const originalReplay=await relatedRun(openSource,"open");
+   assert.equal(originalReplay.body.receipt?.replayed,true);
+   assert.deepEqual(originalReplay.body.run?.conditionEvidence,openPreview.body.conditionEvidence);
+   console.log(JSON.stringify({event:"crm.native-w10-related-deal-condition",result:"PASS",original_sales_read:true,live_status_change:true,preview_parity:true,unknown_not_true:true,tenant_denial:true,zero_preview_effects:true,original_receipt_replay:true}));
+
    // First-match decision table must select the exact original Task effect in
    // preview and execution, with stable replay and no effect from later matches.
    const decisionId="w10-decision-table-"+suffix;

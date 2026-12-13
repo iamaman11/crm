@@ -75,6 +75,7 @@ pub enum ConditionField {
     SourceTaskPriority,
     SourceTaskDescriptionLength,
     SourceTaskHasReminder,
+    RelatedDealStatus,
     InteractionKind,
     TelegramDirection,
     ScheduleUtcWeekday,
@@ -205,6 +206,24 @@ pub struct HealthChangeFacts<'a> {
     pub current_score: i64,
 }
 
+/// Typed status obtained from the linked record's original Sales owner.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RelatedDealStatus {
+    Open,
+    Won,
+    Lost,
+}
+
+impl RelatedDealStatus {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Won => "won",
+            Self::Lost => "lost",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum SourceChangeFacts<'a> {
     Deal(DealChangeFacts<'a>),
@@ -214,6 +233,7 @@ enum SourceChangeFacts<'a> {
     Import(ImportResultFacts<'a>),
     Overdue(&'a Task),
     Interaction(&'a Interaction),
+    RelatedInteraction(&'a Interaction, RelatedDealStatus),
     Schedule(i64, Option<ScheduleLocalFacts>),
 }
 
@@ -286,7 +306,10 @@ impl ConditionPredicate {
                         Some("updated" | "moved" | "closed" | "reopened")
                     )
             }
-            (Field::PreviousStatus | Field::CurrentStatus, Op::Equal | Op::NotEqual) => {
+            (
+                Field::PreviousStatus | Field::CurrentStatus | Field::RelatedDealStatus,
+                Op::Equal | Op::NotEqual,
+            ) => {
                 self.integer_operand.is_none()
                     && matches!(self.text_operand.as_deref(), Some("open" | "won" | "lost"))
             }
@@ -445,7 +468,10 @@ impl ConditionPredicate {
             _ => None,
         };
         let interaction = match change {
-            Some(SourceChangeFacts::Interaction(item)) => Some(item),
+            Some(
+                SourceChangeFacts::Interaction(item)
+                | SourceChangeFacts::RelatedInteraction(item, _),
+            ) => Some(item),
             _ => None,
         };
         let import = match change {
@@ -538,6 +564,10 @@ impl ConditionPredicate {
                     Field::CurrentStageId => deal_change.map(|f| f.stage_id),
                     Field::PreviousStatus => deal_change.and_then(|f| f.previous_status),
                     Field::CurrentStatus => deal_change.map(|f| f.status),
+                    Field::RelatedDealStatus => match change {
+                        Some(SourceChangeFacts::RelatedInteraction(_, status)) => Some(status.code()),
+                        _ => None,
+                    },
                     Field::PreviousHealthBand => health_change.map(|f| f.previous_band),
                     Field::CurrentHealthBand => health_change.map(|f| f.current_band),
                     Field::PreviousQueueId => case_queue.and_then(|f| f.previous),
@@ -1484,7 +1514,9 @@ impl AutomationRule {
                         | Field::ScheduleLocalHour => {
                             self.trigger != AutomationTrigger::ScheduleDue
                         }
-                        Field::InteractionKind | Field::TelegramDirection => {
+                        Field::InteractionKind
+                        | Field::TelegramDirection
+                        | Field::RelatedDealStatus => {
                             self.trigger != AutomationTrigger::InteractionCreated
                         }
                         Field::SourceTaskPriority
@@ -1540,6 +1572,17 @@ impl AutomationRule {
         source: AutomationSource<'_>,
         now_nanos: i64,
     ) -> Result<Option<PlannedAutomationTask>, SdkError> {
+        self.plan_with_related_deal(source, now_nanos, None)
+    }
+
+    /// The caller resolves only an authorized original linked Deal. Missing
+    /// facts remain unknown; no caller-supplied simulation values are accepted.
+    pub fn plan_with_related_deal(
+        &self,
+        source: AutomationSource<'_>,
+        now_nanos: i64,
+        related_deal: Option<RelatedDealStatus>,
+    ) -> Result<Option<PlannedAutomationTask>, SdkError> {
         self.validate()?;
         if now_nanos < 0 {
             return Err(invalid("ACTIVITIES_AUTOMATION_TIME_INVALID"));
@@ -1559,7 +1602,10 @@ impl AutomationRule {
                     interaction.version,
                     interaction.account_id.clone(),
                     interaction.deal_id.clone(),
-                    Some(SourceChangeFacts::Interaction(interaction)),
+                    Some(match related_deal.filter(|_| interaction.deal_id.is_some()) {
+                        Some(status) => SourceChangeFacts::RelatedInteraction(interaction, status),
+                        None => SourceChangeFacts::Interaction(interaction),
+                    }),
                 )
             }
             AutomationSource::DealCreated {
@@ -3060,6 +3106,49 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn linked_deal_condition_uses_only_resolved_owner_status() {
+        let source = interaction();
+        let mut rule = rule(AutomationTrigger::InteractionCreated);
+        rule.conditions = Some(RuleConditions {
+            any_of: vec![ConditionGroup {
+                all_of: vec![ConditionPredicate {
+                    field: ConditionField::RelatedDealStatus,
+                    operator: ConditionOperator::NotEqual,
+                    text_operand: Some("lost".into()),
+                    integer_operand: None,
+                    negate: false,
+                }],
+                source: None,
+                task_action: None,
+            }],
+        });
+        for (status, expected) in [
+            (Some(RelatedDealStatus::Open), ConditionOutcome::Matched),
+            (Some(RelatedDealStatus::Won), ConditionOutcome::Matched),
+            (Some(RelatedDealStatus::Lost), ConditionOutcome::False),
+            (None, ConditionOutcome::Unknown),
+        ] {
+            let plan = rule
+                .plan_with_related_deal(AutomationSource::InteractionCreated(&source), 20, status)
+                .unwrap()
+                .unwrap();
+            assert_eq!(plan.condition_outcome, expected);
+            assert_eq!(plan.condition_evidence, vec![vec![expected]]);
+        }
+        let mut unlinked = source.clone();
+        unlinked.deal_id = None;
+        let plan = rule
+            .plan_with_related_deal(
+                AutomationSource::InteractionCreated(&unlinked),
+                20,
+                Some(RelatedDealStatus::Open),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.condition_outcome, ConditionOutcome::Unknown);
     }
 
     #[test]

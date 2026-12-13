@@ -8,7 +8,7 @@ use connectrpc::{ConnectError, ErrorCode};
 use crm_activities::automation::{
     AssignmentChangeFacts, AutomationRule, AutomationSource, AutomationTrigger, ConditionField,
     ConditionOperator, ConditionOutcome, DealChangeFacts, ExistingTaskTarget, HealthChangeFacts,
-    ImportResultFacts, PlannedAutomationTask, PlannedTaskEffect, RuleConditions,
+    ImportResultFacts, PlannedAutomationTask, PlannedTaskEffect, RelatedDealStatus, RuleConditions,
     ScheduleLocalFacts, TaskActionNode, overdue_threshold_reached,
 };
 use crm_activities::automation_approvals::{ApprovalMode, ApprovalPolicy};
@@ -3106,6 +3106,51 @@ pub(super) struct RulePreview {
     pub approvers_active: bool,
 }
 
+// Same signed tenant scope as Sales GetDeal. Only follow the link on the
+// original visible Interaction; never take a related identifier from the caller.
+async fn related_deal_fact(
+    db: &D1Database,
+    principal: &access::Actor,
+    rule: &AutomationRule,
+    interaction: &crm_activities::interactions::Interaction,
+) -> Result<Option<(RelatedDealStatus, i64)>, ConnectError> {
+    if !rule.conditions.as_ref().is_some_and(|conditions| {
+        conditions.any_of.iter().any(|group| {
+            group
+                .all_of
+                .iter()
+                .any(|predicate| predicate.field == ConditionField::RelatedDealStatus)
+        })
+    }) {
+        return Ok(None);
+    }
+    if principal.scope_grant_id.is_some() || !matches!(principal.role.as_str(), "admin" | "viewer")
+    {
+        return Ok(None);
+    }
+    let Some(id) = interaction.deal_id.as_deref() else {
+        return Ok(None);
+    };
+    let Some(deal) = super::sales_deals::load(db, &principal.tenant, id)
+        .await
+        .map_err(|_| storage())?
+    else {
+        return Ok(None);
+    };
+    if !deal.account().is_some_and(|reference| {
+        reference.resource_type == "crm.customer-accounts"
+            && reference.resource_id == interaction.account_id
+    }) {
+        return Ok(None);
+    }
+    let status = match deal.status() {
+        crm_sales::DealStatus::Open => RelatedDealStatus::Open,
+        crm_sales::DealStatus::Won => RelatedDealStatus::Won,
+        crm_sales::DealStatus::Lost => RelatedDealStatus::Lost,
+    };
+    Ok(Some((status, deal.version())))
+}
+
 pub(super) async fn simulate(
     db: &D1Database,
     principal: &access::Actor,
@@ -3162,7 +3207,12 @@ pub(super) async fn simulate(
                 .await
                 .map_err(|_| storage())?
                 .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_SOURCE_NOT_FOUND"))?;
-            domain.plan(AutomationSource::InteractionCreated(&original), now)
+            let related = related_deal_fact(db, principal, &domain, &original).await?;
+            domain.plan_with_related_deal(
+                AutomationSource::InteractionCreated(&original),
+                now,
+                related.map(|(status, _)| status),
+            )
         }
         PreviewSource::Synthetic(AutomationSource::TaskAssignmentChanged {
             task_id,
@@ -3521,8 +3571,13 @@ pub(super) async fn execute_interaction(
         }
         let domain = check(&wire_input(&rule), rule.version)?;
         let now = now_nanos();
+        let related = related_deal_fact(db, principal, &domain, &original).await?;
         let mut plan = domain
-            .plan(AutomationSource::InteractionCreated(&original), now)
+            .plan_with_related_deal(
+                AutomationSource::InteractionCreated(&original),
+                now,
+                related.map(|(status, _)| status),
+            )
             .map_err(|error| ConnectError::invalid_argument(error.code))?
             .ok_or_else(|| {
                 ConnectError::failed_precondition("ACTIVITIES_AUTOMATION_NOT_ELIGIBLE")
@@ -3570,6 +3625,8 @@ pub(super) async fn execute_interaction(
                 " AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version v",
                 " WHERE v.tenant=r.tenant AND v.rule_id=r.id AND v.version=r.version)",
                 " AND s.source_id=? AND s.event_type='crm.activities.interaction_created.v1'",
+                " AND (?=0 OR EXISTS(SELECT 1 FROM crm_sales_deal_records d",
+                " WHERE d.tenant=r.tenant AND d.id=? AND d.version=?))",
                 " ON CONFLICT DO NOTHING"
             ),
             &[
@@ -3599,6 +3656,9 @@ pub(super) async fn execute_interaction(
                 JsValue::from_str(rule_id.as_str()),
                 JsValue::from_f64(expected_version as f64),
                 JsValue::from_str(interaction_id),
+                JsValue::from_f64(related.map_or(0, |(_, version)| version) as f64),
+                JsValue::from_str(original.deal_id.as_deref().unwrap_or_default()),
+                JsValue::from_f64(related.map_or(0, |(_, version)| version) as f64),
             ],
         )
         .map_err(|_| storage())?
@@ -3617,6 +3677,13 @@ pub(super) async fn execute_interaction(
                 &request_digest,
             )
             .await?;
+            if related.is_some()
+                && related_deal_fact(db, principal, &domain, &original).await? != related
+            {
+                return Err(ConnectError::aborted(
+                    "ACTIVITIES_AUTOMATION_RELATED_DEAL_STALE",
+                ));
+            }
             return Err(match write {
                 Ok(result) if result.success() => {
                     ConnectError::aborted("ACTIVITIES_AUTOMATION_RULE_STALE")

@@ -1513,6 +1513,9 @@ impl AutomationV2Service {
                     buffa::EnumValue::Known(
                         Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_HAS_REMINDER,
                     ) => ConditionField::SourceTaskHasReminder,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_RELATED_DEAL_STATUS,
+                    ) => ConditionField::RelatedDealStatus,
                     buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_INTERACTION_KIND) => {
                         ConditionField::InteractionKind
                     }
@@ -1715,6 +1718,9 @@ impl AutomationV2Service {
                                     }
                                     ConditionField::SourceTaskHasReminder => {
                                         Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_HAS_REMINDER
+                                    }
+                                    ConditionField::RelatedDealStatus => {
+                                        Field::AUTOMATION_CONDITION_FIELD_RELATED_DEAL_STATUS
                                     }
                                     ConditionField::PreviousAssigneeId => {
                                         Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_ASSIGNEE_ID

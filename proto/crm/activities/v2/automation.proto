@@ -150,6 +150,9 @@ enum AutomationConditionField {
   AUTOMATION_CONDITION_FIELD_SOURCE_TASK_DESCRIPTION_LENGTH = 37;
   // Whether the original overdue Task has a reminder configured.
   AUTOMATION_CONDITION_FIELD_SOURCE_TASK_HAS_REMINDER = 38;
+  // Current status from the original Sales owner of a visible Interaction's
+  // actual linked Deal. Missing or unavailable is unknown.
+  AUTOMATION_CONDITION_FIELD_RELATED_DEAL_STATUS = 39;
 }
 enum AutomationConditionOperator {
   AUTOMATION_CONDITION_OPERATOR_UNSPECIFIED = 0;
