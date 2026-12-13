@@ -2875,3 +2875,40 @@ CREATE VIEW crm_activity_automation_cancel_ready AS
       AND r.original_request_id=c.receipt_request_id
      WHERE c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=i.action_number)))
  );
+
+-- A reusable action template binds the exact canonical graph of an immutable
+-- same-tenant publication. Conditions and whole-run policy belong to the consumer.
+CREATE TRIGGER crm_activity_automation_action_source_insert
+BEFORE INSERT ON crm_activity_automation_rules
+WHEN NEW.action_source_rule_id<>'' AND (
+ NEW.action_source_rule_id=NEW.id OR NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_rule_versions v
+ WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.action_source_rule_id
+ AND v.version=NEW.action_source_version
+ AND COALESCE(json_extract(v.state,'$.action_source_rule_id'),'')=''
+ AND json_extract(v.state,'$.task_subject') IS NEW.task_subject
+ AND json_extract(v.state,'$.task_priority') IS NEW.task_priority
+ AND COALESCE(json_extract(v.state,'$.owner_team_id'),'')=NEW.owner_team_id
+ AND json_extract(v.state,'$.assignee_email') IS CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END
+ AND json_extract(v.state,'$.due_after_seconds') IS NEW.due_after_seconds
+ AND COALESCE(json_extract(v.state,'$.reminder_after_seconds'),0)=NEW.reminder_after_seconds
+ AND COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]')=
+ COALESCE(NULLIF(NEW.draft_actions_json,''),'[]')))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_SOURCE_INVALID'); END;
+CREATE TRIGGER crm_activity_automation_action_source_update
+BEFORE UPDATE ON crm_activity_automation_rules
+WHEN NEW.action_source_rule_id<>'' AND (
+ NEW.action_source_rule_id=NEW.id OR NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_rule_versions v
+ WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.action_source_rule_id
+ AND v.version=NEW.action_source_version
+ AND COALESCE(json_extract(v.state,'$.action_source_rule_id'),'')=''
+ AND json_extract(v.state,'$.task_subject') IS NEW.task_subject
+ AND json_extract(v.state,'$.task_priority') IS NEW.task_priority
+ AND COALESCE(json_extract(v.state,'$.owner_team_id'),'')=NEW.owner_team_id
+ AND json_extract(v.state,'$.assignee_email') IS CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END
+ AND json_extract(v.state,'$.due_after_seconds') IS NEW.due_after_seconds
+ AND COALESCE(json_extract(v.state,'$.reminder_after_seconds'),0)=NEW.reminder_after_seconds
+ AND COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]')=
+ COALESCE(NULLIF(NEW.draft_actions_json,''),'[]')))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_SOURCE_INVALID'); END;

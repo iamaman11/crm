@@ -2388,6 +2388,36 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      console.log(JSON.stringify({event:"crm.native-w10-operator-recovery",result:"PASS",exact_action:true,one_grant:true,audit_rollback:true,readback:true,replay:true,confirmed_sibling_retained:true,original_failure_retained:true}));
    })();
 
+   // Import the entire immutable action graph, even after its source changed.
+   await (async function verifyReusableGraph(){
+     const ruleId="w10-reused-graph-"+suffix;
+     const candidate={...serialRule,ruleId,actionSourceRuleId:serialRuleId,actionSourceVersion:1n};
+     const before=await simulationCounts();
+     for(const invalid of [{...candidate,draftActions:[]},
+       {...candidate,draftActions:[{...candidate.draftActions[0],subject:"tampered"}]},
+       {...candidate,actionSourceVersion:2n}]){
+       assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:invalid,baseVersion:0n})).status,400);
+       assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...invalid,precondition:key("invalid-graph-template")})).status,400);
+     }
+     assert.deepEqual(await simulationCounts(),before);
+     const saved=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...candidate,precondition:key("reused-graph")});
+     assert.equal(saved.status,200,formatRpcFailure(saved));
+     assert.equal(saved.body.rule?.actionSourceVersion,1n);
+     assert.deepEqual(saved.body.rule?.draftActions,serialPublished.body.rule?.draftActions);
+     const plan=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,interactionId:sourceId});
+     assert.equal(plan.status,200,formatRpcFailure(plan));
+     assert.deepEqual(plan.body.hypotheticalEffects.map(node=>[node.key,node.subject,node.assigneeEmail,node.dueAfterSeconds,node.reminderAfterSeconds]),serialPlan.body.hypotheticalEffects.map(node=>[node.key,node.subject,node.assigneeEmail,node.dueAfterSeconds,node.reminderAfterSeconds]));
+     const ran=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,{ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("reused-graph-run")});
+     assert.equal(ran.status,200,formatRpcFailure(ran));
+     assert.equal(ran.body.run?.status,2);
+     assert.deepEqual(ran.body.run?.actionEvidence.map(node=>node.taskId),plan.body.hypotheticalEffects.map(node=>node.taskId));
+     for(const effect of ran.body.run?.actionEvidence??[]){
+       assert.ok(effect.confirmedRequestId);
+       assert.equal((await sql("SELECT original_request_id FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",effect.taskId))[0]?.original_request_id,effect.confirmedRequestId);
+     }
+     console.log(JSON.stringify({event:"crm.native-w10-reusable-graph",result:"PASS",exact_source_revision:true,full_graph:true,tampering_denied:true,original_receipts:true}));
+   })();
+
    // A confirmed creation receipt is not a human completion. Cron must
    // neither consume attempts while waiting nor create the successor early.
    await (async function verifyHumanCompletionWait(){

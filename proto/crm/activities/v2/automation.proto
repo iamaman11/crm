@@ -231,11 +231,11 @@ message AutomationRule {
   int64 reminder_after_seconds = 26;
   // Exactly one owner: employee email or existing Access team.
   string owner_team_id = 27;
-  // Optional exact published action template; materialized fields must match.
+  // Optional exact published action graph template; materialized primary fields and all nodes must match.
   string action_source_rule_id = 28;
   int64 action_source_version = 29;
   AutomationProcessMetadata process_metadata = 30;
-  // Typed graph; publication currently supports a primary and one inherited follow-up Task.
+  // Canonical typed graph: primary plus up to fifteen additional Task nodes.
   repeated AutomationSimulationTaskNode draft_actions = 31;
 }
 
@@ -283,11 +283,11 @@ message PutAutomationRuleRequest {
   int64 reminder_after_seconds = 26;
   // Exactly one owner: employee email or existing Access team.
   string owner_team_id = 27;
-  // Optional exact published action template; materialized fields must match.
+  // Optional exact published action graph template; materialized primary fields and all nodes must match.
   string action_source_rule_id = 28;
   int64 action_source_version = 29;
   AutomationProcessMetadata process_metadata = 30;
-  // Typed graph; publication currently supports a primary and one inherited follow-up Task.
+  // Canonical typed graph: primary plus up to fifteen additional Task nodes.
   repeated AutomationSimulationTaskNode draft_actions = 31;
 }
 message PutAutomationRuleResponse {
