@@ -742,8 +742,8 @@ BEGIN
  SELECT lower(hex(randomblob(16))),NEW.tenant,
   CASE NEW.decision WHEN 'approve' THEN 'activities.automation.approval.approve'
    ELSE 'activities.automation.approval.reject' END,
-  CASE WHEN NEW.action_number=0 THEN a.task_id ELSE (SELECT i.effect_key FROM crm_activity_automation_action_intents i
- WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.action_number=NEW.action_number) END,datetime('now'),NEW.request_id,NEW.actor
+  CASE WHEN NEW.action_number=0 THEN a.task_id ELSE
+ json_extract(a.graph_task_intents_json,'$['||(NEW.action_number-2)||'].id') END,datetime('now'),NEW.request_id,NEW.actor
  FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq;
 END;
 
@@ -1059,8 +1059,8 @@ AFTER INSERT ON crm_activity_automation_step_history WHEN NEW.kind='approval_exp
 BEGIN
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  SELECT lower(hex(randomblob(16))),NEW.tenant,'activities.automation.approval.expire',
- CASE WHEN NEW.action_number=0 THEN a.task_id ELSE (SELECT i.effect_key FROM crm_activity_automation_action_intents i
- WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.action_number=NEW.action_number) END,datetime('now'),NEW.request_id,'service:crm-automation'
+ CASE WHEN NEW.action_number=0 THEN a.task_id ELSE
+ json_extract(a.graph_task_intents_json,'$['||(NEW.action_number-2)||'].id') END,datetime('now'),NEW.request_id,'service:crm-automation'
  FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq;
 END;
 
@@ -1148,8 +1148,8 @@ WHEN NOT EXISTS(
   AND g.second_decision IS NULL AND (g.mode='parallel' OR g.first_decision='approve')))
  AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
   AND u.email=NEW.actor AND u.active=1 AND u.role='admin')
- AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t WHERE t.tenant=a.tenant AND t.key=CASE WHEN NEW.action_number=0 THEN a.task_id ELSE (
- SELECT i.effect_key FROM crm_activity_automation_action_intents i WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.action_number=NEW.action_number) END)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t WHERE t.tenant=a.tenant AND t.key=CASE WHEN NEW.action_number=0 THEN a.task_id ELSE
+ json_extract(a.graph_task_intents_json,'$['||(NEW.action_number-2)||'].id') END)
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_run_requests r WHERE r.tenant=NEW.tenant AND r.key=NEW.idem_key)
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_delegations l WHERE l.tenant=NEW.tenant AND l.idem_key=NEW.idem_key)
 )
@@ -1187,8 +1187,8 @@ AFTER INSERT ON crm_activity_automation_approval_delegations
 BEGIN
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  SELECT lower(hex(randomblob(16))),NEW.tenant,'activities.automation.approval.delegate',
- CASE WHEN NEW.action_number=0 THEN a.task_id ELSE (SELECT i.effect_key FROM crm_activity_automation_action_intents i
- WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.action_number=NEW.action_number) END,datetime('now'),NEW.request_id,NEW.actor
+ CASE WHEN NEW.action_number=0 THEN a.task_id ELSE
+ json_extract(a.graph_task_intents_json,'$['||(NEW.action_number-2)||'].id') END,datetime('now'),NEW.request_id,NEW.actor
  FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq;
  INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis,action_number)
  VALUES(NEW.tenant,NEW.run_seq,0,'approval_delegated',NEW.request_id,NEW.decided_at_unix_millis,NEW.action_number);
@@ -1199,8 +1199,8 @@ AFTER INSERT ON crm_activity_automation_approval_escalations
 BEGIN
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  SELECT lower(hex(randomblob(16))),NEW.tenant,'activities.automation.approval.escalate',
- CASE WHEN NEW.action_number=0 THEN a.task_id ELSE (SELECT i.effect_key FROM crm_activity_automation_action_intents i
- WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.action_number=NEW.action_number) END,datetime('now'),NEW.request_id,'service:crm-automation'
+ CASE WHEN NEW.action_number=0 THEN a.task_id ELSE
+ json_extract(a.graph_task_intents_json,'$['||(NEW.action_number-2)||'].id') END,datetime('now'),NEW.request_id,'service:crm-automation'
  FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq;
  INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis,action_number)
  VALUES(NEW.tenant,NEW.run_seq,0,'approval_escalated',NEW.request_id,NEW.at_unix_millis,NEW.action_number);
@@ -1636,7 +1636,7 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR json_extract(n.value,'$.approval_policy.delay_seconds')<0
  OR json_extract(n.value,'$.approval_policy.expiry_seconds') NOT BETWEEN 1 AND 2592000
  OR json_extract(n.value,'$.approval_policy.delay_seconds')>=json_extract(n.value,'$.approval_policy.expiry_seconds')
- OR json_type(n.value,'$.approval_policy.join_any') NOT IN ('true','false')
+ OR COALESCE(json_type(n.value,'$.approval_policy.join_any'),'') NOT IN ('true','false')
  OR (json_extract(n.value,'$.approval_policy.join_any')=1 AND json_extract(n.value,'$.approval_policy.mode')<>'parallel')
  OR (json_extract(n.value,'$.approval_policy.mode')='single' AND json_extract(n.value,'$.approval_policy.second_approver') IS NOT '')
  OR (json_extract(n.value,'$.approval_policy.mode')<>'single' AND (
@@ -1695,7 +1695,7 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR json_extract(n.value,'$.approval_policy.delay_seconds')<0
  OR json_extract(n.value,'$.approval_policy.expiry_seconds') NOT BETWEEN 1 AND 2592000
  OR json_extract(n.value,'$.approval_policy.delay_seconds')>=json_extract(n.value,'$.approval_policy.expiry_seconds')
- OR json_type(n.value,'$.approval_policy.join_any') NOT IN ('true','false')
+ OR COALESCE(json_type(n.value,'$.approval_policy.join_any'),'') NOT IN ('true','false')
  OR (json_extract(n.value,'$.approval_policy.join_any')=1 AND json_extract(n.value,'$.approval_policy.mode')<>'parallel')
  OR (json_extract(n.value,'$.approval_policy.mode')='single' AND json_extract(n.value,'$.approval_policy.second_approver') IS NOT '')
  OR (json_extract(n.value,'$.approval_policy.mode')<>'single' AND (
