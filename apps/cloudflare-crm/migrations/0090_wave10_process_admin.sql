@@ -3217,8 +3217,8 @@ BEGIN
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b
  WHERE b.tenant=i.tenant AND b.run_seq=i.run_seq AND b.action_number=i.action_number
  AND b.attempts<b.attempt_limit AND b.rejected=0 AND b.approval_status IN ('none','ready')
- AND b.retry_not_before_unix_millis<=unixepoch('now')*1000
- AND b.start_not_before_unix_millis<=unixepoch('now')*1000))
+ AND b.retry_not_before_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))
+ AND b.start_not_before_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))))
  THEN RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_FENCE') END;
  SELECT CASE WHEN NOT EXISTS(
  SELECT 1 FROM crm_activity_automation_runs a
@@ -3404,7 +3404,8 @@ WHEN NOT EXISTS(
  AND d.actor=a.lease_actor AND a.graph_task_intents_json<>'[]' AND a.status='pending'
  AND a.cancel_request_id IS NULL AND a.source_stale=0
  AND a.lease_until_unix_millis>unixepoch('now')*1000
- AND NEW.failed_at_unix_millis=unixepoch('now')*1000
+ AND NEW.failed_at_unix_millis=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))
+ AND NEW.failed_at_unix_millis>=d.admitted_at_unix_millis
  AND NEW.retry_not_before_unix_millis=NEW.failed_at_unix_millis+(
  COALESCE((SELECT COALESCE(CASE WHEN d.action_number>1 THEN
  json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(d.action_number-2)||'].retry_delay_seconds') END,

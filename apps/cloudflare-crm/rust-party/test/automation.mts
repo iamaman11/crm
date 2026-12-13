@@ -52,7 +52,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await audit(),before);
  };
  const awaitGraphRetry=async(ruleId:string)=>{
-   const [state]=await sql("SELECT MIN(d.retry_not_before_unix_millis) deadline,unixepoch('now')*1000 now FROM crm_activity_automation_action_budget_ready d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? AND a.status='pending'","tenant-a",ruleId);
+   const [state]=await sql("SELECT MIN(d.retry_not_before_unix_millis) deadline,(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) now FROM crm_activity_automation_action_budget_ready d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? AND a.status='pending'","tenant-a",ruleId);
    assert.ok(state?.deadline!==null&&state?.deadline!==undefined,"expected an eligible graph action");
    const remaining=Number(state.deadline)-Number(state.now);
    assert.ok(remaining<=12000,"fixture retry deadline exceeds its declared bound");
@@ -2326,6 +2326,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(beforeSecond.actionEvidence[1]?.confirmedAtUnixMillis,0n);
    assert.ok(secondFailure.admittedAtUnixMillis>0n);
    assert.ok(secondFailure.failedAtUnixMillis>=secondFailure.admittedAtUnixMillis);
+   const [failureClock]=await sql("SELECT d.admitted_at_unix_millis,f.failed_at_unix_millis,f.retry_not_before_unix_millis FROM crm_activity_automation_action_failures f JOIN crm_activity_automation_action_admissions d ON d.tenant=f.tenant AND d.run_seq=f.run_seq AND d.action_number=f.action_number AND d.run_attempt=f.run_attempt JOIN crm_activity_automation_runs a ON a.tenant=f.tenant AND a.seq=f.run_seq WHERE f.tenant=? AND a.rule_id=? AND f.action_number=2","tenant-a",serialRuleId);
+   assert.ok(failureClock);
+   assert.deepEqual([secondFailure.admittedAtUnixMillis,secondFailure.failedAtUnixMillis,secondFailure.retryNotBeforeUnixMillis],
+     [BigInt(Number(failureClock.admitted_at_unix_millis)),BigInt(Number(failureClock.failed_at_unix_millis)),BigInt(Number(failureClock.retry_not_before_unix_millis))]);
    assert.match(beforeSecond.actionEvidence[0]!.confirmedInputDigest,/^[a-f0-9]{64}$/);
    const secondTask=serialPlan.body.hypotheticalEffects[1]?.taskId;
    assert.ok(secondTask);

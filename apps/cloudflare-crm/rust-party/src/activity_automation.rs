@@ -666,7 +666,8 @@ impl RunRow {
                                                 "rejected" | "retryable" | "unknown"
                                             ) && admission.outcome == ActionAdmissionOutcome::Failed
                                                 && !admission.error_code.is_empty()
-                                                && admission.failed_at_unix_millis > 0
+                                                && admission.failed_at_unix_millis
+                                                    >= admission.admitted_at_unix_millis
                                                 && admission.retry_not_before_unix_millis
                                                     >= admission.failed_at_unix_millis
                                                 && action.receipt_request_id.as_deref()
@@ -2312,7 +2313,7 @@ const RUN_SELECT: &str = concat!(
     " WHERE h.tenant=a.tenant AND h.run_seq=a.seq) AND NOT EXISTS(",
     " SELECT 1 FROM crm_activity_automation_action_budget_ready d",
     " WHERE d.tenant=a.tenant AND d.run_seq=a.seq)) AS graph_human_blocked,",
-    "COALESCE((SELECT d.start_not_before_unix_millis>unixepoch('now')*1000",
+    "COALESCE((SELECT d.start_not_before_unix_millis>(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))",
     " AND d.start_not_before_unix_millis>=d.retry_not_before_unix_millis",
     " FROM crm_activity_automation_action_budget_ready d WHERE d.tenant=a.tenant AND d.run_seq=a.seq",
     " AND d.approval_ready=1 ORDER BY d.eligible_not_before_unix_millis,d.action_number LIMIT 1),0) AS graph_time_blocked,",
@@ -2361,9 +2362,9 @@ const RUN_SELECT: &str = concat!(
     " 'request_id',q.recovery_request_id,'authorized_at_unix_millis',q.recovery_at_unix_millis)",
     " FROM crm_activity_automation_run_requests q WHERE q.tenant=a.tenant AND q.rule_id=a.rule_id",
     " AND q.source_event_id=a.source_event_id AND q.recovery_action_number=e.action_number)),",
-    "'retry_due',(SELECT b.retry_not_before_unix_millis<=unixepoch('now')*1000 FROM crm_activity_automation_action_budget b",
+    "'retry_due',(SELECT b.retry_not_before_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) FROM crm_activity_automation_action_budget b",
     " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
-    "'start_due',(SELECT b.start_not_before_unix_millis<=unixepoch('now')*1000 FROM crm_activity_automation_action_budget b",
+    "'start_due',(SELECT b.start_not_before_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) FROM crm_activity_automation_action_budget b",
     " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
     "'start_not_before_unix_millis',(SELECT b.start_not_before_unix_millis FROM crm_activity_automation_action_budget b",
     " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
@@ -3934,8 +3935,8 @@ async fn admit_graph_action(
             " AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b",
             " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number",
             " AND b.attempts<b.attempt_limit AND b.rejected=0 AND b.approval_status IN ('none','ready')",
-            " AND b.retry_not_before_unix_millis<=unixepoch('now')*1000",
-            " AND b.start_not_before_unix_millis<=unixepoch('now')*1000)",
+            " AND b.retry_not_before_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))",
+            " AND b.start_not_before_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)))",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r",
             " WHERE r.tenant=e.tenant AND r.key=i.effect_key)",
             " ON CONFLICT(tenant,run_seq,action_number,run_attempt) DO NOTHING"
@@ -4169,7 +4170,7 @@ async fn record_graph_failure(
         concat!(
             "INSERT INTO crm_activity_automation_action_failures",
             "(tenant,run_seq,action_number,run_attempt,failure_kind,error_code,failed_at_unix_millis,retry_not_before_unix_millis)",
-            " VALUES(?,?,?,?,?,?,unixepoch('now')*1000,unixepoch('now')*1000+?)",
+            " VALUES(?,?,?,?,?,?,(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)),(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))+?)",
             " ON CONFLICT DO NOTHING"
         ),
         &[
@@ -4933,7 +4934,7 @@ async fn dispatch_tenant(
             " AND b.receipt_exists=0 AND b.attempts>=b.attempt_limit))",
             " OR (graph_task_intents_json<>'[]' AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d",
             " WHERE d.tenant=crm_activity_automation_runs.tenant AND d.run_seq=crm_activity_automation_runs.seq",
-            " AND d.approval_ready=1 AND d.eligible_not_before_unix_millis<=unixepoch('now')*1000)))",
+            " AND d.approval_ready=1 AND d.eligible_not_before_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)))))",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_run_rejection r",
             " WHERE r.tenant=crm_activity_automation_runs.tenant AND r.run_seq=crm_activity_automation_runs.seq",
             " AND (r.claim_rejected=1 OR r.graph_rejected=1))",
@@ -6020,7 +6021,7 @@ async fn acquire_attempt(
             " AND b.receipt_exists=0 AND b.attempts>=b.attempt_limit))",
             " OR (graph_task_intents_json<>'[]' AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d",
             " WHERE d.tenant=crm_activity_automation_runs.tenant AND d.run_seq=crm_activity_automation_runs.seq",
-            " AND d.approval_ready=1 AND d.eligible_not_before_unix_millis<=unixepoch('now')*1000)))",
+            " AND d.approval_ready=1 AND d.eligible_not_before_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)))))",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_run_rejection r",
             " WHERE r.tenant=crm_activity_automation_runs.tenant AND r.run_seq=crm_activity_automation_runs.seq",
             " AND (r.claim_rejected=1 OR r.graph_rejected=1))",
