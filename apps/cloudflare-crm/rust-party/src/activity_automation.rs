@@ -2075,7 +2075,7 @@ fn run_filter() -> String {
              OR EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b WHERE b.tenant=a.tenant AND b.run_seq=a.seq \
                AND b.receipt_exists=0 AND b.attempts>=b.attempt_limit) \
              AND (a.graph_task_intents_json='[]' OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d \
-               WHERE d.tenant=a.tenant AND d.run_seq=a.seq)))) \
+               WHERE d.tenant=a.tenant AND d.run_seq=a.seq))))) \
          AND (?=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_admission_evidence d \
            WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.outcome='unknown'))"
     )
