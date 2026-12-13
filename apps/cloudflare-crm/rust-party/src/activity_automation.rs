@@ -291,7 +291,6 @@ pub(super) struct RunRow {
     pub task_request_id: Option<String>,
     pub created_at_unix_millis: i64,
     pub completed_at_unix_millis: Option<i64>,
-    receipt_exists: i64,
     reconcile_ready: i64,
     rule_current: i64,
     publisher_authorized: i64,
@@ -307,7 +306,7 @@ pub(super) struct RunRow {
     tenant_recent_attempts: i64,
     rule_recent_attempts: i64,
     backoff_active: i64,
-    task_exists: i64,
+    cancel_ready: i64,
     cancel_key: Option<String>,
     pub cancel_request_id: Option<String>,
     pub cancelled_by: Option<String>,
@@ -701,12 +700,7 @@ impl RunRow {
             .transpose()
     }
     pub(super) fn can_cancel(&self) -> bool {
-        self.status == "pending"
-            && self.condition_outcome == "matched"
-            && self.cancel_request_id.is_none()
-            && self.receipt_exists == 0
-            && self.task_exists == 0
-            && self.source_stale == 0
+        self.cancel_ready == 1
     }
 
     fn capacity_full(&self) -> bool {
@@ -2188,8 +2182,7 @@ const RUN_SELECT: &str = concat!(
     " WHERE tenant=a.tenant AND run_seq=a.seq ORDER BY action_number) e) AS action_evidence_json,",
     "a.original_request_id,COALESCE(a.run_request_digest,'') AS run_request_digest,a.task_request_id,",
     "a.created_at_unix_millis,a.completed_at_unix_millis,",
-    "EXISTS(SELECT 1 FROM crm_activity_task_receipts t WHERE t.tenant=a.tenant",
-    " AND t.key=a.task_id) AS receipt_exists,",
+
     "EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r WHERE r.tenant=a.tenant AND r.run_seq=a.seq) AS reconcile_ready,",
     "EXISTS(SELECT 1 FROM crm_activity_automation_execution_version r WHERE r.tenant=a.tenant",
     " AND r.rule_id=a.rule_id AND r.version=a.rule_version) AS rule_current,",
@@ -2217,8 +2210,8 @@ const RUN_SELECT: &str = concat!(
     "(CASE WHEN a.graph_task_intents_json='[]' THEN a.next_attempt_at_unix_millis ELSE COALESCE(",
     " (SELECT MIN(d.retry_not_before_unix_millis) FROM crm_activity_automation_action_budget_ready d",
     " WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.approval_ready=1),0) END>unixepoch('now')*1000) AS backoff_active,",
-    "EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=a.tenant",
-    " AND t.id=a.task_id) AS task_exists,",
+    "EXISTS(SELECT 1 FROM crm_activity_automation_cancel_ready c WHERE c.tenant=a.tenant",
+    " AND c.run_seq=a.seq) AS cancel_ready,",
     "a.cancel_key,a.cancel_request_id,a.cancelled_by,a.cancelled_at_unix_millis,",
     "g.gate_status AS approval_status,CASE WHEN g.run_seq IS NULL THEN NULL ELSE json_object(",
     "'mode',g.mode,'first_approver',g.first_approver,'second_approver',g.second_approver,",
@@ -5829,12 +5822,9 @@ pub(super) async fn cancel(
             "lease_until_unix_millis=0,next_attempt_at_unix_millis=0",
             " WHERE tenant=? AND rule_id=? AND source_event_id=? AND status='pending'",
             " AND rule_version=? AND cancel_request_id IS NULL AND condition_outcome='matched'",
-            " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_records t",
-            " WHERE t.tenant=crm_activity_automation_runs.tenant",
-            " AND t.id=crm_activity_automation_runs.task_id)",
-            " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t",
-            " WHERE t.tenant=crm_activity_automation_runs.tenant",
-            " AND t.key=crm_activity_automation_runs.task_id)"
+            " AND EXISTS(SELECT 1 FROM crm_activity_automation_cancel_ready c",
+            " WHERE c.tenant=crm_activity_automation_runs.tenant",
+            " AND c.run_seq=crm_activity_automation_runs.seq)"
         ),
         &[
             JsValue::from_str(key),

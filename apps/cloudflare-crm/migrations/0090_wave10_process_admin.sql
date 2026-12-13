@@ -691,8 +691,8 @@ WHEN OLD.cancel_request_id IS NOT NULL OR NEW.cancel_request_id IS NULL
  OR NEW.cancel_key IS NULL OR length(NEW.cancel_key) NOT BETWEEN 8 AND 120
  OR NEW.cancel_digest IS NULL OR length(NEW.cancel_digest)<>64
  OR NEW.cancelled_by IS NULL OR NEW.cancelled_at_unix_millis IS NULL
- OR EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=OLD.tenant AND t.id=OLD.task_id)
- OR EXISTS(SELECT 1 FROM crm_activity_task_receipts t WHERE t.tenant=OLD.tenant AND t.key=OLD.task_id)
+ OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_cancel_ready c
+ WHERE c.tenant=OLD.tenant AND c.run_seq=OLD.seq)
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_CANCEL_NOT_ALLOWED'); END;
 
 CREATE TRIGGER crm_activity_automation_cancel_receipt
@@ -2831,3 +2831,33 @@ END;
 CREATE TRIGGER crm_activity_automation_operator_recovery_retained
 BEFORE DELETE ON crm_activity_automation_run_requests WHEN OLD.recovery_action_number>0
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_OPERATOR_RECOVERY_IMMUTABLE'); END;
+
+-- Cancel only outstanding work; confirmed owner effects remain untouched.
+-- Single-effect runs retain their original pre-effect cancellation semantics.
+CREATE VIEW crm_activity_automation_cancel_ready AS
+ SELECT a.tenant,a.seq AS run_seq FROM crm_activity_automation_runs a
+ WHERE a.status='pending' AND a.condition_outcome='matched'
+ AND a.cancel_request_id IS NULL AND a.source_stale=0
+ AND (
+  (a.graph_task_intents_json='[]'
+   AND NOT EXISTS(SELECT 1 FROM crm_activity_task_records t
+    WHERE t.tenant=a.tenant AND t.id=a.task_id)
+   AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t
+    WHERE t.tenant=a.tenant AND t.key=a.task_id))
+  OR (a.graph_task_intents_json<>'[]'
+   AND a.lease_until_unix_millis<=unixepoch('now')*1000
+   AND EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
+    WHERE i.tenant=a.tenant AND i.run_seq=a.seq
+    AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_confirmations c
+     WHERE c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=i.action_number))
+   AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
+    WHERE i.tenant=a.tenant AND i.run_seq=a.seq
+    AND (EXISTS(SELECT 1 FROM crm_activity_task_records t
+      WHERE t.tenant=i.tenant AND t.id=i.effect_key)
+     OR EXISTS(SELECT 1 FROM crm_activity_task_receipts r
+      WHERE r.tenant=i.tenant AND r.key=i.effect_key))
+    AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_confirmations c
+     JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key
+      AND r.original_request_id=c.receipt_request_id
+     WHERE c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=i.action_number)))
+ );

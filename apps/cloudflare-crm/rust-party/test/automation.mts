@@ -2434,6 +2434,50 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      console.log(JSON.stringify({event:"crm.native-w10-human-completion-wait",result:"PASS",original_task_completion:true,no_wait_attempts:true,cron:true,reload:true,original_receipts:true}));
    })();
 
+   // Cancellation after a confirmed predecessor stops only remaining work.
+   await (async function verifyPartialGraphCancellation(){
+     const ruleId="w10-cancel-human-wait-"+suffix;
+     const candidate={...serialRule,ruleId,draftActions:[
+       {...serialRule.draftActions[0],waitForCompletion:true}
+     ]};
+     const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...candidate,precondition:key("partial-cancel-rule")});
+     assert.equal(published.status,200,formatRpcFailure(published));
+     const request={ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("partial-cancel-run")};
+     const started=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
+     assert.equal(started.status,200,formatRpcFailure(started));
+     const waiting=started.body.run;assert.ok(waiting);
+     assert.equal(waiting.disposition,19);assert.equal(waiting.canCancel,true);
+     assert.ok(waiting.actionEvidence[0]?.confirmedRequestId);
+     const successor=waiting.actionEvidence[1]?.taskId;assert.ok(successor);
+     const read=()=>fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:sourceId});
+     const retained=()=>sql("SELECT state FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",waiting.taskId);
+     const before=await retained();assert.equal(before.length,1);
+     const cancelInput={ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("partial-cancel")};
+     assert.equal((await fixtureRpcError(dispatch,automation.cancelAutomationRun,viewer,cancelInput)).status,403);
+     assert.equal((await fixtureRpcError(dispatch,automation.cancelAutomationRun,tenantB,cancelInput)).status,404);
+     const stopped=await fixtureRpc(dispatch,automation.cancelAutomationRun,admin,cancelInput);
+     assert.equal(stopped.status,200,formatRpcFailure(stopped));
+     assert.equal(stopped.body.run?.disposition,9);assert.equal(stopped.body.run?.canCancel,false);
+     assert.equal(stopped.body.run?.actionEvidence[0]?.confirmedRequestId,waiting.actionEvidence[0]?.confirmedRequestId);
+     assert.equal(stopped.body.run?.actionEvidence[1]?.phase,6);
+     assert.deepEqual(await retained(),before);
+     const replay=await fixtureRpc(dispatch,automation.cancelAutomationRun,admin,cancelInput);
+     assert.equal(replay.body.receipt?.replayed,true);
+     assert.equal(replay.body.receipt?.originalRequestId,stopped.body.receipt?.originalRequestId);
+     const complete=await fixtureRpc(dispatch,tasks.completeTask,admin,{taskId:waiting.taskId,precondition:{...key("partial-cancel-complete"),expectedVersion:1n}});
+     assert.equal(complete.status,200,formatRpcFailure(complete));
+     await reloadAutomationWorker();await tick();
+     const final=(await read()).body.run;assert.ok(final);
+     assert.equal(final.disposition,9);
+     assert.deepEqual(final.actionEvidence.map(node=>node.attemptCount),[1n,0n]);
+     assert.equal(final.actionEvidence[0]?.confirmedRequestId,waiting.actionEvidence[0]?.confirmedRequestId);
+     assert.equal(final.actionEvidence[1]?.receiptObserved,false);
+     assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",successor),[]);
+     assert.deepEqual(await sql("SELECT key FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",successor),[]);
+     await assertAdministrativeDecision(stopped.body.receipt?.originalRequestId,"activities.automation.run.cancel",waiting.taskId);
+     console.log(JSON.stringify({event:"crm.native-w10-partial-graph-cancel",result:"PASS",confirmed_task_retained:true,remaining_effect_stopped:true,role_tenant:true,replay:true,cron_reload:true}));
+   })();
+
    // More than five coordination rounds are legitimate when each effect
    // remains within its own pinned admission cap. A chain isolates each
    // failure so a later node cannot consume an earlier node's budget.

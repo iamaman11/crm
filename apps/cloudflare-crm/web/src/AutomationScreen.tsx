@@ -496,6 +496,8 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Лимит попыток исчерпан":["Attempt limit reached","Wyczerpano limit prób"],
   "Новые попытки запрещены; подтверждение уже выполненной задачи может быть восстановлено.":["New attempts are prohibited; an existing task receipt can still be recovered.","Nowe próby są zabronione; nadal można odzyskać potwierdzenie wykonanego zadania."],
   "Запуск отменён":["Run cancelled","Uruchomienie anulowane"],
+  "Оставшиеся действия остановлены. Уже созданные задачи и их квитанции сохранены.":["Remaining actions stopped. Previously created tasks and receipts are retained.","Pozostałe działania zatrzymano. Utworzone zadania i ich potwierdzenia zachowano."],
+  "Отмена остановит оставшиеся действия, но не удалит уже созданные задачи.":["Cancellation stops remaining actions but does not delete previously created tasks.","Anulowanie zatrzyma pozostałe działania, ale nie usunie utworzonych zadań."],
   "Новая задача по этому запуску запрещена.":["A new task is prohibited for this run.","Nie można utworzyć nowego zadania dla tego uruchomienia."],
   "Согласование и ожидание":["Approval and waiting","Zatwierdzanie i oczekiwanie"],
   "Задача ещё не создана. Решение и срок проверяет сервер.":["No task has been created. The server checks the decision and timing.","Zadanie nie zostało utworzone. Serwer sprawdza decyzję i termin."],
@@ -591,7 +593,7 @@ function runDisposition(value:AutomationRunDisposition) {
     case AutomationRunDisposition.ATTEMPTS_EXHAUSTED:
       return {title:"Лимит попыток исчерпан",detail:"Новые попытки запрещены; подтверждение уже выполненной задачи может быть восстановлено.",retry:false};
     case AutomationRunDisposition.CANCELLED:
-      return {title:"Запуск отменён",detail:"Новая задача по этому запуску запрещена.",retry:false};
+      return {title:"Запуск отменён",detail:"Оставшиеся действия остановлены. Уже созданные задачи и их квитанции сохранены.",retry:false};
     case AutomationRunDisposition.APPROVAL_BLOCKED:
       return {title:"Согласование и ожидание",detail:"Задача ещё не создана. Решение и срок проверяет сервер.",retry:false};
     case AutomationRunDisposition.SOURCE_STALE:
@@ -2595,6 +2597,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 onClick={()=>void executeRun(run.ruleId,run.sourceId,run.ruleVersion)}>{tr("Восстановить исходный запуск")}</Button>}
             {state.retry&&run.sourceType!==AutomationTrigger.INTERACTION_CREATED&&
               <p>Следующий такт Cron автоматически сверит исходный Task receipt и продолжит тот же запуск.</p>}
+            {isAdmin&&run.canCancel&&run.actionEvidence.some(action=>action.receiptObserved)&&
+              <p>{tr("Отмена остановит оставшиеся действия, но не удалит уже созданные задачи.")}</p>}
             {isAdmin&&run.canCancel&&<Button variant="secondary" disabled={pending}
               onClick={()=>void cancelMutation.runIntent(()=>prepareMutation(
                 api.automations.cancelAutomationRun,{
