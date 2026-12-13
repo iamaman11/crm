@@ -715,7 +715,7 @@ message ListAutomationRunsRequest {
   // UNSPECIFIED selects all statuses. Applied before pagination.
   AutomationRunStatus status = 4;
   // Optional live aggregate over matching visible rows, independent of cursor.
-  // Requires a specific rule_id.
+  // Requires a specific rule_id or a bounded creation period.
   bool include_summary = 5;
   // Only runs with a persisted rejected, retryable or unknown execution event.
   // Includes recovered runs and applies before pagination and aggregation.
@@ -735,6 +735,9 @@ message ListAutomationRunsRequest {
   // Runs with an undecided approval slot currently assigned to the signed human admin.
   // Read-only filter; does not authorize a decision. Applied before pagination and summary.
   bool awaiting_my_approval = 11;
+  // Optional half-open UTC creation period; both endpoints must be present.
+  optional int64 created_from_unix_millis = 12;
+  optional int64 created_before_unix_millis = 13;
 }
 message AutomationRunSummary {
   int64 total = 1;

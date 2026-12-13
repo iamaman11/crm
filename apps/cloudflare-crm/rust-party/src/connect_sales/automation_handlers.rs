@@ -999,15 +999,33 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 "AUTOMATION_RECOVERY_FILTER_CONFLICT",
             ));
         }
-        if input.include_summary && input.rule_id.is_empty() {
+        let period = match (input.created_from_unix_millis, input.created_before_unix_millis) {
+            (None, None) => None,
+            (Some(from), Some(before))
+                if from >= 0 && before > from && before <= 9_007_199_254_740_991 =>
+            {
+                Some((from, before))
+            }
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "AUTOMATION_RUN_PERIOD_INVALID",
+                ));
+            }
+        };
+        if input.include_summary
+            && input.rule_id.is_empty()
+            && !period.is_some_and(|(from, before)| before - from <= 31 * 86_400_000)
+        {
             return Err(ConnectError::invalid_argument(
-                "AUTOMATION_SUMMARY_RULE_REQUIRED",
+                "AUTOMATION_SUMMARY_RULE_OR_PERIOD_REQUIRED",
             ));
         }
         let db = self.d1()?;
         let criteria = automation::RunFilter {
             rule_id: &input.rule_id,
             rule_version: input.rule_version,
+            created_from: input.created_from_unix_millis,
+            created_before: input.created_before_unix_millis,
             status,
             with_history_errors: input.with_history_errors,
             lookup_id: &input.lookup_id,

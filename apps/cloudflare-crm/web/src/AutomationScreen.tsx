@@ -653,6 +653,11 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Сводка запусков":["Run summary","Podsumowanie uruchomień"],
   "Только с ошибками в истории":["Only runs with historical errors","Tylko uruchomienia z błędami w historii"],
   "Сводка по выбранному правилу и фильтрам":["Summary for selected rule and filters","Podsumowanie wybranej reguły i filtrów"],
+  "Сводка по всем правилам и фильтрам":["Summary for all rules and filters","Podsumowanie wszystkich reguł i filtrów"],
+  "Дата создания с (UTC)":["Created from (UTC)","Data utworzenia od (UTC)"],
+  "Дата создания до, не включая (UTC)":["Created before, exclusive (UTC)","Data utworzenia przed, bez tej daty (UTC)"],
+  "Выберите обе даты в правильном порядке.":["Select both dates in chronological order.","Wybierz obie daty w kolejności chronologicznej."],
+  "Для сводки по всем правилам выберите период до 31 дня.":["For a summary across all rules, select a period of up to 31 days.","Aby podsumować wszystkie reguły, wybierz okres do 31 dni."],
   "Всего запусков":["Total runs","Wszystkie uruchomienia"],
   "Подтверждено":["Committed","Potwierdzono"],
   "Отменено":["Cancelled","Anulowano"],
@@ -1752,6 +1757,13 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
   const [scheduleTimezone,setScheduleTimezone]=useState("");
   const [scheduleLocalStart,setScheduleLocalStart]=useState("");
   const [runFilter,setRunFilter]=useState("");
+  const [createdFrom,setCreatedFrom]=useState("");
+  const [createdBefore,setCreatedBefore]=useState("");
+  const fromMillis=createdFrom?Date.parse(createdFrom+"T00:00:00Z"):NaN;
+  const beforeMillis=createdBefore?Date.parse(createdBefore+"T00:00:00Z"):NaN;
+  const hasPeriod=!!(createdFrom||createdBefore);
+  const validPeriod=!hasPeriod||(Number.isSafeInteger(fromMillis)&&Number.isSafeInteger(beforeMillis)&&fromMillis>=0&&beforeMillis>fromMillis);
+  const includeSummary=!!runFilter||(hasPeriod&&validPeriod&&beforeMillis-fromMillis<=31*86_400_000);
   const [runStatus,setRunStatus]=useState(initialHistoryView==="pending"?AutomationRunStatus.PENDING:initialHistoryView==="cancelled"?AutomationRunStatus.CANCELLED:AutomationRunStatus.UNSPECIFIED);
   const [historyErrorsOnly,setHistoryErrorsOnly]=useState(initialHistoryView==="errors");
   const [unknownAdmissionsOnly,setUnknownAdmissionsOnly]=useState(false);
@@ -1794,11 +1806,12 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
     refresh:async()=>{if(draftCursor==="")await drafts.reload();else setDraftCursor("");}
   });
   const runs=useQuery(useCallback(async(signal:AbortSignal)=>
-    validRunVersion?api.automations.listAutomationRuns({
-      ruleId:runFilter,status:runStatus,withHistoryErrors:historyErrorsOnly,withUnknownAdmissions:unknownAdmissionsOnly,awaitingMyApproval,lookupId,includeSummary:!!runFilter,
+    validRunVersion&&validPeriod?api.automations.listAutomationRuns({
+      ruleId:runFilter,status:runStatus,withHistoryErrors:historyErrorsOnly,withUnknownAdmissions:unknownAdmissionsOnly,awaitingMyApproval,lookupId,includeSummary,
       needsReconciliation:recoveryQueue==="reconcile",stoppedFailuresOnly:recoveryQueue==="stopped",...(runFilter&&runVersion?{ruleVersion:BigInt(runVersion)}:{}),
+      ...(hasPeriod?{createdFromUnixMillis:BigInt(fromMillis),createdBeforeUnixMillis:BigInt(beforeMillis)}:{}),
       page:{pageSize:25,pageToken:runCursor}
-    },{signal}):undefined,[runFilter,runCursor,runStatus,runVersion,validRunVersion,historyErrorsOnly,unknownAdmissionsOnly,awaitingMyApproval,lookupId,recoveryQueue]));
+    },{signal}):undefined,[runFilter,runCursor,runStatus,runVersion,validRunVersion,historyErrorsOnly,unknownAdmissionsOnly,awaitingMyApproval,lookupId,recoveryQueue,includeSummary,hasPeriod,validPeriod,fromMillis,beforeMillis]));
   const ruleMutation=useMutation({
     storageKey:"crm.automation.rule.pending.v1",
     lookup:async({resourceId,key},signal)=>
@@ -2648,6 +2661,10 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
       {lookupId&&<p>{tr("Поиск по точному ID:")} {lookupId}</p>}
       {runFilter&&<p>{tr("Фильтр по правилу:")} {runFilter}{" "}
         <Button variant="secondary" onClick={()=>{setRunFilter("");setRunVersion("");setRunCursor("");}}>{tr("Сбросить")}</Button></p>}
+      <TextField label={tr("Дата создания с (UTC)")} type="date" value={createdFrom} onChange={event=>{setCreatedFrom(event.target.value);setRunCursor("");}}/>
+      <TextField label={tr("Дата создания до, не включая (UTC)")} type="date" value={createdBefore} onChange={event=>{setCreatedBefore(event.target.value);setRunCursor("");}}/>
+      {!validPeriod&&<p role="alert">{tr("Выберите обе даты в правильном порядке.")}</p>}
+      {!runFilter&&!includeSummary&&<p>{tr("Для сводки по всем правилам выберите период до 31 дня.")}</p>}
       <SelectField label={tr("Статус запуска")} value={String(runStatus)} onChange={event=>{
         setRunStatus(Number(event.target.value) as AutomationRunStatus);setRunCursor("");
       }}>
@@ -2681,8 +2698,8 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
         onChange={event=>{setRunVersion(event.target.value);setRunCursor("");}}/>}
       {!validRunVersion&&<p role="alert">{tr("Укажите положительный целый номер версии.")}</p>}
       <QueryNotice query={runs}/>
-      {runFilter&&runs.data?.summary&&<section aria-label={tr("Сводка запусков")}>
-        <h3>{tr("Сводка по выбранному правилу и фильтрам")}</h3>
+      {runs.data?.summary&&<section aria-label={tr("Сводка запусков")}>
+        <h3>{tr(runFilter?"Сводка по выбранному правилу и фильтрам":"Сводка по всем правилам и фильтрам")}</h3>
         <dl>
           <div><dt>{tr("Всего запусков")}</dt><dd>{runs.data.summary.total.toString()}</dd></div>
           <div><dt>{tr("Подтверждено")}</dt><dd>{runs.data.summary.committed.toString()}</dd></div>

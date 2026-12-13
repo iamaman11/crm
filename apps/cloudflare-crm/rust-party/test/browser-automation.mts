@@ -149,6 +149,18 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await expect(summary.getByText("Подтверждено",{exact:true}).locator("..").getByRole("definition")).toHaveText("1");
    await historyFilter.getByLabel("Закреплённая версия правила").fill("");
    await historyFilter.getByLabel("Статус запуска").selectOption("0");
+   const createdAt=await sql("SELECT created_at_unix_millis FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?",tenantA,autoTaskId);
+   const createdDay=new Date(Number(createdAt[0]?.created_at_unix_millis)).toISOString().slice(0,10);
+   const followingDay=new Date(Date.parse(createdDay+"T00:00:00Z")+86_400_000).toISOString().slice(0,10);
+   const fromDate=historyFilter.getByLabel("Дата создания с (UTC)",{exact:true});
+   const beforeDate=historyFilter.getByLabel("Дата создания до, не включая (UTC)",{exact:true});
+   await fromDate.fill(createdDay);
+   await beforeDate.fill(followingDay);
+   await expect(summary.getByText("Всего запусков",{exact:true}).locator("..").getByRole("definition")).toHaveText("1");
+   await fromDate.fill(followingDay);
+   await expect(historyFilter.getByText("Выберите обе даты в правильном порядке.",{exact:true})).toBeVisible();
+   await fromDate.fill("");
+   await beforeDate.fill("");
    const searchRun=historyFilter.getByRole("form",{name:"Поиск запуска"});
    await searchRun.getByLabel("ID записи, события, задачи или запроса").fill(autoTaskId+"-absent");
    await searchRun.getByRole("button",{name:"Найти запуск",exact:true}).click();

@@ -2580,6 +2580,8 @@ fn run_filter() -> String {
         "a.tenant=? AND (a.source_type<>'interaction_created' OR EXISTS (\
          SELECT 1 FROM crm_activity_interactions i WHERE i.tenant=a.tenant AND i.id=a.source_id AND {access})) \
          AND (?='' OR a.rule_id=?) AND (? IS NULL OR a.rule_version=?) \
+         AND (? IS NULL OR a.created_at_unix_millis>=?) \
+         AND (? IS NULL OR a.created_at_unix_millis<?) \
          AND (?='' OR CASE WHEN a.status='pending' AND a.condition_outcome<>'matched' THEN 'no_action' \
            WHEN a.status='pending' AND a.cancel_request_id IS NOT NULL THEN 'cancelled' ELSE a.status END=?) \
          AND (?=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_step_history h WHERE h.tenant=a.tenant \
@@ -2618,6 +2620,8 @@ fn run_filter() -> String {
 pub(super) struct RunFilter<'a> {
     pub rule_id: &'a str,
     pub rule_version: Option<i64>,
+    pub created_from: Option<i64>,
+    pub created_before: Option<i64>,
     pub status: &'a str,
     pub with_history_errors: bool,
     pub lookup_id: &'a str,
@@ -2646,6 +2650,18 @@ fn run_filter_bindings(principal: &access::Actor, filter: &RunFilter<'_>) -> Vec
             .map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
         filter
             .rule_version
+            .map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
+        filter
+            .created_from
+            .map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
+        filter
+            .created_from
+            .map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
+        filter
+            .created_before
+            .map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
+        filter
+            .created_before
             .map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
         JsValue::from_str(filter.status),
         JsValue::from_str(filter.status),
