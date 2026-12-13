@@ -267,7 +267,8 @@ impl member_wire::MemberService for MemberV2Service {
             != candidate.process_text_field
             || current.values.process_number_field != candidate.process_number_field
             || current.values.process_number_min != candidate.process_number_min
-            || current.values.process_number_max != candidate.process_number_max;
+            || current.values.process_number_max != candidate.process_number_max
+            || current.values.process_text_max_length != candidate.process_text_max_length;
         let page_size = if input.impact_page_size == 0 {
             25
         } else {
@@ -305,6 +306,7 @@ impl member_wire::MemberService for MemberV2Service {
                 text_label_mismatch: row.text_label_mismatch == 1,
                 number_label_mismatch: row.number_label_mismatch == 1,
                 number_range_mismatch: row.number_range_mismatch == 1,
+                text_length_mismatch: row.text_length_mismatch == 1,
                 ..Default::default()
             })
             .collect();
@@ -710,6 +712,7 @@ fn workspace_input(
         process_number_field: input.process_number_field.clone(),
         process_number_min: input.process_number_min,
         process_number_max: input.process_number_max,
+        process_text_max_length: input.process_text_max_length,
     };
     values.validate().map_err(ConnectError::invalid_argument)?;
     Ok(values)
@@ -727,6 +730,7 @@ fn workspace_values(values: access_workspace::Values) -> member_wire::WorkspaceS
         process_number_field: values.process_number_field,
         process_number_min: values.process_number_min,
         process_number_max: values.process_number_max,
+        process_text_max_length: values.process_text_max_length,
         ..Default::default()
     }
 }

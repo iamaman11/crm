@@ -153,6 +153,8 @@ message WorkspaceSettingsInput {
   // Optional inclusive bounds for the configured integer field. Defaults: 0 and 1000000.
   optional int32 process_number_min = 9;
   optional int32 process_number_max = 10;
+  // Maximum Unicode scalar count of the configured required text field, default 240.
+  optional int32 process_text_max_length = 11;
 }
 message WorkspaceSettings {
   int64 version = 1;
@@ -195,6 +197,7 @@ message WorkspaceProcessRuleImpact {
   bool text_label_mismatch = 3;
   bool number_label_mismatch = 4;
   bool number_range_mismatch = 5;
+  bool text_length_mismatch = 6;
 }
 message PreviewWorkspaceSettingsResponse {
   WorkspaceSettings current = 1;

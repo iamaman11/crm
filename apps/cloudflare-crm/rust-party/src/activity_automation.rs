@@ -1476,6 +1476,9 @@ async fn validate_dependencies(
         {
             return Err(invalid("AUTOMATION_PROCESS_METADATA_SCHEMA_MISMATCH"));
         }
+        if !schema.values.accepts_process_text(&metadata.text_value) {
+            return Err(invalid("AUTOMATION_PROCESS_TEXT_LENGTH_INVALID"));
+        }
         if !schema.values.accepts_process_number(metadata.number_value) {
             return Err(invalid("AUTOMATION_PROCESS_NUMBER_RANGE_INVALID"));
         }
@@ -1494,6 +1497,12 @@ async fn validate_dependencies(
                 != current.values.process_number_field
         {
             return Err(invalid("AUTOMATION_PROCESS_METADATA_SCHEMA_MISMATCH"));
+        }
+        if !current
+            .values
+            .accepts_process_text(metadata.as_ref().map_or("", |m| m.text_value.as_str()))
+        {
+            return Err(invalid("AUTOMATION_PROCESS_TEXT_LENGTH_INVALID"));
         }
         if !current
             .values
@@ -2218,6 +2227,7 @@ pub(super) struct MetadataImpact {
     pub text_label_mismatch: i64,
     pub number_label_mismatch: i64,
     pub number_range_mismatch: i64,
+    pub text_length_mismatch: i64,
     pub total: i64,
 }
 
@@ -2237,14 +2247,16 @@ pub(super) async fn metadata_impact(
             "WITH compared AS (SELECT id AS rule_id,version AS rule_version,",
             " COALESCE(json_extract(NULLIF(process_metadata_json,''),'$.text_label'),'')<>?2 AS text_label_mismatch,",
             " COALESCE(json_extract(NULLIF(process_metadata_json,''),'$.number_label'),'')<>?3 AS number_label_mismatch,",
-            " COALESCE(json_extract(NULLIF(process_metadata_json,''),'$.number_value') NOT BETWEEN ?4 AND ?5,0) AS number_range_mismatch",
+            " COALESCE(json_extract(NULLIF(process_metadata_json,''),'$.number_value') NOT BETWEEN ?4 AND ?5,0) AS number_range_mismatch,",
+            " COALESCE(length(json_extract(NULLIF(process_metadata_json,''),'$.text_value'))>?8,0) AS text_length_mismatch",
             " FROM crm_activity_automation_rules WHERE tenant=?1 AND enabled=1)",
             ", mismatched AS (SELECT * FROM compared",
-            " WHERE text_label_mismatch=1 OR number_label_mismatch=1 OR number_range_mismatch=1)",
+            " WHERE text_label_mismatch=1 OR number_label_mismatch=1 OR number_range_mismatch=1 OR text_length_mismatch=1)",
             " SELECT COALESCE(p.rule_id,'') AS rule_id,COALESCE(p.rule_version,0) AS rule_version,",
             " COALESCE(p.text_label_mismatch,0) AS text_label_mismatch,",
             " COALESCE(p.number_label_mismatch,0) AS number_label_mismatch,",
-            " COALESCE(p.number_range_mismatch,0) AS number_range_mismatch,t.total",
+            " COALESCE(p.number_range_mismatch,0) AS number_range_mismatch,",
+            " COALESCE(p.text_length_mismatch,0) AS text_length_mismatch,t.total",
             " FROM (SELECT COUNT(*) AS total FROM mismatched) t",
             " LEFT JOIN (SELECT * FROM mismatched WHERE rule_id>?6 ORDER BY rule_id LIMIT ?7) p ON 1",
             " ORDER BY p.rule_id"
@@ -2257,6 +2269,7 @@ pub(super) async fn metadata_impact(
             JsValue::from_f64(f64::from(candidate.process_number_max.unwrap_or(1_000_000))),
             JsValue::from_str(after_rule_id),
             JsValue::from_f64(f64::from(page_size + 1)),
+            JsValue::from_f64(f64::from(candidate.process_text_max_length.unwrap_or(240))),
         ],
     )
     .map_err(|_| storage())?

@@ -183,14 +183,14 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.deepEqual(await audit(),beforeAuditRead);
   // Actual typed values are persisted in the original rule owner; configuration
   // changes do not rewrite published rules or prevent disabling them.
-  const schema={...defaultValues,processTextField:"Process code",processNumberField:"Estimated minutes",processNumberMin:0,processNumberMax:120};
+  const schema={...defaultValues,processTextField:"Process code",processNumberField:"Estimated minutes",processNumberMin:0,processNumberMax:120,processTextMaxLength:6};
   const schemaPreview=await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:4n,values:schema});
   assert.equal(schemaPreview.status,200,formatRpcFailure(schemaPreview));
   assert.equal(schemaPreview.body.processFieldsChanged,true);
   assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,admin,{
     baseVersion:4n,values:{...schema,processNumberField:"Process code"}
   })).status,400);
-  for(const values of [{...schema,processNumberMin:121},{...schema,processNumberMax:1000001},{...schema,processNumberField:""}]){
+  for(const values of [{...schema,processNumberMin:121},{...schema,processNumberMax:1000001},{...schema,processNumberField:""},{...schema,processTextMaxLength:0},{...schema,processTextMaxLength:241},{...schema,processTextField:""}]){
     assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:4n,values})).status,400);
   }
   const schemaSaved=await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,{
@@ -200,6 +200,7 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.equal(schemaSaved.body.settings?.version,5n);
   assert.equal(schemaSaved.body.settings?.values?.processNumberMin,0);
   assert.equal(schemaSaved.body.settings?.values?.processNumberMax,120);
+  assert.equal(schemaSaved.body.settings?.values?.processTextMaxLength,6);
   const auto=AutomationService.method,ruleId="w10-metadata-"+suffix;
   const candidate={ruleId,trigger:AutomationTrigger.INTERACTION_CREATED,enabled:true,
     taskSubject:"Process metadata fixture",assigneeEmail:"native-a@example.test"};
@@ -207,7 +208,7 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
     numberLabel:schema.processNumberField,numberValue:0n};
   const rows=()=>sql("SELECT version,state FROM crm_activity_automation_rule_versions WHERE tenant=? AND rule_id=? ORDER BY version","tenant-a",ruleId);
   const metadataBefore=await rows();
-  for(const processMetadata of [undefined,{...metadata,textValue:""},{...metadata,numberValue:-1n},
+  for(const processMetadata of [undefined,{...metadata,textValue:""},{...metadata,textValue:"1234567"},{...metadata,numberValue:-1n},
     {...metadata,numberValue:1000001n},{...metadata,numberValue:121n},{...metadata,workspaceVersion:4n},{...metadata,textLabel:"Unknown"}]){
     const invalid={...candidate,...(processMetadata?{processMetadata}:{})};
     assert.equal((await fixtureRpcError(dispatch,auto.previewAutomationDraft,admin,{baseVersion:0n,candidate:invalid})).status,400);
@@ -244,7 +245,7 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.ok(impact.body.incompatibleActiveRuleCount>=1n);
   assert.deepEqual(impact.body.incompatibleActiveRules.find(rule=>rule.ruleId===ruleId),{
     $typeName:"crm.access.v2.WorkspaceProcessRuleImpact",ruleId,ruleVersion:1n,
-    textLabelMismatch:false,numberLabelMismatch:false,numberRangeMismatch:true
+    textLabelMismatch:false,numberLabelMismatch:false,numberRangeMismatch:true,textLengthMismatch:false
   });
   // Inspect all impacted definitions, not only the first bounded page.
   // A second actual rule uses the same valid schema and an independent key.
@@ -283,6 +284,15 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
     ...secondRule,enabled:false,precondition:{idempotencyKey:"metadata-page-disable-"+suffix,expectedVersion:1n}
   });
   console.log(JSON.stringify({event:"crm.native-w10-workspace-impact-pages",result:"PASS",complete_coverage:true,exact_total_on_empty_page:true,no_writes:true,viewer_denial:true}));
+  const textImpact=await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{
+    baseVersion:5n,values:{...schema,processTextMaxLength:5}
+  });
+  assert.equal(textImpact.status,200,formatRpcFailure(textImpact));
+  assert.equal(textImpact.body.incompatibleActiveRules.find(rule=>rule.ruleId===ruleId)?.textLengthMismatch,true);
+  const unicodeBoundary=await fixtureRpc(dispatch,auto.previewAutomationDraft,admin,{
+    baseVersion:1n,candidate:{...valid,processMetadata:{...metadata,textValue:"ą😀ż😀ą😀"}}
+  });
+  assert.equal(unicodeBoundary.status,200,formatRpcFailure(unicodeBoundary));
   const renamed=await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{
     baseVersion:5n,values:{...schema,processTextField:"New code",processNumberField:"New estimate"}
   });
@@ -293,11 +303,19 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.deepEqual(await rows(),physical);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,admin,{})).body.settings?.version,5n);
   const schemaRestore=await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,{
-    values:{...schema,processNumberMin:1},precondition:{idempotencyKey:"workspace-process-restore-"+suffix,expectedVersion:5n}
+    values:{...schema,processNumberMin:1,processTextMaxLength:5},precondition:{idempotencyKey:"workspace-process-restore-"+suffix,expectedVersion:5n}
   });
   assert.equal(schemaRestore.status,200,formatRpcFailure(schemaRestore));
   assert.equal(schemaRestore.body.settings?.version,6n);
   assert.equal(schemaRestore.body.settings?.values?.processNumberMin,1);
+  assert.equal(schemaRestore.body.settings?.values?.processTextMaxLength,5);
+  assert.equal((await fixtureRpcError(dispatch,auto.previewAutomationDraft,admin,{
+    baseVersion:1n,candidate:{...valid,processMetadata:{...metadata,numberValue:1n}}
+  })).status,400);
+  const validCurrent=await fixtureRpc(dispatch,auto.previewAutomationDraft,admin,{
+    baseVersion:1n,candidate:{...valid,processMetadata:{...metadata,workspaceVersion:6n,textValue:"OPS42",numberValue:1n}}
+  });
+  assert.equal(validCurrent.status,200,formatRpcFailure(validCurrent));
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:5n})).body.settings?.values?.processNumberMin,0);
   assert.deepEqual(await rows(),physical);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:5n})).body.settings?.values?.processTextField,schema.processTextField);

@@ -1346,6 +1346,7 @@ CREATE TABLE crm_access_workspace_versions (
  process_number_field TEXT NOT NULL DEFAULT '' CHECK(length(process_number_field)<=60 AND trim(process_number_field)=process_number_field AND (process_number_field='' OR lower(process_number_field)<>lower(process_text_field))),
  process_number_min INTEGER CHECK(process_number_min IS NULL OR (typeof(process_number_min)='integer' AND process_number_min BETWEEN 0 AND 1000000 AND process_number_field<>'')),
  process_number_max INTEGER CHECK(process_number_max IS NULL OR (typeof(process_number_max)='integer' AND process_number_max BETWEEN COALESCE(process_number_min,0) AND 1000000 AND process_number_field<>'')),
+ process_text_max_length INTEGER CHECK(process_text_max_length IS NULL OR (typeof(process_text_max_length)='integer' AND process_text_max_length BETWEEN 1 AND 240 AND process_text_field<>'')),
  actor TEXT NOT NULL,
  request_id TEXT NOT NULL,
  idem_key TEXT NOT NULL,
@@ -1456,6 +1457,7 @@ WHEN (NEW.process_metadata_json<>'' AND NOT EXISTS(
  AND w.version=json_extract(NULLIF(NEW.process_metadata_json,''),'$.workspace_version')
  AND w.process_text_field=json_extract(NULLIF(NEW.process_metadata_json,''),'$.text_label')
  AND w.process_number_field=json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_label')
+ AND length(json_extract(NEW.process_metadata_json,'$.text_value'))<=COALESCE(w.process_text_max_length,240)
  AND (w.process_number_field='' OR json_extract(NEW.process_metadata_json,'$.number_value')
  BETWEEN COALESCE(w.process_number_min,0) AND COALESCE(w.process_number_max,1000000))))
  OR (NEW.enabled=1 AND (
@@ -1463,6 +1465,8 @@ WHEN (NEW.process_metadata_json<>'' AND NOT EXISTS(
  COALESCE((SELECT process_text_field FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),'')
  OR COALESCE(json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_label'),'')<>
  COALESCE((SELECT process_number_field FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),'')
+ OR COALESCE(length(json_extract(NULLIF(NEW.process_metadata_json,''),'$.text_value')),0)>
+ COALESCE((SELECT process_text_max_length FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),240)
  OR (json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_value') IS NOT NULL AND
  json_extract(NEW.process_metadata_json,'$.number_value') NOT BETWEEN
  COALESCE((SELECT process_number_min FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),0)
@@ -1474,6 +1478,7 @@ WHEN (NEW.process_metadata_json<>'' AND NOT EXISTS(
  AND w.version=json_extract(NULLIF(NEW.process_metadata_json,''),'$.workspace_version')
  AND w.process_text_field=json_extract(NULLIF(NEW.process_metadata_json,''),'$.text_label')
  AND w.process_number_field=json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_label')
+ AND length(json_extract(NEW.process_metadata_json,'$.text_value'))<=COALESCE(w.process_text_max_length,240)
  AND (w.process_number_field='' OR json_extract(NEW.process_metadata_json,'$.number_value')
  BETWEEN COALESCE(w.process_number_min,0) AND COALESCE(w.process_number_max,1000000))))
  OR (NEW.enabled=1 AND (
@@ -1481,6 +1486,8 @@ WHEN (NEW.process_metadata_json<>'' AND NOT EXISTS(
  COALESCE((SELECT process_text_field FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),'')
  OR COALESCE(json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_label'),'')<>
  COALESCE((SELECT process_number_field FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),'')
+ OR COALESCE(length(json_extract(NULLIF(NEW.process_metadata_json,''),'$.text_value')),0)>
+ COALESCE((SELECT process_text_max_length FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),240)
  OR (json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_value') IS NOT NULL AND
  json_extract(NEW.process_metadata_json,'$.number_value') NOT BETWEEN
  COALESCE((SELECT process_number_min FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),0)

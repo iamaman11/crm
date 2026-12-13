@@ -1659,6 +1659,7 @@ function ExistingTaskPicker({accountId,taskId,version,disabled,locale,onSelect,o
 
 export function AutomationScreen({initialInteractionId="",initialScheduleAccountId="",locale="ru-RU",initialHistoryView="",workspace}:{initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string;initialHistoryView?:string;workspace?:WorkspaceSettings|undefined}) {
   const processTextLabel=workspace?.values?.processTextField??"";
+  const processTextMaxLength=workspace?.values?.processTextMaxLength??240;
   const processNumberLabel=workspace?.values?.processNumberField??"";
   const processNumberMin=workspace?.values?.processNumberMin??0;
   const processNumberMax=workspace?.values?.processNumberMax??1_000_000;
@@ -2165,7 +2166,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 onChange={event=>{setProcessNumber(event.target.value);changedRule();}}/>
               <p>{processNumberMin} – {processNumberMax}</p>
             </>}
-            <p>Текст до 240 символов; целое число от 0 до 1 000 000.</p>
+            {processTextLabel&&<p>Текст до {processTextMaxLength} символов.</p>}
           </fieldset>}
           <div id="automation-edit-task" tabIndex={-1}>
           {actionSource?<><p>{tr("Шаблон действия")}: {actionSource.ruleId} · v{actionSource.version.toString()}</p>
