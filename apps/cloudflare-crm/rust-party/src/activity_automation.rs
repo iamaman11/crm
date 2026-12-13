@@ -266,6 +266,7 @@ pub(super) struct RunRow {
     pub wait_calendar_version: i64,
     pub attempt_limit: i64,
     action_budget_exhausted: i64,
+    action_rejected: i64,
     retry_delay_seconds: i64,
     pub failure_kind: String,
     step_history_json: String,
@@ -548,7 +549,10 @@ impl RunRow {
         }
         if disposition == RunDisposition::Executing
             && (self.graph_task_intents_json == "[]"
-                || action.last_started_run_attempt == self.attempt_count)
+                || action.admissions.last().is_some_and(|admission| {
+                    admission.run_attempt == self.attempt_count
+                        && admission.outcome == ActionAdmissionOutcome::InFlight
+                }))
         {
             return Ok(ActionPhase::Admitted);
         }
@@ -602,7 +606,9 @@ impl RunRow {
                 Ok(RunDisposition::ConditionUnknown)
             }
             "pending" if self.reconcile_ready == 1 => Ok(RunDisposition::ReconcileReceipt),
-            "pending" if self.failure_kind == "rejected" => Ok(RunDisposition::Failed),
+            "pending" if self.failure_kind == "rejected" || self.action_rejected == 1 => {
+                Ok(RunDisposition::Failed)
+            }
             "pending" if self.source_stale == 1 => Ok(RunDisposition::SourceStale),
             "pending" if self.rule_current != 1 => Ok(RunDisposition::RuleSuperseded),
             "pending" if self.publisher_authorized != 1 => Ok(RunDisposition::AuthorityMissing),
@@ -1908,6 +1914,8 @@ const RUN_SELECT: &str = concat!(
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5) AS attempt_limit,",
     "EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b WHERE b.tenant=a.tenant AND b.run_seq=a.seq",
     " AND b.receipt_exists=0 AND b.attempts>=b.attempt_limit) AS action_budget_exhausted,",
+    "EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f WHERE f.tenant=a.tenant",
+    " AND f.run_seq=a.seq AND f.failure_kind='rejected') AS action_rejected,",
     "COALESCE((SELECT NULLIF(json_extract(v.state,'$.retry_delay_seconds'),0) FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5) AS retry_delay_seconds,",
     "(SELECT json_group_array(json_object('kind',h.kind,'attempt',h.attempt,'request_id',h.request_id,",
@@ -2037,7 +2045,8 @@ fn run_filter() -> String {
          AND (?=0 OR (a.status='pending' AND a.cancel_request_id IS NULL AND a.condition_outcome='matched' \
            AND a.lease_until_unix_millis<=unixepoch('now')*1000 \
            AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r WHERE r.tenant=a.tenant AND r.run_seq=a.seq) \
-           AND (a.failure_kind='rejected' OR a.attempt_count>=COALESCE((SELECT NULLIF(json_extract(v.state,'$.retry_attempt_limit'),0) \
+           AND (a.failure_kind='rejected' OR EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f \
+             WHERE f.tenant=a.tenant AND f.run_seq=a.seq AND f.failure_kind='rejected') OR a.attempt_count>=COALESCE((SELECT NULLIF(json_extract(v.state,'$.retry_attempt_limit'),0) \
              FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5) \
              OR EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b WHERE b.tenant=a.tenant AND b.run_seq=a.seq \
                AND b.receipt_exists=0 AND b.attempts>=b.attempt_limit)))) \
@@ -2870,8 +2879,12 @@ async fn execute_claimed(
         // Reconcile observed receipts before attempting any new effect.
         for action in row.action_evidence()? {
             if action.confirmed_request_id.is_none() && action.receipt_request_id.is_some() {
-                execute_graph_action(db, &row, &action, &context, row.task_due_anchor_millis)
-                    .await?;
+                if let GraphActionOutcome::Failed(error) =
+                    execute_graph_action(db, &row, &action, &context, row.task_due_anchor_millis)
+                        .await?
+                {
+                    return Err(error);
+                }
             }
         }
         row = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
@@ -2981,10 +2994,34 @@ async fn execute_claimed(
         row = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
             .await?
             .ok_or_else(storage)?;
-        for action in row.action_evidence()? {
-            if action.confirmed_request_id.is_none() {
-                execute_graph_action(db, &row, &action, &context, anchor).await?;
+        let actions = row.action_evidence()?;
+        let mut confirmed = actions
+            .iter()
+            .filter(|action| action.confirmed_request_id.is_some())
+            .map(|action| action.effect_key.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut first_failure = None;
+        for action in actions {
+            if confirmed.contains(&action.effect_key)
+                || !action
+                    .depends_on_task_ids
+                    .iter()
+                    .all(|id| confirmed.contains(id))
+            {
+                continue;
             }
+            match execute_graph_action(db, &row, &action, &context, anchor).await? {
+                GraphActionOutcome::Confirmed => {
+                    confirmed.insert(action.effect_key);
+                }
+                GraphActionOutcome::Failed(error) => {
+                    first_failure.get_or_insert(error);
+                }
+            }
+        }
+        if let Some(error) = first_failure {
+            release_graph_attempt(db, &row, &context).await?;
+            return Err(error);
         }
         return commit_graph(db, &row, &context, false).await;
     }
@@ -3200,8 +3237,11 @@ async fn admit_graph_action(
             && fresh.lease_active == 1
             && fresh.cancel_request_id.is_none()
             && fresh.status == "pending"
-            && saved.last_started_run_attempt == fresh.attempt_count
-            && saved.effect_attempt_count > 0)
+            && saved.admissions.last().is_some_and(|admission| {
+                admission.run_attempt == fresh.attempt_count
+                    && admission.request_id == context.request_id
+                    && admission.outcome == ActionAdmissionOutcome::InFlight
+            }))
     {
         Ok(saved)
     } else {
@@ -3209,15 +3249,21 @@ async fn admit_graph_action(
     }
 }
 
+enum GraphActionOutcome {
+    Confirmed,
+    Failed(ConnectError),
+}
+
 /// The bounded graph uses the original Task owner and a shared run lease.
 /// Each effect is admitted only after its predecessors are confirmed.
+/// Failed business effects are durable before an independent sibling runs.
 async fn execute_graph_action(
     db: &D1Database,
     row: &RunRow,
     action: &ActionEvidenceRow,
     context: &ExecutionContext<'_>,
     anchor: i64,
-) -> Result<(), ConnectError> {
+) -> Result<GraphActionOutcome, ConnectError> {
     let admitted;
     let action = if action.receipt_request_id.is_none() {
         admitted = admit_graph_action(db, row, action, context).await?;
@@ -3270,31 +3316,25 @@ async fn execute_graph_action(
             if action.receipt_request_id.is_none() {
                 let code = task_failure_code(&error);
                 let kind = task_failure_kind(&error);
-                release_attempt(
-                    db,
-                    context.tenant,
-                    row,
-                    context.request_id,
-                    &code,
-                    kind,
-                    &action.effect_key,
-                )
-                .await?;
+                record_graph_failure(db, row, action, context, &code, kind).await?;
+                return Ok(GraphActionOutcome::Failed(
+                    error.connect(context.rpc_method, context.request_id),
+                ));
             }
             return Err(error.connect(context.rpc_method, context.request_id));
         }
         Err(_) => {
             if action.receipt_request_id.is_none() {
-                release_attempt(
+                record_graph_failure(
                     db,
-                    context.tenant,
                     row,
-                    context.request_id,
+                    action,
+                    context,
                     "AUTOMATION_TASK_OWNER_UNAVAILABLE",
                     "unknown",
-                    &action.effect_key,
                 )
                 .await?;
+                return Ok(GraphActionOutcome::Failed(storage()));
             }
             return Err(storage());
         }
@@ -3331,7 +3371,135 @@ async fn execute_graph_action(
             "AUTOMATION_ACTION_CONFIRMATION_UNCONFIRMED",
         ));
     }
+    Ok(GraphActionOutcome::Confirmed)
+}
+
+async fn record_graph_failure(
+    db: &D1Database,
+    row: &RunRow,
+    action: &ActionEvidenceRow,
+    context: &ExecutionContext<'_>,
+    error_code: &str,
+    failure_kind: &str,
+) -> Result<(), ConnectError> {
+    let _write = bind(
+        db,
+        concat!(
+            "INSERT INTO crm_activity_automation_action_failures",
+            "(tenant,run_seq,action_number,run_attempt,failure_kind,error_code,failed_at_unix_millis,retry_not_before_unix_millis)",
+            " VALUES(?,?,?,?,?,?,unixepoch('now')*1000,unixepoch('now')*1000+?)",
+            " ON CONFLICT DO NOTHING"
+        ),
+        &[
+            JsValue::from_str(context.tenant),
+            JsValue::from_f64(row.seq as f64),
+            JsValue::from_f64(action.action_number as f64),
+            JsValue::from_f64(row.attempt_count as f64),
+            JsValue::from_str(failure_kind),
+            JsValue::from_str(error_code),
+            JsValue::from_f64(
+                ((action.retry_delay_seconds * 1000)
+                    << (action.effect_attempt_count - 1).max(0)) as f64,
+            ),
+        ],
+    )
+    .map_err(|_| storage())?
+    .run()
+    .await;
+    let fresh = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
+        .await?
+        .ok_or_else(storage)?;
+    let actions = fresh.action_evidence()?;
+    if fresh.lease_request_id.as_deref() != Some(context.request_id)
+        || fresh.lease_active != 1
+        || !actions.iter().any(|saved| {
+            saved.action_number == action.action_number
+                && saved.admissions.iter().any(|admission| {
+                    admission.run_attempt == row.attempt_count
+                        && admission.request_id == context.request_id
+                        && admission.outcome == ActionAdmissionOutcome::Failed
+                        && admission.failure_kind == failure_kind
+                        && admission.error_code == error_code
+                })
+        })
+    {
+        return Err(ConnectError::unavailable(
+            "AUTOMATION_ACTION_FAILURE_UNCONFIRMED",
+        ));
+    }
     Ok(())
+}
+
+// The round retains its shared lease while ready siblings execute. On
+// release, derive the aggregate failure from the durable action journal.
+async fn release_graph_attempt(
+    db: &D1Database,
+    row: &RunRow,
+    context: &ExecutionContext<'_>,
+) -> Result<(), ConnectError> {
+    let fresh = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
+        .await?
+        .ok_or_else(storage)?;
+    let actions = fresh.action_evidence()?;
+    let failures = actions
+        .iter()
+        .flat_map(|action| &action.admissions)
+        .filter(|admission| {
+            admission.run_attempt == row.attempt_count
+                && admission.request_id == context.request_id
+                && admission.outcome == ActionAdmissionOutcome::Failed
+        })
+        .collect::<Vec<_>>();
+    let retry_at = failures
+        .iter()
+        .map(|admission| admission.retry_not_before_unix_millis)
+        .max()
+        .ok_or_else(storage)?;
+    let failure = failures
+        .iter()
+        .max_by_key(|admission| match admission.failure_kind.as_str() {
+            "rejected" => 2,
+            "unknown" => 1,
+            _ => 0,
+        })
+        .ok_or_else(storage)?;
+    let _write = bind(
+        db,
+        concat!(
+            "UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,",
+            "last_error_code=?,failure_kind=?,next_attempt_at_unix_millis=?",
+            " WHERE tenant=? AND seq=? AND attempt_count=? AND lease_request_id=?",
+            " AND status='pending' AND cancel_request_id IS NULL AND source_stale=0",
+            " AND lease_until_unix_millis>unixepoch('now')*1000"
+        ),
+        &[
+            JsValue::from_str(&failure.error_code),
+            JsValue::from_str(&failure.failure_kind),
+            JsValue::from_f64(retry_at as f64),
+            JsValue::from_str(context.tenant),
+            JsValue::from_f64(row.seq as f64),
+            JsValue::from_f64(row.attempt_count as f64),
+            JsValue::from_str(context.request_id),
+        ],
+    )
+    .map_err(|_| storage())?
+    .run()
+    .await;
+    let released = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
+        .await?
+        .ok_or_else(storage)?;
+    if released.attempt_count == row.attempt_count
+        && released.lease_request_id.as_deref() == Some(context.request_id)
+        && released.lease_until_unix_millis == 0
+        && released.failure_kind == failure.failure_kind
+        && released.last_error_code.as_deref() == Some(failure.error_code.as_str())
+        && released.next_attempt_at_unix_millis == retry_at
+    {
+        return Ok(());
+    }
+    Err(ConnectError::unavailable(
+        "AUTOMATION_GRAPH_RELEASE_UNCONFIRMED",
+    ))
 }
 
 async fn commit_graph(
@@ -3953,6 +4121,8 @@ async fn dispatch_tenant(
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b",
             " WHERE b.tenant=crm_activity_automation_runs.tenant AND b.run_seq=crm_activity_automation_runs.seq",
             " AND b.receipt_exists=0 AND b.attempts>=b.attempt_limit)",
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f",
+            " WHERE f.tenant=crm_activity_automation_runs.tenant AND f.run_seq=crm_activity_automation_runs.seq AND f.failure_kind='rejected')",
             " AND (SELECT COUNT(*) FROM crm_activity_automation_runs q WHERE q.tenant=crm_activity_automation_runs.tenant",
             " AND q.status='pending' AND q.cancel_request_id IS NULL AND q.lease_until_unix_millis>unixepoch('now')*1000)<?",
             " AND (SELECT COUNT(*) FROM crm_activity_automation_runs q WHERE q.tenant=crm_activity_automation_runs.tenant",
@@ -4993,6 +5163,8 @@ async fn acquire_attempt(
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b",
             " WHERE b.tenant=crm_activity_automation_runs.tenant AND b.run_seq=crm_activity_automation_runs.seq",
             " AND b.receipt_exists=0 AND b.attempts>=b.attempt_limit)",
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f",
+            " WHERE f.tenant=crm_activity_automation_runs.tenant AND f.run_seq=crm_activity_automation_runs.seq AND f.failure_kind='rejected')",
             " AND (SELECT COUNT(*) FROM crm_activity_automation_runs q WHERE q.tenant=crm_activity_automation_runs.tenant",
             " AND q.status='pending' AND q.cancel_request_id IS NULL AND q.lease_until_unix_millis>unixepoch('now')*1000)<?",
             " AND (SELECT COUNT(*) FROM crm_activity_automation_runs q WHERE q.tenant=crm_activity_automation_runs.tenant",
@@ -5066,32 +5238,14 @@ async fn release_attempt(
     failure_kind: &str,
     effect_key: &str,
 ) -> Result<(), ConnectError> {
-    // A failed release leaves the original expiration + backoff intact.
-    // Never undo another attempt or mark an effect with an owner receipt as
-    // failed. A confirmed earlier effect does not block retry of a later one.
-    // The pinned node policy is used only for a recorded failure. The run
-    // still owns its existing lease, capacity limit and global attempt cap.
-    let retry_delay_seconds = if row.graph_task_intents_json == "[]" {
-        row.retry_delay_seconds
-    } else {
-        row.action_evidence()?
-            .into_iter()
-            .find(|action| action.effect_key == effect_key)
-            .ok_or_else(storage)?
-            .retry_delay_seconds
-    };
+    // Single-effect runs retain their original lease and retry contract.
     let _write = bind(
         db,
         concat!(
             "UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,",
-            "last_error_code=?,failure_kind=?,next_attempt_at_unix_millis=unixepoch('now')*1000+(?<<max(0,CASE",
-            " WHEN graph_task_intents_json='[]' THEN attempt_count ELSE (SELECT COUNT(*)",
-            " FROM crm_activity_automation_action_admissions d JOIN crm_activity_automation_action_intents i",
-            " ON i.tenant=d.tenant AND i.run_seq=d.run_seq AND i.action_number=d.action_number",
-            " WHERE d.tenant=crm_activity_automation_runs.tenant AND d.run_seq=crm_activity_automation_runs.seq AND i.effect_key=?)",
-            " END-1))",
+            "last_error_code=?,failure_kind=?,next_attempt_at_unix_millis=unixepoch('now')*1000+(?<<max(0,attempt_count-1))",
             " WHERE tenant=? AND rule_id=? AND source_event_id=? AND status='pending'",
-            " AND lease_request_id=? AND cancel_request_id IS NULL",
+            " AND graph_task_intents_json='[]' AND lease_request_id=? AND cancel_request_id IS NULL",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t",
             " WHERE t.tenant=crm_activity_automation_runs.tenant AND t.key=?)",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r",
@@ -5101,8 +5255,7 @@ async fn release_attempt(
         &[
             JsValue::from_str(error_code),
             JsValue::from_str(failure_kind),
-            JsValue::from_f64((retry_delay_seconds * 1000) as f64),
-            JsValue::from_str(effect_key),
+            JsValue::from_f64((row.retry_delay_seconds * 1000) as f64),
             JsValue::from_str(tenant),
             JsValue::from_str(&row.rule_id),
             JsValue::from_str(&row.source_event_id),

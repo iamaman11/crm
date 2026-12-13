@@ -604,7 +604,9 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
  AND (a.graph_task_intents_json='[]' OR EXISTS(
  SELECT 1 FROM crm_activity_automation_action_admissions d
  WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number
- AND d.run_attempt=a.attempt_count AND d.request_id=NEW.request_id AND d.actor=NEW.actor))))
+ AND d.run_attempt=a.attempt_count AND d.request_id=NEW.request_id AND d.actor=NEW.actor
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f
+ WHERE f.tenant=d.tenant AND f.run_seq=d.run_seq AND f.action_number=d.action_number AND f.run_attempt=d.run_attempt)))))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_EFFECT_FENCE'); END;
 
 -- A confirmation references an original owner receipt; it is not another
@@ -743,7 +745,9 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND a.lease_request_id=e.lease_request_id AND a.lease_actor=e.lease_actor AND a.lease_until_unix_millis=e.lease_until_unix_millis
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions d
  WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number
- AND d.run_attempt=a.attempt_count AND d.request_id=NEW.request_id AND d.actor=NEW.actor)
+ AND d.run_attempt=a.attempt_count AND d.request_id=NEW.request_id AND d.actor=NEW.actor
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f
+ WHERE f.tenant=d.tenant AND f.run_seq=d.run_seq AND f.action_number=d.action_number AND f.run_attempt=d.run_attempt))
  AND NEW.account_id=json_extract(i.intent_json,'$.account_id')
  AND json_extract(NEW.state,'$.task_id')=i.effect_key AND json_extract(NEW.state,'$.status')='open' AND NEW.version=1
  AND json_extract(NEW.state,'$.subject') IS json_extract(i.intent_json,'$.subject')
@@ -1089,10 +1093,9 @@ WHEN NOT EXISTS(
  WHERE d.tenant=NEW.tenant AND d.run_seq=NEW.run_seq AND d.action_number=NEW.action_number
  AND d.run_attempt=NEW.run_attempt AND d.run_attempt=a.attempt_count AND d.request_id=a.lease_request_id
  AND d.actor=a.lease_actor AND a.graph_task_intents_json<>'[]' AND a.status='pending'
- AND a.cancel_request_id IS NULL AND a.source_stale=0 AND a.lease_until_unix_millis=0
- AND a.failure_kind=NEW.failure_kind AND a.last_error_code=NEW.error_code
+ AND a.cancel_request_id IS NULL AND a.source_stale=0
+ AND a.lease_until_unix_millis>unixepoch('now')*1000
  AND NEW.failed_at_unix_millis=unixepoch('now')*1000
- AND NEW.retry_not_before_unix_millis=a.next_attempt_at_unix_millis
  AND NEW.retry_not_before_unix_millis=NEW.failed_at_unix_millis+(
  COALESCE((SELECT COALESCE(CASE WHEN d.action_number>1 THEN
  json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(d.action_number-2)||'].retry_delay_seconds') END,
@@ -1109,21 +1112,15 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_FAILURE_IMMUTABLE'); END;
 CREATE TRIGGER crm_activity_automation_action_failure_retained
 BEFORE DELETE ON crm_activity_automation_action_failures
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_FAILURE_RETAINED'); END;
-CREATE TRIGGER crm_activity_automation_action_failure_release
-AFTER UPDATE ON crm_activity_automation_runs
-WHEN OLD.lease_until_unix_millis>0 AND NEW.lease_until_unix_millis=0
- AND NEW.graph_task_intents_json<>'[]' AND NEW.status='pending'
- AND NEW.cancel_request_id IS NULL AND NEW.source_stale=0 AND NEW.failure_kind<>''
- AND NEW.next_attempt_at_unix_millis>=unixepoch('now')*1000
+-- Persist each failed admission before advancing any independent sibling.
+-- If the Worker dies before releasing the round, never retry before the
+-- recorded failure deadline; a live lease remains authoritative.
+CREATE TRIGGER crm_activity_automation_action_failure_deadline
+AFTER INSERT ON crm_activity_automation_action_failures
 BEGIN
- INSERT INTO crm_activity_automation_action_failures
- SELECT d.tenant,d.run_seq,d.action_number,d.run_attempt,NEW.failure_kind,NEW.last_error_code,
- unixepoch('now')*1000,NEW.next_attempt_at_unix_millis
- FROM crm_activity_automation_action_admissions d
- JOIN crm_activity_automation_action_intents i ON i.tenant=d.tenant AND i.run_seq=d.run_seq AND i.action_number=d.action_number
- WHERE d.tenant=NEW.tenant AND d.run_seq=NEW.seq AND d.run_attempt=NEW.attempt_count
- AND d.request_id=NEW.lease_request_id AND d.actor=NEW.lease_actor
- AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key);
+ UPDATE crm_activity_automation_runs
+ SET next_attempt_at_unix_millis=max(next_attempt_at_unix_millis,NEW.retry_not_before_unix_millis)
+ WHERE tenant=NEW.tenant AND seq=NEW.run_seq AND attempt_count=NEW.run_attempt;
 END;
 
 -- Exact operator lookup of an admission request, scoped by tenant.
