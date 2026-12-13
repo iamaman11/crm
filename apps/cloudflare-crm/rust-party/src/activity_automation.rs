@@ -365,7 +365,7 @@ pub(super) enum ActionAdmissionOutcome {
     Unknown,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct ActionAdmissionRow {
     pub run_attempt: i64,
     pub request_id: String,
