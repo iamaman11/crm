@@ -1525,8 +1525,10 @@ mod tests {
             approval_policy: None,
             reminder_after_seconds: None,
         };
-        let left = node("left", &["primary"]);
-        let right = node("right", &["primary"]);
+        let mut left = node("left", &["primary"]);
+        left.reminder_after_seconds = Some(0);
+        let mut right = node("right", &["primary"]);
+        right.reminder_after_seconds = Some(60);
         let join = node("join", &["right", "left"]);
         let independent = node("independent", &[]);
         let nodes = vec![
@@ -1536,6 +1538,15 @@ mod tests {
             left.clone(),
         ];
         let effects = plan.plan_effects(&nodes).unwrap();
+        assert_eq!(
+            effects.iter().find(|effect| effect.key == "left").unwrap().reminder_after_seconds,
+            Some(0)
+        );
+        assert_eq!(
+            effects.iter().find(|effect| effect.key == "right").unwrap().reminder_after_seconds,
+            Some(60)
+        );
+        assert_eq!(effects[0].reminder_after_seconds, None);
         assert_eq!(
             effects
                 .iter()
