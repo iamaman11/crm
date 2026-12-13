@@ -3931,7 +3931,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(zonedPublished.body.rule?.scheduleStartMillis,BigInt(zonedStart));
    // Exercise the same original calendar generator over a DST transition,
    // without publishing this draft or advancing the real scheduler clock.
-   const dstRule={...zoned,ruleId:"w10-dst-"+suffix,scheduleCalendarCount:2n,
+   const {precondition: _zonedPrecondition,...zonedDraft}=zoned;
+   const {precondition: _putPrecondition,...putDraft}=put;
+   const {precondition: _oncePrecondition,...onceDraft}=once;
+   const dstRule={...zonedDraft,ruleId:"w10-dst-"+suffix,scheduleCalendarCount:2n,
      scheduleTimezone:"Europe/Warsaw",scheduleLocalStart:"2027-03-27T08:00:00",
      conditions:{anyOf:[
        {allOf:[{field:35,operator:1,integerOperand:6n},{field:36,operator:1,integerOperand:8n},{field:34,operator:1,integerOperand:7n}]},
@@ -3952,10 +3955,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await sql("SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND id=?","tenant-a",dstRule.ruleId),[]);
    assert.deepEqual(await sql("SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?","tenant-a",dstRule.ruleId),[]);
    assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{
-     baseVersion:0n,candidate:{...put,ruleId:"invalid-zone-"+suffix,conditions:zoned.conditions}
+     baseVersion:0n,candidate:{...putDraft,ruleId:"invalid-zone-"+suffix,conditions:zoned.conditions}
    })).status,400);
    for(const [field,value] of [[33,0n],[34,24n],[35,0n],[36,24n]] as const){
-     const invalid={...once,ruleId:"invalid-time-"+suffix,conditions:{anyOf:[{allOf:[{field,operator:1,integerOperand:value}]}]}};
+     const invalid={...onceDraft,ruleId:"invalid-time-"+suffix,conditions:{anyOf:[{allOf:[{field,operator:1,integerOperand:value}]}]}};
      assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{baseVersion:0n,candidate:invalid})).status,400);
    }
    // Real autonomous owner operations: explicit Create -> ScheduleReminder -> Complete.
