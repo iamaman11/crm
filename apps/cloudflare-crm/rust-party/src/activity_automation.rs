@@ -534,6 +534,13 @@ impl RunRow {
             return Ok(ActionPhase::ReconcileReceipt);
         }
         let disposition = self.disposition()?;
+        if action
+            .admissions
+            .iter()
+            .any(|admission| admission.failure_kind == "rejected")
+        {
+            return Ok(ActionPhase::Stopped);
+        }
         if matches!(
             disposition,
             RunDisposition::Cancelled
@@ -606,7 +613,10 @@ impl RunRow {
                 Ok(RunDisposition::ConditionUnknown)
             }
             "pending" if self.reconcile_ready == 1 => Ok(RunDisposition::ReconcileReceipt),
-            "pending" if self.failure_kind == "rejected" || self.action_rejected == 1 => {
+            "pending"
+                if self.failure_kind == "rejected"
+                    || (self.action_rejected == 1 && self.lease_active == 0) =>
+            {
                 Ok(RunDisposition::Failed)
             }
             "pending" if self.source_stale == 1 => Ok(RunDisposition::SourceStale),

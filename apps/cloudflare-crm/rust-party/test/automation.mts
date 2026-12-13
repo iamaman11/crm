@@ -2445,7 +2445,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.dependsOnTaskIds),dagEffects.map(node=>node.dependsOnTaskIds));
    assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.confirmedRequestId),dagActual.map(row=>row.original_request_id));
    assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.attemptCount),[1n,2n,1n,2n]);
-   assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.admissions.filter(a=>a.failureKind).length),[0,0,1,1]);
+   assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.admissions.filter(a=>a.failureKind).length),[0,1,0,1]);
    assert.deepEqual(dagRun.body.run?.actionEvidence[3]?.admissions[0],joinFailure);
    const completedSummary=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,graphSummaryQuery);
    assert.equal(completedSummary.status,200,formatRpcFailure(completedSummary));
@@ -2471,11 +2471,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await simulationCounts(),lookupBefore);
    console.log(JSON.stringify({event:"crm.native-w10-action-explorer",result:"PASS",effect_lookup:true,admission_lookup:true,receipt_lookup:true,aggregate_parity:true,tenant_isolation:true,read_only:true}));
    assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.phase),[5,5,5,5]);
-   assert.deepEqual(dagActual.slice(0,2),dagPartialPhysical.slice(0,2));
+   assert.deepEqual([dagActual[0],dagActual[2]],[dagPartialPhysical[0],dagPartialPhysical[2]]);
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,dagRead)).status,404);
    assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,dagRequest)).body.receipt?.replayed,true);
    assert.deepEqual(await dagPhysical(),dagActual);
-   console.log(JSON.stringify({event:"crm.native-w10-executable-diamond",result:"PASS",effects:4,join_requires_both:true,branch_rollback:true,preview_parity:true,replay:true}));
+   console.log(JSON.stringify({event:"crm.native-w10-executable-diamond",result:"PASS",effects:4,join_requires_both:true,branch_rollback:true,reverse_branch_completion:true,preview_parity:true,replay:true}));
    console.log(JSON.stringify({event:"crm.native-w10-effect-backoff",result:"PASS",per_effect_exponent:true,immutable_failure_history:true,original_receipts:true,reload:true}));
 
    // An approval authorizes the entire immutable graph. A rejected gate has
