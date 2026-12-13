@@ -4510,6 +4510,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
          await recoveryViewer.reload();
          await expect(recoveryView).toHaveValue("reconcile");
        }finally{await recoveryViewer.close();}
+       await workspaceForm.getByLabel("Исполнение автоматизации",{exact:true}).selectOption("paused");
+       await workspaceForm.getByRole("button",{name:"Проверить влияние",exact:true}).click();
+       await expect(workspaceForm.getByRole("status")).toContainText("Будет приостановлено");
+       await mutation(workspaceForm.getByRole("button",{name:"Опубликовать настройки",exact:true}),MemberService.method.publishWorkspaceSettings);
+       await reloadDocument();
+       await expect(workspaceForm.getByLabel("Исполнение автоматизации",{exact:true})).toHaveValue("paused");
+       await workspaceForm.getByLabel("Исполнение автоматизации",{exact:true}).selectOption("enabled");
        await page.setViewportSize({width:390,height:844});
        assert.ok(await page.getByRole("region",{name:"Настройки рабочей области"}).evaluate(el=>el.getBoundingClientRect().width<=innerWidth+1));
        await workspaceForm.getByLabel("Название рабочей области").fill("CRM");

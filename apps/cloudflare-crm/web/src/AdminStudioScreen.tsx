@@ -6,11 +6,11 @@ import {api,dateMillisText,workspaceDisplayTimezones} from "./api";
 import {automationRuleHref} from "./routes";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 
-type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string;processTextField:string;processNumberField:string;processNumberMin:number|undefined;processNumberMax:number|undefined;processTextMaxLength:number|undefined};
-const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:"",automationHistoryView:"",processTextField:"",processNumberField:"",processNumberMin:undefined,processNumberMax:undefined,processTextMaxLength:undefined};
+type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string;automationPaused:boolean;processTextField:string;processNumberField:string;processNumberMin:number|undefined;processNumberMax:number|undefined;processTextMaxLength:number|undefined};
+const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:"",automationHistoryView:"",automationPaused:false,processTextField:"",processNumberField:"",processNumberMin:undefined,processNumberMax:undefined,processTextMaxLength:undefined};
 const homeLabels:Record<string,string>={accounts:"Клиенты",workday:"Рабочий день",sales:"Сделки",tasks:"Задачи",service:"Обращения",projects:"Проекты","customer-success":"Успех клиентов",insights:"Аналитика бизнеса"};
 const navigationLabels:Record<string,string>={standard:"Стандартный",sales:"Продажи",service:"Сервис",operations:"Операции"};
-const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard",displayTimezone:settings.values.displayTimezone??"",automationHistoryView:settings.values.automationHistoryView??"",processTextField:settings.values.processTextField??"",processNumberField:settings.values.processNumberField??"",processNumberMin:settings.values.processNumberMin,processNumberMax:settings.values.processNumberMax,processTextMaxLength:settings.values.processTextMaxLength}:defaults;
+const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard",displayTimezone:settings.values.displayTimezone??"",automationHistoryView:settings.values.automationHistoryView??"",automationPaused:settings.values.automationPaused??false,processTextField:settings.values.processTextField??"",processNumberField:settings.values.processNumberField??"",processNumberMin:settings.values.processNumberMin,processNumberMax:settings.values.processNumberMax,processTextMaxLength:settings.values.processTextMaxLength}:defaults;
 const historyViewLabels:Record<string,string>={"":"Все запуски",pending:"Незавершённые",errors:"С ошибками в истории",cancelled:"Отменённые",
   committed:"Подтверждённые",no_action:"Без действия",unknown_admissions:"С неизвестными исходами допусков",
   reconcile:"Требуется сверка квитанции",stopped:"Отказ или исчерпанный лимит"};
@@ -21,6 +21,7 @@ const workspaceFields:ReadonlyArray<{key:keyof Values;label:string;display?:(val
   {key:"formatLocale",label:"Локаль"},
   {key:"displayTimezone",label:"Часовой пояс отображения",display:timezoneLabel},
   {key:"automationHistoryView",label:"Представление журнала процессов",display:historyViewLabel},
+  {key:"automationPaused",label:"Исполнение автоматизации",display:value=>value==="true"?"Приостановлено":"Включено"},
   {key:"processTextField",label:"Текстовое поле процесса",display:value=>value||"Выключено"},
   {key:"processTextMaxLength",label:"Максимальная длина текста",display:value=>value||"240 (по умолчанию)"},
   {key:"processNumberField",label:"Числовое поле процесса",display:value=>value||"Выключено"},
@@ -238,6 +239,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
     <p>Текущая версия: {current.version.toString()} · {original.workspaceName} · {original.formatLocale} · {homeLabels[original.homeSection]??original.homeSection} · {navigationLabels[original.navigationProfile]??original.navigationProfile}</p>
     <p>Часовой пояс отображения: {timezoneLabel(original.displayTimezone)}</p>
     <p>Представление журнала процессов: {historyViewLabel(original.automationHistoryView)}</p>
+    <p>Исполнение автоматизации: {original.automationPaused?"Приостановлено":"Включено"}</p>
     <p>Поля процесса: {original.processTextField||"Текстовое выключено"} · {original.processNumberField||"Числовое выключено"}</p>
     <p>Пример отображения: <time dateTime="2026-07-01T12:00:00Z" data-workspace-date-example>{dateMillisText(Date.UTC(2026,6,1,12))}</time></p>
     {current.publishedBy&&<p>Автор: {current.publishedBy} · ID публикации: {current.publicationRequestId}</p>}
@@ -299,6 +301,11 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         {Object.entries(historyViewLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
       </SelectField>
       <p>При открытии автоматизации выбранный фильтр применяется к журналу. Сотрудник может изменить фильтр на экране; права доступа не меняются.</p>
+      <SelectField label="Исполнение автоматизации" value={values.automationPaused?"paused":"enabled"} disabled={pending||previewBusy}
+        onChange={event=>change({automationPaused:event.target.value==="paused"})}>
+        <option value="enabled">Включено</option><option value="paused">Приостановлено</option>
+      </SelectField>
+      <p>Приостановка запрещает новые эффекты процессов этой организации, в том числе по расписанию. История, черновики, симуляция и сверка квитанций остаются доступны. После включения применяются прежние правила, сроки и полномочия; ранее отклонённые действия не восстанавливаются автоматически.</p>
       <fieldset style={{minInlineSize:0}}>
         <legend>Дополнительные поля процесса</legend>
         <p>Пустое название отключает поле. При новой активной публикации значение включённого поля обязательно; прежние версии процессов сохраняются.</p>
@@ -334,6 +341,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         <p>Формат дат: {preview.dateFormatChanged?original.formatLocale+" → "+preview.candidate.formatLocale:"без изменений"}</p>
         <p>Часовой пояс: {preview.displayTimezoneChanged?timezoneLabel(original.displayTimezone)+" → "+timezoneLabel(preview.candidate.displayTimezone):"без изменений"}</p>
         <p>Представление журнала: {preview.automationHistoryViewChanged?historyViewLabel(original.automationHistoryView)+" → "+historyViewLabel(preview.candidate.automationHistoryView):"без изменений"}</p>
+        <p>Исполнение автоматизации: {preview.automationExecutionChanged?(preview.candidate.automationPaused?"Будет приостановлено":"Будет включено"):"без изменений"}</p>
         <p>Поля процесса: {preview.processFieldsChanged?"Изменены; будут проверяться при новых активных публикациях":"без изменений"}</p>
         <section aria-label="Влияние на активные правила">
           <p>Активных правил, несовместимых с предложенной схемой при следующей публикации: {preview.incompatibleActiveRuleCount.toString()}.</p>
@@ -356,7 +364,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         </section>
         <p>Стартовый раздел: {preview.homeChanged?original.homeSection+" → "+preview.candidate.homeSection:"без изменений"}</p>
         <p>Профиль навигации: {preview.navigationChanged?(navigationLabels[original.navigationProfile]??original.navigationProfile)+" → "+(navigationLabels[preview.candidate.navigationProfile]??preview.candidate.navigationProfile):"без изменений"}</p>
-        <p>Роли, записи и активные процессы не изменяются.</p>
+        <p>Роли, записи и версии правил не изменяются. Выбранная политика исполнения применяется после публикации.</p>
       </div>}
       <Button type="submit" disabled={pending||previewBusy||!!previewError||!preview?.candidate||preview.current?.version!==current.version}>Опубликовать настройки</Button>
       <p>Восстановление прежней конфигурации создаёт новую версию. Предыдущие версии и квитанции сохраняются.</p>

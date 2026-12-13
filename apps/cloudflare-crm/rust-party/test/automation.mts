@@ -907,6 +907,39 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      .body.runs.some(x=>x.taskId===taskId&&x.status===2));
    assert.equal((await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,{ruleId,page:{pageSize:25}}))
      .body.runs.length,0);
+   // Tenant execution pause is independent of navigation and preserves original receipts.
+   const workspace=(await fixtureRpc(dispatch,member.getWorkspaceSettings,admin,{})).body.settings;
+   assert.ok(workspace?.values);
+   const pauseValues={...workspace.values,automationPaused:true};
+   const pausePreview=await fixtureRpc(dispatch,member.previewWorkspaceSettings,admin,{baseVersion:workspace.version,values:pauseValues});
+   assert.equal(pausePreview.body.automationExecutionChanged,true);
+   assert.equal((await fixtureRpc(dispatch,member.getWorkspaceSettings,viewer,{})).body.settings?.values?.automationPaused,false);
+   const pauseRequest={values:pauseValues,precondition:rkey("module-pause",workspace.version)};
+   assert.equal((await fixtureRpcError(dispatch,member.publishWorkspaceSettings,viewer,pauseRequest)).status,403);
+   const paused=await fixtureRpc(dispatch,member.publishWorkspaceSettings,admin,pauseRequest);
+   assert.equal(paused.status,200,formatRpcFailure(paused));
+   assert.equal(paused.body.settings?.values?.automationPaused,true);
+   assert.equal((await fixtureRpc(dispatch,member.getWorkspaceSettings,tenantB,{})).body.settings?.values?.automationPaused,false);
+   const blockedSource="automation-paused-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,interactionInput(blockedSource,"module-paused"))).status,200);
+   const blockedInput=runInput(blockedSource,"module-paused-run");
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,blockedInput)).status,400);
+   assert.deepEqual(await sql("SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",ruleId,blockedSource),[]);
+   const pausedReplay=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,firstRun);
+   assert.equal(pausedReplay.status,200,formatRpcFailure(pausedReplay));
+   assert.equal(pausedReplay.body.receipt?.replayed,true);
+   assert.equal(pausedReplay.body.run?.taskId,taskId);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",taskId))[0]?.n,1);
+   const resumed=await fixtureRpc(dispatch,member.publishWorkspaceSettings,admin,{
+     values:workspace.values,precondition:rkey("module-resume",workspace.version+1n)
+   });
+   assert.equal(resumed.status,200,formatRpcFailure(resumed));
+   assert.equal(resumed.body.settings?.values?.automationPaused,false);
+   assert.equal((await fixtureRpc(dispatch,member.getWorkspaceSettings,viewer,{version:workspace.version+1n})).body.settings?.values?.automationPaused,true);
+   const afterResume=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,blockedInput);
+   assert.equal(afterResume.status,200,formatRpcFailure(afterResume));
+   assert.equal(afterResume.body.run?.status,2);
+   console.log(JSON.stringify({event:"crm.native-w10-automation-module-policy",result:"PASS",manual_denied:true,original_receipt_replayed:true,tenant_isolation:true,immutable_restore:true,resumed:true}));
    await verifyAutomationUpgrade(sql,ruleId,taskId);
    // A pending run preserves the exact snapshot after human revocation. It
    // cannot create a Task until that human is reactivated by signed Access.
@@ -4027,6 +4060,20 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(previewOffSeries.status,200);assert.equal(previewOffSeries.body.actionPlanned,false);
    assert.deepEqual(await rows(ruleId),[]);
    await tick(start-1);assert.deepEqual(await rows(ruleId),[]);assert.deepEqual(await rows(once.ruleId),[]);
+   const workspace=(await fixtureRpc(dispatch,member.getWorkspaceSettings,admin,{})).body.settings;
+   assert.ok(workspace?.values);
+   const paused=await fixtureRpc(dispatch,member.publishWorkspaceSettings,admin,{
+     values:{...workspace.values,automationPaused:true},precondition:{...key("pause"),expectedVersion:workspace.version}
+   });
+   assert.equal(paused.status,200,formatRpcFailure(paused));
+   await tick(start);
+   for(const id of [ruleId,once.ruleId,selected.ruleId,work.ruleId])assert.deepEqual(await rows(id),[]);
+   assert.equal((await sql("SELECT version FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",selectedTaskId))[0]?.version,1);
+   const resumed=await fixtureRpc(dispatch,member.publishWorkspaceSettings,admin,{
+     values:workspace.values,precondition:{...key("resume"),expectedVersion:workspace.version+1n}
+   });
+   assert.equal(resumed.status,200,formatRpcFailure(resumed));
+   console.log(JSON.stringify({event:"crm.native-w10-module-schedule-pause",result:"PASS",no_new_runs:true,no_owner_mutation:true,restored:true}));
    await Promise.all([tick(start),tick(start)]);await tick(start);
    assert.deepEqual((await rows(ruleId)).map(row=>row.source_schedule_millis),[start]);
    assert.deepEqual((await rows(once.ruleId)).map(row=>row.source_schedule_millis),[start]);

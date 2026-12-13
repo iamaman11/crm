@@ -155,6 +155,8 @@ message WorkspaceSettingsInput {
   optional int32 process_number_max = 10;
   // Maximum Unicode scalar count of the configured required text field, default 240.
   optional int32 process_text_max_length = 11;
+  // Pauses new Automation effects in this tenant, not reads or authoring.
+  bool automation_paused = 12;
 }
 message WorkspaceSettings {
   int64 version = 1;
@@ -214,6 +216,7 @@ message PreviewWorkspaceSettingsResponse {
   repeated WorkspaceProcessRuleImpact incompatible_active_rules = 11;
   // Empty when the current active rule heads have no further matching page.
   string next_impact_after_rule_id = 12;
+  bool automation_execution_changed = 13;
 }
 message PublishWorkspaceSettingsRequest {
   WorkspaceSettingsInput values = 1;

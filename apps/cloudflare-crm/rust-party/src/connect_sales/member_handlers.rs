@@ -256,6 +256,8 @@ impl member_wire::MemberService for MemberV2Service {
         if current.version != input.base_version {
             return Err(ConnectError::aborted("ACCESS_WORKSPACE_VERSION_CONFLICT"));
         }
+        let current_paused = current.values.automation_paused;
+        let candidate_paused = candidate.automation_paused;
         let branding_changed = current.values.workspace_name != candidate.workspace_name;
         let date_format_changed = current.values.format_locale != candidate.format_locale;
         let home_changed = current.values.home_section != candidate.home_section;
@@ -320,6 +322,7 @@ impl member_wire::MemberService for MemberV2Service {
             navigation_changed,
             display_timezone_changed,
             automation_history_view_changed,
+            automation_execution_changed: current_paused != candidate_paused,
             process_fields_changed,
             incompatible_active_rule_count,
             incompatible_active_rules,
@@ -709,6 +712,7 @@ fn workspace_input(
         },
         display_timezone: input.display_timezone.clone(),
         automation_history_view: input.automation_history_view.clone(),
+        automation_paused: i32::from(input.automation_paused),
         process_text_field: input.process_text_field.clone(),
         process_number_field: input.process_number_field.clone(),
         process_number_min: input.process_number_min,
@@ -727,6 +731,7 @@ fn workspace_values(values: access_workspace::Values) -> member_wire::WorkspaceS
         navigation_profile: values.navigation_profile,
         display_timezone: values.display_timezone,
         automation_history_view: values.automation_history_view,
+        automation_paused: values.automation_paused != 0,
         process_text_field: values.process_text_field,
         process_number_field: values.process_number_field,
         process_number_min: values.process_number_min,

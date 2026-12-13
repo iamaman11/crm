@@ -3449,6 +3449,13 @@ pub(super) async fn execute_interaction(
     .await?;
     let mut existing = read_run(db, tenant, rule_id.as_str(), &source.event_id).await?;
     if existing.is_none() {
+        if super::access_workspace::read(db, tenant, None)
+            .await
+            .map_err(|_| storage())?
+            .is_some_and(|settings| settings.values.automation_paused != 0)
+        {
+            return Err(ConnectError::failed_precondition("AUTOMATION_MODULE_PAUSED"));
+        }
         let rule = get(db, tenant, rule_id.as_str())
             .await?
             .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RULE_NOT_FOUND"))?;
@@ -3505,6 +3512,8 @@ pub(super) async fn execute_interaction(
                 " JOIN crm_activity_automation_source_events s ON s.tenant=r.tenant",
                 " LEFT JOIN crm_users u ON u.tenant_id=r.tenant AND u.email=? AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'",
                 " WHERE r.tenant=? AND r.id=? AND r.version=? AND r.enabled=1",
+                " AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version v",
+                " WHERE v.tenant=r.tenant AND v.rule_id=r.id AND v.version=r.version)",
                 " AND s.source_id=? AND s.event_type='crm.activities.interaction_created.v1'",
                 " ON CONFLICT DO NOTHING"
             ),
@@ -5992,6 +6001,8 @@ async fn dispatch_tenant(
             " FROM crm_activity_automation_rules r",
             " JOIN crm_activity_automation_overdue_episodes t ON t.tenant=r.tenant",
             " WHERE r.tenant=? AND r.trigger_kind='task_overdue' AND r.enabled=1",
+            " AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version v",
+            " WHERE v.tenant=r.tenant AND v.rule_id=r.id AND v.version=r.version)",
             " AND json_extract(t.state,'$.status')='open'",
             " AND json_type(t.state,'$.due_at_unix_nanos')='integer'",
             " AND CAST(json_extract(t.state,'$.due_at_unix_nanos') AS INTEGER)<=CAST(? AS INTEGER)",

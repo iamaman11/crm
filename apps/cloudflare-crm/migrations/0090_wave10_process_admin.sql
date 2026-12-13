@@ -1342,6 +1342,7 @@ CREATE TABLE crm_access_workspace_versions (
  navigation_profile TEXT NOT NULL DEFAULT 'standard' CHECK(navigation_profile IN ('standard','sales','service','operations')),
  display_timezone TEXT NOT NULL DEFAULT '' CHECK(display_timezone IN ('','UTC','Europe/Warsaw','Europe/Minsk','Europe/London','America/New_York','America/Los_Angeles','Asia/Dubai','Asia/Singapore')),
  automation_history_view TEXT NOT NULL DEFAULT '' CHECK(automation_history_view IN ('','pending','errors','cancelled','committed','no_action','unknown_admissions','reconcile','stopped')),
+ automation_paused INTEGER NOT NULL DEFAULT 0 CHECK(automation_paused IN (0,1)),
  process_text_field TEXT NOT NULL DEFAULT '' CHECK(length(process_text_field)<=60 AND trim(process_text_field)=process_text_field),
  process_number_field TEXT NOT NULL DEFAULT '' CHECK(length(process_number_field)<=60 AND trim(process_number_field)=process_number_field AND (process_number_field='' OR lower(process_number_field)<>lower(process_text_field))),
  process_number_min INTEGER CHECK(process_number_min IS NULL OR (typeof(process_number_min)='integer' AND process_number_min BETWEEN 0 AND 1000000 AND process_number_field<>'')),
@@ -3612,3 +3613,29 @@ CREATE VIEW crm_activity_automation_overdue_stale_ready AS
  WHERE r.tenant=a.tenant AND r.run_seq=a.seq)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_overdue_source_invalid s
  WHERE s.tenant=a.tenant AND s.run_seq=a.seq);
+
+-- Tenant-wide Automation execution policy uses the existing version fence.
+-- Receipt reconciliation and authoring are deliberately independent of it.
+DROP VIEW crm_activity_automation_execution_version;
+CREATE VIEW crm_activity_automation_execution_version AS
+ SELECT v.tenant,v.rule_id,v.version
+ FROM crm_activity_automation_rule_versions v
+ JOIN crm_activity_automation_rules r ON r.tenant=v.tenant AND r.id=v.rule_id
+ WHERE r.enabled=1 AND json_extract(v.state,'$.enabled')=1
+ AND COALESCE((SELECT w.automation_paused FROM crm_access_workspace_versions w
+  WHERE w.tenant=v.tenant ORDER BY w.version DESC LIMIT 1),0)=0
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_rule_versions p
+  WHERE p.tenant=v.tenant AND p.rule_id=v.rule_id AND p.version>v.version
+  AND json_extract(p.state,'$.enabled')=0);
+
+CREATE TRIGGER crm_activity_automation_module_claim_guard
+BEFORE INSERT ON crm_activity_automation_runs
+WHEN COALESCE((SELECT w.automation_paused FROM crm_access_workspace_versions w
+ WHERE w.tenant=NEW.tenant ORDER BY w.version DESC LIMIT 1),0)=1
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_MODULE_PAUSED'); END;
+
+CREATE TRIGGER crm_activity_automation_module_admission_guard
+BEFORE INSERT ON crm_activity_automation_action_admissions
+WHEN COALESCE((SELECT w.automation_paused FROM crm_access_workspace_versions w
+ WHERE w.tenant=NEW.tenant ORDER BY w.version DESC LIMIT 1),0)=1
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_MODULE_PAUSED'); END;
