@@ -2786,9 +2786,12 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_ROUND_BUDGET_EXHAUSTED'); END;
 
 -- Append-only effect admission journal. Keep the existing Task INSERT
 -- trigger chain and shared execution-state projection unchanged.
+-- D1 limits SQLite expression depth to 100. Keep independent admission
+-- predicates in separate statements of the same atomic trigger, not a deep AND tree.
 CREATE TRIGGER crm_activity_automation_action_admission_guard
 BEFORE INSERT ON crm_activity_automation_action_admissions
-WHEN NOT EXISTS(
+BEGIN
+ SELECT CASE WHEN NOT EXISTS(
  SELECT 1 FROM crm_activity_automation_runs a
  JOIN crm_activity_automation_action_intents i ON i.tenant=a.tenant AND i.run_seq=a.seq
  JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
@@ -2796,9 +2799,7 @@ WHEN NOT EXISTS(
  AND a.graph_task_intents_json<>'[]'
  AND (i.action_kind='create_task' OR NEW.actor='service:crm-automation' OR (a.manual_initiator_version>0 AND NEW.actor NOT LIKE 'service:%'
  AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin')))
- AND (COALESCE(json_extract(v.state,'$.approval_mode'),'none')='none'
- OR EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g
- WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.action_number=0 AND g.gate_status='ready')) AND a.status='pending' AND a.cancel_request_id IS NULL
+ AND a.status='pending' AND a.cancel_request_id IS NULL
  AND (a.failure_kind<>'rejected' OR EXISTS(
  SELECT 1 FROM crm_activity_automation_action_failures f
  WHERE f.tenant=a.tenant AND f.run_seq=a.seq AND f.failure_kind='rejected'))
@@ -2806,15 +2807,36 @@ WHEN NOT EXISTS(
  AND a.attempt_count=NEW.run_attempt AND a.lease_request_id=NEW.request_id AND a.lease_actor=NEW.actor
  AND NEW.admitted_at_unix_millis=CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)
  AND a.lease_until_unix_millis>unixepoch('now')*1000
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key))
+ THEN RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_FENCE') END;
+ SELECT CASE WHEN NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ JOIN crm_activity_automation_action_intents i ON i.tenant=a.tenant AND i.run_seq=a.seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq AND i.action_number=NEW.action_number AND (COALESCE(json_extract(v.state,'$.approval_mode'),'none')='none'
+ OR EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g
+ WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.action_number=0 AND g.gate_status='ready')))
+ THEN RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_FENCE') END;
+ SELECT CASE WHEN NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ JOIN crm_activity_automation_action_intents i ON i.tenant=a.tenant AND i.run_seq=a.seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq AND i.action_number=NEW.action_number
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b
  WHERE b.tenant=i.tenant AND b.run_seq=i.run_seq AND b.action_number=i.action_number
  AND b.attempts<b.attempt_limit AND b.rejected=0 AND b.approval_status IN ('none','ready')
  AND b.retry_not_before_unix_millis<=unixepoch('now')*1000
- AND b.start_not_before_unix_millis<=unixepoch('now')*1000)
- AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key)
+ AND b.start_not_before_unix_millis<=unixepoch('now')*1000))
+ THEN RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_FENCE') END;
+ SELECT CASE WHEN NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ JOIN crm_activity_automation_action_intents i ON i.tenant=a.tenant AND i.run_seq=a.seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq AND i.action_number=NEW.action_number
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies_ready d
  WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number))
-BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_FENCE'); END;
+ THEN RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_FENCE') END;
+END;
 CREATE TRIGGER crm_activity_automation_action_admission_immutable
 BEFORE UPDATE ON crm_activity_automation_action_admissions
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_IMMUTABLE'); END;

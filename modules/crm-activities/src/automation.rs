@@ -946,9 +946,9 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
                 // All other effects must have been confirmed before this mutation.
                 if node.depends_on.len() != additional.len()
                     || !node.depends_on.iter().any(|key| key == PRIMARY)
-                    || additional.iter().any(|other| {
-                        other.key != node.key && !node.depends_on.contains(&other.key)
-                    })
+                    || additional
+                        .iter()
+                        .any(|other| other.key != node.key && !node.depends_on.contains(&other.key))
                 {
                     return Err(invalid("ACTIVITIES_AUTOMATION_SOURCE_TASK_MUST_BE_LAST"));
                 }
@@ -1032,9 +1032,9 @@ impl PlannedAutomationTask {
                 None
             };
             let base = &effects[if update && source_task.is_none() {
-                *revisions.get(target_key).ok_or_else(|| {
-                    invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID")
-                })?
+                *revisions
+                    .get(target_key)
+                    .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"))?
             } else {
                 0
             }];
@@ -1065,7 +1065,11 @@ impl PlannedAutomationTask {
                 TaskPriority::from,
             );
             revisions.insert(
-                if update { target_key } else { node.key.as_str() },
+                if update {
+                    target_key
+                } else {
+                    node.key.as_str()
+                },
                 effects.len(),
             );
             effects.push(PlannedTaskEffect {
@@ -1983,7 +1987,10 @@ mod tests {
         for bad_target in ["missing", "first", "primary"] {
             let mut bad = branch_patch.clone();
             bad.target_action_key = Some(bad_target.into());
-            assert!(plan.plan_effects(&[first.clone(), branch.clone(), bad]).is_err());
+            assert!(
+                plan.plan_effects(&[first.clone(), branch.clone(), bad])
+                    .is_err()
+            );
         }
         branch_patch.depends_on = vec!["primary".into()];
         assert!(plan.plan_effects(&[branch, branch_patch]).is_err());
@@ -2107,7 +2114,11 @@ mod tests {
         assert_ne!(effects[1].task_id, effects[1].resource_id);
         let mut missing_source = first.clone();
         missing_source.source_task = None;
-        assert!(missing_source.plan_effects(std::slice::from_ref(&patch)).is_err());
+        assert!(
+            missing_source
+                .plan_effects(std::slice::from_ref(&patch))
+                .is_err()
+        );
         let mut early = patch.clone();
         early.depends_on.clear();
         assert!(first.plan_effects(&[early]).is_err());
