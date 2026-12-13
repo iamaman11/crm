@@ -676,7 +676,7 @@ pub struct PlannedAutomationTask {
 }
 
 /// Additional typed Task nodes in an immutable rule revision. The original
-/// Task is always node "primary"; its existing identity remains unchanged.
+/// The optional implicit Task is node "primary"; explicit nodes retain their own identities.
 /// This is planning only: a worker must still claim and authorize each effect.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -820,9 +820,12 @@ pub const SOURCE_TASK_TARGET: &str = "source-task";
 
 /// Validate a draft graph without a source event. The same canonical ordering
 /// is consumed by the effect planner; no fabricated Task or source is needed.
-pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActionNode>, SdkError> {
+pub fn ordered_task_nodes(
+    include_primary: bool,
+    additional: &[TaskActionNode],
+) -> Result<Vec<&TaskActionNode>, SdkError> {
     const PRIMARY: &str = "primary";
-    if additional.len() >= 16 {
+    if additional.len() >= 16 || (!include_primary && additional.is_empty()) {
         return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_LIMIT"));
     }
     let mut pending = BTreeMap::new();
@@ -865,6 +868,9 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
                 || node.clear_due
                 || node.target_action_key.is_some()))
             || node.target_action_key.as_deref() == Some(PRIMARY)
+            || (!include_primary
+                && node.kind == TaskActionKind::UpdateTask
+                && node.target_action_key.is_none())
             || (node.clear_due && node.due_after_seconds.is_some())
             || (node.kind == TaskActionKind::UpdateTask
                 && node.subject.is_empty()
@@ -907,7 +913,8 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
         let mut seen = BTreeSet::new();
         for dependency in &node.depends_on {
             if dependency == &node.key
-                || (dependency != PRIMARY && !pending.contains_key(dependency))
+                || (!(include_primary && dependency == PRIMARY)
+                    && !pending.contains_key(dependency))
                 || !seen.insert(dependency)
             {
                 return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_DEPENDENCY_INVALID"));
@@ -915,7 +922,10 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
         }
     }
 
-    let mut resolved = BTreeSet::from([PRIMARY.to_owned()]);
+    let mut resolved = BTreeSet::new();
+    if include_primary {
+        resolved.insert(PRIMARY.to_owned());
+    }
     let mut ordered = Vec::with_capacity(additional.len());
     while !pending.is_empty() {
         let ready = pending
@@ -935,7 +945,10 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
     }
     // Mutations of one resource must form a single explicit dependency
     // chain. The published order pins CAS versions; no runtime rebasing.
-    let mut previous = BTreeMap::from([(PRIMARY, PRIMARY)]);
+    let mut previous = BTreeMap::new();
+    if include_primary {
+        previous.insert(PRIMARY, PRIMARY);
+    }
     for node in &ordered {
         if node.kind == TaskActionKind::CreateTask {
             previous.insert(node.key.as_str(), node.key.as_str());
@@ -944,8 +957,8 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
             if target == SOURCE_TASK_TARGET {
                 // Resolving an overdue episode may invalidate its source.
                 // All other effects must have been confirmed before this mutation.
-                if node.depends_on.len() != additional.len()
-                    || !node.depends_on.iter().any(|key| key == PRIMARY)
+                if node.depends_on.len() != additional.len() - 1 + usize::from(include_primary)
+                    || (include_primary && !node.depends_on.iter().any(|key| key == PRIMARY))
                     || additional
                         .iter()
                         .any(|other| other.key != node.key && !node.depends_on.contains(&other.key))
@@ -973,12 +986,13 @@ impl PlannedAutomationTask {
     /// No effects are planned when the original condition is false/unknown.
     pub fn plan_effects(
         &self,
+        include_primary: bool,
         additional: &[TaskActionNode],
     ) -> Result<Vec<PlannedTaskEffect>, SdkError> {
         const PRIMARY: &str = "primary";
-        let ordered = ordered_task_nodes(additional)?;
-        let mut identities = BTreeMap::from([(PRIMARY.to_owned(), self.task_id.clone())]);
-        let mut effects = vec![PlannedTaskEffect {
+        let ordered = ordered_task_nodes(include_primary, additional)?;
+        let mut identities = BTreeMap::new();
+        let primary = PlannedTaskEffect {
             source_task: None,
             kind: TaskActionKind::CreateTask,
             key: PRIMARY.to_owned(),
@@ -1001,8 +1015,14 @@ impl PlannedAutomationTask {
             wait_for_completion: false,
             completion_join_any: false,
             start_after_seconds: None,
-        }];
-        let mut revisions = BTreeMap::from([(PRIMARY, 0_usize)]);
+        };
+        let mut effects = Vec::new();
+        let mut revisions = BTreeMap::new();
+        if include_primary {
+            identities.insert(PRIMARY.to_owned(), self.task_id.clone());
+            revisions.insert(PRIMARY, 0_usize);
+            effects.push(primary.clone());
+        }
         for node in ordered {
             let identity = serde_json::to_vec(&(self.task_id.as_str(), node.key.as_str()))
                 .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
@@ -1031,13 +1051,13 @@ impl PlannedAutomationTask {
             } else {
                 None
             };
-            let base = &effects[if update && source_task.is_none() {
-                *revisions
+            let base = if update && source_task.is_none() {
+                &effects[*revisions
                     .get(target_key)
-                    .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"))?
+                    .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"))?]
             } else {
-                0
-            }];
+                &primary
+            };
             let resource_id = if let Some(source) = source_task {
                 source.task_id().clone()
             } else if update {
@@ -1793,7 +1813,7 @@ mod tests {
             independent.clone(),
             left.clone(),
         ];
-        let effects = plan.plan_effects(&nodes).unwrap();
+        let effects = plan.plan_effects(true, &nodes).unwrap();
         assert_eq!(
             effects
                 .iter()
@@ -1837,7 +1857,7 @@ mod tests {
         );
         assert_eq!(effects[0].task_id, plan.task_id);
         assert_eq!(
-            plan.plan_effects(&[left.clone(), independent, right.clone(), join.clone()])
+            plan.plan_effects(true, &[left.clone(), independent, right.clone(), join.clone()])
                 .unwrap(),
             effects
         );
@@ -1857,7 +1877,7 @@ mod tests {
         let mut any_join = join.clone();
         any_join.completion_join_any = true;
         let any_effects = plan
-            .plan_effects(&[left.clone(), right.clone(), any_join.clone()])
+            .plan_effects(true, &[left.clone(), right.clone(), any_join.clone()])
             .unwrap();
         let any_effect = any_effects.last().unwrap();
         assert_eq!(any_effect.task_id, effects[4].task_id);
@@ -1866,7 +1886,7 @@ mod tests {
         assert!(any_effect.ready_with_completion(&predecessors, &predecessors[1..]));
         any_join.wait_for_completion = false;
         assert!(
-            plan.plan_effects(&[left.clone(), right.clone(), any_join])
+            plan.plan_effects(true, &[left.clone(), right.clone(), any_join])
                 .is_err()
         );
         assert_eq!(effects[4].account_id, plan.account_id);
@@ -1875,7 +1895,7 @@ mod tests {
 
         for outcome in [ConditionOutcome::False, ConditionOutcome::Unknown] {
             plan.condition_outcome = outcome;
-            assert!(plan.plan_effects(&nodes).unwrap().is_empty());
+            assert!(plan.plan_effects(true, &nodes).unwrap().is_empty());
         }
     }
 
@@ -1915,28 +1935,28 @@ mod tests {
             vec![node("primary", &[])],
             (0..16).map(|i| node(&format!("node-{i}"), &[])).collect(),
         ] {
-            assert!(plan.plan_effects(&nodes).is_err());
+            assert!(plan.plan_effects(true, &nodes).is_err());
         }
-        assert_eq!(plan.plan_effects(&[]).unwrap()[0].task_id, plan.task_id);
+        assert_eq!(plan.plan_effects(true, &[]).unwrap()[0].task_id, plan.task_id);
         let mut override_node = node("override", &["primary"]);
         override_node.priority = Some(ConditionTaskPriority::Urgent);
         override_node.due_after_seconds = Some(900);
         override_node.retry_delay_seconds = Some(17);
         override_node.retry_attempt_limit = Some(2);
-        let effects = plan.plan_effects(&[override_node.clone()]).unwrap();
+        let effects = plan.plan_effects(true, &[override_node.clone()]).unwrap();
         assert_eq!(effects[1].priority, TaskPriority::Urgent);
         assert_eq!(effects[1].due_after_seconds, Some(900));
         assert_eq!(effects[1].retry_delay_seconds, Some(17));
         assert_eq!(effects[1].retry_attempt_limit, Some(2));
         let mut invalid_attempts = override_node.clone();
         invalid_attempts.retry_attempt_limit = Some(6);
-        assert!(plan.plan_effects(&[invalid_attempts]).is_err());
+        assert!(plan.plan_effects(true, &[invalid_attempts]).is_err());
         assert_eq!(effects[0].retry_delay_seconds, None);
         let mut invalid_retry = override_node.clone();
         invalid_retry.retry_delay_seconds = Some(3601);
-        assert!(plan.plan_effects(&[invalid_retry]).is_err());
+        assert!(plan.plan_effects(true, &[invalid_retry]).is_err());
         override_node.due_after_seconds = Some(0);
-        assert!(plan.plan_effects(&[override_node]).is_err());
+        assert!(plan.plan_effects(true, &[override_node]).is_err());
 
         let mut first = node("first", &["primary"]);
         first.kind = TaskActionKind::UpdateTask;
@@ -1947,7 +1967,7 @@ mod tests {
         second.kind = TaskActionKind::UpdateTask;
         second.subject.clear();
         second.description_patch = Some("New description".into());
-        let effects = plan.plan_effects(&[second.clone(), first.clone()]).unwrap();
+        let effects = plan.plan_effects(true, &[second.clone(), first.clone()]).unwrap();
         assert_eq!(effects[1].resource_id, plan.task_id);
         assert_eq!(effects[2].resource_id, plan.task_id);
         assert_eq!(effects[1].expected_resource_version, 1);
@@ -1969,7 +1989,7 @@ mod tests {
         branch_next.subject.clear();
         branch_next.description_patch = Some("Branch notes".into());
         let graph = plan
-            .plan_effects(&[
+            .plan_effects(true, &[
                 first.clone(),
                 second.clone(),
                 branch.clone(),
@@ -1988,14 +2008,14 @@ mod tests {
             let mut bad = branch_patch.clone();
             bad.target_action_key = Some(bad_target.into());
             assert!(
-                plan.plan_effects(&[first.clone(), branch.clone(), bad])
+                plan.plan_effects(true, &[first.clone(), branch.clone(), bad])
                     .is_err()
             );
         }
         branch_patch.depends_on = vec!["primary".into()];
-        assert!(plan.plan_effects(&[branch, branch_patch]).is_err());
+        assert!(plan.plan_effects(true, &[branch, branch_patch]).is_err());
         second.depends_on = vec!["primary".into()];
-        assert!(plan.plan_effects(&[first, second]).is_err());
+        assert!(plan.plan_effects(true, &[first, second]).is_err());
     }
 
     #[test]
@@ -2103,7 +2123,23 @@ mod tests {
             r#"{"kind":"update_task","key":"resolve","depends_on":["primary"],"target_action_key":"source-task","subject":"","priority":"urgent","clear_due":true,"due_after_seconds":null,"approval_policy":null}"#,
         )
         .unwrap();
-        let effects = first.plan_effects(std::slice::from_ref(&patch)).unwrap();
+        let effects = first
+            .plan_effects(true, std::slice::from_ref(&patch))
+            .unwrap();
+        let mut standalone = patch.clone();
+        standalone.depends_on.clear();
+        let standalone_effects = first
+            .plan_effects(false, std::slice::from_ref(&standalone))
+            .unwrap();
+        assert_eq!(standalone_effects.len(), 1);
+        assert_eq!(standalone_effects[0].kind, TaskActionKind::UpdateTask);
+        assert_eq!(standalone_effects[0].resource_id, effects[1].resource_id);
+        assert_eq!(
+            standalone_effects[0].expected_resource_version,
+            effects[1].expected_resource_version
+        );
+        assert!(standalone_effects[0].depends_on.is_empty());
+        assert!(first.plan_effects(false, std::slice::from_ref(&patch)).is_err());
         let original = first.source_task.as_ref().unwrap();
         assert_eq!(effects[1].resource_id, *original.task_id());
         assert_eq!(effects[1].expected_resource_version, original.version());
@@ -2116,17 +2152,17 @@ mod tests {
         missing_source.source_task = None;
         assert!(
             missing_source
-                .plan_effects(std::slice::from_ref(&patch))
+                .plan_effects(true, std::slice::from_ref(&patch))
                 .is_err()
         );
         let mut early = patch.clone();
         early.depends_on.clear();
-        assert!(first.plan_effects(&[early]).is_err());
+        assert!(first.plan_effects(true, &[early]).is_err());
         let mut successor = patch.clone();
         successor.key = "after".into();
         successor.depends_on = vec!["resolve".into()];
         successor.target_action_key = None;
-        assert!(first.plan_effects(&[patch, successor]).is_err());
+        assert!(first.plan_effects(true, &[patch, successor]).is_err());
         let mut revised = rule.clone();
         revised.version = 3;
         let revised_plan = revised

@@ -71,6 +71,9 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Изменить описание":["Change description","Zmień opis"],
   "Целевая задача действия":["Target task","Zadanie docelowe"],
   "Основная задача":["Primary task","Główne zadanie"],
+  "Создавать основную задачу":["Create a primary task","Utwórz główne zadanie"],
+  "Выберите задачу":["Select a task","Wybierz zadanie"],
+  "Название процесса":["Process name","Nazwa procesu"],
   "Исходная задача процесса":["Original source task","Pierwotne zadanie procesu"],
   "Изменение исходной задачи выполняется после всех остальных действий.":["Update the original task after all other actions.","Zmień pierwotne zadanie po wszystkich pozostałych działaniach."],
   "Новое название (пусто — не изменять)":["New subject (empty keeps it)","Nowa nazwa (puste bez zmian)"],
@@ -201,6 +204,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Предыдущий статус (если известен)":["Previous status (if known)","Poprzedni status (jeśli znany)"],
   "Текущий статус":["Current status","Bieżący status"],
   "Не удалось выполнить симуляцию":["Simulation failed","Nie udało się wykonać symulacji"],
+  "Планируются действия (не выполнены)":["Actions planned (not executed)","Zaplanowano działania (niewykonane)"],
   "Планируется создание задачи (не выполнено)":["Task creation planned (not executed)","Zaplanowano utworzenie zadania (nie wykonano)"],
   "Действие не планируется":["No action planned","Nie zaplanowano działania"],
   "срок":["deadline","termin"],
@@ -1104,7 +1108,7 @@ type FlowStep="source"|"conditions"|"wait"|"approval"|"task"|"retry";
 type FlowAction={kind:AutomationActionKind;key:string;dependencies:string;subject:string;reminder:string;owner:string;waitForCompletion:boolean;completionJoinAny:boolean;startAfter:string};
 const dependencyKeys=(value:string)=>value.split(",").map(key=>key.trim()).filter(Boolean);
 type FlowDraft={trigger:AutomationTrigger;groups:GroupDraft[];wait:string;approval:AutomationApprovalMode;
-  joinAny:boolean;firstApprover:string;secondApprover:string;subject:string;assigneeLabel:string;priority:TaskPriority;reminder:string;attempts:string;enabled:boolean;actions:readonly FlowAction[]};
+  joinAny:boolean;firstApprover:string;secondApprover:string;subject:string;assigneeLabel:string;priority:TaskPriority;reminder:string;attempts:string;enabled:boolean;omitPrimaryTask:boolean;actions:readonly FlowAction[]};
 function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,onAddAction,onFocusAction,onConnect,onDisconnect,pending,lockedActions,locale}:{draft:FlowDraft;locale:string;onFocus:(step:FlowStep)=>void;
   onAdd:(step:"conditions"|"wait"|"approval")=>void;onMove:(from:number,to:number)=>void;
   onCopy:(index:number)=>void;onRemove:(index:number)=>void;onAddAction:()=>void;onFocusAction:(index:number)=>void;
@@ -1115,7 +1119,7 @@ function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,onAddAction,onFocu
   // Only present uniquely identifiable predecessors. The original owner still
   // validates all keys, missing references and cycles on the submitted draft.
   const keys=draft.actions.map(node=>node.key.trim());
-  const predecessors=["primary",...keys.filter(key=>key!==""&&key!=="primary"&&keys.filter(other=>other===key).length===1)];
+  const predecessors=[...(draft.omitPrimaryTask?[]:["primary"]),...keys.filter(key=>key!==""&&key!=="primary"&&keys.filter(other=>other===key).length===1)];
   const move=(from:number,to:number)=>{if(!pending&&from!==to&&from>=0&&to>=0&&from<draft.groups.length&&to<draft.groups.length)onMove(from,to);};
   const tile={border:"1px solid currentColor",borderRadius:8,padding:12,minWidth:0,overflowWrap:"anywhere" as const};
   const arrow=<div aria-hidden="true" style={{textAlign:"center",fontSize:"1.25rem"}}>↓</div>;
@@ -1187,7 +1191,7 @@ function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,onAddAction,onFocu
       </div>
     </div>
     {arrow}
-    <div style={tile} draggable={!pending&&!lockedActions}
+    {!draft.omitPrimaryTask&&<div style={tile} draggable={!pending&&!lockedActions}
       onDragStart={event=>{if(lockedActions||pending)return;draggedAction.current="primary";event.dataTransfer.effectAllowed="link";event.dataTransfer.setData("text/plain","primary");}}
       onDragEnd={()=>{draggedAction.current=undefined;}}>
       <Button type="button" variant="secondary" onClick={()=>onFocus("task")}>{tr("Узел действия: создать задачу")}</Button>
@@ -1196,7 +1200,7 @@ function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,onAddAction,onFocu
       {Number(draft.reminder)>0&&<p>{tr("Напоминание")}: {draft.reminder} {tr("сек.")}</p>}
       <Button type="button" variant="secondary" onClick={()=>onFocus("retry")}>{tr("Настроить повторы")}</Button>
       <p>{tr("Не более {n} попыток с исходной квитанцией.",{n:Number(draft.attempts)>0?draft.attempts:"5"})}</p>
-    </div>
+    </div>}
     {draft.actions.length>0&&<section aria-label={tr("Связи действий")} style={{marginBlock:12}}>
       <p>{tr("Перетащите предшествующее действие на другое или выберите его из списка. Связи проверяются сервером перед публикацией.")}</p>
       <div style={lanes}>{draft.actions.map((node,index)=>{
@@ -1246,7 +1250,7 @@ function lifecycleInput(rule:AutomationRule,key:string,retire=false):RuleDraftIn
   return {
     ruleId:rule.ruleId,trigger:rule.trigger,enabled:!retire&&!rule.enabled,retired:retire,
     taskSubject:rule.taskSubject,taskPriority:rule.taskPriority,assigneeEmail:rule.assigneeEmail,ownerTeamId:rule.ownerTeamId,dueAfterSeconds:rule.dueAfterSeconds,reminderAfterSeconds:rule.reminderAfterSeconds,
-    actionSourceRuleId:rule.actionSourceRuleId,actionSourceVersion:rule.actionSourceVersion,draftActions:rule.draftActions,
+    actionSourceRuleId:rule.actionSourceRuleId,actionSourceVersion:rule.actionSourceVersion,draftActions:rule.draftActions,omitPrimaryTask:rule.omitPrimaryTask,
     ...(rule.processMetadata?{processMetadata:rule.processMetadata}:{}),
     ...(rule.approvalPolicy?{approvalPolicy:rule.approvalPolicy}:{}),
     ...(rule.conditions?{conditions:rule.conditions}:{}),
@@ -1283,7 +1287,7 @@ function RuleLifecycle({rule,pending,onPublish,locale}:{rule:AutomationRule;pend
   </section>;
 }
 type SimulationRule=Pick<AutomationRule,"ruleId"|"version"|"trigger"|"scheduleStartMillis">&
-  Partial<Pick<AutomationRule,"conditions"|"draftActions">>&{conditionLabels?:string[][]};
+  Partial<Pick<AutomationRule,"conditions"|"draftActions"|"omitPrimaryTask">>&{conditionLabels?:string[][]};
 
 // The trace presents returned evaluator evidence; it never evaluates predicates
 // or infers whether a real approval, wait or Task write has been performed.
@@ -1346,6 +1350,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
   const taskAssignment=rule.trigger===AutomationTrigger.TASK_ASSIGNMENT_CHANGED;
   const assignment=caseAssignment||taskAssignment;
   const realAssignment=taskAssignment&&(draft?.draftActions??rule.draftActions??[]).some(node=>node.targetActionKey==="source-task");
+  const omitPrimary=draft?.omitPrimaryTask??rule.omitPrimaryTask??false;
   const health=rule.trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED;
   const imported=rule.trigger===AutomationTrigger.IMPORT_FINISHED;
   const schedule=rule.trigger===AutomationTrigger.SCHEDULE_DUE;
@@ -1492,8 +1497,8 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
       {result&&<div role="status">
         <p>{tr(result.eligibility===AutomationSimulationEligibility.RULE_DISABLED?"Правило отключено":
           result.eligibility===AutomationSimulationEligibility.SOURCE_INELIGIBLE?"Источник не подходит":simulationOutcome(result.conditionOutcome))}</p>
-        <p>{tr(result.actionPlanned?"Планируется создание задачи (не выполнено)":"Действие не планируется")}</p>
-        {result.actionPlanned&&<p>{result.taskSubject} · {result.ownerTeamId?tr("Команда")+": "+result.ownerTeamId:result.assigneeEmail} · {tr(actionPriorityLabel(result.taskPriority))} · {tr("срок")} {result.dueAfterSeconds.toString()} {tr("сек.")}
+        <p>{tr(result.actionPlanned?(omitPrimary?"Планируются действия (не выполнены)":"Планируется создание задачи (не выполнено)"):"Действие не планируется")}</p>
+        {result.actionPlanned&&!omitPrimary&&<p>{result.taskSubject} · {result.ownerTeamId?tr("Команда")+": "+result.ownerTeamId:result.assigneeEmail} · {tr(actionPriorityLabel(result.taskPriority))} · {tr("срок")} {result.dueAfterSeconds.toString()} {tr("сек.")}
           · {tr("Напоминание")} {result.reminderAfterSeconds.toString()} {tr("сек.")} · {tr("ожидание")} {result.waitAfterSeconds.toString()} {tr("сек.")} · {tr(result.approvalRequired?"нужно согласование":"без согласования")}</p>}
         {result.conditionEvidence.map((group,index)=><p key={index}>{tr("Группа")} {index+1}: {group.predicateOutcomes.map(outcome=>tr(simulationOutcome(outcome))).join(" / ")}</p>)}
         <p>{tr("Проверка зависимостей:")} {tr(result.draft?"неопубликованный черновик":result.currentRevision?"текущая версия":"историческая версия")} ·
@@ -1553,6 +1558,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [draftActions,setDraftActions]=useState<{kind:AutomationActionKind;key:string;dependencies:string;subject:string;targetActionKey:string;descriptionPatch:string|undefined;clearDue:boolean;priority:TaskPriority;due:string;reminder:string;retry:string;attempts:string;owner:string;waitForCompletion:boolean;completionJoinAny:boolean;startAfter:string;approval:NodeApprovalDraft}[]>([]);
   const [draftCursor,setDraftCursor]=useState("");
   const [subject,setSubject]=useState("");
+  const [omitPrimaryTask,setOmitPrimaryTask]=useState(false);
   const [processTextValue,setProcessTextValue]=useState("");
   const [processNumber,setProcessNumber]=useState("");
   const [actionSource,setActionSource]=useState<ActionSource>();
@@ -1696,7 +1702,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   };
   const reset=()=>{
     setProcessTextValue("");setProcessNumber("");
-    setActionSource(undefined);setEditing(undefined);setDraftId(newId());setDraftVersion(undefined);setSubject("");setTaskPriority(TaskPriority.HIGH);setAssignee("");
+    setActionSource(undefined);setEditing(undefined);setDraftId(newId());setDraftVersion(undefined);setSubject("");setOmitPrimaryTask(false);setTaskPriority(TaskPriority.HIGH);setAssignee("");
     setDelay("0");setReminderDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(initialScheduleAccountId?AutomationTrigger.SCHEDULE_DUE:AutomationTrigger.INTERACTION_CREATED);
     setScheduleAccount(initialScheduleAccountId);setScheduleStart("");setScheduleInterval("0");setCalendarFrequency(AutomationCalendarFrequency.UNSPECIFIED);setCalendarInterval("1");setCalendarCount("12");setScheduleTimezone("");setScheduleLocalStart("");
     setConditions([]);setDraftActions([]);resetApproval();changedRule();
@@ -1705,7 +1711,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setDraftVersion(undefined);
     setProcessTextValue(rule.processMetadata?.textLabel===processTextLabel?rule.processMetadata?.textValue??"":"");
     setProcessNumber(rule.processMetadata?.numberLabel===processNumberLabel?rule.processMetadata?.numberValue?.toString()??"":"");
-    setEditing(mode==="clone"?undefined:current);setDraftId(mode==="clone"?newId():current.ruleId);setSubject(rule.taskSubject);setTaskPriority(rule.taskPriority||TaskPriority.HIGH);
+    setEditing(mode==="clone"?undefined:current);setDraftId(mode==="clone"?newId():current.ruleId);setSubject(rule.taskSubject);setOmitPrimaryTask(rule.omitPrimaryTask);setTaskPriority(rule.taskPriority||TaskPriority.HIGH);
     setActionSource(rule.actionSourceRuleId?{ruleId:rule.actionSourceRuleId,version:rule.actionSourceVersion}:undefined);
     setAssignee(rule.ownerTeamId?"team:"+rule.ownerTeamId:rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));setReminderDelay(String(rule.reminderAfterSeconds));
     setExecutionWait(String(rule.waitAfterSeconds));
@@ -1740,7 +1746,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     recoveryMutation.busy||recoveryMutation.pending;
   const addDraftAction=()=>{
     if(pending||actionSource)return;
-    setDraftActions(old=>old.length>=15?old:[...old,{kind:AutomationActionKind.CREATE_TASK,key:"",dependencies:"primary",subject:"",targetActionKey:"",descriptionPatch:undefined,clearDue:false,priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",retry:"0",attempts:"0",owner:"",waitForCompletion:false,completionJoinAny:false,startAfter:"0",approval:nodeApprovalDraft()}]);
+    setDraftActions(old=>old.length>=15?old:[...old,{kind:AutomationActionKind.CREATE_TASK,key:"",dependencies:omitPrimaryTask?"":"primary",subject:"",targetActionKey:"",descriptionPatch:undefined,clearDue:false,priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",retry:"0",attempts:"0",owner:"",waitForCompletion:false,completionJoinAny:false,startAfter:"0",approval:nodeApprovalDraft()}]);
     changedRule();
   };
   const changeDraftLink=(key:string,index:number,connect:boolean)=>{
@@ -1968,7 +1974,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               workspaceVersion:workspace.version,textLabel:processTextLabel,textValue:processTextLabel?processTextValue.trim():"",
               numberLabel:processNumberLabel,...(processNumberLabel?{numberValue:BigInt(processNumber)}:{})
             }}:{}),
-            taskSubject:subject.trim(),taskPriority,assigneeEmail:assignee.startsWith("team:")?"":assignee,ownerTeamId:assignee.startsWith("team:")?assignee.slice(5):"",
+            taskSubject:subject.trim(),omitPrimaryTask,taskPriority,assigneeEmail:assignee.startsWith("team:")?"":assignee,ownerTeamId:assignee.startsWith("team:")?assignee.slice(5):"",
             ...(actionSource?{actionSourceRuleId:actionSource.ruleId,actionSourceVersion:actionSource.version}:{}),
             ...(scheduled?{scheduleAccountId:scheduleAccount.trim(),scheduleStartMillis:BigInt(scheduleMillis),scheduleIntervalSeconds:BigInt(interval),
               ...(calendarSeries?{scheduleCalendarFrequency:calendarFrequency,scheduleCalendarInterval:BigInt(civilInterval),scheduleCalendarCount:BigInt(civilCount),
@@ -2036,7 +2042,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <p>Выберите событие, название задачи и ответственного. При необходимости добавьте условия, ожидание и согласование.
             Отключение правила запрещает новые исполнения; история сохраняется.</p>
           <RuleFlow locale={locale} draft={{trigger,groups:conditions,wait:executionWait,
-            approval:approvalMode,joinAny,firstApprover,secondApprover,subject,assigneeLabel,priority:taskPriority,reminder:reminderDelay,attempts:attemptLimit,enabled,actions:draftActions}}
+            approval:approvalMode,joinAny,firstApprover,secondApprover,subject,assigneeLabel,priority:taskPriority,reminder:reminderDelay,attempts:attemptLimit,enabled,omitPrimaryTask,actions:draftActions}}
             pending={pending} lockedActions={!!actionSource}
             onFocus={step=>document.getElementById("automation-edit-"+step)?.focus()}
             onAddAction={addDraftAction}
@@ -2102,11 +2108,12 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           {actionSource?<><p>{tr("Шаблон действия")}: {actionSource.ruleId} · v{actionSource.version.toString()}</p>
             <Button type="button" variant="secondary" disabled={pending} onClick={()=>{setActionSource(undefined);changedRule();}}>{tr("Отвязать шаблон")}</Button></>:
             <ImportActionTemplate key={editing?.ruleId??draftId} ruleId={editing?.ruleId??draftId} pending={pending} locale={locale} onImport={rule=>{
-              setActionSource({ruleId:rule.ruleId,version:rule.version});setSubject(rule.taskSubject);setTaskPriority(rule.taskPriority||TaskPriority.HIGH);
+              setActionSource({ruleId:rule.ruleId,version:rule.version});setSubject(rule.taskSubject);setOmitPrimaryTask(rule.omitPrimaryTask);setTaskPriority(rule.taskPriority||TaskPriority.HIGH);
               setAssignee(rule.ownerTeamId?"team:"+rule.ownerTeamId:rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));setReminderDelay(String(rule.reminderAfterSeconds));
               setDraftActions(actionGraphDraft(rule));changedRule();
             }}/>}
-          <TextField label={tr("Название новой задачи")} value={subject} required disabled={!!actionSource}
+          <label><input type="checkbox" checked={!omitPrimaryTask} disabled={pending||!!actionSource} onChange={event=>{const omit=!event.target.checked;setOmitPrimaryTask(omit);if(omit)setDraftActions(old=>old.map(node=>({...node,dependencies:dependencyKeys(node.dependencies).filter(key=>key!=="primary").join(", ")})));changedRule();}}/> {tr("Создавать основную задачу")}</label>
+          <TextField label={tr(omitPrimaryTask?"Название процесса":"Название новой задачи")} value={subject} required disabled={!!actionSource}
             onChange={e=>{setSubject(e.target.value);changedRule();}}/>
           <fieldset disabled={!!actionSource}>
             <legend>{tr("Граф черновика")}</legend>
@@ -2117,15 +2124,15 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               return <fieldset key={index} id={"automation-edit-action-"+index} tabIndex={-1}>
               <legend>{index+1}</legend>
               <SelectField label={tr("Операция владельца")} value={node.kind} disabled={pending}
-                onChange={event=>{const kind=Number(event.target.value) as AutomationActionKind;setDraftActions(old=>old.map((n,i)=>i===index?{...n,kind,...(kind===AutomationActionKind.UPDATE_TASK?{dependencies:"primary",priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",owner:"",waitForCompletion:false,completionJoinAny:false}:{targetActionKey:"",descriptionPatch:undefined,clearDue:false})}:n));changedRule();}}>
+                onChange={event=>{const kind=Number(event.target.value) as AutomationActionKind;setDraftActions(old=>old.map((n,i)=>i===index?{...n,kind,...(kind===AutomationActionKind.UPDATE_TASK?{dependencies:omitPrimaryTask?"":"primary",priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",owner:"",waitForCompletion:false,completionJoinAny:false}:{targetActionKey:"",descriptionPatch:undefined,clearDue:false})}:n));changedRule();}}>
                 <option value={AutomationActionKind.CREATE_TASK}>{tr("Создать задачу")}</option>
                 <option value={AutomationActionKind.UPDATE_TASK}>{tr("Изменить задачу")}</option>
               </SelectField>
               {node.kind===AutomationActionKind.UPDATE_TASK&&<>
                 <p>{tr("Каждое изменение зависит от предыдущей версии задачи.")}</p>
                 <SelectField label={tr("Целевая задача действия")} value={node.targetActionKey} disabled={pending}
-                  onChange={event=>{const targetActionKey=event.target.value;setDraftActions(old=>old.map((n,i)=>i===index?{...n,targetActionKey,...(targetActionKey==="source-task"?{dependencies:["primary",...old.filter((other,j)=>j!==index&&other.key.trim()).map(other=>other.key.trim())].join(", ")}:{})}:n));changedRule();}}>
-                  <option value="">{tr("Основная задача")}</option>
+                  onChange={event=>{const targetActionKey=event.target.value;setDraftActions(old=>old.map((n,i)=>i===index?{...n,targetActionKey,...(targetActionKey==="source-task"?{dependencies:[...(omitPrimaryTask?[]:["primary"]),...old.filter((other,j)=>j!==index&&other.key.trim()).map(other=>other.key.trim())].join(", ")}:{})}:n));changedRule();}}>
+                  <option value="" disabled={omitPrimaryTask}>{tr(omitPrimaryTask?"Выберите задачу":"Основная задача")}</option>
                   {(trigger===AutomationTrigger.TASK_OVERDUE||trigger===AutomationTrigger.TASK_ASSIGNMENT_CHANGED)&&<option value="source-task">{tr("Исходная задача процесса")}</option>}
                   {draftActions.filter((candidate,i)=>i!==index&&candidate.kind===AutomationActionKind.CREATE_TASK&&candidate.key.trim()).map(candidate=><option key={candidate.key} value={candidate.key.trim()}>{candidate.subject||candidate.key}</option>)}
                 </SelectField>
@@ -2742,7 +2749,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         {run.status===AutomationRunStatus.CANCELLED&&
           <p>{tr("Отмена")}: {run.cancelledBy} · {tr("Запрос")}: {run.cancelRequestId}</p>}
         {run.status===AutomationRunStatus.COMMITTED?
-          <p><a href={taskHref(run.taskId,"")}>{tr("Открыть созданную задачу")}</a> ·
+          <p>{run.omitPrimaryTask?run.actionEvidence.map(action=><span key={action.taskId}><a href={taskHref(action.resourceId,"")}>{action.taskSubject||action.resourceId}</a> · </span>):<><a href={taskHref(run.taskId,"")}>{tr("Открыть созданную задачу")}</a> · </>}
             {tr("Task receipt")}: {run.taskRequestId}</p>:
           <><p>{tr(state.detail)}</p>
             {isAdmin&&state.retry&&run.sourceType===AutomationTrigger.INTERACTION_CREATED&&

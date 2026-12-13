@@ -570,8 +570,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // source revision, not on the follow-up task or an invented snapshot.
    const sourceMutationId="w10-assignment-mutation-"+suffix;
    const targetId="w10-assignment-target-"+suffix;
-   const patchRule={...taskPut,ruleId:sourceMutationId,
-     draftActions:[{key:"assign-back",kind:2,targetActionKey:"source-task",dependsOn:["primary"],subject:"",
+   const patchRule={...taskPut,ruleId:sourceMutationId,omitPrimaryTask:true,
+     draftActions:[{key:"assign-back",kind:2,targetActionKey:"source-task",dependsOn:[],subject:"",
        assigneeEmail:"native-a@example.test",priority:TaskPriority.URGENT}],
      conditions:{anyOf:[{allOf:[{field:AutomationConditionField.ACCOUNT_ID,
        operator:AutomationConditionOperator.EQUAL,textOperand:caseAccountId},{
@@ -587,8 +587,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      previousAssignment:"actor",currentAssignment:"actor",previousAssignee:"native-a@example.test",currentAssignee:person}};
    const sourcePreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,previewInput);
    assert.equal(sourcePreview.status,200,formatRpcFailure(sourcePreview));
-   assert.equal(sourcePreview.body.hypotheticalEffects[1]?.resourceId,targetId);
-   assert.equal(sourcePreview.body.hypotheticalEffects[1]?.expectedResourceVersion,2n);
+   assert.equal(sourcePreview.body.hypotheticalEffects[0]?.resourceId,targetId);
+   assert.equal(sourcePreview.body.hypotheticalEffects[0]?.expectedResourceVersion,2n);
    assert.equal(sourcePreview.body.synthetic,false);
    const forgedPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
      ...previewInput,taskAssignment:{...previewInput.taskAssignment,currentAssignee:"native-a@example.test"}
@@ -606,7 +606,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(originalRuns.map(row=>[row.source_version,row.status]),[[2,"committed"]]);
    const originalRead={ruleId:sourceMutationId,sourceType:7,sourceId:String(originalRuns[0]?.source_id),expectedRuleVersion:1n};
    const originalRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,originalRead)).body.run;
-   const originalEffect=originalRun?.actionEvidence[1];assert.ok(originalEffect);
+   assert.equal(originalRun?.omitPrimaryTask,true);
+   assert.equal(originalRun?.actionEvidence.length,1);
+   assert.equal(sourcePreview.body.hypotheticalEffects.length,1);
+   const originalEffect=originalRun?.actionEvidence[0];assert.ok(originalEffect);
+   assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",originalRun!.taskId),[]);
    assert.equal(originalEffect.resourceId,targetId);assert.equal(originalEffect.expectedResourceVersion,2n);
    const [targetRecord]=await sql("SELECT version,state,actor FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",targetId);
    assert.equal(Number(targetRecord?.version),3);

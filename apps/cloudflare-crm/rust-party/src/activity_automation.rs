@@ -63,6 +63,8 @@ pub(super) struct RuleRow {
     pub process_metadata_json: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub draft_actions_json: String,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub omit_primary_task: i64,
     pub due_after_seconds: i64,
     #[serde(default, skip_serializing_if = "zero")]
     pub reminder_after_seconds: i64,
@@ -136,6 +138,8 @@ pub(super) struct RuleInput {
     pub process_metadata_json: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub draft_actions_json: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub omit_primary_task: bool,
     pub due_after_seconds: i64,
     #[serde(skip_serializing_if = "zero")]
     pub reminder_after_seconds: i64,
@@ -283,6 +287,7 @@ pub(super) struct RunRow {
     pub task_id: String,
     pub task_intent: String,
     graph_task_intents_json: String,
+    pub omit_primary_task: i64,
     task_due_delay_seconds: i64,
     task_due_anchor_millis: i64,
     reminder_after_seconds: i64,
@@ -498,13 +503,23 @@ impl RunRow {
         let intents: Vec<serde_json::Value> =
             serde_json::from_str(&self.graph_task_intents_json).map_err(|_| storage())?;
         let graph = !intents.is_empty();
+        let primary = self.omit_primary_task == 0;
+        let offset = usize::from(!primary);
+        if !(0..=1).contains(&self.omit_primary_task) {
+            return Err(storage());
+        }
         let valid = if self.condition_outcome != "matched" {
             actions.is_empty() && !graph
         } else {
             intents.len() <= 15
-                && actions.len() == intents.len() + 1
+                && actions.len() == intents.len() + usize::from(primary)
+                && !actions.is_empty()
+                && (self.status != "committed"
+                    || actions.first().is_some_and(|action| {
+                        action.confirmed_request_id == self.task_request_id
+                    }))
                 && actions.iter().enumerate().all(|(index, action)| {
-                    action.action_number as usize == index + 1
+                    action.action_number as usize == index + 1 + offset
                         && action.capability_version == action.action_kind.capability_version()
                         && (match action.action_kind {
                             ActionKind::CreateTask => {
@@ -512,7 +527,7 @@ impl RunRow {
                                     && action.expected_resource_version == 0
                             }
                             ActionKind::UpdateTask => {
-                                index > 0
+                                action.action_number > 1
                                     && action.effect_key != action.resource_id
                                     && (if (self.source_type == "task_overdue"
                                         && action.resource_id == self.source_overdue_task_id)
@@ -577,10 +592,11 @@ impl RunRow {
                             .iter()
                             .all(|id| action.depends_on_task_ids.contains(id))
                         && (0..=action.due_delay_seconds).contains(&action.reminder_after_seconds)
-                        && (index != 0
+                        && (action.action_number != 1
                             || action.reminder_after_seconds == self.reminder_after_seconds)
                         && (1..=3600).contains(&action.retry_delay_seconds)
-                        && (index != 0 || action.retry_delay_seconds == self.retry_delay_seconds)
+                        && (action.action_number != 1
+                            || action.retry_delay_seconds == self.retry_delay_seconds)
                         && action.attempt_count == self.attempt_count
                         && (1..=MAX_RECOVERY_ATTEMPTS).contains(&action.attempt_limit)
                         && (action.recovery.is_some() || action.attempt_limit <= MAX_ATTEMPTS)
@@ -596,7 +612,7 @@ impl RunRow {
                         && (0..=1).contains(&action.retry_due)
                         && (0..=1).contains(&action.start_due)
                         && (action.start_not_before_unix_millis == 0
-                            || (index > 0
+                            || (action.action_number > 1
                                 && (1_000..=31_536_000_000).contains(
                                     &(action.start_not_before_unix_millis
                                         - self.created_at_unix_millis),
@@ -657,7 +673,7 @@ impl RunRow {
                             == self.coordination_next_attempt_at_unix_millis
                         && action.due_anchor_millis == self.task_due_anchor_millis
                         && action.action_due_anchor_millis >= 0
-                        && (index == 0
+                        && (action.action_number == 1
                             || (action.effect_attempt_count == 0)
                                 == (action.action_due_anchor_millis == 0))
                         && action.failure_kind == self.failure_kind
@@ -682,7 +698,7 @@ impl RunRow {
                         && (graph
                             || self.status == "committed"
                             || action.confirmed_request_id.is_none())
-                        && (if index == 0 {
+                        && (if primary && index == 0 {
                             action.effect_key == self.task_id
                                 && action.due_delay_seconds == self.task_due_delay_seconds
                                 && action.depends_on_task_ids.is_empty()
@@ -690,10 +706,10 @@ impl RunRow {
                                 && (self.status != "committed"
                                     || action.confirmed_request_id == self.task_request_id)
                         } else {
-                            intents[index - 1].get("id").and_then(|id| id.as_str())
+                            intents[index - usize::from(primary)].get("id").and_then(|id| id.as_str())
                                 == Some(action.effect_key.as_str())
                                 && serde_json::from_str::<serde_json::Value>(&action.intent_json)
-                                    .is_ok_and(|intent| intent == intents[index - 1])
+                                    .is_ok_and(|intent| intent == intents[index - usize::from(primary)])
                                 && action.depends_on_task_ids.iter().all(|id| {
                                     actions[..index].iter().any(|prior| {
                                         prior.effect_key == *id
@@ -1172,6 +1188,7 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         action_source_version: row.action_source_version,
         process_metadata_json: row.process_metadata_json.clone(),
         draft_actions_json: row.draft_actions_json.clone(),
+        omit_primary_task: row.omit_primary_task == 1,
         due_after_seconds: row.due_after_seconds,
         reminder_after_seconds: row.reminder_after_seconds,
         approval_mode: row.approval_mode.clone(),
@@ -1250,7 +1267,7 @@ pub(super) async fn get(
         db,
         concat!(
             "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_priority,task_subject,",
-            "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,draft_actions_json,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
+            "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,draft_actions_json,omit_primary_task,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
         ),
@@ -1327,7 +1344,7 @@ pub(super) fn normalize_task_nodes(
         .flat_map(|conditions| &conditions.any_of)
         .filter_map(|group| group.task_action.as_ref()?.due_after_seconds)
         .fold(input.due_after_seconds, i64::min);
-    let mut ordered = crm_activities::automation::ordered_task_nodes(actions)
+    let mut ordered = crm_activities::automation::ordered_task_nodes(!input.omit_primary_task, actions)
         .map_err(|error| invalid_code(error.code))?
         .into_iter()
         .cloned()
@@ -1362,7 +1379,7 @@ pub(super) fn normalize_task_nodes(
 }
 
 fn normalize_rule(input: &mut RuleInput, version: i64) -> Result<AutomationRule, ConnectError> {
-    if !input.draft_actions_json.is_empty() {
+    if input.omit_primary_task || !input.draft_actions_json.is_empty() {
         let actions = draft_actions(&input.draft_actions_json)?;
         let ordered = normalize_task_nodes(&actions, input)?;
         input.draft_actions_json = if ordered.is_empty() {
@@ -1488,6 +1505,7 @@ async fn validate_dependencies(
         .await?
         .ok_or_else(invalid_source)?;
         if !original.action_source_rule_id.is_empty()
+            || original.omit_primary_task != i64::from(input.omit_primary_task)
             || original.task_subject != input.task_subject
             || original.task_priority != input.task_priority
             || original.assignee_email != input.assignee_email
@@ -1660,6 +1678,7 @@ fn draft_candidate(input: RuleInput, version: i64) -> RuleRow {
         action_source_version: input.action_source_version,
         process_metadata_json: input.process_metadata_json,
         draft_actions_json: input.draft_actions_json,
+        omit_primary_task: i64::from(input.omit_primary_task),
         due_after_seconds: input.due_after_seconds,
         reminder_after_seconds: input.reminder_after_seconds,
         approval_mode: input.approval_mode,
@@ -1934,11 +1953,11 @@ pub(super) async fn put(
     let sql = if insert {
         concat!(
             "INSERT INTO crm_activity_automation_rules",
-            "(tenant,id,version,trigger,trigger_kind,is_deal_changed,is_case_assignment_changed,is_health_threshold_crossed,is_task_assignment_changed,enabled,task_priority,task_subject,assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,draft_actions_json,",
+            "(tenant,id,version,trigger,trigger_kind,is_deal_changed,is_case_assignment_changed,is_health_threshold_crossed,is_task_assignment_changed,enabled,task_priority,task_subject,assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,draft_actions_json,omit_primary_task,",
             "due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,schedule_occurrences_json,import_account_id,published_at_unix_nanos,published_after_deal_event_rowid,published_after_case_event_rowid,published_after_health_rowid,published_after_task_receipt_rowid,published_after_import_result_seq,",
             "idem_key,idem_digest,request_id,actor)",
-            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
+            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             " CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             " COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -1951,7 +1970,7 @@ pub(super) async fn put(
     } else {
         concat!(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
-            "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,is_task_assignment_changed=?,enabled=?,retired=?,task_priority=?,task_subject=?,assignee_email=?,owner_team_id=?,action_source_rule_id=?,action_source_version=?,process_metadata_json=?,draft_actions_json=?,",
+            "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,is_task_assignment_changed=?,enabled=?,retired=?,task_priority=?,task_subject=?,assignee_email=?,owner_team_id=?,action_source_rule_id=?,action_source_version=?,process_metadata_json=?,draft_actions_json=?,omit_primary_task=?,",
             "due_after_seconds=?,reminder_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
             "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,approval_escalation_slot=?,approval_escalation_approver=?,approval_escalation_after_seconds=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,wait_calendar_id=?,wait_calendar_version=?,schedule_account_id=?,schedule_start_millis=?,schedule_interval_seconds=?,schedule_calendar_frequency=?,schedule_calendar_interval=?,schedule_calendar_count=?,schedule_timezone=?,schedule_local_start=?,schedule_occurrences_json=?,import_account_id=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
@@ -1991,6 +2010,7 @@ pub(super) async fn put(
             JsValue::from_f64(input.action_source_version as f64),
             JsValue::from_str(&input.process_metadata_json),
             JsValue::from_str(&input.draft_actions_json),
+            JsValue::from_f64(if input.omit_primary_task { 1.0 } else { 0.0 }),
             JsValue::from_f64(input.due_after_seconds as f64),
             JsValue::from_f64(input.reminder_after_seconds as f64),
             JsValue::from_str(&input.approval_mode),
@@ -2053,6 +2073,7 @@ pub(super) async fn put(
             JsValue::from_f64(input.action_source_version as f64),
             JsValue::from_str(&input.process_metadata_json),
             JsValue::from_str(&input.draft_actions_json),
+            JsValue::from_f64(if input.omit_primary_task { 1.0 } else { 0.0 }),
             JsValue::from_f64(input.due_after_seconds as f64),
             JsValue::from_f64(input.reminder_after_seconds as f64),
             JsValue::from_str(&input.approval_mode),
@@ -2128,7 +2149,7 @@ pub(super) async fn list_rules(
         db,
         concat!(
             "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_priority,task_subject,",
-            "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,draft_actions_json,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
+            "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,draft_actions_json,omit_primary_task,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
         ),
@@ -2220,7 +2241,7 @@ const RUN_SELECT: &str = concat!(
     "a.source_id,a.source_deal_id,a.source_deal_action,a.source_case_id,a.source_health_id,a.source_health_previous_id,a.source_task_assignment_id,a.source_import_job_id,",
     "(SELECT json_object('outcome',e.outcome,'total_rows',e.total_rows,'succeeded_rows',e.succeeded_rows,'invalid_rows',e.invalid_rows,'checkpoint',e.checkpoint) FROM crm_activity_automation_import_results e WHERE e.tenant=a.tenant AND e.job_id=a.source_import_job_id AND e.version=a.source_version) AS import_result_json,",
     "a.source_overdue_task_id,a.source_overdue_episode,a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.manual_initiator_version,a.condition_evidence_json,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
-    "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.graph_task_intents_json,a.task_due_delay_seconds,a.task_due_anchor_millis,a.status,a.requested_by,",
+    "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.graph_task_intents_json,a.omit_primary_task,a.task_due_delay_seconds,a.task_due_anchor_millis,a.status,a.requested_by,",
     "COALESCE((SELECT json_extract(v.state,'$.reminder_after_seconds') FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) AS reminder_after_seconds,",
     "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_id') FROM crm_activity_automation_rule_versions v",
@@ -3150,7 +3171,7 @@ pub(super) async fn execute_interaction(
             })?;
         let graph = draft_actions(&rule.draft_actions_json)?;
         let effects = plan
-            .plan_effects(&graph)
+            .plan_effects(rule.omit_primary_task == 0, &graph)
             .map_err(|error| invalid_code(error.code))?;
         let condition_outcome = plan.condition_outcome;
         let (wait_until, scheduling_error) =
@@ -3180,9 +3201,9 @@ pub(super) async fn execute_interaction(
                 "INSERT INTO crm_activity_automation_runs",
                 "(tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,interaction_id,task_id,",
                 "task_intent,run_request_key,run_request_digest,status,condition_outcome,condition_evidence_json,",
-                "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,manual_initiator_version,task_due_delay_seconds,graph_task_intents_json)",
+                "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,manual_initiator_version,task_due_delay_seconds,graph_task_intents_json,omit_primary_task)",
                 " SELECT ?,r.id,r.version,s.event_id,'interaction_created',s.source_id,s.source_version,s.source_id,?,?,?,?,'pending',?,?,?,?,?,?,?,?,",
-                " CASE WHEN r.wait_after_seconds>0 OR r.approval_mode<>'none' OR r.draft_actions_json<>'' THEN COALESCE(u.version,0) ELSE 0 END,?,?",
+                " CASE WHEN r.wait_after_seconds>0 OR r.approval_mode<>'none' OR r.draft_actions_json<>'' THEN COALESCE(u.version,0) ELSE 0 END,?,?,r.omit_primary_task",
                 " FROM crm_activity_automation_rules r",
                 " JOIN crm_activity_automation_source_events s ON s.tenant=r.tenant",
                 " LEFT JOIN crm_users u ON u.tenant_id=r.tenant AND u.email=? AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'",
@@ -4329,7 +4350,7 @@ fn graph_intents(
     let mut descriptions = std::collections::BTreeMap::new();
     let intents = effects
         .iter()
-        .skip(1)
+        .filter(|effect| effect.task_id.as_str() != primary.id)
         .map(|effect| {
             let mut value = serde_json::to_value(primary).map_err(|_| storage())?;
             value["id"] = json!(effect.task_id.as_str());
@@ -4451,8 +4472,8 @@ async fn claim_scheduled_run(
             "INSERT INTO crm_activity_automation_runs",
             "(tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,",
             "source_deal_id,source_deal_action,source_case_id,source_health_id,source_health_previous_id,source_task_assignment_id,source_import_job_id,source_overdue_task_id,source_overdue_episode,source_schedule_millis,source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,condition_outcome,condition_evidence_json,",
-            "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,task_due_delay_seconds,graph_task_intents_json)",
-            " SELECT ?,r.id,r.version,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?,?",
+            "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,task_due_delay_seconds,graph_task_intents_json,omit_primary_task)",
+            " SELECT ?,r.id,r.version,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?,?,?",
             " FROM crm_activity_automation_dispatch_versions r WHERE r.tenant=? AND r.id=?",
             " AND r.version=? AND r.trigger=? AND (",
             " (r.trigger='task_overdue' AND r.version=r.current_version)",
@@ -4501,6 +4522,7 @@ async fn claim_scheduled_run(
                 .unwrap_or(JsValue::NULL),
             JsValue::from_f64(due_after_seconds as f64),
             JsValue::from_str(&graph_intents),
+            JsValue::from_f64(rule.omit_primary_task as f64),
             JsValue::from_str(tenant),
             JsValue::from_str(&rule.rule_id),
             JsValue::from_f64(rule.version as f64),
@@ -4888,7 +4910,10 @@ async fn dispatch_tenant(
             continue;
         };
         let effects = plan
-            .plan_effects(&draft_actions(&rule.draft_actions_json)?)
+            .plan_effects(
+                rule.omit_primary_task == 0,
+                &draft_actions(&rule.draft_actions_json)?,
+            )
             .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
@@ -5019,7 +5044,10 @@ async fn dispatch_tenant(
         };
         let condition_outcome = plan.condition_outcome;
         let effects = plan
-            .plan_effects(&draft_actions(&rule.draft_actions_json)?)
+            .plan_effects(
+                rule.omit_primary_task == 0,
+                &draft_actions(&rule.draft_actions_json)?,
+            )
             .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
@@ -5151,7 +5179,10 @@ async fn dispatch_tenant(
             continue;
         };
         let effects = plan
-            .plan_effects(&draft_actions(&rule.draft_actions_json)?)
+            .plan_effects(
+                rule.omit_primary_task == 0,
+                &draft_actions(&rule.draft_actions_json)?,
+            )
             .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
@@ -5302,7 +5333,7 @@ async fn dispatch_tenant(
             );
         }
         let effects = plan
-            .plan_effects(&nodes)
+            .plan_effects(rule.omit_primary_task == 0, &nodes)
             .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
@@ -5431,7 +5462,10 @@ async fn dispatch_tenant(
             continue;
         };
         let effects = plan
-            .plan_effects(&draft_actions(&rule.draft_actions_json)?)
+            .plan_effects(
+                rule.omit_primary_task == 0,
+                &draft_actions(&rule.draft_actions_json)?,
+            )
             .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
@@ -5565,7 +5599,10 @@ async fn dispatch_tenant(
             continue;
         };
         let effects = plan
-            .plan_effects(&draft_actions(&rule.draft_actions_json)?)
+            .plan_effects(
+                rule.omit_primary_task == 0,
+                &draft_actions(&rule.draft_actions_json)?,
+            )
             .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
@@ -5706,7 +5743,10 @@ async fn dispatch_tenant(
         plan.idempotency_key = plan.task_id.as_str().to_owned();
         plan.source_id = source_id.clone();
         let effects = plan
-            .plan_effects(&draft_actions(&rule.draft_actions_json)?)
+            .plan_effects(
+                rule.omit_primary_task == 0,
+                &draft_actions(&rule.draft_actions_json)?,
+            )
             .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),

@@ -238,6 +238,8 @@ message AutomationRule {
   AutomationProcessMetadata process_metadata = 30;
   // Canonical typed graph: primary plus up to fifteen additional Task nodes.
   repeated AutomationSimulationTaskNode draft_actions = 31;
+  // Execute explicit graph nodes without creating an implicit Task.
+  bool omit_primary_task = 32;
 }
 
 message PutAutomationRuleRequest {
@@ -290,6 +292,8 @@ message PutAutomationRuleRequest {
   AutomationProcessMetadata process_metadata = 30;
   // Canonical typed graph: primary plus up to fifteen additional Task nodes.
   repeated AutomationSimulationTaskNode draft_actions = 31;
+  // Execute explicit graph nodes without creating an implicit Task.
+  bool omit_primary_task = 32;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;
@@ -621,6 +625,8 @@ message AutomationRun {
   // fact or the final Task receipt. Empty when historical evidence is unavailable.
   string original_intent_digest = 37;
   repeated AutomationActionEvidence action_evidence = 38;
+  // task_id identifies the run, not a created Task, when this is true.
+  bool omit_primary_task = 39;
 }
 message RunInteractionAutomationResponse {
   AutomationRun run = 1;

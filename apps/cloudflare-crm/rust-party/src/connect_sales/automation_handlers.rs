@@ -406,7 +406,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
         if let Some(plan) = preview.plan {
             if !hypothetical_actions.is_empty() {
                 let effects = plan
-                    .plan_effects(&hypothetical_actions)
+                    .plan_effects(!preview.rule.omit_primary_task, &hypothetical_actions)
                     .map_err(|error| ConnectError::invalid_argument(error.code))?;
                 response.hypothetical_effects = effects
                     .into_iter()
@@ -1217,6 +1217,7 @@ impl AutomationV2Service {
             owner_team_id: input.owner_team_id,
             action_source_rule_id: input.action_source_rule_id,
             action_source_version: input.action_source_version,
+            omit_primary_task: input.omit_primary_task,
             draft_actions_json: if input.draft_actions.is_empty() {
                 String::new()
             } else {
@@ -1838,6 +1839,7 @@ impl AutomationV2Service {
             owner_team_id: row.owner_team_id.clone(),
             action_source_rule_id: row.action_source_rule_id.clone(),
             action_source_version: row.action_source_version,
+            omit_primary_task: row.omit_primary_task == 1,
             draft_actions: automation::draft_actions(&row.draft_actions_json)?
                 .into_iter()
                 .map(|node| {
@@ -2152,6 +2154,7 @@ impl AutomationV2Service {
             source_version: row.source_version,
             last_error_code: row.last_error_code.clone().unwrap_or_default(),
             task_id: row.task_id.clone(),
+            omit_primary_task: row.omit_primary_task == 1,
             status: status.into(),
             requested_by: row.requested_by.clone(),
             original_request_id: row.original_request_id.clone(),

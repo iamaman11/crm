@@ -282,6 +282,7 @@ CREATE TABLE crm_activity_automation_runs (
  CHECK(task_due_delay_seconds BETWEEN 0 AND 31536000),
  task_due_anchor_millis INTEGER NOT NULL DEFAULT 0
  CHECK(task_due_anchor_millis>=0 AND (task_due_anchor_millis=0 OR task_due_delay_seconds>0)),
+ omit_primary_task INTEGER NOT NULL DEFAULT 0 CHECK(omit_primary_task IN (0,1)),
  graph_task_intents_json TEXT NOT NULL DEFAULT '[]'
  CHECK(json_valid(graph_task_intents_json) AND json_type(graph_task_intents_json)='array'
  AND graph_task_intents_json=json(graph_task_intents_json)
@@ -630,15 +631,17 @@ BEGIN
   OR NEW.rule_version IS NOT OLD.rule_version
   OR NEW.source_event_id IS NOT OLD.source_event_id
   OR NEW.task_request_id IS NULL
-  OR NOT EXISTS(
-   SELECT 1 FROM crm_activity_task_records t
-   WHERE t.tenant=NEW.tenant AND t.id=NEW.task_id
-  )
-  OR NOT EXISTS(
-   SELECT 1 FROM crm_activity_task_receipts r
-   WHERE r.tenant=NEW.tenant AND r.key=NEW.task_id
-   AND r.original_request_id=NEW.task_request_id
-  )
+  OR (NEW.graph_task_intents_json='[]' AND (
+   NOT EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=NEW.tenant AND t.id=NEW.task_id)
+   OR NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=NEW.tenant
+    AND r.key=NEW.task_id AND r.original_request_id=NEW.task_request_id)))
+  OR (NEW.graph_task_intents_json<>'[]' AND NOT EXISTS(
+   SELECT 1 FROM crm_activity_automation_action_intents i
+   JOIN crm_activity_automation_action_confirmations c ON c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=i.action_number
+   JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key AND r.original_request_id=c.receipt_request_id
+   JOIN crm_activity_task_records t ON t.tenant=i.tenant AND t.id=COALESCE(json_extract(i.intent_json,'$.resource_id'),i.effect_key)
+   WHERE i.tenant=NEW.tenant AND i.run_seq=NEW.seq AND i.action_number=1+NEW.omit_primary_task
+   AND c.receipt_request_id=NEW.task_request_id))
  THEN RAISE(ABORT,'AUTOMATION_TASK_RECEIPT_REQUIRED') END;
 END;
 
@@ -1019,7 +1022,7 @@ BEFORE INSERT ON crm_activity_task_records
 WHEN EXISTS(
  SELECT 1 FROM crm_activity_automation_runs a
  WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id
- AND (a.status<>'pending' OR a.source_stale=1 OR NEW.idem_key<>a.task_id OR NOT EXISTS(
+ AND (a.omit_primary_task=1 OR a.status<>'pending' OR a.source_stale=1 OR NEW.idem_key<>a.task_id OR NOT EXISTS(
   SELECT 1 FROM crm_activity_automation_execution_version r
   WHERE r.tenant=a.tenant AND r.rule_id=a.rule_id AND r.version=a.rule_version
  ))
@@ -1404,6 +1407,8 @@ CREATE INDEX idx_crm_audit_admin_history ON crm_audit(tenant_id,created_at DESC,
 -- Wave 10 migration has not been applied to the frozen or production schema.
 ALTER TABLE crm_activity_automation_rules ADD COLUMN draft_actions_json TEXT NOT NULL DEFAULT ''
  CHECK(draft_actions_json='' OR (json_valid(draft_actions_json) AND json_type(draft_actions_json)='array'));
+ALTER TABLE crm_activity_automation_rules ADD COLUMN omit_primary_task INTEGER NOT NULL DEFAULT 0
+ CHECK(omit_primary_task IN (0,1) AND (omit_primary_task=0 OR draft_actions_json<>''));
 -- graph_task_intents_json was installed by the preceding FK-safe rebuild.
 ALTER TABLE crm_activity_automation_rules ADD COLUMN retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1) AND (retired=0 OR enabled=0));
 CREATE TRIGGER crm_activity_automation_rule_retired_insert_guard BEFORE INSERT ON crm_activity_automation_rules
@@ -1528,7 +1533,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.id,NEW.version,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'retired',NEW.retired,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'process_metadata_json',NEW.process_metadata_json,'draft_actions_json',NEW.draft_actions_json,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
+   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'process_metadata_json',NEW.process_metadata_json,'draft_actions_json',NEW.draft_actions_json,'omit_primary_task',NEW.omit_primary_task,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
@@ -1550,7 +1555,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'retired',NEW.retired,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'process_metadata_json',NEW.process_metadata_json,'draft_actions_json',NEW.draft_actions_json,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
+   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'process_metadata_json',NEW.process_metadata_json,'draft_actions_json',NEW.draft_actions_json,'omit_primary_task',NEW.omit_primary_task,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
@@ -1579,7 +1584,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.id,NEW.version,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'process_metadata_json',NEW.process_metadata_json,'draft_actions_json',NEW.draft_actions_json,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
+   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'process_metadata_json',NEW.process_metadata_json,'draft_actions_json',NEW.draft_actions_json,'omit_primary_task',NEW.omit_primary_task,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
@@ -1601,7 +1606,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'process_metadata_json',NEW.process_metadata_json,'draft_actions_json',NEW.draft_actions_json,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
+   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'process_metadata_json',NEW.process_metadata_json,'draft_actions_json',NEW.draft_actions_json,'omit_primary_task',NEW.omit_primary_task,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
@@ -1677,11 +1682,12 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  (json_extract(n.value,'$.target_action_key')='source-task' AND (
  (NEW.trigger_kind<>'task_overdue' AND NEW.is_task_assignment_changed<>1)
  OR CAST(n.key AS INTEGER)<>json_array_length(NEW.draft_actions_json)-1
- OR json_array_length(n.value,'$.depends_on')<>json_array_length(NEW.draft_actions_json)
- OR NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value='primary')
+ OR json_array_length(n.value,'$.depends_on')<>json_array_length(NEW.draft_actions_json)-NEW.omit_primary_task
+ OR (NEW.omit_primary_task=0 AND NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value='primary'))
  OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) p WHERE p.key<>n.key
  AND NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value=json_extract(p.value,'$.key')))))
  OR (COALESCE(json_extract(n.value,'$.target_action_key'),'primary')<>'source-task' AND (
+ (NEW.omit_primary_task=1 AND json_extract(n.value,'$.target_action_key') IS NULL) OR
  (json_type(n.value,'$.target_action_key') IS NOT NULL AND (
  json_type(n.value,'$.target_action_key')<>'text' OR NOT EXISTS(
  SELECT 1 FROM json_each(NEW.draft_actions_json) c WHERE CAST(c.key AS INTEGER)<CAST(n.key AS INTEGER)
@@ -1719,7 +1725,7 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) k
  WHERE json_extract(k.value,'$.key')=json_extract(n.value,'$.key'))<>1
  OR EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') d
- WHERE d.type<>'text' OR (d.value<>'primary' AND NOT EXISTS(
+ WHERE d.type<>'text' OR (d.value='primary' AND NEW.omit_primary_task=1) OR (d.value<>'primary' AND NOT EXISTS(
  SELECT 1 FROM json_each(NEW.draft_actions_json) p
  WHERE CAST(p.key AS INTEGER)<CAST(n.key AS INTEGER) AND json_extract(p.value,'$.key')=d.value))
  OR (SELECT COUNT(*) FROM json_each(n.value,'$.depends_on') q WHERE q.value=d.value)<>1)
@@ -1805,11 +1811,12 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  (json_extract(n.value,'$.target_action_key')='source-task' AND (
  (NEW.trigger_kind<>'task_overdue' AND NEW.is_task_assignment_changed<>1)
  OR CAST(n.key AS INTEGER)<>json_array_length(NEW.draft_actions_json)-1
- OR json_array_length(n.value,'$.depends_on')<>json_array_length(NEW.draft_actions_json)
- OR NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value='primary')
+ OR json_array_length(n.value,'$.depends_on')<>json_array_length(NEW.draft_actions_json)-NEW.omit_primary_task
+ OR (NEW.omit_primary_task=0 AND NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value='primary'))
  OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) p WHERE p.key<>n.key
  AND NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value=json_extract(p.value,'$.key')))))
  OR (COALESCE(json_extract(n.value,'$.target_action_key'),'primary')<>'source-task' AND (
+ (NEW.omit_primary_task=1 AND json_extract(n.value,'$.target_action_key') IS NULL) OR
  (json_type(n.value,'$.target_action_key') IS NOT NULL AND (
  json_type(n.value,'$.target_action_key')<>'text' OR NOT EXISTS(
  SELECT 1 FROM json_each(NEW.draft_actions_json) c WHERE CAST(c.key AS INTEGER)<CAST(n.key AS INTEGER)
@@ -1847,7 +1854,7 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) k
  WHERE json_extract(k.value,'$.key')=json_extract(n.value,'$.key'))<>1
  OR EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') d
- WHERE d.type<>'text' OR (d.value<>'primary' AND NOT EXISTS(
+ WHERE d.type<>'text' OR (d.value='primary' AND NEW.omit_primary_task=1) OR (d.value<>'primary' AND NOT EXISTS(
  SELECT 1 FROM json_each(NEW.draft_actions_json) p
  WHERE CAST(p.key AS INTEGER)<CAST(n.key AS INTEGER) AND json_extract(p.value,'$.key')=d.value))
  OR (SELECT COUNT(*) FROM json_each(n.value,'$.depends_on') q WHERE q.value=d.value)<>1)
@@ -1906,7 +1913,12 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED'); END;
 CREATE TRIGGER crm_activity_automation_graph_claim_guard
 BEFORE INSERT ON crm_activity_automation_runs
 BEGIN
- SELECT RAISE(ABORT,'AUTOMATION_GRAPH_CLAIM_INVALID') WHERE (NEW.condition_outcome<>'matched' AND json_array_length(NEW.graph_task_intents_json)<>0)
+ SELECT RAISE(ABORT,'AUTOMATION_GRAPH_CLAIM_INVALID') WHERE NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_rule_versions v
+ WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
+ AND COALESCE(json_extract(v.state,'$.omit_primary_task'),0)=NEW.omit_primary_task);
+ SELECT RAISE(ABORT,'AUTOMATION_GRAPH_CLAIM_INVALID') WHERE (NEW.omit_primary_task=1 AND NEW.condition_outcome='matched' AND json_array_length(NEW.graph_task_intents_json)=0)
+ OR (NEW.condition_outcome<>'matched' AND json_array_length(NEW.graph_task_intents_json)<>0)
  OR (NEW.condition_outcome='matched' AND EXISTS(
  SELECT 1 FROM crm_activity_automation_rule_versions v
  WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
@@ -2077,6 +2089,7 @@ BEGIN
 END;
 CREATE TRIGGER crm_activity_automation_graph_claim_immutable
 BEFORE UPDATE ON crm_activity_automation_runs WHEN NEW.graph_task_intents_json IS NOT OLD.graph_task_intents_json
+ OR NEW.omit_primary_task IS NOT OLD.omit_primary_task
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_INTENT_IMMUTABLE'); END;
 
 CREATE TABLE crm_activity_automation_action_intents (
@@ -2098,7 +2111,7 @@ BEFORE INSERT ON crm_activity_automation_action_intents
 WHEN NOT EXISTS(
  SELECT 1 FROM crm_activity_automation_runs a
  WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq AND a.condition_outcome='matched'
- AND ((NEW.action_number=1 AND NEW.action_kind='create_task' AND a.task_id=NEW.effect_key AND a.task_intent=NEW.intent_json)
+ AND ((a.omit_primary_task=0 AND NEW.action_number=1 AND NEW.action_kind='create_task' AND a.task_id=NEW.effect_key AND a.task_intent=NEW.intent_json)
  OR (CASE WHEN NEW.action_number>1 THEN
  json_extract(a.graph_task_intents_json,'$['||(NEW.action_number-2)||'].id')=NEW.effect_key
  AND json_extract(a.graph_task_intents_json,'$['||(NEW.action_number-2)||']')=NEW.intent_json
@@ -2113,7 +2126,7 @@ CREATE TRIGGER crm_activity_automation_action_intent_claim
 AFTER INSERT ON crm_activity_automation_runs WHEN NEW.condition_outcome='matched'
 BEGIN
  INSERT INTO crm_activity_automation_action_intents(tenant,run_seq,action_number,action_kind,effect_key,intent_json)
- VALUES(NEW.tenant,NEW.seq,1,'create_task',NEW.task_id,NEW.task_intent);
+ SELECT NEW.tenant,NEW.seq,1,'create_task',NEW.task_id,NEW.task_intent WHERE NEW.omit_primary_task=0;
  INSERT INTO crm_activity_automation_action_intents(tenant,run_seq,action_number,action_kind,effect_key,intent_json)
  SELECT NEW.tenant,NEW.seq,CAST(i.key AS INTEGER)+2,
  COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||i.key||'].kind'),'create_task'),
@@ -2681,8 +2694,10 @@ CREATE VIEW crm_activity_automation_reconcile_ready AS
  OR (a.graph_task_intents_json<>'[]' AND (
  EXISTS(SELECT 1 FROM crm_activity_automation_action_evidence e WHERE e.tenant=a.tenant AND e.run_seq=a.seq
  AND e.receipt_request_id IS NOT NULL AND e.confirmed_request_id IS NULL)
- OR (SELECT COUNT(*) FROM crm_activity_automation_action_confirmations c WHERE c.tenant=a.tenant AND c.run_seq=a.seq)
- =1+json_array_length(a.graph_task_intents_json))));
+ OR (EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i WHERE i.tenant=a.tenant AND i.run_seq=a.seq)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
+ WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_confirmations c WHERE c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=i.action_number))))));
 
 -- Resolve the deadline from the first matched branch in the immutable
 -- condition evidence, not from a later matching branch or a mutable rule.
@@ -2926,10 +2941,11 @@ CREATE VIEW crm_activity_automation_approval_state AS
   WHEN g.action_number>0 AND EXISTS(SELECT 1 FROM crm_activity_automation_action_confirmations c
    WHERE c.tenant=a.tenant AND c.run_seq=a.seq AND c.action_number=g.action_number) THEN 'committed'
   WHEN EXISTS(SELECT 1 FROM crm_activity_task_receipts t
-   WHERE t.tenant=a.tenant AND t.key=CASE WHEN g.action_number=0 THEN a.task_id ELSE i.effect_key END)
+   WHERE t.tenant=a.tenant AND t.key=CASE WHEN g.action_number=0 THEN
+    CASE WHEN a.omit_primary_task=1 THEN json_extract(a.graph_task_intents_json,'$[0].id') ELSE a.task_id END ELSE i.effect_key END)
    AND (g.action_number>0 OR a.graph_task_intents_json='[]' OR NOT EXISTS(
     SELECT 1 FROM crm_activity_automation_action_confirmations c
-    WHERE c.tenant=a.tenant AND c.run_seq=a.seq AND c.action_number=1)) THEN 'reconciling'
+    WHERE c.tenant=a.tenant AND c.run_seq=a.seq AND c.action_number=1+a.omit_primary_task)) THEN 'reconciling'
   WHEN a.cancel_request_id IS NOT NULL THEN 'cancelled'
   WHEN EXISTS(SELECT 1 FROM crm_activity_automation_overdue_source_invalid s
    WHERE s.tenant=a.tenant AND s.run_seq=a.seq) THEN 'source_stale'
@@ -3221,6 +3237,7 @@ WHEN NEW.action_source_rule_id<>'' AND (
  WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.action_source_rule_id
  AND v.version=NEW.action_source_version
  AND COALESCE(json_extract(v.state,'$.action_source_rule_id'),'')=''
+ AND COALESCE(json_extract(v.state,'$.omit_primary_task'),0)=NEW.omit_primary_task
  AND json_extract(v.state,'$.task_subject') IS NEW.task_subject
  AND json_extract(v.state,'$.task_priority') IS NEW.task_priority
  AND COALESCE(json_extract(v.state,'$.owner_team_id'),'')=NEW.owner_team_id
@@ -3238,6 +3255,7 @@ WHEN NEW.action_source_rule_id<>'' AND (
  WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.action_source_rule_id
  AND v.version=NEW.action_source_version
  AND COALESCE(json_extract(v.state,'$.action_source_rule_id'),'')=''
+ AND COALESCE(json_extract(v.state,'$.omit_primary_task'),0)=NEW.omit_primary_task
  AND json_extract(v.state,'$.task_subject') IS NEW.task_subject
  AND json_extract(v.state,'$.task_priority') IS NEW.task_priority
  AND COALESCE(json_extract(v.state,'$.owner_team_id'),'')=NEW.owner_team_id
