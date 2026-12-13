@@ -664,15 +664,27 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      taskId:sources[1]!,dueAt:{operation:{case:"set",value:{seconds:dueSeconds+86400n,nanos:0}}},
      precondition:key("overdue-reschedule",1n)
    })).status,200);
-   assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,
-     vote(sources[1]!,stale.taskId,"stale-vote"))).status,200);
+   // The live source fence now closes both rule-level and action-level
+   // approval gates before Cron persists the stale observation.
+   const staleInput=vote(sources[1]!,stale.taskId,"stale-vote");
+   const staleDecisions=()=>sql("SELECT COUNT(*) n FROM crm_activity_automation_approval_decisions d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? AND a.source_id=?","tenant-a",overdueRuleId,sources[1]!);
+   const assertStaleVoteDenied=async()=>{
+     const denied=await fixtureRpcError(dispatch,automation.decideAutomationApproval,admin,staleInput);
+     assert.equal(denied.status,400);
+     assert.equal(denied.body.code,"failed_precondition");
+     assert.deepEqual(await staleDecisions(),[{n:0}]);
+     assert.equal((await receipts(stale.taskId))[0]?.n,0);
+   };
+   assert.equal((await get(sources[1]!))?.approvalGate?.status,AutomationApprovalGateStatus.SOURCE_STALE);
+   await assertStaleVoteDenied();
    await reloadAutomationWorker();
    await tick();await tick();
    assert.equal((await get(sources[0]!))?.status,2);
    assert.equal((await receipts(approvedRun.taskId))[0]?.n,1);
    const fenced=await get(sources[1]!);
-   assert.equal(fenced?.disposition,10);assert.equal(fenced?.attemptCount,0n);
-   assert.equal((await receipts(stale.taskId))[0]?.n,0);
+   assert.equal(fenced?.disposition,AutomationRunDisposition.SOURCE_STALE);assert.equal(fenced?.attemptCount,0n);
+   assert.equal(fenced?.approvalGate?.status,AutomationApprovalGateStatus.SOURCE_STALE);
+   await assertStaleVoteDenied();
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...overduePut,enabled:false,precondition:key("overdue-gate-disable",1n)
    })).status,200);
@@ -683,7 +695,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    })).status,200);
    console.log(JSON.stringify({event:"crm.native-w8-overdue-approval",result:"PASS",
      real_timer:true,zero_before_vote:true,viewer_denied:true,tenant_denied:true,
-     receipt_replay:true,reload:true,approved_once:true,rescheduled_source_fenced:true}));
+     receipt_replay:true,reload:true,approved_once:true,rescheduled_source_fenced:true,stale_vote_denied_before_and_after_cron:true}));
  })();
  // SK-08A: preserve the signed manual Interaction workflow while scheduled
  // Deal and Task sources use the same durable run ledger and original Task owner.
