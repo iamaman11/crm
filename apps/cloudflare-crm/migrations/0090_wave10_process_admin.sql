@@ -2236,7 +2236,7 @@ CREATE TRIGGER crm_activity_automation_due_delay_guard
  BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_DUE_POLICY_INVALID'); END;
 
 -- Per-effect cap is derived from the exact published revision and actual
--- admission journal. It may restrict, but never extend, the existing run cap.
+-- admission journal. It may restrict, but never extend, the pinned rule cap.
 CREATE VIEW crm_activity_automation_action_budget AS
  SELECT i.tenant,i.run_seq,i.action_number,
  min(COALESCE(NULLIF(json_extract(v.state,'$.retry_attempt_limit'),0),5),
@@ -2249,6 +2249,16 @@ CREATE VIEW crm_activity_automation_action_budget AS
  FROM crm_activity_automation_action_intents i
  JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
  LEFT JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version;
+
+-- An exhausted effect blocks its descendants, not an independent ready sibling.
+-- Readiness here concerns only original confirmations and admission budgets;
+-- the existing authority, time, approval and lease guards remain mandatory.
+CREATE VIEW crm_activity_automation_action_budget_ready AS
+ SELECT b.tenant,b.run_seq,b.action_number
+ FROM crm_activity_automation_action_budget b
+ JOIN crm_activity_automation_action_dependencies_ready d
+ ON d.tenant=b.tenant AND d.run_seq=b.run_seq AND d.action_number=b.action_number
+ WHERE b.receipt_exists=0 AND b.attempts<b.attempt_limit;
 
 -- A round is a coordination lease, not an individual effect attempt.
 -- A graph's ceiling is the sum of its pinned node caps. Empty/legacy

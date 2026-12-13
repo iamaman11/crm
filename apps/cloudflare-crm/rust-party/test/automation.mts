@@ -2325,6 +2325,47 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      console.log(JSON.stringify({event:"crm.native-w10-independent-action-budgets",result:"PASS",rounds:7,effects:7,per_node_cap:2,original_receipts:true,reload:true}));
    })();
 
+   // An exhausted earlier branch cannot consume another branch's remaining
+   // admission or authorize a join whose original receipt is missing.
+   await (async function verifyIndependentExhaustion(){
+     const ruleId="w10-independent-exhaustion-"+suffix;
+     const candidate={...serialRule,ruleId,retryAttemptLimit:2n,draftActions:[
+       {key:"a-stop",dependsOn:["primary"],subject:"Exhausted branch",priority:1 as const,retryAttemptLimit:1n},
+       {key:"b-recover",dependsOn:["primary"],subject:"Recoverable branch",priority:1 as const,retryAttemptLimit:2n},
+       {key:"c-child",dependsOn:["b-recover"],subject:"Independent continuation",priority:1 as const},
+       {key:"d-join",dependsOn:["a-stop","c-child"],subject:"Blocked join",priority:1 as const}
+     ]};
+     const draft=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate,baseVersion:0n,precondition:key("independent-exhaustion-save")});
+     assert.equal(draft.status,200,formatRpcFailure(draft));
+     const published=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{ruleId,draftVersion:1n,precondition:key("independent-exhaustion-publish")});
+     assert.equal(published.status,200,formatRpcFailure(published));
+     const request={ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("independent-exhaustion-run")};
+     const read=()=>fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:sourceId});
+     const stopped=()=>fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId,stoppedFailuresOnly:true,includeSummary:true,page:{pageSize:1}});
+     await sql("CREATE TRIGGER fixture_fail_independent_exhaustion BEFORE INSERT ON crm_activity_task_receipts WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key AND i.action_number IN (2,3) AND a.rule_id LIKE 'w10-independent-exhaustion-%') BEGIN SELECT RAISE(ABORT,'fixture independent exhaustion'); END");
+     try{assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request)).status>=400);}
+     finally{await sql("DROP TRIGGER fixture_fail_independent_exhaustion");}
+     const partial=(await read()).body.run;assert.ok(partial);
+     assert.deepEqual(partial.actionEvidence.map(node=>node.phase),[5,6,1,2,2]);
+     assert.deepEqual(partial.actionEvidence.map(node=>node.attemptCount),[1n,1n,1n,0n,0n]);
+     assert.equal((await stopped()).body.summary?.total,0n);
+     // Advance the existing coordination retry fixture, not the action counts.
+     await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",ruleId);
+     await reloadAutomationWorker();
+     assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request)).status>=400);
+     const final=(await read()).body.run;assert.ok(final);
+     assert.equal(final.status,1);
+     assert.equal(final.attemptCount,2n);
+     assert.deepEqual(final.actionEvidence.map(node=>node.attemptCount),[1n,1n,2n,1n,0n]);
+     assert.deepEqual(final.actionEvidence.map(node=>Boolean(node.confirmedRequestId)),[true,false,true,true,false]);
+     assert.equal(final.actionEvidence[0]?.confirmedRequestId,partial.actionEvidence[0]?.confirmedRequestId);
+     assert.deepEqual(final.actionEvidence[1]?.admissions,partial.actionEvidence[1]?.admissions);
+     assert.equal((await stopped()).body.summary?.total,1n);
+     assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request)).status>=400);
+     assert.equal((await read()).body.run?.attemptCount,2n);
+     console.log(JSON.stringify({event:"crm.native-w10-independent-exhaustion",result:"PASS",exhausted_branch_unchanged:true,independent_branch_recovered:true,descendant_completed:true,join_blocked:true,stopped_queue:true}));
+   })();
+
    // A lost failure acknowledgement is not proof of either success or failure.
    // Preserve the actual admission across lease expiry and later recovery.
    const interruptedRuleId="w10-interrupted-"+suffix;
