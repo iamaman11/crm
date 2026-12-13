@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import {CustomerDataOperationsSourceService,CustomerDataOperationsService,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,ImportJobStatus} from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import type { ImportJob } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
-import { AutomationConditionField, AutomationConditionOperator, AutomationRunStatus, AutomationService, AutomationTrigger } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import { AutomationActionAdmissionOutcome, AutomationConditionField, AutomationConditionOperator, AutomationRunStatus, AutomationService, AutomationTrigger } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService, TaskPriority } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
@@ -2122,6 +2122,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(beforeSecond.actionEvidence.map(node=>node.phase),[5,1]);
    assert.deepEqual(beforeSecond.actionEvidence.map(node=>node.admissions.map(a=>a.runAttempt)),[[1n],[1n]]);
    assert.equal(beforeSecond.actionEvidence[0]?.admissions[0]?.failureKind,"");
+   assert.deepEqual(beforeSecond.actionEvidence.map(node=>node.admissions.map(a=>a.outcome)),[
+     [AutomationActionAdmissionOutcome.CONFIRMED],[AutomationActionAdmissionOutcome.FAILED]
+   ]);
    const secondFailure=beforeSecond.actionEvidence[1]?.admissions[0];
    assert.ok(secondFailure?.failureKind);assert.ok(secondFailure.errorCode);
    assert.ok(secondFailure.failedAtUnixMillis>0n);
@@ -2171,6 +2174,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(partial.body.run?.actionEvidence[0]?.confirmedRequestId,firstReceipt);
    assert.equal(partial.body.run?.actionEvidence[1]?.receiptObserved,true);
    assert.equal(partial.body.run?.actionEvidence[1]?.confirmedRequestId,"");
+   assert.deepEqual(partial.body.run?.actionEvidence.map(node=>node.admissions.map(a=>a.outcome)),[
+     [AutomationActionAdmissionOutcome.CONFIRMED],[AutomationActionAdmissionOutcome.FAILED,AutomationActionAdmissionOutcome.RECEIPT_OBSERVED]
+   ]);
    const reconciliationQueue={ruleId:serialRuleId,needsReconciliation:true,includeSummary:true,page:{pageSize:1}};
    const beforeQueueRead=await simulationCounts();
    const needsReconciliation=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,reconciliationQueue);
@@ -2207,7 +2213,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.confirmedRequestId),serialActual.map(row=>row.original_request_id));
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.attemptCount),[1n,2n]);
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.phase),[5,5]);
-   assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.admissions),partial.body.run?.actionEvidence.map(node=>node.admissions));
+   assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.admissions.map(a=>a.outcome)),[
+     [AutomationActionAdmissionOutcome.CONFIRMED],[AutomationActionAdmissionOutcome.FAILED,AutomationActionAdmissionOutcome.CONFIRMED]
+   ]);
+   assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.admissions.map(({outcome,...journal})=>journal)),
+     partial.body.run?.actionEvidence.map(node=>node.admissions.map(({outcome,...journal})=>journal)));
    const admissionRows=await sql("SELECT d.action_number,d.run_attempt,d.request_id FROM crm_activity_automation_action_admissions d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? ORDER BY d.action_number,d.run_attempt","tenant-a",serialRuleId);
    assert.deepEqual(serialRun.body.run?.actionEvidence.flatMap(node=>node.admissions.map(a=>[node.actionNumber,a.runAttempt,a.requestId])),admissionRows.map(row=>[row.action_number,BigInt(Number(row.run_attempt)),row.request_id]));
    assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:serialRuleId,interactionId:sourceId})).body.run?.actionEvidence,serialRun.body.run?.actionEvidence);

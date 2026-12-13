@@ -1927,7 +1927,8 @@ impl AutomationV2Service {
                 .collect::<std::result::Result<Vec<_>, _>>()?,
             action_evidence: {
                 use auto_wire::AutomationActionPhase as WirePhase;
-                use automation::ActionPhase;
+                use auto_wire::AutomationActionAdmissionOutcome as WireOutcome;
+                use automation::{ActionAdmissionOutcome, ActionPhase};
                 use crm_activities::TaskPriority;
                 use task_wire::TaskPriority as WirePriority;
                 let mut confirmed = std::collections::BTreeSet::new();
@@ -1954,6 +1955,39 @@ impl AutomationV2Service {
                     }
                     let intent = action.task_intent()?;
                     let due_after_seconds = action.due_delay_seconds;
+                    let admissions = action
+                        .admissions
+                        .iter()
+                        .map(|admission| {
+                            let outcome = match row.admission_outcome(&action, admission) {
+                                ActionAdmissionOutcome::InFlight => {
+                                    WireOutcome::AUTOMATION_ACTION_ADMISSION_OUTCOME_IN_FLIGHT
+                                }
+                                ActionAdmissionOutcome::ReceiptObserved => {
+                                    WireOutcome::AUTOMATION_ACTION_ADMISSION_OUTCOME_RECEIPT_OBSERVED
+                                }
+                                ActionAdmissionOutcome::Confirmed => {
+                                    WireOutcome::AUTOMATION_ACTION_ADMISSION_OUTCOME_CONFIRMED
+                                }
+                                ActionAdmissionOutcome::Failed => {
+                                    WireOutcome::AUTOMATION_ACTION_ADMISSION_OUTCOME_FAILED
+                                }
+                                ActionAdmissionOutcome::Unknown => {
+                                    WireOutcome::AUTOMATION_ACTION_ADMISSION_OUTCOME_UNKNOWN
+                                }
+                            };
+                            auto_wire::AutomationActionAdmission {
+                                run_attempt: admission.run_attempt,
+                                request_id: admission.request_id.clone(),
+                                failure_kind: admission.failure_kind.clone(),
+                                error_code: admission.error_code.clone(),
+                                failed_at_unix_millis: admission.failed_at_unix_millis,
+                                retry_not_before_unix_millis: admission.retry_not_before_unix_millis,
+                                outcome: outcome.into(),
+                                ..Default::default()
+                            }
+                        })
+                        .collect();
                     evidence.push(auto_wire::AutomationActionEvidence {
                         action_number: action.action_number,
                         kind: auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_TASK
@@ -1973,20 +2007,7 @@ impl AutomationV2Service {
                         receipt_observed: action.receipt_request_id.is_some(),
                         confirmed_request_id: action.confirmed_request_id.unwrap_or_default(),
                         phase: phase.into(),
-                        admissions: action
-                            .admissions
-                            .into_iter()
-                            .map(|admission| auto_wire::AutomationActionAdmission {
-                                run_attempt: admission.run_attempt,
-                                request_id: admission.request_id,
-                                failure_kind: admission.failure_kind,
-                                error_code: admission.error_code,
-                                failed_at_unix_millis: admission.failed_at_unix_millis,
-                                retry_not_before_unix_millis: admission
-                                    .retry_not_before_unix_millis,
-                                ..Default::default()
-                            })
-                            .collect(),
+                        admissions,
                         ..Default::default()
                     });
                 }

@@ -346,6 +346,15 @@ pub(super) enum ActionPhase {
     Stopped,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ActionAdmissionOutcome {
+    InFlight,
+    ReceiptObserved,
+    Confirmed,
+    Failed,
+    Unknown,
+}
+
 #[derive(Deserialize)]
 pub(super) struct ActionAdmissionRow {
     pub run_attempt: i64,
@@ -426,7 +435,7 @@ impl RunRow {
                                                 && admission.failed_at_unix_millis > 0
                                                 && admission.retry_not_before_unix_millis
                                                     >= admission.failed_at_unix_millis
-                                                && action.confirmed_request_id.as_deref()
+                                                && action.receipt_request_id.as_deref()
                                                     != Some(admission.request_id.as_str())
                                         })
                                 })
@@ -441,8 +450,14 @@ impl RunRow {
                                     == action.last_started_run_attempt
                                 && action.last_started_run_attempt >= action.effect_attempt_count
                                 && action.last_started_run_attempt <= self.attempt_count
-                                && (action.receipt_request_id.is_none()
-                                    || action.effect_attempt_count > 0)
+                                && action.receipt_request_id.as_ref().is_none_or(|receipt| {
+                                    action
+                                        .admissions
+                                        .iter()
+                                        .filter(|admission| &admission.request_id == receipt)
+                                        .count()
+                                        == 1
+                                })
                         } else {
                             action.effect_attempt_count == self.attempt_count
                                 && action.last_started_run_attempt == 0
@@ -488,6 +503,31 @@ impl RunRow {
             ));
         }
         Ok(actions)
+    }
+
+    pub(super) fn admission_outcome(
+        &self,
+        action: &ActionEvidenceRow,
+        admission: &ActionAdmissionRow,
+    ) -> ActionAdmissionOutcome {
+        let request = Some(admission.request_id.as_str());
+        if action.confirmed_request_id.as_deref() == request {
+            ActionAdmissionOutcome::Confirmed
+        } else if action.receipt_request_id.as_deref() == request {
+            ActionAdmissionOutcome::ReceiptObserved
+        } else if !admission.failure_kind.is_empty() {
+            ActionAdmissionOutcome::Failed
+        } else if self.status == "pending"
+            && self.cancel_request_id.is_none()
+            && self.source_stale == 0
+            && self.lease_active == 1
+            && self.lease_request_id.as_deref() == request
+            && self.attempt_count == admission.run_attempt
+        {
+            ActionAdmissionOutcome::InFlight
+        } else {
+            ActionAdmissionOutcome::Unknown
+        }
     }
 
     pub(super) fn action_phase(

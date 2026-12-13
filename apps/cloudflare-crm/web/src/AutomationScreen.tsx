@@ -1,5 +1,5 @@
 import {useCallback,useRef,useState} from "react";
-import {AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
+import {AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationActionAdmissionOutcome,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
   AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility,TaskPriority} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
@@ -52,6 +52,12 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "История допусков действия":["Action admission history","Historia dopuszczeń działania"],
   "Номер попытки запуска":["Run attempt number","Numer próby uruchomienia"],
   "Ошибка действия":["Action error","Błąd działania"],
+  "Допуск активен":["Admission in flight","Dopuszczenie aktywne"],
+  "Квитанция допуска обнаружена":["Admission receipt observed","Wykryto potwierdzenie dopuszczenia"],
+  "Допуск подтверждён квитанцией":["Admission confirmed by receipt","Dopuszczenie potwierdzone"],
+  "Ошибка допуска зафиксирована":["Admission failure recorded","Zapisano błąd dopuszczenia"],
+  "Исход допуска неизвестен":["Admission outcome unknown","Wynik dopuszczenia nieznany"],
+  "Общий лимит попыток графа":["Shared graph attempt limit","Wspólny limit prób grafu"],
   "Очередь восстановления":["Recovery queue","Kolejka odzyskiwania"],
   "Все состояния":["All states","Wszystkie stany"],
   "Требуется сверка квитанции":["Receipt reconciliation needed","Wymagane uzgodnienie potwierdzenia"],
@@ -2286,13 +2292,21 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               {action.admissions.length>0&&<details><summary>{tr("История допусков действия")}</summary>
                 <ol>{action.admissions.map(admission=><li key={admission.runAttempt.toString()}>
                   {tr("Номер попытки запуска")}: {admission.runAttempt.toString()} · {admission.requestId}
+                  <p>{tr(({
+                    [AutomationActionAdmissionOutcome.UNSPECIFIED]:"Исход допуска неизвестен",
+                    [AutomationActionAdmissionOutcome.IN_FLIGHT]:"Допуск активен",
+                    [AutomationActionAdmissionOutcome.RECEIPT_OBSERVED]:"Квитанция допуска обнаружена",
+                    [AutomationActionAdmissionOutcome.CONFIRMED]:"Допуск подтверждён квитанцией",
+                    [AutomationActionAdmissionOutcome.FAILED]:"Ошибка допуска зафиксирована",
+                    [AutomationActionAdmissionOutcome.UNKNOWN]:"Исход допуска неизвестен",
+                  } satisfies Record<AutomationActionAdmissionOutcome,string>)[admission.outcome]??"Исход допуска неизвестен")}</p>
                   {admission.failureKind&&<p>{tr("Ошибка действия")}: {admission.failureKind} · {admission.errorCode}
                     {admission.failureKind!=="rejected"&&admission.retryNotBeforeUnixMillis>0n&&<> · {tr("Повтор не ранее")}: {dateMillisText(Number(admission.retryNotBeforeUnixMillis))}</>}</p>}
                 </li>)}</ol>
               </details>}
             </li>)}</ol>}
         </section>
-        <p>Попыток исполнения: {run.attemptCount.toString()} из {run.attemptLimit.toString()}</p>
+        <p>{tr(run.actionEvidence.length>1?"Общий лимит попыток графа":"Попыток исполнения")}: {run.attemptCount.toString()} / {run.attemptLimit.toString()}</p>
         {run.waitCalendarId&&<p>Рабочий календарь ожидания: {run.waitCalendarId} · Версия {run.waitCalendarVersion.toString()}</p>}
         {run.waitUntilUnixMillis>0n&&<p>Не ранее: {new Date(Number(run.waitUntilUnixMillis)).toISOString()}
           {run.waitReleasedAtUnixMillis>0n&&" · Ожидание завершено"}</p>}

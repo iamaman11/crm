@@ -464,6 +464,15 @@ enum AutomationActionPhase {
   AUTOMATION_ACTION_PHASE_CONFIRMED = 5;
   AUTOMATION_ACTION_PHASE_STOPPED = 6;
 }
+// Current evidence classification of an immutable admission. A lease is not a receipt.
+enum AutomationActionAdmissionOutcome {
+  AUTOMATION_ACTION_ADMISSION_OUTCOME_UNSPECIFIED = 0;
+  AUTOMATION_ACTION_ADMISSION_OUTCOME_IN_FLIGHT = 1;
+  AUTOMATION_ACTION_ADMISSION_OUTCOME_RECEIPT_OBSERVED = 2;
+  AUTOMATION_ACTION_ADMISSION_OUTCOME_CONFIRMED = 3;
+  AUTOMATION_ACTION_ADMISSION_OUTCOME_FAILED = 4;
+  AUTOMATION_ACTION_ADMISSION_OUTCOME_UNKNOWN = 5;
+}
 // Immutable admission to an individual effect, not proof of Task creation.
 message AutomationActionAdmission {
   int64 run_attempt = 1;
@@ -473,6 +482,9 @@ message AutomationActionAdmission {
   string error_code = 4;
   int64 failed_at_unix_millis = 5;
   int64 retry_not_before_unix_millis = 6;
+  // Derived from the exact original receipt, failure journal and current lease.
+  // UNKNOWN is an expired or superseded admission without terminal evidence.
+  AutomationActionAdmissionOutcome outcome = 7;
 }
 message AutomationActionEvidence {
   int32 action_number = 1;
