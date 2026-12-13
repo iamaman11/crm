@@ -3913,6 +3913,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    ]}]};
    const once={...put,ruleId:"w8-once-"+suffix,scheduleIntervalSeconds:0n,conditions:scheduleConditions,draftActions:[{key:"review",dependsOn:["primary"],subject:"Review "+suffix,priority:3},{key:"follow-up",dependsOn:["primary","review"],subject:"Follow up "+suffix}],precondition:key("once")};
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,once)).status,200);
+   const skippedTime={...put,ruleId:"w10-skipped-time-"+suffix,scheduleIntervalSeconds:0n,
+     conditions:{anyOf:[{allOf:[{field:34,operator:1,integerOperand:(hour+1n)%24n}]}]},precondition:key("skipped-time")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,skippedTime)).status,200);
    for(const [field,value] of [[33,0n],[34,24n]] as const){
      const invalid={...once,ruleId:"invalid-time-"+suffix,conditions:{anyOf:[{allOf:[{field,operator:1,integerOperand:value}]}]}};
      assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{baseVersion:0n,candidate:invalid})).status,400);
@@ -4053,6 +4056,14 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(oncePreview.body.actionPlanned,true);
    assert.deepEqual(onceRun.conditionEvidence,oncePreview.body.conditionEvidence);
    assert.deepEqual(onceRun.conditionEvidence.map(group=>group.predicateOutcomes),[[1,1]]);
+   const skippedPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:skippedTime.ruleId,version:1n,scheduleOccurrenceMillis:BigInt(start)});
+   const skippedRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,ruleId:skippedTime.ruleId})).body.run;
+   assert.ok(skippedRun);assert.equal(skippedRun.status,4);assert.equal(skippedRun.attemptCount,0n);
+   assert.equal(skippedPreview.body.actionPlanned,false);
+   assert.deepEqual(skippedRun.conditionEvidence,skippedPreview.body.conditionEvidence);
+   assert.deepEqual(skippedRun.conditionEvidence.map(group=>group.predicateOutcomes),[[2]]);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",skippedRun.taskId))[0]?.n,0);
+   assert.equal((await rows(skippedTime.ruleId)).length,1);
    assert.deepEqual(onceRun.actionEvidence.map(node=>node.taskId),oncePreview.body.hypotheticalEffects.map(node=>node.taskId));
    for(const node of onceRun.actionEvidence)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",node.taskId))[0]?.n,1);
    console.log(JSON.stringify({event:"crm.native-w10-schedule-graph",result:"PASS",preview_parity:true,original_receipts:true,duplicate_tick:true,reload:true}));
@@ -4060,7 +4071,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await sql("SELECT state,version,actor FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",selectedTaskId),[selectedRecord]);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND json_extract(state,'$.task_id')=?","tenant-a",selectedTaskId))[0]?.n,4);
    console.log(JSON.stringify({event:"crm.native-w10-selected-existing-task",result:"PASS",exact_owner_revision:true,existing_resource_chain:true,account_scope:true,preview_parity:true,tenant_isolation:true,no_implicit_task:true,reload:true}));
-   for(const rule of [put,once,work,selected])assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+   for(const rule of [put,once,work,selected,skippedTime])assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...rule,enabled:false,precondition:{...key("disable-"+rule.ruleId),expectedVersion:1n}
    })).status,200);
    await tick(start+240_000);assert.equal((await rows(ruleId)).length,4);

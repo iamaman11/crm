@@ -2601,10 +2601,29 @@ mod tests {
                 };
                 assert!(predicate.validate().is_ok());
                 assert_eq!(
-                    predicate.evaluate("account-1", None, 1, Some(SourceChangeFacts::Schedule(millis))),
+                    predicate.evaluate(
+                        "account-1",
+                        None,
+                        1,
+                        Some(SourceChangeFacts::Schedule(millis))
+                    ),
                     Outcome::Matched
                 );
-                assert_eq!(predicate.evaluate("account-1", None, 1, None), Outcome::Unknown);
+                assert_eq!(
+                    predicate.evaluate("account-1", None, 1, None),
+                    Outcome::Unknown
+                );
+                let mut opposite = predicate.clone();
+                opposite.operator = Op::NotEqual;
+                assert_eq!(
+                    opposite.evaluate(
+                        "account-1",
+                        None,
+                        1,
+                        Some(SourceChangeFacts::Schedule(millis))
+                    ),
+                    Outcome::False
+                );
                 let mut rule = rule(AutomationTrigger::ScheduleDue);
                 rule.conditions = Some(RuleConditions {
                     any_of: vec![ConditionGroup {
