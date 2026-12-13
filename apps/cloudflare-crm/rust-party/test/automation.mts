@@ -2244,6 +2244,47 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await physicalAttempts(),attempts);
    console.log(JSON.stringify({event:"crm.native-w10-executable-serial",result:"PASS",effects:2,preview_parity:true,partial_confirmation_recovery:true,second_receipt_rollback:true,replay:true,typed_admission_history:true}));
 
+   // A node may exhaust its own budget before the shared run cap.
+   await (async function verifyNodeCap(){
+     const ruleId="w10-node-cap-"+suffix;
+     const candidate={...serialRule,ruleId,draftActions:[{...serialRule.draftActions[0],retryAttemptLimit:1n}]};
+     const invalid=await fixtureRpcError(dispatch,automation.saveAutomationDraft,admin,{
+       candidate:{...candidate,draftActions:[{...candidate.draftActions[0],retryAttemptLimit:6n}]},baseVersion:0n,precondition:key("node-cap-invalid")
+     });
+     assert.equal(invalid.status,400);
+     const draft=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate,baseVersion:0n,precondition:key("node-cap-save")});
+     assert.equal(draft.status,200,formatRpcFailure(draft));
+     const published=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{ruleId,draftVersion:1n,precondition:key("node-cap-publish")});
+     assert.equal(published.status,200,formatRpcFailure(published));
+     const plan=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,interactionId:sourceId});
+     assert.equal(plan.status,200,formatRpcFailure(plan));
+     assert.deepEqual(plan.body.hypotheticalEffects.map(node=>node.attemptLimit),[5n,1n]);
+     const request={ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("node-cap-run")};
+     await sql("CREATE TRIGGER fixture_fail_node_cap BEFORE INSERT ON crm_activity_task_receipts WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key AND i.action_number=2 AND a.rule_id LIKE 'w10-node-cap-%') BEGIN SELECT RAISE(ABORT,'fixture node cap'); END");
+     try{assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request)).status>=400);}
+     finally{await sql("DROP TRIGGER fixture_fail_node_cap");}
+     const read=()=>fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:sourceId});
+     const stopped=(await read()).body.run;
+     assert.ok(stopped);
+     assert.equal(stopped.attemptCount,1n);
+     assert.equal(stopped.attemptLimit,5n);
+     assert.deepEqual(stopped.actionEvidence.map(node=>[node.attemptCount,node.attemptLimit,node.phase]),[[1n,5n,5],[1n,1n,6]]);
+     assert.ok(stopped.actionEvidence[0]?.confirmedRequestId);
+     assert.equal(stopped.actionEvidence[1]?.receiptObserved,false);
+     const queue=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId,stoppedFailuresOnly:true,includeSummary:true,page:{pageSize:1}});
+     assert.equal(queue.status,200,formatRpcFailure(queue));
+     assert.equal(queue.body.summary?.total,1n);
+     assert.equal(queue.body.runs[0]?.sourceEventId,stopped.sourceEventId);
+     await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",ruleId);
+     await reloadAutomationWorker();
+     const rejected=await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request);
+     assert.ok(rejected.status>=400);
+     const retained=(await read()).body.run;
+     assert.equal(retained?.attemptCount,1n);
+     assert.deepEqual(retained?.actionEvidence,stopped.actionEvidence);
+     console.log(JSON.stringify({event:"crm.native-w10-node-cap",result:"PASS",pinned_node_cap:true,global_cap_retained:true,stopped_queue:true,no_duplicate_effect:true,reload:true}));
+   })();
+
    // A lost failure acknowledgement is not proof of either success or failure.
    // Preserve the actual admission across lease expiry and later recovery.
    const interruptedRuleId="w10-interrupted-"+suffix;

@@ -322,6 +322,9 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (SELECT COUNT(*) FROM json_each(n.value,'$.depends_on') q WHERE q.value=d.value)<>1)
  OR (json_extract(n.value,'$.priority') IS NOT NULL
  AND json_extract(n.value,'$.priority') NOT IN ('low','normal','high','urgent'))
+ OR (json_extract(n.value,'$.retry_attempt_limit') IS NOT NULL
+ AND (json_type(n.value,'$.retry_attempt_limit')<>'integer'
+ OR json_extract(n.value,'$.retry_attempt_limit') NOT BETWEEN 1 AND 5))
  OR (json_extract(n.value,'$.retry_delay_seconds') IS NOT NULL
  AND (json_type(n.value,'$.retry_delay_seconds')<>'integer'
  OR json_extract(n.value,'$.retry_delay_seconds') NOT BETWEEN 1 AND 3600))
@@ -348,6 +351,9 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (SELECT COUNT(*) FROM json_each(n.value,'$.depends_on') q WHERE q.value=d.value)<>1)
  OR (json_extract(n.value,'$.priority') IS NOT NULL
  AND json_extract(n.value,'$.priority') NOT IN ('low','normal','high','urgent'))
+ OR (json_extract(n.value,'$.retry_attempt_limit') IS NOT NULL
+ AND (json_type(n.value,'$.retry_attempt_limit')<>'integer'
+ OR json_extract(n.value,'$.retry_attempt_limit') NOT BETWEEN 1 AND 5))
  OR (json_extract(n.value,'$.retry_delay_seconds') IS NOT NULL
  AND (json_type(n.value,'$.retry_delay_seconds')<>'integer'
  OR json_extract(n.value,'$.retry_delay_seconds') NOT BETWEEN 1 AND 3600))
@@ -936,6 +942,21 @@ CREATE TRIGGER crm_activity_automation_due_delay_guard
   json_extract(v.state,'$.due_after_seconds'))))
  BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_DUE_POLICY_INVALID'); END;
 
+-- Per-effect cap is derived from the exact published revision and actual
+-- admission journal. It may restrict, but never extend, the existing run cap.
+CREATE VIEW crm_activity_automation_action_budget AS
+ SELECT i.tenant,i.run_seq,i.action_number,
+ min(COALESCE(NULLIF(json_extract(v.state,'$.retry_attempt_limit'),0),5),
+ COALESCE(CASE WHEN i.action_number>1 THEN
+ json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].retry_attempt_limit') END,5)) AS attempt_limit,
+ CASE WHEN a.graph_task_intents_json='[]' THEN a.attempt_count ELSE
+ (SELECT COUNT(*) FROM crm_activity_automation_action_admissions d
+ WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number) END AS attempts,
+ EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key) AS receipt_exists
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ LEFT JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version;
+
 -- Append-only effect admission journal. Keep the existing Task INSERT
 -- trigger chain and shared execution-state projection unchanged.
 CREATE TRIGGER crm_activity_automation_action_admission_guard
@@ -951,6 +972,9 @@ WHEN NOT EXISTS(
  AND a.failure_kind<>'rejected' AND a.source_stale=0 AND a.condition_outcome='matched'
  AND a.attempt_count=NEW.run_attempt AND a.lease_request_id=NEW.request_id AND a.lease_actor=NEW.actor
  AND a.lease_until_unix_millis>unixepoch('now')*1000
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b
+ WHERE b.tenant=i.tenant AND b.run_seq=i.run_seq AND b.action_number=i.action_number
+ AND b.attempts<b.attempt_limit)
  AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies_ready d
  WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number))

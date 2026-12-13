@@ -326,6 +326,9 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Срок задачи ветви (секунды)":["Branch task deadline (seconds)","Termin zadania gałęzi (sekundy)"],
   "Задержка повтора ветви (0 — как в правиле)":["Branch retry delay (0 — inherit rule)","Opóźnienie ponowienia gałęzi (0 — z reguły)"],
   "Базовая задержка повтора":["Base retry delay","Podstawowe opóźnienie ponowienia"],
+  "Лимит попыток ветви (0 — как в правиле)":["Branch attempt cap (0 — inherit rule)","Limit prób gałęzi (0 — z reguły)"],
+  "Лимит попыток действия":["Action attempt cap","Limit prób działania"],
+  "Лимит попыток ветви: от 0 до 5.":["Branch attempt cap: 0 to 5.","Limit prób gałęzi: od 0 do 5."],
   "Задержка повтора ветви: от 0 до 3600 секунд.":["Branch retry delay: 0 to 3600 seconds.","Opóźnienie ponowienia gałęzi: od 0 do 3600 sekund."],
   "Срок ветви: положительное число до 31536000 и не меньше напоминания.":["Branch deadline: positive integer up to 31536000, not shorter than the reminder.","Termin gałęzi: dodatnia liczba całkowita do 31536000, nie krótsza niż przypomnienie."],
   "Как в правиле":["Inherit rule","Jak w regule"],
@@ -866,7 +869,8 @@ function revisionFields(rule:AutomationRule):[string,string][] {
       node.key+" ["+node.dependsOn.join(", ")+"] "+JSON.stringify(node.subject)+" · "+
       (node.priority?actionPriorityLabel(node.priority):"Как в правиле")+" · "+
       (node.dueAfterSeconds>0n?node.dueAfterSeconds.toString()+" сек.":"Как в правиле")+" · "+
-      (node.retryDelaySeconds>0n?node.retryDelaySeconds.toString()+" сек.":"Как в правиле")).join("; ")||"—"],
+      (node.retryDelaySeconds>0n?node.retryDelaySeconds.toString()+" сек.":"Как в правиле")+" · "+
+      (node.retryAttemptLimit>0n?node.retryAttemptLimit.toString():"Как в правиле")).join("; ")||"—"],
     ["Согласование",approval?[approvalModeLabel(approval.mode),approval.firstApprover,approval.secondApprover,
       approval.joinAny?"Любой":"Все",approval.delaySeconds.toString(),approval.expirySeconds.toString(),
       approval.escalationSlot.toString(),approval.escalationApprover,approval.escalationAfterSeconds.toString()].join(" · "):"Без согласования"]
@@ -1327,7 +1331,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
           <h4>{tr("План пробного графа")}</h4>
           <ol>{result.hypotheticalEffects.map(effect=><li key={effect.key}>
             <strong>{effect.key}</strong> · {effect.subject} · {tr(actionPriorityLabel(effect.priority))} · {effect.dueAfterSeconds.toString()} {tr("сек.")}
-            <p>{tr("Базовая задержка повтора")}: {effect.retryDelaySeconds.toString()} {tr("сек.")}</p>
+            <p>{tr("Базовая задержка повтора")}: {effect.retryDelaySeconds.toString()} {tr("сек.")} · {tr("Лимит попыток действия")}: {effect.attemptLimit.toString()}</p>
             <p>{effect.dependsOnTaskIds.map(id=>result.hypotheticalEffects.find(node=>node.taskId===id)?.key??id).join(", ")||tr("Нет зависимостей")}</p>
           </li>)}</ol>
         </section>}
@@ -1351,7 +1355,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const validationGeneration=useRef(0);
   const [draftId,setDraftId]=useState<string>(newId);
   const [draftVersion,setDraftVersion]=useState<bigint>();
-  const [draftActions,setDraftActions]=useState<{key:string;dependencies:string;subject:string;priority:TaskPriority;due:string;retry:string}[]>([]);
+  const [draftActions,setDraftActions]=useState<{key:string;dependencies:string;subject:string;priority:TaskPriority;due:string;retry:string;attempts:string}[]>([]);
   const [draftCursor,setDraftCursor]=useState("");
   const [subject,setSubject]=useState("");
   const [processTextValue,setProcessTextValue]=useState("");
@@ -1507,7 +1511,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setCalendarCount(String(rule.scheduleCalendarCount||12n));
     setScheduleTimezone(rule.scheduleTimezone);setScheduleLocalStart(rule.scheduleLocalStart);
     setConditions(rule.conditions?.anyOf.map(groupDraft)??[]);
-    setDraftActions(rule.draftActions.map(node=>({key:node.key,dependencies:node.dependsOn.join(", "),subject:node.subject,priority:node.priority,due:node.dueAfterSeconds.toString(),retry:node.retryDelaySeconds.toString()})));
+    setDraftActions(rule.draftActions.map(node=>({key:node.key,dependencies:node.dependsOn.join(", "),subject:node.subject,priority:node.priority,due:node.dueAfterSeconds.toString(),retry:node.retryDelaySeconds.toString(),attempts:node.retryAttemptLimit.toString()})));
     setApprovalMode(rule.approvalPolicy?.mode??AutomationApprovalMode.UNSPECIFIED);
     setJoinAny(rule.approvalPolicy?.joinAny??false);
     setFirstApprover(rule.approvalPolicy?.firstApprover??"");
@@ -1709,6 +1713,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           if(draftActions.some(node=>!/^(0|[1-9][0-9]{0,3})$/.test(node.retry||"0")||Number(node.retry)>3600)){
             void ruleMutation.reportError(new Error(tr("Задержка повтора ветви: от 0 до 3600 секунд.")));return;
           }
+          if(draftActions.some(node=>!/^[0-5]$/.test(node.attempts||"0"))){
+            void ruleMutation.reportError(new Error(tr("Лимит попыток ветви: от 0 до 5.")));return;
+          }
           const id=editing?.ruleId??draftId;
           const input:RuleDraftInput={
             ruleId:id,trigger,enabled,
@@ -1723,7 +1730,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 ...(localSeries?{scheduleTimezone:scheduleTimezone.trim(),scheduleLocalStart}:{})}:{})}:{}),
             ...(importFinished?{importAccountId:scheduleAccount.trim()}:{}),
             dueAfterSeconds:BigInt(seconds),reminderAfterSeconds:BigInt(reminderSeconds),waitAfterSeconds:BigInt(executionSeconds),
-            draftActions:draftActions.map(node=>({key:node.key.trim(),dependsOn:node.dependencies.split(",").map(key=>key.trim()).filter(Boolean),subject:node.subject.trim(),priority:node.priority,dueAfterSeconds:BigInt(node.due||"0"),retryDelaySeconds:BigInt(node.retry||"0")})),
+            draftActions:draftActions.map(node=>({key:node.key.trim(),dependsOn:node.dependencies.split(",").map(key=>key.trim()).filter(Boolean),subject:node.subject.trim(),priority:node.priority,dueAfterSeconds:BigInt(node.due||"0"),retryDelaySeconds:BigInt(node.retry||"0"),retryAttemptLimit:BigInt(node.attempts||"0")})),
             retryAttemptLimit:BigInt(attempts),retryDelaySeconds:BigInt(backoff),
             ...(executionSeconds>0&&waitCalendar?{waitCalendarId:waitCalendar.id,waitCalendarVersion:waitCalendar.version}:{}),
             ...(conditions.length?{conditions:{anyOf:conditions.map(group=>({...(group.source?{source:group.source}:{}),...((group.taskSubject?.trim()||group.taskPriority||group.taskDue)?{taskAction:{subject:group.taskSubject?.trim()??"",priority:group.taskPriority??TaskPriority.UNSPECIFIED,dueAfterSeconds:BigInt(group.taskDue||"0")}}:{}),allOf:group.predicates.map(predicate=>({
@@ -1855,9 +1862,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               </SelectField>
               <TextField label={tr("Срок задачи ветви (секунды)")} value={node.due} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,due:event.target.value}:n));changedRule();}}/>
               <TextField label={tr("Задержка повтора ветви (0 — как в правиле)")} value={node.retry} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,retry:event.target.value}:n));changedRule();}}/>
+              <TextField label={tr("Лимит попыток ветви (0 — как в правиле)")} value={node.attempts} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,attempts:event.target.value}:n));changedRule();}}/>
               <Button type="button" variant="secondary" disabled={pending} onClick={()=>{setDraftActions(old=>old.filter((_,i)=>i!==index));changedRule();}}>{tr("Удалить пробное действие")}</Button>
             </fieldset>)}
-            <Button type="button" variant="secondary" disabled={pending||draftActions.length>=15} onClick={()=>{setDraftActions(old=>[...old,{key:"",dependencies:"primary",subject:"",priority:TaskPriority.UNSPECIFIED,due:"0",retry:"0"}]);changedRule();}}>{tr("Добавить действие черновика")}</Button>
+            <Button type="button" variant="secondary" disabled={pending||draftActions.length>=15} onClick={()=>{setDraftActions(old=>[...old,{key:"",dependencies:"primary",subject:"",priority:TaskPriority.UNSPECIFIED,due:"0",retry:"0",attempts:"0"}]);changedRule();}}>{tr("Добавить действие черновика")}</Button>
           </fieldset>
           <SelectField label={tr("Приоритет создаваемой задачи")} value={taskPriority} disabled={!!actionSource}
             onChange={e=>{setTaskPriority(Number(e.target.value) as TaskPriority);changedRule();}}>
@@ -2293,7 +2301,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               {action.kind===AutomationActionKind.CREATE_TASK?tr("Создать задачу"):tr("Неизвестный тип действия")} · {action.taskId} · {tr("Попыток исполнения")}: {action.attemptCount.toString()}
               {action.taskSubject&&<p>{tr("Закреплённое действие")}: {action.taskSubject} · {tr(actionPriorityLabel(action.taskPriority))}
                 {action.dueAfterSeconds>0n&&<> · {tr("Относительный срок")}: {action.dueAfterSeconds.toString()} {tr("сек.")}</>}</p>}
-              <p>{tr("Базовая задержка повтора")}: {action.retryDelaySeconds.toString()} {tr("сек.")}</p>
+              <p>{tr("Базовая задержка повтора")}: {action.retryDelaySeconds.toString()} {tr("сек.")} · {tr("Лимит попыток действия")}: {action.attemptLimit.toString()}</p>
               <p>{action.dependsOnTaskIds.map(id=>run.actionEvidence.find(node=>node.taskId===id)?.taskSubject||id).join(", ")||tr("Нет зависимостей")}</p>
               <p>{tr(({
                 [AutomationActionPhase.WAITING]:"Ожидает исполнения",

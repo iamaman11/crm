@@ -512,6 +512,8 @@ message AutomationActionEvidence {
   // Effective base backoff pinned to the original rule revision.
   // The graph still shares its run-level attempt budget and lease.
   int64 retry_delay_seconds = 13;
+  // Per-effect admission cap, bounded by the current shared run cap.
+  int64 attempt_limit = 14;
 }
 message AutomationRun {
   string rule_id = 1;
@@ -729,6 +731,8 @@ message AutomationSimulationTaskNode {
   int64 due_after_seconds = 5;
   // Zero inherits the rule's base retry delay (1..3600 seconds otherwise).
   int64 retry_delay_seconds = 6;
+  // Zero inherits the rule cap; 1..5 may further restrict an action.
+  int64 retry_attempt_limit = 7;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -739,6 +743,7 @@ message AutomationSimulationTaskEffect {
   int64 due_after_seconds = 6;
   // Effective base delay for an observed failure of this effect.
   int64 retry_delay_seconds = 7;
+  int64 attempt_limit = 8;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

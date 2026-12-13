@@ -378,6 +378,10 @@ impl auto_wire::AutomationService for AutomationV2Service {
             .plan
             .as_ref()
             .is_some_and(|plan| plan.condition_outcome == ConditionOutcome::Matched);
+        let attempt_limit = match preview.rule.retry_attempt_limit {
+            0 => 5,
+            attempts => attempts,
+        };
         let retry_delay_seconds = match preview.rule.retry_delay_seconds {
             0 => 5,
             seconds => seconds,
@@ -425,6 +429,10 @@ impl auto_wire::AutomationService for AutomationV2Service {
                             retry_delay_seconds: effect
                                 .retry_delay_seconds
                                 .unwrap_or(retry_delay_seconds),
+                            attempt_limit: effect
+                                .retry_attempt_limit
+                                .unwrap_or(attempt_limit)
+                                .min(attempt_limit),
                             ..Default::default()
                         }
                     })
@@ -943,6 +951,8 @@ impl AutomationV2Service {
                         .then_some(node.due_after_seconds),
                     retry_delay_seconds: (node.retry_delay_seconds != 0)
                         .then_some(node.retry_delay_seconds),
+                    retry_attempt_limit: (node.retry_attempt_limit != 0)
+                        .then_some(node.retry_attempt_limit),
                 })
             })
             .collect::<Result<Vec<_>, ConnectError>>()
@@ -1654,6 +1664,7 @@ impl AutomationV2Service {
                         .into(),
                         due_after_seconds: node.due_after_seconds.unwrap_or_default(),
                         retry_delay_seconds: node.retry_delay_seconds.unwrap_or_default(),
+                        retry_attempt_limit: node.retry_attempt_limit.unwrap_or_default(),
                         ..Default::default()
                     }
                 })
@@ -2018,6 +2029,7 @@ impl AutomationV2Service {
                         .into(),
                         due_after_seconds,
                         retry_delay_seconds: action.retry_delay_seconds,
+                        attempt_limit: action.attempt_limit,
                         attempt_count: action.effect_attempt_count,
                         receipt_observed: action.receipt_request_id.is_some(),
                         confirmed_request_id: action.confirmed_request_id.unwrap_or_default(),
