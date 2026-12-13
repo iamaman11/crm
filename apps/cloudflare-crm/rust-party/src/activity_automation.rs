@@ -3644,7 +3644,6 @@ async fn release_graph_attempt(
         && released.failure_kind == failure_kind
         && released.last_error_code.as_deref() == error_code
         && released.coordination_next_attempt_at_unix_millis == retry_at
-        && released.next_attempt_at_unix_millis == retry_at
     {
         return Ok(());
     }
@@ -5678,7 +5677,9 @@ pub(super) async fn decide_approval(
                 })?,
         )
     };
-    let action_number = selected_action.as_ref().map_or(0, |action| action.action_number);
+    let action_number = selected_action
+        .as_ref()
+        .map_or(0, |action| action.action_number);
     let gate = match &selected_action {
         None => run.approval_gate()?,
         Some(action) => action.approval_gate.clone(),

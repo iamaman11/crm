@@ -433,8 +433,13 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .retry_attempt_limit
                                 .unwrap_or(attempt_limit)
                                 .min(attempt_limit),
-                            approval_required: preview.rule.approval_mode != "none" || effect.approval_policy.is_some(),
-                            action_approval_policy: effect.approval_policy.as_ref().map(Self::node_approval_wire).into(),
+                            approval_required: preview.rule.approval_mode != "none"
+                                || effect.approval_policy.is_some(),
+                            action_approval_policy: effect
+                                .approval_policy
+                                .as_ref()
+                                .map(Self::node_approval_wire)
+                                .into(),
                             ..Default::default()
                         }
                     })
@@ -474,7 +479,10 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 response.reminder_after_seconds = preview.rule.reminder_after_seconds;
                 response.wait_after_seconds = preview.rule.wait_after_seconds;
                 response.approval_required = preview.rule.approval_mode != "none"
-                    || response.hypothetical_effects.iter().any(|effect| effect.approval_required);
+                    || response
+                        .hypothetical_effects
+                        .iter()
+                        .any(|effect| effect.approval_required);
             }
         }
         RpcResponse::ok(response)
@@ -927,13 +935,17 @@ impl AutomationV2Service {
     fn node_approval_policy(
         policy: &auto_wire::AutomationApprovalPolicy,
     ) -> Result<crm_activities::automation_approvals::ActionApprovalPolicy, ConnectError> {
-        use crm_activities::automation_approvals::{ActionApprovalPolicy, ApprovalMode, ApprovalPolicy};
         use auto_wire::AutomationApprovalMode as Mode;
+        use crm_activities::automation_approvals::{ActionApprovalPolicy, ApprovalMode, ApprovalPolicy};
         let mode = match policy.mode {
             buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_SINGLE) => ApprovalMode::Single,
             buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_SERIAL) => ApprovalMode::Serial,
             buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_PARALLEL) => ApprovalMode::Parallel,
-            _ => return Err(ConnectError::invalid_argument("ACTIVITIES_AUTOMATION_APPROVAL_POLICY_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "ACTIVITIES_AUTOMATION_APPROVAL_POLICY_INVALID",
+                ));
+            }
         };
         let value = ActionApprovalPolicy {
             policy: ApprovalPolicy {
@@ -948,22 +960,25 @@ impl AutomationV2Service {
             escalation_approver: policy.escalation_approver.clone(),
             escalation_after_seconds: policy.escalation_after_seconds,
         };
-        value.validate().map_err(|error| ConnectError::invalid_argument(error.code))?;
+        value
+            .validate()
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
         Ok(value)
     }
 
     fn node_approval_wire(
         value: &crm_activities::automation_approvals::ActionApprovalPolicy,
     ) -> auto_wire::AutomationApprovalPolicy {
-        use crm_activities::automation_approvals::ApprovalMode;
         use auto_wire::AutomationApprovalMode as Mode;
+        use crm_activities::automation_approvals::ApprovalMode;
         auto_wire::AutomationApprovalPolicy {
             mode: match value.policy.mode {
                 ApprovalMode::None => Mode::AUTOMATION_APPROVAL_MODE_UNSPECIFIED,
                 ApprovalMode::Single => Mode::AUTOMATION_APPROVAL_MODE_SINGLE,
                 ApprovalMode::Serial => Mode::AUTOMATION_APPROVAL_MODE_SERIAL,
                 ApprovalMode::Parallel => Mode::AUTOMATION_APPROVAL_MODE_PARALLEL,
-            }.into(),
+            }
+            .into(),
             first_approver: value.policy.first_approver.clone(),
             second_approver: value.policy.second_approver.clone(),
             delay_seconds: value.policy.delay_seconds,
@@ -1008,7 +1023,11 @@ impl AutomationV2Service {
                         .then_some(node.retry_delay_seconds),
                     retry_attempt_limit: (node.retry_attempt_limit != 0)
                         .then_some(node.retry_attempt_limit),
-                    approval_policy: node.approval_policy.as_option().map(Self::node_approval_policy).transpose()?,
+                    approval_policy: node
+                        .approval_policy
+                        .as_option()
+                        .map(Self::node_approval_policy)
+                        .transpose()?,
                 })
             })
             .collect::<Result<Vec<_>, ConnectError>>()
@@ -1722,7 +1741,11 @@ impl AutomationV2Service {
                         due_after_seconds: node.due_after_seconds.unwrap_or_default(),
                         retry_delay_seconds: node.retry_delay_seconds.unwrap_or_default(),
                         retry_attempt_limit: node.retry_attempt_limit.unwrap_or_default(),
-                        approval_policy: node.approval_policy.as_ref().map(Self::node_approval_wire).into(),
+                        approval_policy: node
+                            .approval_policy
+                            .as_ref()
+                            .map(Self::node_approval_wire)
+                            .into(),
                         ..Default::default()
                     }
                 })
@@ -2088,7 +2111,9 @@ impl AutomationV2Service {
                             }
                         })
                         .collect();
-                    let action_approval_gate = action.approval_gate.as_ref()
+                    let action_approval_gate = action
+                        .approval_gate
+                        .as_ref()
                         .map(Self::approval_gate)
                         .transpose()?
                         .map(|mut gate| {

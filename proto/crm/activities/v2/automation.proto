@@ -522,8 +522,8 @@ message AutomationActionEvidence {
   // Pinned retry deadline of this unconfirmed effect, not the shared
   // coordination deadline. Zero when no retry is pending. Not authorization.
   int64 retry_not_before_unix_millis = 15;
-  // Current status of the gate covering this effect, if configured.
-  // UNSPECIFIED means no gate covers it.
+  // Current status of this action's own gate, or the shared gate if no
+  // individual gate is configured. UNSPECIFIED means neither applies.
   AutomationApprovalGateStatus approval_gate_status = 16;
   // Additional gate for this exact effect; the whole-run gate, if any,
   // remains a separate mandatory prerequisite.

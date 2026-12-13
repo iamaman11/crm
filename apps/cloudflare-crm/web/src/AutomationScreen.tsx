@@ -2432,7 +2432,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <ol>{run.stepHistory.map((step,index)=><li key={index}>
             {["","Намерение сохранено","Ожидание срока","Ожидание завершено","Попытка начата","Аренда истекла",
               "Действие отклонено","Повторяемая ошибка","Подтверждение неизвестно","Действие подтверждено","Отмена",
-              "Источник изменён","Условие ложно","Факт неизвестен","Согласование передано","Согласовано","Отклонено","Эскалация согласования","Срок согласования истёк"][step.kind]??"Неизвестный шаг"} ·
+              "Источник изменён","Условие ложно","Факт неизвестен","Согласование передано","Согласовано","Отклонено","Эскалация согласования","Срок согласования истёк"][step.kind]??"Неизвестный шаг"}{step.actionNumber>0&&<> · {tr("Согласование действия")}: {run.actionEvidence.find(action=>action.actionNumber===step.actionNumber)?.taskSubject??String(step.actionNumber)}</>} ·
             {" "}{step.attempt.toString()} · {new Date(Number(step.atUnixMillis)).toISOString()} · {step.requestId}
             {step.errorCode&&" · "+tr(automationErrorLabel(step.errorCode))}
           </li>)}</ol>
