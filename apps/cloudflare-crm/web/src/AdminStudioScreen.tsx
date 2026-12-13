@@ -3,6 +3,7 @@ import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {AdministrativeAuditScope,CompiledPermission,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
 import {api,dateMillisText,workspaceDisplayTimezones} from "./api";
+import {automationRuleHref} from "./routes";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 
 type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string;processTextField:string;processNumberField:string;processNumberMin:number|undefined;processNumberMax:number|undefined;processTextMaxLength:number|undefined};
@@ -329,7 +330,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
           <p>Активных правил, несовместимых с предложенной схемой при следующей публикации: {preview.incompatibleActiveRuleCount.toString()}.</p>
           {preview.incompatibleActiveRules.length>0&&<ul>
             {preview.incompatibleActiveRules.map(rule=><li key={rule.ruleId}>
-              {rule.ruleId} · версия {rule.ruleVersion.toString()} · {[
+              <a href={automationRuleHref(rule.ruleId)}>{rule.ruleId}</a> · версия при проверке {rule.ruleVersion.toString()} · {[
                 rule.textLabelMismatch?"Изменено текстовое поле":"",
                 rule.numberLabelMismatch?"Изменено числовое поле":"",
                 rule.numberRangeMismatch?"Число вне диапазона":"",

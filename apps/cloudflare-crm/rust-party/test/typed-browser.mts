@@ -4332,6 +4332,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Часовой пояс отображения").selectOption("Europe/Warsaw");
        await workspaceForm.getByLabel("Представление журнала процессов").selectOption("pending");
        await workspaceForm.getByLabel("Название текстового поля процесса").fill("Kod procesu");
+       await workspaceForm.getByLabel("Максимальная длина текста (символов)").fill("10");
        await workspaceForm.getByLabel("Название числового поля процесса").fill("Minuty");
        await workspaceForm.getByLabel("Минимальное число (включительно)").fill("0");
        await workspaceForm.getByLabel("Максимальное число (включительно)").fill("120");
@@ -4345,6 +4346,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await reloadDocument();
        await expect(page.getByRole("region",{name:"Настройки рабочей области"})).toContainText("CRM "+runId);
        await expect(page.locator("[data-workspace-locale]")).toHaveAttribute("data-workspace-locale","pl-PL");
+       await expect(workspaceForm.getByLabel("Максимальная длина текста (символов)")).toHaveValue("10");
        await expect(workspaceForm.getByLabel("Минимальное число (включительно)")).toHaveValue("0");
        await expect(workspaceForm.getByLabel("Максимальное число (включительно)")).toHaveValue("120");
        await expect(page.locator("[data-workspace-timezone]")).toHaveAttribute("data-workspace-timezone","Europe/Warsaw");
@@ -4388,6 +4390,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(workspaceDiff).toContainText("Часовой пояс браузера → Europe/Warsaw");
        await expect(workspaceDiff).toContainText("Все запуски → Незавершённые");
        await expect(workspaceDiff).toContainText("Выключено → Kod procesu");
+       await expect(workspaceDiff).toContainText("240 (по умолчанию) → 10");
        await expect(workspaceDiff).toContainText("Выключено → Minuty");
        await expect(workspaceDiff).toContainText("0 (по умолчанию) → 0");
        await expect(workspaceDiff).toContainText("1 000 000 (по умолчанию) → 120");
@@ -4443,6 +4446,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await localizedEditor.getByRole("group",{name:"Grupa 1",exact:true}).getByRole("button",{name:"Usuń warunek",exact:true}).click();
        const localizedRuleTitle="W10 locale rule "+runId;
        await localizedEditor.getByLabel("Tytuł nowego zadania",{exact:true}).fill(localizedRuleTitle);
+       await expect(localizedEditor.getByText("Tekst do 10 znaków.",{exact:true})).toBeVisible();
        await localizedEditor.getByLabel("Kod procesu",{exact:true}).fill("BROWSER-42");
        await localizedEditor.getByLabel("Minuty",{exact:true}).fill("0");
        await localizedEditor.getByLabel("Przypisz pracownikowi lub zespołowi",{exact:true}).selectOption("native-viewer@example.test");
@@ -4467,7 +4471,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(localizedRule.getByLabel("Numer wersji do porównania",{exact:true})).toBeVisible();
        await expect(localizedRule.getByText("Ustawienia są zgodne.",{exact:true})).toBeVisible();
        assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?",tenantA,localizedRuleId))[0]?.n,0);
-       checkpoint("W10 localized published rule controls and read-only revision comparison");
+       await page.goto(base+"/#automation?"+new URLSearchParams({ruleId:localizedRuleId}));
+       await expect(page.getByRole("region",{name:"Правило "+localizedRuleId,exact:true})).toContainText("Kod procesu: BROWSER-42");
+       await expect(page.getByRole("region",{name:"Правила автоматизации",exact:true}).locator('section[aria-label^="Правило "]')).toHaveCount(1);
+       await reloadDocument();
+       await expect(page.getByRole("region",{name:"Правило "+localizedRuleId,exact:true})).toContainText("Minuty: 0");
+       await expect(page.getByRole("link",{name:"Wszystkie reguły",exact:true})).toBeVisible();
+       checkpoint("W10 localized published rule controls, exact rule link and read-only revision comparison");
        await navigate("admin-studio","Администрирование");
        await page.setViewportSize({width:390,height:844});
        assert.ok(await page.getByRole("region",{name:"Настройки рабочей области"}).evaluate(el=>el.getBoundingClientRect().width<=innerWidth+1));

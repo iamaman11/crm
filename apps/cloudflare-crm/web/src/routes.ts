@@ -63,7 +63,7 @@ export type Route =
   | {kind:"buyer-document";deliveryId:string;documentVersion:bigint}
   | {kind:"partner-portal";grantId:string;grantVersion:bigint}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;automationRuleId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
   | {kind:"service-portal";grantId:string;caseId:string}
   | {kind:"not-found";path:string};
 
@@ -249,6 +249,13 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     return {kind:"section",screen:"team",partyId:"",accountId:"",reportId:id};
   }
   if(path==="automation"){
+    const ruleIds=params.getAll("ruleId"),ruleId=ruleIds[0]??"";
+    if(ruleIds.length>0){
+      if(ruleIds.length!==1||[...params.keys()].some(key=>key!=="ruleId")||!ruleId||
+        ruleId.trim()!==ruleId||new TextEncoder().encode(ruleId).length>200||ruleId.includes("/")||/\p{Cc}/u.test(ruleId))
+        return {kind:"not-found",path:source};
+      return {kind:"section",screen:"automation",partyId:"",accountId:"",automationRuleId:ruleId};
+    }
     const ids=params.getAll("interactionId"),id=ids[0]??"";
     const accounts=params.getAll("accountId"),accountId=accounts[0]??"";
     let invalid=false;
@@ -524,6 +531,11 @@ export function contactHref(contactPointId:string,partyId:string):string {
 }
 export function relationshipHref(relationshipId:string,partyId:string):string {
   return "#relationships?"+new URLSearchParams({partyId,relationshipId}).toString();
+}
+
+/** Open the current original Automation rule; the impact preview itself is advisory. */
+export function automationRuleHref(ruleId:string):string {
+  return "#automation?"+new URLSearchParams({ruleId}).toString();
 }
 
 export function taskHref(taskId:string,accountId:string):string {

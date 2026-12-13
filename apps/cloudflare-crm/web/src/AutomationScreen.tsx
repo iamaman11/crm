@@ -15,6 +15,9 @@ import {SearchField} from "./SearchField";
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Текущая версия выбранного правила":["Current revision of selected rule","Bieżąca wersja wybranej reguły"],
+  "Все правила":["All rules","Wszystkie reguły"],
+  "Текст до {length} символов.":["Text up to {length} characters.","Tekst do {length} znaków."],
   "Зависимости проверенной версии":["Dependencies of validated revision","Zależności zweryfikowanej wersji"],
   "Заявленные действия определения":["Declared definition actions","Zadeklarowane działania definicji"],
   "Activities v2 · создание задачи штатным владельцем":["Activities v2 · create task through original owner","Activities v2 · utworzenie zadania przez właściwego właściciela"],
@@ -1657,7 +1660,7 @@ function ExistingTaskPicker({accountId,taskId,version,disabled,locale,onSelect,o
   </div>;
 }
 
-export function AutomationScreen({initialInteractionId="",initialScheduleAccountId="",locale="ru-RU",initialHistoryView="",workspace}:{initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string;initialHistoryView?:string;workspace?:WorkspaceSettings|undefined}) {
+export function AutomationScreen({initialRuleId="",initialInteractionId="",initialScheduleAccountId="",locale="ru-RU",initialHistoryView="",workspace}:{initialRuleId?:string;initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string;initialHistoryView?:string;workspace?:WorkspaceSettings|undefined}) {
   const processTextLabel=workspace?.values?.processTextField??"";
   const processTextMaxLength=workspace?.values?.processTextMaxLength??240;
   const processNumberLabel=workspace?.values?.processNumberField??"";
@@ -1743,9 +1746,13 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const calendarOptions=calendars.data?.calendars.filter(calendar=>calendar.active)??[];
   const calendarKey=(id:string,version:bigint)=>JSON.stringify([id,version.toString()]);
   const selectedCalendar=waitCalendar?calendarKey(waitCalendar.id,waitCalendar.version):"";
-  const rules=useQuery(useCallback(async(signal:AbortSignal)=>
-    api.automations.listAutomationRules({page:{pageSize:25,pageToken:ruleCursor}},{signal}),
-  [ruleCursor]));
+  const rules=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(initialRuleId){
+      const result=await api.automations.getAutomationRule({ruleId:initialRuleId},{signal});
+      return {rules:result.rule?[result.rule]:[],pageInfo:undefined};
+    }
+    return api.automations.listAutomationRules({page:{pageSize:25,pageToken:ruleCursor}},{signal});
+  },[initialRuleId,ruleCursor]));
   const drafts=useQuery(useCallback(async(signal:AbortSignal)=>
     isAdmin?api.automations.listAutomationDrafts({page:{pageSize:25,pageToken:draftCursor}},{signal}):undefined,
   [isAdmin,draftCursor]));
@@ -1914,6 +1921,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     <QueryNotice query={me}/>
     <section aria-label="Правила автоматизации">
       <h2>Правила</h2>
+      {initialRuleId&&<p>{tr("Текущая версия выбранного правила")}: {initialRuleId} · <a href="#automation">{tr("Все правила")}</a></p>}
       <QueryNotice query={rules}/>
       {rules.data?.rules.map(rule=><section key={rule.ruleId} aria-label={"Правило "+rule.ruleId}>
       <Card title={rule.taskSubject}>
@@ -1953,9 +1961,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           setRunFilter(rule.ruleId);setLookupDraft("");setLookupId("");setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRecoveryQueue("all");setRunCursor("");
         }}>История этого правила</Button></p>
       </Card></section>)}
-      <Paging next={rules.data?.pageInfo?.nextPageToken??""} busy={rules.busy}
+      {!initialRuleId&&<Paging next={rules.data?.pageInfo?.nextPageToken??""} busy={rules.busy}
         onFirst={()=>setRuleCursor("")}
-        onNext={()=>setRuleCursor(rules.data?.pageInfo?.nextPageToken??"")}/>
+        onNext={()=>setRuleCursor(rules.data?.pageInfo?.nextPageToken??"")}/>} 
       {isAdmin&&<>
         <section aria-label="Сохранённые черновики">
           <h3>Сохранённые черновики</h3>
@@ -2166,7 +2174,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 onChange={event=>{setProcessNumber(event.target.value);changedRule();}}/>
               <p>{processNumberMin} – {processNumberMax}</p>
             </>}
-            {processTextLabel&&<p>Текст до {processTextMaxLength} символов.</p>}
+            {processTextLabel&&<p>{tr("Текст до {length} символов.",{length:String(processTextMaxLength)})}</p>}
           </fieldset>}
           <div id="automation-edit-task" tabIndex={-1}>
           {actionSource?<><p>{tr("Шаблон действия")}: {actionSource.ruleId} · v{actionSource.version.toString()}</p>
