@@ -2236,8 +2236,21 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w10-action-intent",result:"PASS",immutable:true,original_receipt:true,no_preview_write:true,replay:true}));
    console.log(JSON.stringify({event:"crm.native-w10-decision-table",result:"PASS",first_match:true,preview_parity:true,one_effect:true,replay:true}));
    const serialRuleId="w10-executable-serial-"+suffix;
-   const serialRule={...decisionRule,ruleId:serialRuleId,dueAfterSeconds:600n,reminderAfterSeconds:300n,draftActions:[{key:"follow-up",dependsOn:["primary"],subject:"Serial follow-up "+suffix,priority:1,dueAfterSeconds:1800n,retryDelaySeconds:7n,reminderAfterSeconds:1200n,assigneeEmail:"native-a@example.test"}]};
+   const serialRule={...decisionRule,ruleId:serialRuleId,dueAfterSeconds:600n,reminderAfterSeconds:300n,
+     conditions:{anyOf:[branch("meeting","Not selected",1,300n),...decisionRule.conditions.anyOf.slice(1)]},draftActions:[{key:"follow-up",dependsOn:["primary"],subject:"Serial follow-up "+suffix,priority:1,dueAfterSeconds:1800n,retryDelaySeconds:7n,reminderAfterSeconds:1200n,assigneeEmail:"native-a@example.test"}]};
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...serialRule,dueAfterSeconds:0n,precondition:key("serial-no-anchor")})).status,400);
+   // Every possible primary branch must permit the inherited reminder.
+   // Preserve the original short branch as a negative case, even though
+   // the representative call would select another branch.
+   const shortBranch={...serialRule,conditions:decisionRule.conditions};
+   const shortBranchBefore=await simulationCounts();
+   assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:shortBranch,baseVersion:0n})).status,400);
+   const shortBranchRejected=await fixtureRpcError(dispatch,automation.saveAutomationDraft,admin,{
+     candidate:shortBranch,baseVersion:0n,precondition:key("serial-short-branch")
+   });
+   assert.equal(shortBranchRejected.status,400);
+   assert.equal(shortBranchRejected.body.code,"invalid_argument");
+   assert.deepEqual(await simulationCounts(),shortBranchBefore);
    const invalidApproval={...serialRule,approvalPolicy:{mode:1,firstApprover:"absent-"+suffix+"@example.test",secondApprover:"",delaySeconds:0n,expirySeconds:3600n}};
    const unsupportedBefore=await simulationCounts();
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...invalidApproval,precondition:key("graph-approval-denied")})).status,400);
@@ -2258,8 +2271,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
        baseVersion:0n,candidate:{...serialRule,draftActions:[{...serialRule.draftActions[0],...target}]}
      })).status,400);
    }
-   const serialSaved=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate:serialRule,baseVersion:0n,precondition:key("serial-save")});
-   assert.equal(serialSaved.status,200,formatRpcFailure(serialSaved));
+   const serialSaved=await fixtureRpcRace(dispatch,automation.saveAutomationDraft,admin,{candidate:serialRule,baseVersion:0n,precondition:key("serial-save")});
+   assert.equal(serialSaved.status,200,JSON.stringify(serialSaved.errorBody));
    const serialPublished=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{ruleId:serialRuleId,draftVersion:1n,precondition:key("serial-publish")});
    assert.equal(serialPublished.status,200,formatRpcFailure(serialPublished));
    assert.equal(serialPublished.body.rule?.draftActions.length,1);
