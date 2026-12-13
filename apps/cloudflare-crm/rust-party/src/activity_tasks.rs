@@ -469,12 +469,16 @@ pub(super) async fn update_automation_typed(
     #[derive(Deserialize)]
     struct PinnedNode {
         node: String,
+        first_admission_millis: i64,
     }
     let pinned = bind(
         db,
         concat!(
             "SELECT json_extract(json_extract(v.state,'$.draft_actions_json'),",
-            "'$['||(i.action_number-2)||']') AS node ",
+            "'$['||(i.action_number-2)||']') AS node, ",
+            "COALESCE((SELECT MIN(d.admitted_at_unix_millis) ",
+            "FROM crm_activity_automation_action_admissions d WHERE d.tenant=i.tenant ",
+            "AND d.run_seq=i.run_seq AND d.action_number=i.action_number),0) AS first_admission_millis ",
             "FROM crm_activity_automation_action_intents i ",
             "JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq ",
             "JOIN crm_activity_automation_rule_versions v ",
@@ -511,15 +515,44 @@ pub(super) async fn update_automation_typed(
         Some(ConditionTaskPriority::High) => Change::Set(Priority::High),
         Some(ConditionTaskPriority::Urgent) => Change::Set(Priority::Urgent),
     };
+    let description = match node.description_patch {
+        None => Change::Keep,
+        Some(value) if value.is_empty() => Change::Clear,
+        Some(value) => Change::Set(value),
+    };
+    let due_at_unix_nanos = match (node.clear_due, node.due_after_seconds) {
+        (true, None) => Change::Clear,
+        (false, None) => Change::Keep,
+        (false, Some(seconds)) => {
+            match crm_activities::automation::deadline_from_attempt(
+                pinned.first_admission_millis,
+                seconds,
+            ) {
+                Ok(deadline) => Change::Set(deadline),
+                Err(error) => {
+                    return Ok(Err(MutationFailure::domain(
+                        error.code,
+                        ErrorCode::InvalidArgument,
+                    )));
+                }
+            }
+        }
+        (true, Some(_)) => {
+            return Ok(Err(MutationFailure::domain(
+                "ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID",
+                ErrorCode::InvalidArgument,
+            )));
+        }
+    };
     update_typed_inner(
         UpdateInput {
             expected_version: 1,
             subject: Change::Set(node.subject),
-            description: Change::Keep,
+            description,
             owner: node.assignee_email.map_or(Change::Keep, Change::Set),
             owner_team_id: node.owner_team_id,
             priority,
-            due_at_unix_nanos: Change::Keep,
+            due_at_unix_nanos,
             team_distribution: None,
         },
         key,

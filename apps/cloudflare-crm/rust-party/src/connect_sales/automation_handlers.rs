@@ -422,6 +422,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .map(|id| id.as_str().to_owned())
                                 .collect(),
                             subject: effect.subject,
+                            description_patch: effect.description_patch,
+                            clear_due: effect.clear_due,
                             wait_for_completion: effect.wait_for_completion,
                             completion_join_any: effect.completion_join_any,
                             start_after_seconds: effect.start_after_seconds.unwrap_or_default(),
@@ -1122,6 +1124,8 @@ impl AutomationV2Service {
                     key: node.key.clone(),
                     depends_on: node.depends_on.clone(),
                     subject: node.subject.clone(),
+                    description_patch: node.description_patch.clone(),
+                    clear_due: node.clear_due,
                     priority,
                     due_after_seconds: (node.due_after_seconds != 0)
                         .then_some(node.due_after_seconds),
@@ -1847,6 +1851,8 @@ impl AutomationV2Service {
                         key: node.key,
                         depends_on: node.depends_on,
                         subject: node.subject,
+                        description_patch: node.description_patch,
+                        clear_due: node.clear_due,
                         priority: match node.priority {
                             None => Wire::TASK_PRIORITY_UNSPECIFIED,
                             Some(ConditionTaskPriority::Low) => Wire::TASK_PRIORITY_LOW,
@@ -2279,6 +2285,8 @@ impl AutomationV2Service {
                         task_id: action.effect_key,
                         depends_on_task_ids: action.depends_on_task_ids,
                         task_subject: intent.subject,
+                        description_patch: action.description_patch,
+                        clear_due: action.clear_due == 1,
                         assignee_email: intent.assignee_email.unwrap_or_default(),
                         owner_team_id: intent.owner_team_id.unwrap_or_default(),
                         task_priority: match TaskPriority::from(intent.priority) {

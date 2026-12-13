@@ -1670,11 +1670,20 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (json_extract(n.value,'$.kind')='update_task' AND (
  (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) x WHERE json_extract(x.value,'$.kind')='update_task')<>1
  OR NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value='primary')
- OR json_extract(n.value,'$.due_after_seconds') IS NOT NULL
  OR json_extract(n.value,'$.reminder_after_seconds') IS NOT NULL
  OR COALESCE(json_extract(n.value,'$.wait_for_completion'),0)<>0
  OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) x JOIN json_each(x.value,'$.depends_on') y
  WHERE y.value=json_extract(n.value,'$.key'))))
+ OR (json_type(n.value,'$.description_patch') IS NOT NULL AND (
+ COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'update_task'
+ OR json_type(n.value,'$.description_patch')<>'text'
+ OR length(CAST(json_extract(n.value,'$.description_patch') AS BLOB))>16384
+ OR instr(json_extract(n.value,'$.description_patch'),char(0))>0))
+ OR (json_type(n.value,'$.clear_due') IS NOT NULL AND (
+ json_type(n.value,'$.clear_due') NOT IN ('true','false')
+ OR (json_extract(n.value,'$.clear_due')=1 AND (
+ COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'update_task'
+ OR json_extract(n.value,'$.due_after_seconds') IS NOT NULL))))
  OR json_type(n.value,'$.depends_on') IS NOT 'array'
  OR (json_type(n.value,'$.wait_for_completion') IS NOT NULL AND (
  json_type(n.value,'$.wait_for_completion') NOT IN ('true','false')
@@ -1731,13 +1740,13 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (json_extract(n.value,'$.reminder_after_seconds') IS NOT NULL
  AND (json_type(n.value,'$.reminder_after_seconds')<>'integer'
  OR json_extract(n.value,'$.reminder_after_seconds') NOT BETWEEN 0 AND 31536000))
- OR COALESCE(json_extract(n.value,'$.reminder_after_seconds'),NEW.reminder_after_seconds)>
+ OR (COALESCE(json_extract(n.value,'$.kind'),'create_task')='create_task' AND COALESCE(json_extract(n.value,'$.reminder_after_seconds'),NEW.reminder_after_seconds)>
  COALESCE(json_extract(n.value,'$.due_after_seconds'),min(NEW.due_after_seconds,COALESCE(
  (SELECT MIN(json_extract(c.value,'$.task_action.due_after_seconds')) FROM json_each(
  CASE WHEN json_valid(NEW.conditions_json) THEN NEW.conditions_json ELSE '{}' END,'$.any_of') c),
- NEW.due_after_seconds)))
+ NEW.due_after_seconds))))
  OR (json_extract(n.value,'$.due_after_seconds') IS NOT NULL
- AND (NEW.due_after_seconds<=0 OR json_type(n.value,'$.due_after_seconds')<>'integer'
+ AND ((COALESCE(json_extract(n.value,'$.kind'),'create_task')='create_task' AND NEW.due_after_seconds<=0) OR json_type(n.value,'$.due_after_seconds')<>'integer'
  OR json_extract(n.value,'$.due_after_seconds') NOT BETWEEN 1 AND 31536000))))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED'); END;
 CREATE TRIGGER crm_activity_automation_serial_rule_update
@@ -1765,11 +1774,20 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (json_extract(n.value,'$.kind')='update_task' AND (
  (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) x WHERE json_extract(x.value,'$.kind')='update_task')<>1
  OR NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value='primary')
- OR json_extract(n.value,'$.due_after_seconds') IS NOT NULL
  OR json_extract(n.value,'$.reminder_after_seconds') IS NOT NULL
  OR COALESCE(json_extract(n.value,'$.wait_for_completion'),0)<>0
  OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) x JOIN json_each(x.value,'$.depends_on') y
  WHERE y.value=json_extract(n.value,'$.key'))))
+ OR (json_type(n.value,'$.description_patch') IS NOT NULL AND (
+ COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'update_task'
+ OR json_type(n.value,'$.description_patch')<>'text'
+ OR length(CAST(json_extract(n.value,'$.description_patch') AS BLOB))>16384
+ OR instr(json_extract(n.value,'$.description_patch'),char(0))>0))
+ OR (json_type(n.value,'$.clear_due') IS NOT NULL AND (
+ json_type(n.value,'$.clear_due') NOT IN ('true','false')
+ OR (json_extract(n.value,'$.clear_due')=1 AND (
+ COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'update_task'
+ OR json_extract(n.value,'$.due_after_seconds') IS NOT NULL))))
  OR json_type(n.value,'$.depends_on') IS NOT 'array'
  OR (json_type(n.value,'$.wait_for_completion') IS NOT NULL AND (
  json_type(n.value,'$.wait_for_completion') NOT IN ('true','false')
@@ -1826,13 +1844,13 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (json_extract(n.value,'$.reminder_after_seconds') IS NOT NULL
  AND (json_type(n.value,'$.reminder_after_seconds')<>'integer'
  OR json_extract(n.value,'$.reminder_after_seconds') NOT BETWEEN 0 AND 31536000))
- OR COALESCE(json_extract(n.value,'$.reminder_after_seconds'),NEW.reminder_after_seconds)>
+ OR (COALESCE(json_extract(n.value,'$.kind'),'create_task')='create_task' AND COALESCE(json_extract(n.value,'$.reminder_after_seconds'),NEW.reminder_after_seconds)>
  COALESCE(json_extract(n.value,'$.due_after_seconds'),min(NEW.due_after_seconds,COALESCE(
  (SELECT MIN(json_extract(c.value,'$.task_action.due_after_seconds')) FROM json_each(
  CASE WHEN json_valid(NEW.conditions_json) THEN NEW.conditions_json ELSE '{}' END,'$.any_of') c),
- NEW.due_after_seconds)))
+ NEW.due_after_seconds))))
  OR (json_extract(n.value,'$.due_after_seconds') IS NOT NULL
- AND (NEW.due_after_seconds<=0 OR json_type(n.value,'$.due_after_seconds')<>'integer'
+ AND ((COALESCE(json_extract(n.value,'$.kind'),'create_task')='create_task' AND NEW.due_after_seconds<=0) OR json_type(n.value,'$.due_after_seconds')<>'integer'
  OR json_extract(n.value,'$.due_after_seconds') NOT BETWEEN 1 AND 31536000))))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED'); END;
 
@@ -1934,16 +1952,18 @@ WHEN (NEW.condition_outcome<>'matched' AND json_array_length(NEW.graph_task_inte
  OR json_extract(i.value,'$.owner_team_id') IS NOT CASE
  WHEN json_extract(n.value,'$.assignee_email') IS NOT NULL THEN NULL
  ELSE COALESCE(json_extract(n.value,'$.owner_team_id'),json_extract(NEW.task_intent,'$.owner_team_id')) END
- OR json_extract(i.value,'$.description') IS NOT json_extract(NEW.task_intent,'$.description')
+ OR json_extract(i.value,'$.description') IS NOT CASE
+ WHEN json_type(n.value,'$.description_patch')='text' THEN NULLIF(json_extract(n.value,'$.description_patch'),'')
+ ELSE json_extract(NEW.task_intent,'$.description') END
  OR json_extract(i.value,'$.due_at_unix_nanos') IS NOT NULL
  OR json_extract(i.value,'$.reminder_at_unix_nanos') IS NOT NULL
  OR (json_extract(n.value,'$.reminder_after_seconds') IS NOT NULL
  AND (json_type(n.value,'$.reminder_after_seconds')<>'integer'
  OR json_extract(n.value,'$.reminder_after_seconds') NOT BETWEEN 0 AND 31536000))
- OR COALESCE(json_extract(n.value,'$.reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0)>
- COALESCE(json_extract(n.value,'$.due_after_seconds'),NEW.task_due_delay_seconds)
+ OR (COALESCE(json_extract(n.value,'$.kind'),'create_task')='create_task' AND COALESCE(json_extract(n.value,'$.reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0)>
+ COALESCE(json_extract(n.value,'$.due_after_seconds'),NEW.task_due_delay_seconds))
  OR (json_extract(n.value,'$.due_after_seconds') IS NOT NULL
- AND (NEW.task_due_delay_seconds<=0 OR json_extract(v.state,'$.due_after_seconds')<=0
+ AND ((COALESCE(json_extract(n.value,'$.kind'),'create_task')='create_task' AND (NEW.task_due_delay_seconds<=0 OR json_extract(v.state,'$.due_after_seconds')<=0))
  OR json_type(n.value,'$.due_after_seconds')<>'integer'
  OR json_extract(n.value,'$.due_after_seconds') NOT BETWEEN 1 AND 31536000)))))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_CLAIM_INVALID'); END;
@@ -2303,6 +2323,8 @@ WHEN (NEW.actor='service:crm-automation' OR EXISTS(SELECT 1 FROM crm_activity_au
  JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
  JOIN crm_activity_automation_action_admissions d ON d.tenant=i.tenant AND d.run_seq=i.run_seq
  AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ JOIN json_each(json_extract(v.state,'$.draft_actions_json')) n ON n.key=i.action_number-2
  WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='update_task'
  AND a.status='pending' AND a.cancel_request_id IS NULL AND a.source_stale=0 AND a.condition_outcome='matched'
  AND a.task_id=NEW.id AND OLD.version=1 AND NEW.version=2
@@ -2325,8 +2347,16 @@ WHEN (NEW.actor='service:crm-automation' OR EXISTS(SELECT 1 FROM crm_activity_au
  AND u.active=1 AND u.role IN ('admin','viewer') AND u.email NOT LIKE 'service:%'))
  OR EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team t WHERE t.tenant=NEW.tenant
  AND t.id=json_extract(i.intent_json,'$.owner_team_id')))
+ AND json_extract(NEW.state,'$.description') IS json_extract(i.intent_json,'$.description')
+ AND json_extract(NEW.state,'$.due_at_unix_nanos') IS CASE
+ WHEN json_extract(n.value,'$.clear_due')=1 THEN NULL
+ WHEN json_extract(n.value,'$.due_after_seconds') IS NOT NULL THEN
+ (SELECT MIN(first.admitted_at_unix_millis) FROM crm_activity_automation_action_admissions first
+ WHERE first.tenant=i.tenant AND first.run_seq=i.run_seq AND first.action_number=i.action_number)*1000000
+ +json_extract(n.value,'$.due_after_seconds')*1000000000
+ ELSE json_extract(OLD.state,'$.due_at_unix_nanos') END
  AND json_extract(NEW.state,'$.version')=2
- AND json_remove(NEW.state,'$.subject','$.priority','$.owner','$.version','$.updated_at_unix_nanos')=json_remove(OLD.state,'$.subject','$.priority','$.owner','$.version','$.updated_at_unix_nanos'))
+ AND json_remove(NEW.state,'$.subject','$.description','$.due_at_unix_nanos','$.priority','$.owner','$.version','$.updated_at_unix_nanos')=json_remove(OLD.state,'$.subject','$.description','$.due_at_unix_nanos','$.priority','$.owner','$.version','$.updated_at_unix_nanos'))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_UPDATE_EFFECT_FENCE'); END;
 
 -- Independent exact source proof; NULL must fail closed.

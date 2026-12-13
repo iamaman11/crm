@@ -2489,7 +2489,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // Real owner mutation, distinct effect key and primary Task resource.
    await (async function verifyManualTaskUpdate(){
      const ruleId="w10-task-update-"+suffix;
-     const update={key:"rename",kind:2,dependsOn:["primary"],subject:"Renamed by process "+suffix};
+     const update={key:"rename",kind:2,dependsOn:["primary"],subject:"Renamed by process "+suffix,descriptionPatch:"",clearDue:true};
      const candidate={...serialRule,ruleId,draftActions:[update]};
      for(const invalid of [
        {...candidate,draftActions:[{...update,dependsOn:[]}]},
@@ -2519,6 +2519,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      const [record]=await sql("SELECT version,state FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",primary.taskId);
      assert.equal(Number(record?.version),2);
      assert.equal(JSON.parse(String(record?.state)).subject,update.subject);
+     assert.equal(JSON.parse(String(record?.state)).description??null,null);
+     assert.equal(JSON.parse(String(record?.state)).due_at_unix_nanos??null,null);
+     assert.equal(effect.descriptionPatch,"");
+     assert.equal(effect.clearDue,true);
      assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",mutation.taskId),[]);
      const [receipt]=await sql("SELECT original_request_id,digest,state FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",mutation.taskId);
      assert.equal(receipt?.original_request_id,effect.confirmedRequestId);
@@ -3282,7 +3286,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(scheduledGatePublished.status,200,formatRpcFailure(scheduledGatePublished));
    const scheduledUpdateId="w10-scheduled-update-"+suffix;
    const scheduledUpdateRule={...scheduledDag,ruleId:scheduledUpdateId,draftActions:[
-     {key:"rename",kind:2,dependsOn:["primary"],subject:"Scheduled rename "+suffix,priority:TaskPriority.URGENT,assigneeEmail:"native-a@example.test"}
+     {key:"rename",kind:2,dependsOn:["primary"],subject:"Scheduled rename "+suffix,priority:TaskPriority.URGENT,assigneeEmail:"native-a@example.test",descriptionPatch:"Scheduled description "+suffix,dueAfterSeconds:1200n}
    ]};
    const scheduledUpdatePublished=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...scheduledUpdateRule,precondition:key("scheduled-update-publish")
@@ -3326,6 +3330,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(JSON.parse(String(task?.state)).subject,"Scheduled rename "+suffix);
    assert.equal(JSON.parse(String(task?.state)).priority,"urgent");
    assert.equal(JSON.parse(String(task?.state)).owner.actor_id,"native-a@example.test");
+   assert.equal(JSON.parse(String(task?.state)).description,"Scheduled description "+suffix);
+   assert.equal(effect.descriptionPatch,"Scheduled description "+suffix);
+   assert.equal(effect.dueAfterSeconds,1200n);
+   const [firstAdmission]=await sql("SELECT MIN(d.admitted_at_unix_millis) AS anchor FROM crm_activity_automation_action_admissions d JOIN crm_activity_automation_action_intents i ON i.tenant=d.tenant AND i.run_seq=d.run_seq AND i.action_number=d.action_number WHERE i.tenant=? AND i.effect_key=?","tenant-a",effect.taskId);
+   assert.equal(JSON.parse(String(task?.state)).due_at_unix_nanos,Number(BigInt(String(firstAdmission?.anchor))*1_000_000n+1200n*1_000_000_000n));
    assert.equal(task?.actor,"service:crm-automation");
    assert.deepEqual(await sql("SELECT original_request_id FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",effect.taskId),[{original_request_id:effect.confirmedRequestId}]);
    assert.deepEqual(await sql("SELECT actor FROM crm_audit WHERE tenant_id=? AND request_id=? AND action='activity_tasks.update'","tenant-a",effect.confirmedRequestId),[{actor:"service:crm-automation"}]);

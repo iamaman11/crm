@@ -401,6 +401,8 @@ pub(super) struct ActionEvidenceRow {
     pub capability_version: i32,
     pub effect_key: String,
     pub resource_id: String,
+    pub description_patch: Option<String>,
+    pub clear_due: i64,
     pub depends_on_task_ids: Vec<String>,
     pub wait_for_completion: i64,
     pub completion_join_any: i64,
@@ -510,7 +512,8 @@ impl RunRow {
                                     && action.resource_id == self.task_id
                                     && action.effect_key != action.resource_id
                                     && action.depends_on_task_ids.contains(&self.task_id)
-                                    && action.due_delay_seconds == 0
+                                    && (0..=1).contains(&action.clear_due)
+                                    && (action.clear_due == 0 || action.due_delay_seconds == 0)
                                     && action.reminder_after_seconds == 0
                             }
                         })
@@ -1850,7 +1853,11 @@ pub(super) async fn put(
                 | "task_overdue"
         ) && nodes
             .iter()
-            .all(|node| node.due_after_seconds.is_none() || input.due_after_seconds > 0);
+            .all(|node| {
+                node.kind == ActionKind::UpdateTask
+                    || node.due_after_seconds.is_none()
+                    || input.due_after_seconds > 0
+            });
         if !supported {
             return Err(invalid("AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED"));
         }
@@ -2211,10 +2218,16 @@ const RUN_SELECT: &str = concat!(
     "'capability_version',e.capability_version,",
     "'effect_key',e.effect_key,'resource_id',CASE WHEN e.action_kind='update_task' THEN a.task_id ELSE e.effect_key END,",
     "'intent_json',e.intent_json,'attempt_count',e.attempt_count,",
-    "'due_delay_seconds',CASE WHEN e.action_kind='update_task' THEN 0 WHEN e.action_number=1 THEN a.task_due_delay_seconds ELSE COALESCE((SELECT",
+    "'description_patch',(SELECT json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
+    " '$['||(e.action_number-2)||'].description_patch') FROM crm_activity_automation_rule_versions v",
+    " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version AND e.action_number>1),",
+    "'clear_due',COALESCE((SELECT json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
+    " '$['||(e.action_number-2)||'].clear_due') FROM crm_activity_automation_rule_versions v",
+    " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version AND e.action_number>1),0),",
+    "'due_delay_seconds',CASE WHEN e.action_number=1 THEN a.task_due_delay_seconds ELSE COALESCE((SELECT",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].due_after_seconds')",
     " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant",
-    " AND v.rule_id=a.rule_id AND v.version=a.rule_version),a.task_due_delay_seconds) END,",
+    " AND v.rule_id=a.rule_id AND v.version=a.rule_version),CASE WHEN e.action_kind='update_task' THEN 0 ELSE a.task_due_delay_seconds END) END,",
     "'reminder_after_seconds',CASE WHEN e.action_kind='update_task' THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].reminder_after_seconds') END,",
     " json_extract(v.state,'$.reminder_after_seconds')) FROM crm_activity_automation_rule_versions v",
@@ -2255,8 +2268,8 @@ const RUN_SELECT: &str = concat!(
     "'pinned_assignee_email',COALESCE(json_extract(e.intent_json,'$.assignee_email'),''),",
     "'pinned_owner_team_id',COALESCE(json_extract(e.intent_json,'$.owner_team_id'),''),",
     "'pinned_due_at_unix_nanos',json_extract(e.intent_json,'$.due_at_unix_nanos'),",
-    "'pinned_due_after_seconds',CASE WHEN e.action_kind='update_task' THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
-    " '$['||(e.action_number-2)||'].due_after_seconds'),a.task_due_delay_seconds) END,",
+    "'pinned_due_after_seconds',COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
+    " '$['||(e.action_number-2)||'].due_after_seconds'),CASE WHEN e.action_kind='update_task' THEN 0 ELSE a.task_due_delay_seconds END),",
     "'pinned_task_priority',json_extract(e.intent_json,'$.priority'),",
     "'pinned_reminder_after_seconds',CASE WHEN e.action_kind='update_task' THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0) END)",
@@ -4175,6 +4188,9 @@ fn graph_intents(
             let mut value = serde_json::to_value(primary).map_err(|_| storage())?;
             value["id"] = json!(effect.task_id.as_str());
             value["subject"] = json!(effect.subject);
+            if let Some(description) = &effect.description_patch {
+                value["description"] = json!((!description.is_empty()).then_some(description));
+            }
             value["priority"] = json!(action_priority(effect.priority));
             let fields = value.as_object_mut().ok_or_else(storage)?;
             fields.remove("assignee_email");

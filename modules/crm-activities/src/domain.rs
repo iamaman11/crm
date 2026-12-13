@@ -505,7 +505,7 @@ fn validate_subject(subject: &str) -> Result<(), SdkError> {
     Ok(())
 }
 
-fn validate_optional_description(description: Option<&str>) -> Result<(), SdkError> {
+pub(crate) fn validate_optional_description(description: Option<&str>) -> Result<(), SdkError> {
     if description.is_some_and(|description| {
         description.len() > MAX_DESCRIPTION_BYTES || description.contains('\0')
     }) {

@@ -709,6 +709,11 @@ pub struct TaskActionNode {
     pub key: String,
     pub depends_on: Vec<String>,
     pub subject: String,
+    // UpdateTask: absent = Keep, empty = Clear, nonempty = Set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_patch: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_due: bool,
     pub priority: Option<ConditionTaskPriority>,
     pub due_after_seconds: Option<i64>,
     // Omit inheritance from serialized historical rule snapshots and digests.
@@ -764,6 +769,8 @@ pub struct PlannedTaskEffect {
     pub account_id: String,
     pub deal_id: Option<String>,
     pub subject: String,
+    pub description_patch: Option<String>,
+    pub clear_due: bool,
     pub target: TaskOwner,
     pub priority: TaskPriority,
     pub due_after_seconds: Option<i64>,
@@ -842,6 +849,13 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"));
         }
         node.target_override()?;
+        crate::domain::validate_optional_description(node.description_patch.as_deref())?;
+        if (node.kind != TaskActionKind::UpdateTask
+            && (node.description_patch.is_some() || node.clear_due))
+            || (node.clear_due && node.due_after_seconds.is_some())
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"));
+        }
         if (node.wait_for_completion && node.depends_on.is_empty())
             || (node.completion_join_any
                 && (!node.wait_for_completion || node.depends_on.len() < 2))
@@ -869,7 +883,6 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
     for node in additional {
         if node.kind == TaskActionKind::UpdateTask
             && (!node.depends_on.iter().any(|key| key == PRIMARY)
-                || node.due_after_seconds.is_some()
                 || node.reminder_after_seconds.is_some()
                 || node.wait_for_completion
                 || additional
@@ -931,6 +944,8 @@ impl PlannedAutomationTask {
             account_id: self.account_id.clone(),
             deal_id: self.deal_id.clone(),
             subject: self.subject.clone(),
+            description_patch: None,
+            clear_due: false,
             target: self.target.clone(),
             priority: self.priority,
             due_after_seconds: self.due_after_seconds,
@@ -972,12 +987,14 @@ impl PlannedAutomationTask {
                 account_id: self.account_id.clone(),
                 deal_id: self.deal_id.clone(),
                 subject: node.subject.clone(),
+                description_patch: node.description_patch.clone(),
+                clear_due: node.clear_due,
                 target: node
                     .target_override()?
                     .unwrap_or_else(|| self.target.clone()),
                 priority: node.priority.map_or(self.priority, TaskPriority::from),
                 due_after_seconds: if node.kind == TaskActionKind::UpdateTask {
-                    None
+                    node.due_after_seconds
                 } else {
                     node.due_after_seconds.or(self.due_after_seconds)
                 },
@@ -1648,6 +1665,8 @@ mod tests {
             key: key.into(),
             depends_on: dependencies.iter().map(|value| (*value).into()).collect(),
             subject: format!("Task {key}"),
+            description_patch: None,
+            clear_due: false,
             priority: None,
             due_after_seconds: None,
             retry_delay_seconds: None,
@@ -1773,6 +1792,8 @@ mod tests {
             key: key.into(),
             depends_on: dependencies.iter().map(|value| (*value).into()).collect(),
             subject: "Follow up".into(),
+            description_patch: None,
+            clear_due: false,
             priority: None,
             due_after_seconds: None,
             retry_delay_seconds: None,
