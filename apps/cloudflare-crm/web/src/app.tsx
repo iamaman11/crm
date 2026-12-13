@@ -93,8 +93,8 @@ function App() {
       start={route.start} end={route.end} pipelineId={route.pipelineId}
       includeArchived={route.includeArchived} compare={route.compare} owner={route.owner??""}/>:
     route.kind==="workday"?<WorkdayScreen key={route.day+"/"+route.mine+"/"+(route.teamId??"")} day={route.day} mine={route.mine} teamId={route.teamId??""}/>:
-    route.kind==="accounts"?<AccountScreen registerBlocker={registerNavigationBlocker} filters={{search:route.search,status:route.status,cursor:route.cursor}}/>:
-    route.kind==="account"?<AccountPage registerBlocker={registerNavigationBlocker} accountId={route.accountId}/>:
+    route.kind==="accounts"?<AccountScreen workspace={workspace.data} registerBlocker={registerNavigationBlocker} filters={{search:route.search,status:route.status,cursor:route.cursor}}/>:
+    route.kind==="account"?<AccountPage workspace={workspace.data} registerBlocker={registerNavigationBlocker} accountId={route.accountId}/>:
     route.kind==="account-create"?<AccountCreatePage key={route.partyId} registerBlocker={registerNavigationBlocker} partyId={route.partyId}/>:
     route.kind==="deal"?<SalesScreen focusedDealId={route.dealId} focusedQuoteId={route.quoteId??""}/>:
     route.kind==="search"?<SearchScreen query={route.query} source={route.source??"all"} cursor={route.cursor??""}/>:

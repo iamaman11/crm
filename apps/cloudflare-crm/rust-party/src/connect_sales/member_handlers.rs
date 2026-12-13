@@ -266,6 +266,8 @@ impl member_wire::MemberService for MemberV2Service {
             current.values.display_timezone != candidate.display_timezone;
         let automation_history_view_changed =
             current.values.automation_history_view != candidate.automation_history_view;
+        let account_record_layout_changed =
+            current.values.account_record_layout != candidate.account_record_layout;
         let process_fields_changed = current.values.process_text_field
             != candidate.process_text_field
             || current.values.process_number_field != candidate.process_number_field
@@ -323,6 +325,7 @@ impl member_wire::MemberService for MemberV2Service {
             display_timezone_changed,
             automation_history_view_changed,
             automation_execution_changed: current_paused != candidate_paused,
+            account_record_layout_changed,
             process_fields_changed,
             incompatible_active_rule_count,
             incompatible_active_rules,
@@ -713,6 +716,22 @@ fn workspace_input(
         display_timezone: input.display_timezone.clone(),
         automation_history_view: input.automation_history_view.clone(),
         automation_paused: i32::from(input.automation_paused),
+        account_record_layout: match input.account_record_layout {
+            buffa::EnumValue::Known(
+                member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_UNSPECIFIED,
+            ) => 0,
+            buffa::EnumValue::Known(
+                member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_COMMERCIAL_FIRST,
+            ) => 1,
+            buffa::EnumValue::Known(
+                member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_ACTIVITY_FIRST,
+            ) => 2,
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "ACCESS_ACCOUNT_RECORD_LAYOUT_INVALID",
+                ));
+            }
+        },
         process_text_field: input.process_text_field.clone(),
         process_number_field: input.process_number_field.clone(),
         process_number_min: input.process_number_min,
@@ -732,6 +751,12 @@ fn workspace_values(values: access_workspace::Values) -> member_wire::WorkspaceS
         display_timezone: values.display_timezone,
         automation_history_view: values.automation_history_view,
         automation_paused: values.automation_paused != 0,
+        account_record_layout: match values.account_record_layout {
+            1 => member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_COMMERCIAL_FIRST,
+            2 => member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_ACTIVITY_FIRST,
+            _ => member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_UNSPECIFIED,
+        }
+        .into(),
         process_text_field: values.process_text_field,
         process_number_field: values.process_number_field,
         process_number_min: values.process_number_min,

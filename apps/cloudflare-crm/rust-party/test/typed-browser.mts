@@ -4331,6 +4331,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Формат дат").selectOption("pl-PL");
        await workspaceForm.getByLabel("Часовой пояс отображения").selectOption("Europe/Warsaw");
        await workspaceForm.getByLabel("Представление журнала процессов").selectOption("pending");
+       await workspaceForm.getByLabel("Представление карточки клиента").selectOption("1");
        await workspaceForm.getByLabel("Название текстового поля процесса").fill("Kod procesu");
        await workspaceForm.getByLabel("Максимальная длина текста (символов)").fill("10");
        await workspaceForm.getByLabel("Название числового поля процесса").fill("Minuty");
@@ -4350,6 +4351,24 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(workspaceForm.getByLabel("Минимальное число (включительно)")).toHaveValue("0");
        await expect(workspaceForm.getByLabel("Максимальное число (включительно)")).toHaveValue("120");
        await expect(page.locator("[data-workspace-timezone]")).toHaveAttribute("data-workspace-timezone","Europe/Warsaw");
+       await expect(workspaceForm.getByLabel("Представление карточки клиента")).toHaveValue("1");
+       const layoutVersion=String((await sql("SELECT MAX(version) AS version FROM crm_access_workspace_versions WHERE tenant=?",tenantA))[0]?.version);
+       const layoutViewer=await emailViewer.newPage();
+       try{
+         await layoutViewer.goto(base+"/#accounts/"+encodeURIComponent(accountId));
+         const layout=layoutViewer.locator("[data-account-layout]");
+         await expect(layout).toHaveAttribute("data-account-layout","1");
+         await expect(layout).toHaveAttribute("data-account-layout-version",layoutVersion);
+         const sections=layout.locator(":scope > [data-account-related-section]");
+         const order=()=>sections.evaluateAll(items=>items.map(item=>item.getAttribute("data-account-related-section")));
+         assert.deepEqual(await order(),["commercial","work","relations","timeline"]);
+         await expect(layout.getByRole("heading",{name:"Контакты",exact:true})).toBeVisible();
+         await expect(layout.getByRole("heading",{name:"Сделки",exact:true})).toBeVisible();
+         await layoutViewer.reload();
+         await expect(layout).toHaveAttribute("data-account-layout-version",layoutVersion);
+         assert.deepEqual(await order(),["commercial","work","relations","timeline"]);
+       }finally{await layoutViewer.close();}
+       checkpoint("W10 tenant-published Account related-section order and revision in Viewer after reload");
        const workspaceDate=page.locator("[data-workspace-date-example]");
        const expectedWorkspaceDate=await workspaceDate.evaluate(el=>new Date(el.getAttribute("datetime")??"").toLocaleString("pl-PL",{timeZone:"Europe/Warsaw"}));
        await expect(workspaceDate).toHaveText(expectedWorkspaceDate);
@@ -4541,6 +4560,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Формат дат").selectOption("ru-RU");
        await workspaceForm.getByLabel("Часовой пояс отображения").selectOption("");
        await workspaceForm.getByLabel("Представление журнала процессов").selectOption("");
+       await workspaceForm.getByLabel("Представление карточки клиента").selectOption("0");
        await workspaceForm.getByLabel("Название текстового поля процесса").fill("");
        await workspaceForm.getByLabel("Название числового поля процесса").fill("");
        await workspaceForm.getByLabel("Профиль навигации").selectOption("standard");

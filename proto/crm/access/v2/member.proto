@@ -136,6 +136,12 @@ message UpdateTeamResponse {
 
 // Workspace settings are presentation and bounded process-record configuration. No security policy,
 // arbitrary metadata scripts or tenant selector can be supplied here.
+// Presentation only: all authorized sections and original owner links remain visible.
+enum AccountRecordLayout {
+  ACCOUNT_RECORD_LAYOUT_UNSPECIFIED = 0;
+  ACCOUNT_RECORD_LAYOUT_COMMERCIAL_FIRST = 1;
+  ACCOUNT_RECORD_LAYOUT_ACTIVITY_FIRST = 2;
+}
 message WorkspaceSettingsInput {
   string workspace_name = 1;
   string format_locale = 2;
@@ -157,6 +163,8 @@ message WorkspaceSettingsInput {
   optional int32 process_text_max_length = 11;
   // Pauses new Automation effects in this tenant, not reads or authoring.
   bool automation_paused = 12;
+  // Unspecified retains the standard related-section order.
+  AccountRecordLayout account_record_layout = 13;
 }
 message WorkspaceSettings {
   int64 version = 1;
@@ -217,6 +225,7 @@ message PreviewWorkspaceSettingsResponse {
   // Empty when the current active rule heads have no further matching page.
   string next_impact_after_rule_id = 12;
   bool automation_execution_changed = 13;
+  bool account_record_layout_changed = 14;
 }
 message PublishWorkspaceSettingsRequest {
   WorkspaceSettingsInput values = 1;

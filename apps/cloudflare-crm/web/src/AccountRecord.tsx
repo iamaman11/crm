@@ -1,7 +1,7 @@
 import {useCallback,useState} from "react";
 import {Button,FormGrid,SelectField,TextField} from "@ultimate-crm/ui";
-import {AccountStatus,TaskStatus} from "@ultimate-crm/client/cloudflare";
-import type {Account,AccountOverview,Deal,Party} from "@ultimate-crm/client/cloudflare";
+import {AccountRecordLayout,AccountStatus,TaskStatus} from "@ultimate-crm/client/cloudflare";
+import type {Account,AccountOverview,Deal,Party,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
 import {api,field,dateText,newId} from "./api";
 import {enumValue} from "./enumFields";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
@@ -45,11 +45,19 @@ function AccountDeals({deals,choices}:{deals:readonly Deal[];choices:ReadonlyArr
   </>;
 }
 /** Both inline and full-page views use precisely the same read-only Customer360 projection. */
-export function AccountDetails({accountId}:{accountId:string}) {
+type AccountSection="relations"|"work"|"commercial"|"timeline";
+const accountSectionOrder:Readonly<Record<AccountRecordLayout,readonly AccountSection[]>>={
+  [AccountRecordLayout.UNSPECIFIED]:["relations","work","commercial","timeline"],
+  [AccountRecordLayout.COMMERCIAL_FIRST]:["commercial","work","relations","timeline"],
+  [AccountRecordLayout.ACTIVITY_FIRST]:["timeline","work","relations","commercial"]
+};
+export function AccountDetails({accountId,workspace}:{accountId:string;workspace?:WorkspaceSettings|undefined}) {
   const query=useQuery(useCallback((signal:AbortSignal)=>api.overview.getAccountOverview({accountId,includeBusiness:true},{signal}),[accountId]));
   const card:AccountOverview|undefined=query.error?undefined:query.data?.overview;
   const owners=useQuery(useCallback(allOwners,[]));
   const choices=owners.data?.choices??[];
+  const layout=workspace?.values?.accountRecordLayout??AccountRecordLayout.UNSPECIFIED;
+  const order=accountSectionOrder[layout]??accountSectionOrder[AccountRecordLayout.UNSPECIFIED];
   return <div style={{overflowWrap:"anywhere"}}><QueryNotice query={query}/>{!query.error&&card&&<>
     <h3>{card.account?.name}</h3>
     <p>Статус: {card.account?accountStatusLabel(card.account.status):"Неизвестно"}</p>
@@ -57,6 +65,9 @@ export function AccountDetails({accountId}:{accountId:string}) {
     <p>Основной участник: {card.primaryParty?<a href={partyHref(card.primaryParty.partyId)}>{card.primaryParty.displayName}</a>:"Не указан"}</p>
     <p><a href={serviceHref({...(card.primaryParty?{partyId:card.primaryParty.partyId}:{}),accountId})}>Обращения клиента</a></p>
     <AccountSalesAssignment accountId={accountId}/>
+    <div data-account-layout={String(layout)} data-account-layout-version={workspace?.version.toString()??"0"}>
+      {order.map(section=><div key={section} data-account-related-section={section}>
+        {section==="relations"?<>
     <h3>Контакты</h3><ul>{card.contactPoints.map(p=><li key={p.contactPointId}>
       <a href={contactHref(p.contactPointId,p.partyId)}>{p.displayValue}</a>{p.verified?" · подтверждён":""}</li>)}</ul>
     {card.truncated?.contactPoints&&<p>Показаны первые {card.perCollectionLimit} контактов.</p>}
@@ -66,6 +77,7 @@ export function AccountDetails({accountId}:{accountId:string}) {
         {r.type?.code??"Связь"}</a>: <PartyName partyId={r.fromPartyId}/> → <PartyName partyId={r.toPartyId}/></li>)}</ul>
     {card.truncated?.relationships&&<p>Показаны первые {card.perCollectionLimit} связей.</p>}
     {card.primaryParty&&<a href={scopeHref("relationships",card.primaryParty.partyId)}>Все связи участника</a>}
+        </>:section==="work"?<>
     <QueryNotice query={owners}/>
     <h3>Сделки</h3>{card.deals.length>0&&<AccountDeals deals={card.deals} choices={choices}/>} 
     {card.truncated?.deals&&<p>Показаны первые {card.perCollectionLimit} сделок.</p>}
@@ -74,10 +86,15 @@ export function AccountDetails({accountId}:{accountId:string}) {
       <span>{" · Ответственный: "+ownerLabel(t.owner,choices)}</span></li>)}</ul>
     {card.truncated?.tasks&&<p>Показаны первые {card.perCollectionLimit} задач.</p>}
     <a href={scopeHref("tasks",accountId)}>Все задачи клиента</a>
-    {card.business?<AccountBusinessSections accountId={accountId} business={card.business}/>:<p>Коммерческие данные недоступны.</p>}
+        </>:section==="commercial"?
+          (card.business?<AccountBusinessSections accountId={accountId} business={card.business}/>:<p>Коммерческие данные недоступны.</p>):
+          <>
     {card.primaryParty&&<p><a href={telegramHref({partyId:card.primaryParty.partyId})}>Переписка Telegram</a></p>}
     <CustomerTimeline accountId={accountId}/>
     <InteractionTimeline accountId={accountId}/>
+          </>}
+      </div>)}
+    </div>
   </>}</div>;
 }
 /** A single typed editor, GetAccount and UpdateAccount implementation for every Account projection. */

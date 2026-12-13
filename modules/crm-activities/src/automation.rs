@@ -565,7 +565,9 @@ impl ConditionPredicate {
                     Field::PreviousStatus => deal_change.and_then(|f| f.previous_status),
                     Field::CurrentStatus => deal_change.map(|f| f.status),
                     Field::RelatedDealStatus => match change {
-                        Some(SourceChangeFacts::RelatedInteraction(_, status)) => Some(status.code()),
+                        Some(SourceChangeFacts::RelatedInteraction(_, status)) => {
+                            Some(status.code())
+                        }
                         _ => None,
                     },
                     Field::PreviousHealthBand => health_change.map(|f| f.previous_band),
@@ -1602,10 +1604,14 @@ impl AutomationRule {
                     interaction.version,
                     interaction.account_id.clone(),
                     interaction.deal_id.clone(),
-                    Some(match related_deal.filter(|_| interaction.deal_id.is_some()) {
-                        Some(status) => SourceChangeFacts::RelatedInteraction(interaction, status),
-                        None => SourceChangeFacts::Interaction(interaction),
-                    }),
+                    Some(
+                        match related_deal.filter(|_| interaction.deal_id.is_some()) {
+                            Some(status) => {
+                                SourceChangeFacts::RelatedInteraction(interaction, status)
+                            }
+                            None => SourceChangeFacts::Interaction(interaction),
+                        },
+                    ),
                 )
             }
             AutomationSource::DealCreated {

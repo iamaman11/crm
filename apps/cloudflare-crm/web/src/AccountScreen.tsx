@@ -1,5 +1,6 @@
 import {useCallback,useEffect,useLayoutEffect,useState} from "react";
 import {AccountStatus} from "@ultimate-crm/client/cloudflare";
+import type {WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
 import {Button,FeedbackPanel,RecordCard,RecordPanel,PageHeader,SelectField} from "@ultimate-crm/ui";
 import {api} from "./api";
 import {useQuery,QueryNotice,Paging,hasPendingRecovery,pendingRecoveryResourceId} from "./hooks";
@@ -16,7 +17,7 @@ export const accountFilterStatuses=[AccountStatus.ACTIVE,AccountStatus.INACTIVE]
 function canDiscard(dirty:boolean) {
   return !dirty||window.confirm("Есть несохранённые изменения. Закрыть редактирование без сохранения?");
 }
-export function AccountScreen({filters,registerBlocker}:{filters:AccountFilters;registerBlocker:RegisterBlocker}) {
+export function AccountScreen({filters,registerBlocker,workspace}:{filters:AccountFilters;registerBlocker:RegisterBlocker;workspace?:WorkspaceSettings|undefined}) {
   const {search,status,cursor}=filters;
   const [expanded,setExpanded]=useState(()=>pendingRecoveryResourceId("crm.account.update.pending.v1")??"");
   const [mode,setMode]=useState<"view"|"edit">(()=>hasPendingRecovery("crm.account.update.pending.v1")?"edit":"view");
@@ -85,7 +86,7 @@ export function AccountScreen({filters,registerBlocker}:{filters:AccountFilters;
         {active&&(mode==="edit"?<AccountEditor key={a.accountId} accountId={a.accountId}
           onDirtyChange={setDirty} onCancel={()=>expand(a.accountId,"view")}
           onSaved={async()=>{await query.reload();setSavedNotice("Сохранено.");setMode("view");}}/>:
-          <AccountDetails key={a.accountId} accountId={a.accountId}/>)}
+          <AccountDetails key={a.accountId} accountId={a.accountId} workspace={workspace}/>)}
       </RecordCard>;
     })}
     {!query.busy&&!query.error&&query.data?.accounts.length===0&&<p>{search?"Клиенты не найдены.":"Клиентов пока нет."}</p>}
@@ -114,7 +115,7 @@ export function AccountScreen({filters,registerBlocker}:{filters:AccountFilters;
     </RecordPanel>
   </>;
 }
-export function AccountPage({accountId,registerBlocker}:{accountId:string;registerBlocker:RegisterBlocker}) {
+export function AccountPage({accountId,registerBlocker,workspace}:{accountId:string;registerBlocker:RegisterBlocker;workspace?:WorkspaceSettings|undefined}) {
   const [mode,setMode]=useState<"view"|"edit">(()=>pendingRecoveryResourceId("crm.account.update.pending.v1")===accountId?"edit":"view");
   const [dirty,setDirty]=useState(false);
   const [revision,setRevision]=useState(0);
@@ -140,7 +141,7 @@ export function AccountPage({accountId,registerBlocker}:{accountId:string;regist
     {mode==="edit"?<AccountEditor key={accountId} accountId={accountId}
       onDirtyChange={setDirty} onCancel={()=>{if(canDiscard(dirty)){setDirty(false);setMode("view");}}}
       onSaved={async()=>{setSavedNotice("Сохранено.");setRevision(value=>value+1);setMode("view");}}/>:
-      <AccountDetails key={accountId+":"+revision} accountId={accountId}/>}
+      <AccountDetails key={accountId+":"+revision} accountId={accountId} workspace={workspace}/>}
   </>;
 }
 
