@@ -292,6 +292,7 @@ pub(super) struct RunRow {
     assignee_active: i64,
     pub attempt_count: i64,
     pub next_attempt_at_unix_millis: i64,
+    coordination_next_attempt_at_unix_millis: i64,
     pub lease_until_unix_millis: i64,
     lease_request_id: Option<String>,
     lease_active: i64,
@@ -379,6 +380,7 @@ pub(super) struct ActionEvidenceRow {
     pub due_delay_seconds: i64,
     pub retry_delay_seconds: i64,
     pub attempt_limit: i64,
+    retry_due: i64,
     intent_json: String,
     attempt_count: i64,
     pub effect_attempt_count: i64,
@@ -436,6 +438,7 @@ impl RunRow {
                         && action.attempt_count == self.attempt_count
                         && (1..=MAX_ATTEMPTS).contains(&action.attempt_limit)
                         && action.attempt_limit <= self.attempt_limit
+                        && (0..=1).contains(&action.retry_due)
                         && action.effect_attempt_count >= 0
                         && action.effect_attempt_count <= action.attempt_limit
                         && action.effect_attempt_count <= self.attempt_count
@@ -483,7 +486,8 @@ impl RunRow {
                         })
                         && action.lease_request_id == self.lease_request_id
                         && action.lease_until_unix_millis == self.lease_until_unix_millis
-                        && action.next_attempt_at_unix_millis == self.next_attempt_at_unix_millis
+                        && action.next_attempt_at_unix_millis
+                            == self.coordination_next_attempt_at_unix_millis
                         && action.due_anchor_millis == self.task_due_anchor_millis
                         && action.failure_kind == self.failure_kind
                         && action.last_error_code == self.last_error_code
@@ -1958,6 +1962,8 @@ const RUN_SELECT: &str = concat!(
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5),",
     "'attempt_limit',(SELECT b.attempt_limit FROM crm_activity_automation_action_budget b",
     " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
+    "'retry_due',(SELECT b.retry_not_before_unix_millis<=unixepoch('now')*1000 FROM crm_activity_automation_action_budget b",
+    " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
     "'depends_on_task_ids',json((SELECT json_group_array(d.predecessor_key) FROM (",
     " SELECT predecessor_key FROM crm_activity_automation_action_dependencies",
     " WHERE tenant=e.tenant AND run_seq=e.run_seq AND action_number=e.action_number",
@@ -1990,7 +1996,10 @@ const RUN_SELECT: &str = concat!(
     " WHERE m.tenant=a.tenant AND m.run_seq=a.seq)) AS publisher_authorized,",
     "EXISTS(SELECT 1 FROM crm_activity_automation_eligible_owner e WHERE e.tenant=a.tenant",
     " AND e.run_seq=a.seq)",
-    " AS assignee_active,a.attempt_count,a.next_attempt_at_unix_millis,",
+    " AS assignee_active,a.attempt_count,a.next_attempt_at_unix_millis AS coordination_next_attempt_at_unix_millis,",
+    " CASE WHEN a.graph_task_intents_json='[]' THEN a.next_attempt_at_unix_millis ELSE COALESCE(",
+    " (SELECT MIN(d.retry_not_before_unix_millis) FROM crm_activity_automation_action_budget_ready d",
+    " WHERE d.tenant=a.tenant AND d.run_seq=a.seq),0) END AS next_attempt_at_unix_millis,",
     "a.lease_until_unix_millis,a.lease_request_id,",
     "(a.lease_until_unix_millis>unixepoch('now')*1000) AS lease_active,",
     "(SELECT COUNT(*) FROM crm_activity_automation_runs q WHERE q.tenant=a.tenant",
@@ -2002,7 +2011,9 @@ const RUN_SELECT: &str = concat!(
     "(SELECT COUNT(*) FROM crm_activity_automation_step_history h JOIN crm_activity_automation_runs q",
     " ON q.tenant=h.tenant AND q.seq=h.run_seq WHERE h.tenant=a.tenant AND q.rule_id=a.rule_id",
     " AND h.kind='started' AND h.at_unix_millis>unixepoch('now')*1000-60000) AS rule_recent_attempts,",
-    "(a.next_attempt_at_unix_millis>unixepoch('now')*1000) AS backoff_active,",
+    "(CASE WHEN a.graph_task_intents_json='[]' THEN a.next_attempt_at_unix_millis ELSE COALESCE(",
+    " (SELECT MIN(d.retry_not_before_unix_millis) FROM crm_activity_automation_action_budget_ready d",
+    " WHERE d.tenant=a.tenant AND d.run_seq=a.seq),0) END>unixepoch('now')*1000) AS backoff_active,",
     "EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=a.tenant",
     " AND t.id=a.task_id) AS task_exists,",
     "a.cancel_key,a.cancel_request_id,a.cancelled_by,a.cancelled_at_unix_millis,",
@@ -2838,7 +2849,7 @@ async fn stop_stale_overdue(
                 " AND lease_request_id IS ? AND lease_until_unix_millis=?",
                 " AND attempt_count=? AND next_attempt_at_unix_millis=?",
                 " AND lease_until_unix_millis<=unixepoch('now')*1000",
-                " AND next_attempt_at_unix_millis<=unixepoch('now')*1000",
+                " AND (graph_task_intents_json<>'[]' OR next_attempt_at_unix_millis<=unixepoch('now')*1000)",
                 " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r",
                 " WHERE r.tenant=crm_activity_automation_runs.tenant",
                 " AND r.run_seq=crm_activity_automation_runs.seq)",
@@ -2857,7 +2868,7 @@ async fn stop_stale_overdue(
                     .unwrap_or(JsValue::NULL),
                 JsValue::from_f64(row.lease_until_unix_millis as f64),
                 JsValue::from_f64(row.attempt_count as f64),
-                JsValue::from_f64(row.next_attempt_at_unix_millis as f64),
+                JsValue::from_f64(row.coordination_next_attempt_at_unix_millis as f64),
                 JsValue::from_str(context.tenant),
                 JsValue::from_str(task_source),
                 JsValue::from_f64(row.source_overdue_episode as f64),
@@ -3031,6 +3042,7 @@ async fn execute_claimed(
         for action in actions {
             if confirmed.contains(&action.effect_key)
                 || action.effect_attempt_count >= action.attempt_limit
+                || action.retry_due != 1
                 || !action
                     .depends_on_task_ids
                     .iter()
@@ -3052,12 +3064,19 @@ async fn execute_claimed(
             return Err(error);
         }
         if confirmed.len() != action_count {
-            // An earlier exhausted branch still blocks its descendants.
-            // Release this successful coordination round without inventing
-            // another business failure or committing an incomplete graph.
+            // Other branches can be waiting for their own retry deadline or
+            // blocked permanently by an exhausted predecessor. Release the
+            // coordination lease without inventing a failed business effect.
             release_graph_attempt(db, &row, &context).await?;
+            let pending = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
+                .await?
+                .ok_or_else(storage)?;
             return Err(ConnectError::failed_precondition(
-                "AUTOMATION_RUN_ATTEMPTS_EXHAUSTED",
+                if pending.disposition()? == RunDisposition::AttemptsExhausted {
+                    "AUTOMATION_RUN_ATTEMPTS_EXHAUSTED"
+                } else {
+                    "AUTOMATION_RUN_BACKOFF"
+                },
             ));
         }
         return commit_graph(db, &row, &context, false).await;
@@ -3242,7 +3261,7 @@ async fn admit_graph_action(
             " AND e.lease_until_unix_millis>unixepoch('now')*1000 AND i.effect_key=?",
             " AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b",
             " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number",
-            " AND b.attempts<b.attempt_limit)",
+            " AND b.attempts<b.attempt_limit AND b.retry_not_before_unix_millis<=unixepoch('now')*1000)",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r",
             " WHERE r.tenant=e.tenant AND r.key=i.effect_key)",
             " ON CONFLICT(tenant,run_seq,action_number,run_attempt) DO NOTHING"
@@ -3487,11 +3506,8 @@ async fn release_graph_attempt(
                 && admission.outcome == ActionAdmissionOutcome::Failed
         })
         .collect::<Vec<_>>();
-    let retry_at = failures
-        .iter()
-        .map(|admission| admission.retry_not_before_unix_millis)
-        .max()
-        .unwrap_or(0);
+    // Derived from all still eligible nodes, not just this round's failures.
+    let retry_at = fresh.next_attempt_at_unix_millis;
     let failure = failures
         .iter()
         .max_by_key(|admission| match admission.failure_kind.as_str() {
@@ -3531,6 +3547,7 @@ async fn release_graph_attempt(
         && released.lease_until_unix_millis == 0
         && released.failure_kind == failure_kind
         && released.last_error_code.as_deref() == error_code
+        && released.coordination_next_attempt_at_unix_millis == retry_at
         && released.next_attempt_at_unix_millis == retry_at
     {
         return Ok(());
@@ -4159,7 +4176,8 @@ async fn dispatch_tenant(
             " WHERE b.tenant=crm_activity_automation_runs.tenant AND b.run_seq=crm_activity_automation_runs.seq",
             " AND b.receipt_exists=0 AND b.attempts>=b.attempt_limit))",
             " OR (graph_task_intents_json<>'[]' AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d",
-            " WHERE d.tenant=crm_activity_automation_runs.tenant AND d.run_seq=crm_activity_automation_runs.seq)))",
+            " WHERE d.tenant=crm_activity_automation_runs.tenant AND d.run_seq=crm_activity_automation_runs.seq",
+            " AND d.retry_not_before_unix_millis<=unixepoch('now')*1000)))",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f",
             " WHERE f.tenant=crm_activity_automation_runs.tenant AND f.run_seq=crm_activity_automation_runs.seq AND f.failure_kind='rejected')",
             " AND (SELECT COUNT(*) FROM crm_activity_automation_runs q WHERE q.tenant=crm_activity_automation_runs.tenant",
@@ -4177,7 +4195,7 @@ async fn dispatch_tenant(
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g",
             " WHERE g.tenant=crm_activity_automation_runs.tenant AND g.run_seq=crm_activity_automation_runs.seq",
             " AND g.gate_status<>'ready')",
-            " AND next_attempt_at_unix_millis<=unixepoch('now')*1000",
+            " AND (graph_task_intents_json<>'[]' OR next_attempt_at_unix_millis<=unixepoch('now')*1000)",
             " AND (manual_initiator_version=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority m",
             " WHERE m.tenant=crm_activity_automation_runs.tenant AND m.run_seq=crm_activity_automation_runs.seq))",
             " AND wait_until_unix_millis<=?",
@@ -5188,7 +5206,8 @@ async fn acquire_attempt(
             " ELSE task_due_anchor_millis END,",
             "wait_released_at_unix_millis=CASE WHEN wait_until_unix_millis>0 AND wait_released_at_unix_millis=0 THEN ? ELSE wait_released_at_unix_millis END,",
             "lease_request_id=?,lease_actor=?,lease_until_unix_millis=unixepoch('now')*1000+60000,",
-            "next_attempt_at_unix_millis=unixepoch('now')*1000+60000+(?<<min(attempt_count,4))",
+            "next_attempt_at_unix_millis=unixepoch('now')*1000+60000+",
+            " CASE WHEN graph_task_intents_json='[]' THEN (?<<min(attempt_count,4)) ELSE 0 END",
             " WHERE tenant=? AND rule_id=? AND source_event_id=? AND status='pending'",
             " AND cancel_request_id IS NULL AND condition_outcome='matched' AND failure_kind<>'rejected' AND attempt_count<?",
             " AND wait_until_unix_millis<=?",
@@ -5203,7 +5222,8 @@ async fn acquire_attempt(
             " WHERE b.tenant=crm_activity_automation_runs.tenant AND b.run_seq=crm_activity_automation_runs.seq",
             " AND b.receipt_exists=0 AND b.attempts>=b.attempt_limit))",
             " OR (graph_task_intents_json<>'[]' AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d",
-            " WHERE d.tenant=crm_activity_automation_runs.tenant AND d.run_seq=crm_activity_automation_runs.seq)))",
+            " WHERE d.tenant=crm_activity_automation_runs.tenant AND d.run_seq=crm_activity_automation_runs.seq",
+            " AND d.retry_not_before_unix_millis<=unixepoch('now')*1000)))",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f",
             " WHERE f.tenant=crm_activity_automation_runs.tenant AND f.run_seq=crm_activity_automation_runs.seq AND f.failure_kind='rejected')",
             " AND (SELECT COUNT(*) FROM crm_activity_automation_runs q WHERE q.tenant=crm_activity_automation_runs.tenant",
@@ -5218,7 +5238,7 @@ async fn acquire_attempt(
             " ON q.tenant=h.tenant AND q.seq=h.run_seq WHERE h.tenant=crm_activity_automation_runs.tenant",
             " AND q.rule_id=crm_activity_automation_runs.rule_id AND h.kind='started'",
             " AND h.at_unix_millis>unixepoch('now')*1000-60000)<?",
-            " AND next_attempt_at_unix_millis<=unixepoch('now')*1000 AND source_stale=0",
+            " AND (graph_task_intents_json<>'[]' OR next_attempt_at_unix_millis<=unixepoch('now')*1000) AND source_stale=0",
             " AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v",
             " WHERE v.tenant=crm_activity_automation_runs.tenant",
             " AND v.rule_id=crm_activity_automation_runs.rule_id",

@@ -2235,6 +2235,20 @@ CREATE TRIGGER crm_activity_automation_due_delay_guard
   json_extract(v.state,'$.due_after_seconds'))))
  BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_DUE_POLICY_INVALID'); END;
 
+CREATE TABLE crm_activity_automation_action_failures (
+ tenant TEXT NOT NULL,
+ run_seq INTEGER NOT NULL,
+ action_number INTEGER NOT NULL,
+ run_attempt INTEGER NOT NULL,
+ failure_kind TEXT NOT NULL CHECK(failure_kind IN ('rejected','retryable','unknown')),
+ error_code TEXT NOT NULL CHECK(length(error_code) BETWEEN 1 AND 120),
+ failed_at_unix_millis INTEGER NOT NULL CHECK(failed_at_unix_millis>0),
+ retry_not_before_unix_millis INTEGER NOT NULL CHECK(retry_not_before_unix_millis>=failed_at_unix_millis),
+ PRIMARY KEY(tenant,run_seq,action_number,run_attempt),
+ FOREIGN KEY(tenant,run_seq,action_number,run_attempt)
+  REFERENCES crm_activity_automation_action_admissions(tenant,run_seq,action_number,run_attempt)
+);
+
 -- Per-effect cap is derived from the exact published revision and actual
 -- admission journal. It may restrict, but never extend, the pinned rule cap.
 CREATE VIEW crm_activity_automation_action_budget AS
@@ -2245,16 +2259,22 @@ CREATE VIEW crm_activity_automation_action_budget AS
  CASE WHEN a.graph_task_intents_json='[]' THEN a.attempt_count ELSE
  (SELECT COUNT(*) FROM crm_activity_automation_action_admissions d
  WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number) END AS attempts,
- EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key) AS receipt_exists
+ EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key) AS receipt_exists,
+ CASE WHEN a.graph_task_intents_json='[]' THEN a.next_attempt_at_unix_millis
+ ELSE COALESCE((SELECT f.retry_not_before_unix_millis FROM crm_activity_automation_action_failures f
+ WHERE f.tenant=i.tenant AND f.run_seq=i.run_seq AND f.action_number=i.action_number
+ AND f.run_attempt=(SELECT MAX(j.run_attempt) FROM crm_activity_automation_action_admissions j
+ WHERE j.tenant=i.tenant AND j.run_seq=i.run_seq AND j.action_number=i.action_number)),0)
+ END AS retry_not_before_unix_millis
  FROM crm_activity_automation_action_intents i
  JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
  LEFT JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version;
 
 -- An exhausted effect blocks its descendants, not an independent ready sibling.
--- Readiness here concerns only original confirmations and admission budgets;
--- the existing authority, time, approval and lease guards remain mandatory.
+-- The earliest eligible action deadline is independent of other branches.
+-- Authority, approval, capacity and the coordination lease remain mandatory.
 CREATE VIEW crm_activity_automation_action_budget_ready AS
- SELECT b.tenant,b.run_seq,b.action_number
+ SELECT b.tenant,b.run_seq,b.action_number,b.retry_not_before_unix_millis
  FROM crm_activity_automation_action_budget b
  JOIN crm_activity_automation_action_dependencies_ready d
  ON d.tenant=b.tenant AND d.run_seq=b.run_seq AND d.action_number=b.action_number
@@ -2296,7 +2316,7 @@ WHEN NOT EXISTS(
  AND a.lease_until_unix_millis>unixepoch('now')*1000
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b
  WHERE b.tenant=i.tenant AND b.run_seq=i.run_seq AND b.action_number=i.action_number
- AND b.attempts<b.attempt_limit)
+ AND b.attempts<b.attempt_limit AND b.retry_not_before_unix_millis<=unixepoch('now')*1000)
  AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies_ready d
  WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number))
@@ -2389,19 +2409,6 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_GATE_NOT_READY'); END;
 -- An effect failure is an immutable outcome of a specific admission, not
 -- a copy of the parent run's latest error on every node. The same D1 write
 -- that releases the parent lease journals the one unreceipted effect.
-CREATE TABLE crm_activity_automation_action_failures (
- tenant TEXT NOT NULL,
- run_seq INTEGER NOT NULL,
- action_number INTEGER NOT NULL,
- run_attempt INTEGER NOT NULL,
- failure_kind TEXT NOT NULL CHECK(failure_kind IN ('rejected','retryable','unknown')),
- error_code TEXT NOT NULL CHECK(length(error_code) BETWEEN 1 AND 120),
- failed_at_unix_millis INTEGER NOT NULL CHECK(failed_at_unix_millis>0),
- retry_not_before_unix_millis INTEGER NOT NULL CHECK(retry_not_before_unix_millis>=failed_at_unix_millis),
- PRIMARY KEY(tenant,run_seq,action_number,run_attempt),
- FOREIGN KEY(tenant,run_seq,action_number,run_attempt)
-  REFERENCES crm_activity_automation_action_admissions(tenant,run_seq,action_number,run_attempt)
-);
 CREATE TRIGGER crm_activity_automation_action_failure_guard
 BEFORE INSERT ON crm_activity_automation_action_failures
 WHEN NOT EXISTS(
@@ -2430,16 +2437,9 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_FAILURE_IMMUTABLE'); END;
 CREATE TRIGGER crm_activity_automation_action_failure_retained
 BEFORE DELETE ON crm_activity_automation_action_failures
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_FAILURE_RETAINED'); END;
--- Persist each failed admission before advancing any independent sibling.
--- If the Worker dies before releasing the round, never retry before the
--- recorded failure deadline; a live lease remains authoritative.
-CREATE TRIGGER crm_activity_automation_action_failure_deadline
-AFTER INSERT ON crm_activity_automation_action_failures
-BEGIN
- UPDATE crm_activity_automation_runs
- SET next_attempt_at_unix_millis=max(next_attempt_at_unix_millis,NEW.retry_not_before_unix_millis)
- WHERE tenant=NEW.tenant AND seq=NEW.run_seq AND attempt_count=NEW.run_attempt;
-END;
+-- The immutable latest failure is itself the retry-time fence. Do not copy
+-- its deadline into a shared maximum: a crash before round release cannot
+-- erase the journal or delay another eligible branch.
 
 -- Exact operator lookup of an admission request, scoped by tenant.
 CREATE INDEX crm_activity_automation_action_admission_request

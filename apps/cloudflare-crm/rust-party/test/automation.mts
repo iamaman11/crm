@@ -30,6 +30,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
  const interaction=InteractionService.method;
  const tasks=TaskService.method;
  const member=MemberService.method;
+ const awaitGraphRetry=async(ruleId:string)=>{
+   const [state]=await sql("SELECT MIN(d.retry_not_before_unix_millis) deadline,unixepoch('now')*1000 now FROM crm_activity_automation_action_budget_ready d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? AND a.status='pending'","tenant-a",ruleId);
+   assert.ok(state?.deadline!==null&&state?.deadline!==undefined,"expected an eligible graph action");
+   const remaining=Number(state.deadline)-Number(state.now);
+   assert.ok(remaining<=12000,"fixture retry deadline exceeds its declared bound");
+   if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));
+ };
  // W10 durable drafts: no published rule until an explicit, exact-revision publication.
  await (async function durableDrafts() {
    const suffix=randomUUID(),ruleId="w10-durable-draft-"+suffix;
@@ -1709,7 +1716,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(partialRun.actionEvidence.map(node=>node.taskId),partialPreview.body.hypotheticalEffects.map(node=>node.taskId));
    assert.ok(partialRun.actionEvidence[0]?.confirmedRequestId);assert.ok(!partialRun.actionEvidence[1]?.confirmedRequestId);
    assert.equal((await fixtureRpc(dispatch,tasks.completeTask,knownService,{taskId:partialSource,precondition:{expectedVersion:1n,idempotencyKey:"complete-graph-source-"+suffix}})).status,200);
-   await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",overdueRuleId,partialSource);
+   await awaitGraphRetry(overdueRuleId);
    await reloadAutomationWorker();await tick();
    const stopped=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,partialRead)).body.run;
    assert.equal(stopped?.actionEvidence[0]?.confirmedRequestId,partialRun.actionEvidence[0]?.confirmedRequestId);
@@ -2165,8 +2172,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(pinnedRead.actionEvidence.map(node=>node.retryDelaySeconds),[5n,7n]);
    assert.deepEqual(await simulationCounts(),pinnedReadBefore);
    assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",secondTask),[]);
-   // Advance the local fixture clock fence, preserving attempt count and errors.
-   await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",serialRuleId);
+   // Respect the original action deadline, including after rule publication.
+   await awaitGraphRetry(serialRuleId);
    // Lose the second confirmation after the original Task owner commits.
    // The first confirmation and both receipts must survive worker reload.
    await sql("CREATE TRIGGER fixture_fail_serial_confirmation BEFORE INSERT ON crm_activity_automation_action_confirmations WHEN NEW.action_number=2 BEGIN SELECT RAISE(ABORT,'fixture second confirmation unavailable'); END");
@@ -2294,7 +2301,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
        key:"step-"+(index+1),dependsOn:[index===0?"primary":"step-"+index],
        subject:"Independent budget "+index,priority:1 as const,retryAttemptLimit:2n
      }));
-     const candidate={...serialRule,ruleId,retryAttemptLimit:2n,draftActions};
+     const candidate={...serialRule,ruleId,retryAttemptLimit:2n,retryDelaySeconds:1n,draftActions};
      const draft=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate,baseVersion:0n,precondition:key("independent-budget-save")});
      assert.equal(draft.status,200,formatRpcFailure(draft));
      const published=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{ruleId,draftVersion:1n,precondition:key("independent-budget-publish")});
@@ -2311,7 +2318,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
        assert.deepEqual(run.actionEvidence.map(node=>node.attemptLimit),Array(7).fill(2n));
        assert.equal(run.actionEvidence.filter(node=>node.confirmedRequestId).length,failedNode-1);
        assert.equal(run.actionEvidence[failedNode-1]?.attemptCount,1n);
-       await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",ruleId);
+       await awaitGraphRetry(ruleId);
      }
      await reloadAutomationWorker();
      const done=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
@@ -2329,7 +2336,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // admission or authorize a join whose original receipt is missing.
    await (async function verifyIndependentExhaustion(){
      const ruleId="w10-independent-exhaustion-"+suffix;
-     const candidate={...serialRule,ruleId,retryAttemptLimit:2n,draftActions:[
+     const candidate={...serialRule,ruleId,retryAttemptLimit:2n,retryDelaySeconds:1n,draftActions:[
        {key:"a-stop",dependsOn:["primary"],subject:"Exhausted branch",priority:1 as const,retryAttemptLimit:1n},
        {key:"b-recover",dependsOn:["primary"],subject:"Recoverable branch",priority:1 as const,retryAttemptLimit:2n},
        {key:"c-child",dependsOn:["b-recover"],subject:"Independent continuation",priority:1 as const},
@@ -2349,8 +2356,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.deepEqual(partial.actionEvidence.map(node=>node.phase),[5,6,1,2,2]);
      assert.deepEqual(partial.actionEvidence.map(node=>node.attemptCount),[1n,1n,1n,0n,0n]);
      assert.equal((await stopped()).body.summary?.total,0n);
-     // Advance the existing coordination retry fixture, not the action counts.
-     await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",ruleId);
+     await awaitGraphRetry(ruleId);
      await reloadAutomationWorker();
      assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request)).status>=400);
      const final=(await read()).body.run;assert.ok(final);
@@ -2364,6 +2370,45 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request)).status>=400);
      assert.equal((await read()).body.run?.attemptCount,2n);
      console.log(JSON.stringify({event:"crm.native-w10-independent-exhaustion",result:"PASS",exhausted_branch_unchanged:true,independent_branch_recovered:true,descendant_completed:true,join_blocked:true,stopped_queue:true}));
+   })();
+
+   // Distinct retry deadlines are enforced across coordination rounds.
+   // The long branch is deliberately not advanced; no artificial parent
+   // deadline reset can admit it before its immutable failure deadline.
+   await (async function verifyIndependentDeadlines(){
+     const ruleId="w10-independent-deadlines-"+suffix;
+     const candidate={...serialRule,ruleId,retryAttemptLimit:3n,draftActions:[
+       {key:"a-long",dependsOn:["primary"],subject:"Long retry",priority:1 as const,retryDelaySeconds:3600n},
+       {key:"b-short",dependsOn:["primary"],subject:"Short retry",priority:1 as const,retryDelaySeconds:1n},
+       {key:"c-child",dependsOn:["b-short"],subject:"Independent child",priority:1 as const},
+       {key:"d-join",dependsOn:["a-long","c-child"],subject:"Waiting join",priority:1 as const}
+     ]};
+     const draft=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate,baseVersion:0n,precondition:key("independent-deadline-save")});
+     assert.equal(draft.status,200,formatRpcFailure(draft));
+     const published=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{ruleId,draftVersion:1n,precondition:key("independent-deadline-publish")});
+     assert.equal(published.status,200,formatRpcFailure(published));
+     const request={ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("independent-deadline-run")};
+     const read=()=>fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:sourceId});
+     await sql("CREATE TRIGGER fixture_fail_independent_deadlines BEFORE INSERT ON crm_activity_task_receipts WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key AND i.action_number IN (2,3) AND a.rule_id LIKE 'w10-independent-deadlines-%') BEGIN SELECT RAISE(ABORT,'fixture independent deadlines'); END");
+     try{assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request)).status>=400);}
+     finally{await sql("DROP TRIGGER fixture_fail_independent_deadlines");}
+     const partial=(await read()).body.run;assert.ok(partial);
+     const long=partial.actionEvidence[1]!.admissions[0]!,short=partial.actionEvidence[2]!.admissions[0]!;
+     assert.equal(long.retryNotBeforeUnixMillis-long.failedAtUnixMillis,3600000n);
+     assert.equal(short.retryNotBeforeUnixMillis-short.failedAtUnixMillis,1000n);
+     assert.equal(partial.nextAttemptAtUnixMillis,short.retryNotBeforeUnixMillis);
+     await awaitGraphRetry(ruleId);
+     await reloadAutomationWorker();
+     assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request)).status>=400);
+     const progressed=(await read()).body.run;assert.ok(progressed);
+     assert.equal(progressed.attemptCount,2n);
+     assert.equal(progressed.nextAttemptAtUnixMillis,long.retryNotBeforeUnixMillis);
+     assert.deepEqual(progressed.actionEvidence.map(node=>node.attemptCount),[1n,1n,2n,1n,0n]);
+     assert.deepEqual(progressed.actionEvidence.map(node=>Boolean(node.confirmedRequestId)),[true,false,true,true,false]);
+     assert.deepEqual(progressed.actionEvidence[1]?.admissions,partial.actionEvidence[1]?.admissions);
+     assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request)).status>=400);
+     assert.equal((await read()).body.run?.attemptCount,2n);
+     console.log(JSON.stringify({event:"crm.native-w10-independent-action-deadlines",result:"PASS",short_branch_recovered:true,long_branch_not_admitted:true,join_blocked:true,earliest_deadline:true,reload:true}));
    })();
 
    // A lost failure acknowledgement is not proof of either success or failure.
@@ -2489,7 +2534,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    await assert.rejects(()=>sql("UPDATE crm_activity_automation_runs SET graph_task_intents_json='[]' WHERE tenant=? AND rule_id=?","tenant-a",dagRuleId),/AUTOMATION_ACTION_INTENT_IMMUTABLE/);
    assert.deepEqual(await sql("SELECT d.action_number FROM crm_activity_automation_action_dependencies_ready d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? AND d.action_number=4","tenant-a",dagRuleId),[]);
    assert.deepEqual(await sql("SELECT d.action_number FROM crm_activity_automation_action_admissions d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? AND d.action_number=4","tenant-a",dagRuleId),[]);
-   await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",dagRuleId);
+   await awaitGraphRetry(dagRuleId);
    await reloadAutomationWorker();
    // A first failure of the join is still a first effect failure, even
    // though this is already the second parent attempt.
@@ -2515,7 +2560,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(failures.map(f=>[f.action_number,f.run_attempt]),[[2,1],[4,2]]);
    assert.deepEqual(failures.map(f=>Number(f.retry_not_before_unix_millis)-Number(f.failed_at_unix_millis)),[5000,5000]);
    await assert.rejects(()=>sql("UPDATE crm_activity_automation_action_failures SET error_code='tampered' WHERE tenant=? AND run_seq=(SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?)","tenant-a","tenant-a",dagRuleId),/AUTOMATION_ACTION_FAILURE_IMMUTABLE/);
-   await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",dagRuleId);
+   await awaitGraphRetry(dagRuleId);
    await reloadAutomationWorker();
    const dagRun=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,dagRequest);
    assert.equal(dagRun.status,200,formatRpcFailure(dagRun));
@@ -2603,7 +2648,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.ok(partial[0]?.original_request_id);assert.ok(!partial[1]?.original_request_id);
      const partialRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:approvedGraphId,interactionId:sourceId})).body.run;
      assert.equal(partialRun?.approvalGate?.status,3);
-     await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",approvedGraphId);
+     await awaitGraphRetry(approvedGraphId);
      await reloadAutomationWorker();await tick();
      const complete=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:approvedGraphId,interactionId:sourceId})).body.run;
      assert.equal(complete?.status,2);assert.equal(complete?.approvalGate?.status,9);
