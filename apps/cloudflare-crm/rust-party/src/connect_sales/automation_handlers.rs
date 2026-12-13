@@ -1118,6 +1118,8 @@ impl AutomationV2Service {
                     key: node.key.clone(),
                     depends_on: node.depends_on.clone(),
                     subject: node.subject.clone(),
+                    target_action_key: (!node.target_action_key.is_empty())
+                        .then(|| node.target_action_key.clone()),
                     description_patch: node.description_patch.clone(),
                     clear_due: node.clear_due,
                     priority,
@@ -1845,6 +1847,7 @@ impl AutomationV2Service {
                         key: node.key,
                         depends_on: node.depends_on,
                         subject: node.subject,
+                        target_action_key: node.target_action_key.unwrap_or_default(),
                         description_patch: node.description_patch,
                         clear_due: node.clear_due,
                         priority: match node.priority {

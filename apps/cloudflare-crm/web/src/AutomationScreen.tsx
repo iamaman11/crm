@@ -66,9 +66,11 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Допусков с неизвестным исходом":["Admissions with unknown outcome","Dopuszczenia z nieznanym wynikiem"],
   "Исполнитель попытки":["Attempt actor","Wykonawca próby"],
   "Время допуска":["Admission time","Czas dopuszczenia"],
-  "Изменить основную задачу":["Update the primary task","Zmień główne zadanie"],
+  "Изменить задачу":["Update task","Zmień zadanie"],
   "Не изменять":["Keep unchanged","Bez zmian"],
   "Изменить описание":["Change description","Zmień opis"],
+  "Целевая задача действия":["Target task","Zadanie docelowe"],
+  "Основная задача":["Primary task","Główne zadanie"],
   "Новое название (пусто — не изменять)":["New subject (empty keeps it)","Nowa nazwa (puste bez zmian)"],
   "Новое описание (пусто — очистить)":["New description (empty clears it)","Nowy opis (puste usuwa opis)"],
   "Очистить срок":["Clear due date","Usuń termin"],
@@ -984,7 +986,7 @@ function revisionFields(rule:AutomationRule):[string,string][] {
     ["Клиент импорта",rule.importAccountId||"—"],
     ["Условия",conditions],
     ["Граф черновика",rule.draftActions.map(node=>
-      node.key+" ["+node.dependsOn.join(", ")+"] "+(node.kind===AutomationActionKind.UPDATE_TASK?"Изменить основную задачу · ":"")+JSON.stringify(node.subject)+" · "+
+      node.key+" ["+node.dependsOn.join(", ")+"] "+(node.kind===AutomationActionKind.UPDATE_TASK?"Изменить задачу · ":"")+JSON.stringify(node.subject)+" · "+
       (node.priority?actionPriorityLabel(node.priority):"Как в правиле")+" · "+
       (node.dueAfterSeconds>0n?node.dueAfterSeconds.toString()+" сек.":"Как в правиле")+" · "+
       (node.waitForCompletion?(node.completionJoinAny?"Достаточно завершения любой предыдущей задачи":"Ждать завершения предыдущих задач")+" · ":"")+
@@ -1523,7 +1525,7 @@ function nodeApprovalDraft(policy?:AutomationRule["approvalPolicy"]):NodeApprova
     escalationSlot:String(policy?.escalationSlot??0n),escalationApprover:policy?.escalationApprover??"",escalationAfter:String(policy?.escalationAfterSeconds??0n)};
 }
 
-const actionGraphDraft=(rule:AutomationRule)=>rule.draftActions.map(node=>({kind:node.kind===AutomationActionKind.UPDATE_TASK?AutomationActionKind.UPDATE_TASK:AutomationActionKind.CREATE_TASK,key:node.key,dependencies:node.dependsOn.join(", "),subject:node.subject,descriptionPatch:node.descriptionPatch,clearDue:node.clearDue,priority:node.priority,due:node.dueAfterSeconds.toString(),reminder:node.reminderAfterSeconds?.toString()??"",owner:node.ownerTeamId?"team:"+node.ownerTeamId:node.assigneeEmail,waitForCompletion:node.waitForCompletion,completionJoinAny:node.completionJoinAny,startAfter:node.startAfterSeconds.toString(),retry:node.retryDelaySeconds.toString(),attempts:node.retryAttemptLimit.toString(),approval:nodeApprovalDraft(node.approvalPolicy)}));
+const actionGraphDraft=(rule:AutomationRule)=>rule.draftActions.map(node=>({kind:node.kind===AutomationActionKind.UPDATE_TASK?AutomationActionKind.UPDATE_TASK:AutomationActionKind.CREATE_TASK,key:node.key,dependencies:node.dependsOn.join(", "),subject:node.subject,targetActionKey:node.targetActionKey,descriptionPatch:node.descriptionPatch,clearDue:node.clearDue,priority:node.priority,due:node.dueAfterSeconds.toString(),reminder:node.reminderAfterSeconds?.toString()??"",owner:node.ownerTeamId?"team:"+node.ownerTeamId:node.assigneeEmail,waitForCompletion:node.waitForCompletion,completionJoinAny:node.completionJoinAny,startAfter:node.startAfterSeconds.toString(),retry:node.retryDelaySeconds.toString(),attempts:node.retryAttemptLimit.toString(),approval:nodeApprovalDraft(node.approvalPolicy)}));
 
 export function AutomationScreen({initialInteractionId="",initialScheduleAccountId="",locale="ru-RU",initialHistoryView="",workspace}:{initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string;initialHistoryView?:string;workspace?:WorkspaceSettings|undefined}) {
   const processTextLabel=workspace?.values?.processTextField??"";
@@ -1541,7 +1543,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const validationGeneration=useRef(0);
   const [draftId,setDraftId]=useState<string>(newId);
   const [draftVersion,setDraftVersion]=useState<bigint>();
-  const [draftActions,setDraftActions]=useState<{kind:AutomationActionKind;key:string;dependencies:string;subject:string;descriptionPatch:string|undefined;clearDue:boolean;priority:TaskPriority;due:string;reminder:string;retry:string;attempts:string;owner:string;waitForCompletion:boolean;completionJoinAny:boolean;startAfter:string;approval:NodeApprovalDraft}[]>([]);
+  const [draftActions,setDraftActions]=useState<{kind:AutomationActionKind;key:string;dependencies:string;subject:string;targetActionKey:string;descriptionPatch:string|undefined;clearDue:boolean;priority:TaskPriority;due:string;reminder:string;retry:string;attempts:string;owner:string;waitForCompletion:boolean;completionJoinAny:boolean;startAfter:string;approval:NodeApprovalDraft}[]>([]);
   const [draftCursor,setDraftCursor]=useState("");
   const [subject,setSubject]=useState("");
   const [processTextValue,setProcessTextValue]=useState("");
@@ -1731,7 +1733,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     recoveryMutation.busy||recoveryMutation.pending;
   const addDraftAction=()=>{
     if(pending||actionSource)return;
-    setDraftActions(old=>old.length>=15?old:[...old,{kind:AutomationActionKind.CREATE_TASK,key:"",dependencies:"primary",subject:"",descriptionPatch:undefined,clearDue:false,priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",retry:"0",attempts:"0",owner:"",waitForCompletion:false,completionJoinAny:false,startAfter:"0",approval:nodeApprovalDraft()}]);
+    setDraftActions(old=>old.length>=15?old:[...old,{kind:AutomationActionKind.CREATE_TASK,key:"",dependencies:"primary",subject:"",targetActionKey:"",descriptionPatch:undefined,clearDue:false,priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",retry:"0",attempts:"0",owner:"",waitForCompletion:false,completionJoinAny:false,startAfter:"0",approval:nodeApprovalDraft()}]);
     changedRule();
   };
   const changeDraftLink=(key:string,index:number,connect:boolean)=>{
@@ -1966,7 +1968,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 ...(localSeries?{scheduleTimezone:scheduleTimezone.trim(),scheduleLocalStart}:{})}:{})}:{}),
             ...(importFinished?{importAccountId:scheduleAccount.trim()}:{}),
             dueAfterSeconds:BigInt(seconds),reminderAfterSeconds:BigInt(reminderSeconds),waitAfterSeconds:BigInt(executionSeconds),
-            draftActions:draftActions.map(node=>({kind:node.kind,key:node.key.trim(),dependsOn:dependencyKeys(node.dependencies),subject:node.subject.trim(),...(node.descriptionPatch===undefined?{}:{descriptionPatch:node.descriptionPatch}),clearDue:node.clearDue,priority:node.priority,dueAfterSeconds:BigInt(node.due||"0"),retryDelaySeconds:BigInt(node.retry||"0"),retryAttemptLimit:BigInt(node.attempts||"0"),
+            draftActions:draftActions.map(node=>({kind:node.kind,key:node.key.trim(),dependsOn:dependencyKeys(node.dependencies),subject:node.subject.trim(),targetActionKey:node.targetActionKey,...(node.descriptionPatch===undefined?{}:{descriptionPatch:node.descriptionPatch}),clearDue:node.clearDue,priority:node.priority,dueAfterSeconds:BigInt(node.due||"0"),retryDelaySeconds:BigInt(node.retry||"0"),retryAttemptLimit:BigInt(node.attempts||"0"),
               ...(node.reminder===""?{}:{reminderAfterSeconds:BigInt(node.reminder)}),
               assigneeEmail:node.owner.startsWith("team:")?"":node.owner,ownerTeamId:node.owner.startsWith("team:")?node.owner.slice(5):"",waitForCompletion:node.waitForCompletion,completionJoinAny:node.completionJoinAny,startAfterSeconds:BigInt(node.startAfter||"0"),
               ...(node.approval.mode===AutomationApprovalMode.UNSPECIFIED?{}:{approvalPolicy:{
@@ -2108,11 +2110,18 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               return <fieldset key={index} id={"automation-edit-action-"+index} tabIndex={-1}>
               <legend>{index+1}</legend>
               <SelectField label={tr("Операция владельца")} value={node.kind} disabled={pending}
-                onChange={event=>{const kind=Number(event.target.value) as AutomationActionKind;setDraftActions(old=>old.map((n,i)=>i===index?{...n,kind,...(kind===AutomationActionKind.UPDATE_TASK?{dependencies:"primary",priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",owner:"",waitForCompletion:false,completionJoinAny:false}:{descriptionPatch:undefined,clearDue:false})}:n));changedRule();}}>
+                onChange={event=>{const kind=Number(event.target.value) as AutomationActionKind;setDraftActions(old=>old.map((n,i)=>i===index?{...n,kind,...(kind===AutomationActionKind.UPDATE_TASK?{dependencies:"primary",priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",owner:"",waitForCompletion:false,completionJoinAny:false}:{targetActionKey:"",descriptionPatch:undefined,clearDue:false})}:n));changedRule();}}>
                 <option value={AutomationActionKind.CREATE_TASK}>{tr("Создать задачу")}</option>
-                <option value={AutomationActionKind.UPDATE_TASK}>{tr("Изменить основную задачу")}</option>
+                <option value={AutomationActionKind.UPDATE_TASK}>{tr("Изменить задачу")}</option>
               </SelectField>
-              {node.kind===AutomationActionKind.UPDATE_TASK&&<p>{tr("Каждое изменение зависит от предыдущей версии задачи.")}</p>}
+              {node.kind===AutomationActionKind.UPDATE_TASK&&<>
+                <p>{tr("Каждое изменение зависит от предыдущей версии задачи.")}</p>
+                <SelectField label={tr("Целевая задача действия")} value={node.targetActionKey} disabled={pending}
+                  onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,targetActionKey:event.target.value}:n));changedRule();}}>
+                  <option value="">{tr("Основная задача")}</option>
+                  {draftActions.filter((candidate,i)=>i!==index&&candidate.kind===AutomationActionKind.CREATE_TASK&&candidate.key.trim()).map(candidate=><option key={candidate.key} value={candidate.key.trim()}>{candidate.subject||candidate.key}</option>)}
+                </SelectField>
+              </>}
               <TextField label={tr("Ключ действия")} value={node.key} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,key:event.target.value}:n));changedRule();}}/>
               <TextField label={tr("Зависимости (ключи через запятую)")} value={node.dependencies} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,dependencies:event.target.value}:n));changedRule();}}/>
               <label><input type="checkbox" checked={node.waitForCompletion} disabled={pending||node.kind===AutomationActionKind.UPDATE_TASK}
@@ -2613,7 +2622,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <h3>{tr("Действия запуска")}</h3>
           {run.actionEvidence.length===0?<p>{tr("Исполняемые действия отсутствуют")}</p>:
             <ol>{run.actionEvidence.map(action=><li key={action.actionNumber}>
-              {action.kind===AutomationActionKind.CREATE_TASK?tr("Создать задачу"):action.kind===AutomationActionKind.UPDATE_TASK?tr("Изменить основную задачу"):tr("Неизвестный тип действия")} · {action.taskId} · {tr("Попыток исполнения")}: {action.attemptCount.toString()}
+              {action.kind===AutomationActionKind.CREATE_TASK?tr("Создать задачу"):action.kind===AutomationActionKind.UPDATE_TASK?tr("Изменить задачу"):tr("Неизвестный тип действия")} · {action.taskId} · {tr("Попыток исполнения")}: {action.attemptCount.toString()}
               {action.kind===AutomationActionKind.UPDATE_TASK&&<p>{tr("Целевой ресурс")}: {action.resourceId} · {tr("Версия")} {action.expectedResourceVersion.toString()}</p>}
               {action.taskSubject&&<p>{tr("Закреплённое действие")}: {action.taskSubject} · {tr(actionPriorityLabel(action.taskPriority))}
                 {action.dueAfterSeconds>0n&&<> · {tr("Относительный срок")}: {action.dueAfterSeconds.toString()} {tr("сек.")}</>}</p>}

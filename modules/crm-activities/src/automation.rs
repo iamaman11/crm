@@ -709,6 +709,9 @@ pub struct TaskActionNode {
     pub key: String,
     pub depends_on: Vec<String>,
     pub subject: String,
+    // UpdateTask: absent selects primary; otherwise a named creation node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_action_key: Option<String>,
     // UpdateTask: absent = Keep, empty = Clear, nonempty = Set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description_patch: Option<String>,
@@ -852,7 +855,10 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
         node.target_override()?;
         crate::domain::validate_optional_description(node.description_patch.as_deref())?;
         if (node.kind != TaskActionKind::UpdateTask
-            && (node.description_patch.is_some() || node.clear_due))
+            && (node.description_patch.is_some()
+                || node.clear_due
+                || node.target_action_key.is_some()))
+            || node.target_action_key.as_deref() == Some(PRIMARY)
             || (node.clear_due && node.due_after_seconds.is_some())
             || (node.kind == TaskActionKind::UpdateTask
                 && node.subject.is_empty()
@@ -923,13 +929,19 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
     }
     // Mutations of one resource must form a single explicit dependency
     // chain. The published order pins CAS versions; no runtime rebasing.
-    let mut previous = PRIMARY;
+    let mut previous = BTreeMap::from([(PRIMARY, PRIMARY)]);
     for node in &ordered {
-        if node.kind == TaskActionKind::UpdateTask {
-            if !node.depends_on.iter().any(|key| key == previous) {
+        if node.kind == TaskActionKind::CreateTask {
+            previous.insert(node.key.as_str(), node.key.as_str());
+        } else {
+            let target = node.target_action_key.as_deref().unwrap_or(PRIMARY);
+            let prior = previous
+                .get(target)
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"))?;
+            if !node.depends_on.iter().any(|key| key.as_str() == *prior) {
                 return Err(invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"));
             }
-            previous = &node.key;
+            previous.insert(target, node.key.as_str());
         }
     }
     Ok(ordered)
@@ -970,7 +982,7 @@ impl PlannedAutomationTask {
             completion_join_any: false,
             start_after_seconds: None,
         }];
-        let mut primary_revision = 0;
+        let mut revisions = BTreeMap::from([(PRIMARY, 0_usize)]);
         for node in ordered {
             let identity = serde_json::to_vec(&(self.task_id.as_str(), node.key.as_str()))
                 .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
@@ -989,7 +1001,19 @@ impl PlannedAutomationTask {
                 .collect::<Result<Vec<_>, _>>()?;
             identities.insert(node.key.clone(), task_id.clone());
             let update = node.kind == TaskActionKind::UpdateTask;
-            let base = &effects[if update { primary_revision } else { 0 }];
+            let target_key = node.target_action_key.as_deref().unwrap_or(PRIMARY);
+            let base = &effects[if update {
+                *revisions.get(target_key).ok_or_else(|| {
+                    invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID")
+                })?
+            } else {
+                0
+            }];
+            let resource_id = if update {
+                base.resource_id.clone()
+            } else {
+                task_id.clone()
+            };
             let expected_resource_version = if update {
                 base.expected_resource_version + 1
             } else {
@@ -1002,17 +1026,14 @@ impl PlannedAutomationTask {
             };
             let target = node.target_override()?.unwrap_or_else(|| base.target.clone());
             let priority = node.priority.map_or(base.priority, TaskPriority::from);
-            if update {
-                primary_revision = effects.len();
-            }
+            revisions.insert(
+                if update { target_key } else { node.key.as_str() },
+                effects.len(),
+            );
             effects.push(PlannedTaskEffect {
                 kind: node.kind,
                 key: node.key.clone(),
-                resource_id: if node.kind == TaskActionKind::UpdateTask {
-                    self.task_id.clone()
-                } else {
-                    task_id.clone()
-                },
+                resource_id,
                 expected_resource_version,
                 task_id,
                 depends_on,
@@ -1695,6 +1716,7 @@ mod tests {
             key: key.into(),
             depends_on: dependencies.iter().map(|value| (*value).into()).collect(),
             subject: format!("Task {key}"),
+            target_action_key: None,
             description_patch: None,
             clear_due: false,
             priority: None,
@@ -1822,6 +1844,7 @@ mod tests {
             key: key.into(),
             depends_on: dependencies.iter().map(|value| (*value).into()).collect(),
             subject: "Follow up".into(),
+            target_action_key: None,
             description_patch: None,
             clear_due: false,
             priority: None,

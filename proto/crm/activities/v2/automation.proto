@@ -827,7 +827,7 @@ message AutomationSimulationTaskNode {
   int64 start_after_seconds = 13;
   // Requires wait_for_completion and at least two dependencies.
   bool completion_join_any = 14;
-  // UNSPECIFIED means CreateTask. UpdateTask modifies the primary Task.
+  // UNSPECIFIED means CreateTask. UpdateTask modifies a selected graph Task.
   // Each update must depend on its previous revision-producing action.
   // Empty subject, absent priority or owner means Keep; a patch is required.
   AutomationActionKind kind = 15;
@@ -835,6 +835,8 @@ message AutomationSimulationTaskNode {
   optional string description_patch = 16;
   // UpdateTask only: clear due date instead of setting a relative deadline.
   bool clear_due = 17;
+  // UpdateTask: empty selects primary, otherwise the key of a creation node.
+  string target_action_key = 18;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;

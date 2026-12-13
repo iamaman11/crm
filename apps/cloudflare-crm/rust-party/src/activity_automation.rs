@@ -513,20 +513,25 @@ impl RunRow {
                             }
                             ActionKind::UpdateTask => {
                                 index > 0
-                                    && action.resource_id == self.task_id
                                     && action.effect_key != action.resource_id
+                                    && actions[..index].iter().any(|prior| {
+                                        prior.action_kind == ActionKind::CreateTask
+                                            && prior.resource_id == action.resource_id
+                                    })
                                     && action.expected_resource_version
                                         == 1 + actions[..index]
                                             .iter()
-                                            .filter(|prior| prior.action_kind == ActionKind::UpdateTask)
+                                            .filter(|prior| {
+                                                prior.action_kind == ActionKind::UpdateTask
+                                                    && prior.resource_id == action.resource_id
+                                            })
                                             .count() as i64
-                                    && action.depends_on_task_ids.contains(
-                                        &actions[..index]
-                                            .iter()
-                                            .rfind(|prior| prior.action_kind == ActionKind::UpdateTask)
-                                            .unwrap_or(&actions[0])
-                                            .effect_key,
-                                    )
+                                    && actions[..index]
+                                        .iter()
+                                        .rfind(|prior| prior.resource_id == action.resource_id)
+                                        .is_some_and(|prior| {
+                                            action.depends_on_task_ids.contains(&prior.effect_key)
+                                        })
                                     && (0..=1).contains(&action.clear_due)
                                     && (action.clear_due == 0 || action.due_delay_seconds == 0)
                                     && action.reminder_after_seconds == 0
@@ -2231,10 +2236,8 @@ const RUN_SELECT: &str = concat!(
     " WHERE tenant=a.tenant AND run_seq=a.seq ORDER BY seq) h) AS step_history_json,",
     "(SELECT json_group_array(json_object('action_number',e.action_number,'action_kind',e.action_kind,",
     "'capability_version',e.capability_version,",
-    "'effect_key',e.effect_key,'resource_id',CASE WHEN e.action_kind='update_task' THEN a.task_id ELSE e.effect_key END,",
-    "'expected_resource_version',CASE WHEN e.action_kind='update_task' THEN 1+(SELECT COUNT(*)",
-    " FROM crm_activity_automation_action_intents p WHERE p.tenant=e.tenant AND p.run_seq=e.run_seq",
-    " AND p.action_kind='update_task' AND p.action_number<e.action_number) ELSE 0 END,",
+    "'effect_key',e.effect_key,'resource_id',COALESCE(json_extract(e.intent_json,'$.resource_id'),e.effect_key),",
+    "'expected_resource_version',COALESCE(json_extract(e.intent_json,'$.expected_resource_version'),0),",
     "'intent_json',e.intent_json,'attempt_count',e.attempt_count,",
     "'description_patch',(SELECT json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].description_patch') FROM crm_activity_automation_rule_versions v",
@@ -4199,7 +4202,7 @@ fn graph_intents(
     primary: &activity_tasks::CreateInput,
     effects: &[PlannedTaskEffect],
 ) -> Result<String, ConnectError> {
-    let mut primary_description = primary.description.clone();
+    let mut descriptions = std::collections::BTreeMap::new();
     let intents = effects
         .iter()
         .skip(1)
@@ -4208,10 +4211,15 @@ fn graph_intents(
             value["id"] = json!(effect.task_id.as_str());
             value["subject"] = json!(effect.subject);
             if effect.kind == ActionKind::UpdateTask {
-                if let Some(description) = &effect.description_patch {
-                    primary_description = (!description.is_empty()).then(|| description.clone());
+                let description = descriptions
+                    .entry(effect.resource_id.as_str())
+                    .or_insert_with(|| primary.description.clone());
+                if let Some(patch) = &effect.description_patch {
+                    *description = (!patch.is_empty()).then(|| patch.clone());
                 }
-                value["description"] = json!(primary_description);
+                value["description"] = json!(description);
+                value["resource_id"] = json!(effect.resource_id.as_str());
+                value["expected_resource_version"] = json!(effect.expected_resource_version);
             }
             value["priority"] = json!(action_priority(effect.priority));
             let fields = value.as_object_mut().ok_or_else(storage)?;

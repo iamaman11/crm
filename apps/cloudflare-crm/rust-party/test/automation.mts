@@ -2490,7 +2490,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    await (async function verifyManualTaskUpdate(){
      const ruleId="w10-task-update-"+suffix;
      const update={key:"patch",kind:2,dependsOn:["primary"],subject:"",descriptionPatch:"",clearDue:true};
-     const candidate={...serialRule,ruleId,draftActions:[update,{key:"next",kind:2,dependsOn:["patch"],subject:"Final task "+suffix,priority:TaskPriority.URGENT}]};
+     const candidate={...serialRule,ruleId,draftActions:[update,{key:"next",kind:2,dependsOn:["patch"],subject:"Final task "+suffix,priority:TaskPriority.URGENT},
+       {key:"secondary",dependsOn:["primary"],subject:"Secondary task "+suffix},
+       {key:"secondary-patch",kind:2,targetActionKey:"secondary",dependsOn:["secondary"],subject:"Secondary updated "+suffix}]};
      for(const invalid of [
        {...candidate,draftActions:[{...update,dependsOn:[]}]},
        {...candidate,draftActions:[{key:"noop",kind:2,dependsOn:["primary"],subject:""}]},
@@ -2504,8 +2506,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal(saved.status,200,formatRpcFailure(saved));
      const plan=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,interactionId:sourceId});
      assert.equal(plan.status,200,formatRpcFailure(plan));
-     assert.deepEqual(plan.body.hypotheticalEffects.map(node=>node.kind),[1,2,2]);
-     const [primary,mutation,next]=plan.body.hypotheticalEffects;
+     assert.deepEqual(plan.body.hypotheticalEffects.map(node=>node.kind),[1,2,2,1,2]);
+     const [primary,mutation,next,secondary,secondaryPatch]=plan.body.hypotheticalEffects;
+     assert.ok(secondary&&secondaryPatch);
+     assert.equal(secondaryPatch.resourceId,secondary.taskId);
+     assert.equal(secondaryPatch.expectedResourceVersion,1n);
      assert.ok(primary&&mutation&&next);
      assert.equal(next.expectedResourceVersion,2n);
      assert.equal(next.resourceId,primary.taskId);
@@ -2540,6 +2545,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      const [nextReceipt]=await sql("SELECT state,original_request_id FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",next.taskId);
      assert.equal(JSON.parse(String(nextReceipt?.state)).version,3);
      assert.equal(nextReceipt?.original_request_id,ran.body.run?.actionEvidence[2]?.confirmedRequestId);
+     const [secondaryRecord]=await sql("SELECT version,state FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",secondary.taskId);
+     assert.equal(Number(secondaryRecord?.version),2);
+     assert.equal(JSON.parse(String(secondaryRecord?.state)).subject,"Secondary updated "+suffix);
+     const [secondaryReceipt]=await sql("SELECT state,original_request_id FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",secondaryPatch.taskId);
+     assert.equal(JSON.parse(String(secondaryReceipt?.state)).task_id,secondary.taskId);
+     assert.equal(secondaryReceipt?.original_request_id,ran.body.run?.actionEvidence[4]?.confirmedRequestId);
      await reloadAutomationWorker();
      const replay=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
      assert.equal(replay.status,200,formatRpcFailure(replay));
