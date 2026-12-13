@@ -977,11 +977,15 @@ impl AutomationV2Service {
         policy: &auto_wire::AutomationApprovalPolicy,
     ) -> Result<crm_activities::automation_approvals::ActionApprovalPolicy, ConnectError> {
         use auto_wire::AutomationApprovalMode as Mode;
-        use crm_activities::automation_approvals::{ActionApprovalPolicy, ApprovalMode, ApprovalPolicy};
+        use crm_activities::automation_approvals::{
+            ActionApprovalPolicy, ApprovalMode, ApprovalPolicy,
+        };
         let mode = match policy.mode {
             buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_SINGLE) => ApprovalMode::Single,
             buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_SERIAL) => ApprovalMode::Serial,
-            buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_PARALLEL) => ApprovalMode::Parallel,
+            buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_PARALLEL) => {
+                ApprovalMode::Parallel
+            }
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_APPROVAL_POLICY_INVALID",

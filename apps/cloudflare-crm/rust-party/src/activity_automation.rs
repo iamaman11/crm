@@ -5863,9 +5863,7 @@ pub(super) async fn decide_approval(
         None => run.approval_gate()?,
         Some(action) => action.approval_gate.clone(),
     }
-    .ok_or_else(|| {
-        ConnectError::failed_precondition("AUTOMATION_APPROVAL_GATE_NOT_CONFIGURED")
-    })?;
+    .ok_or_else(|| ConnectError::failed_precondition("AUTOMATION_APPROVAL_GATE_NOT_CONFIGURED"))?;
     let first = if delegating || gate.first_delegate.is_empty() {
         &gate.first_approver
     } else {
@@ -5906,10 +5904,11 @@ pub(super) async fn decide_approval(
             .push(json!(run.graph_task_intents_json));
     }
     if let Some(action) = &selected_action {
-        intent
-            .as_array_mut()
-            .ok_or_else(storage)?
-            .push(json!([action_number, action.effect_key, action.intent_json]));
+        intent.as_array_mut().ok_or_else(storage)?.push(json!([
+            action_number,
+            action.effect_key,
+            action.intent_json
+        ]));
     }
     if delegating {
         intent

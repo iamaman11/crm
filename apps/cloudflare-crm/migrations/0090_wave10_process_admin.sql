@@ -473,9 +473,19 @@ INSERT INTO sqlite_sequence(name,seq) SELECT 'crm_activity_automation_runs',seq 
 
 UPDATE sqlite_sequence SET seq=max(seq,COALESCE((SELECT seq FROM sqlite_sequence WHERE name='crm_activity_automation_runs_w10_old'),seq)) WHERE name='crm_activity_automation_runs';
 
+-- INSERT SELECT over an empty AUTOINCREMENT table can synthesize seq=0.
+-- Preserve the absence of the old allocator row as well as a nonzero high-water mark.
+DELETE FROM sqlite_sequence WHERE name='crm_activity_automation_runs' AND seq=0
+ AND NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='crm_activity_automation_runs_w10_old');
+
 INSERT INTO sqlite_sequence(name,seq) SELECT 'crm_activity_automation_step_history',seq FROM sqlite_sequence WHERE name='crm_activity_automation_step_history_w10_old' AND NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='crm_activity_automation_step_history');
 
 UPDATE sqlite_sequence SET seq=max(seq,COALESCE((SELECT seq FROM sqlite_sequence WHERE name='crm_activity_automation_step_history_w10_old'),seq)) WHERE name='crm_activity_automation_step_history';
+
+-- INSERT SELECT over an empty AUTOINCREMENT table can synthesize seq=0.
+-- Preserve the absence of the old allocator row as well as a nonzero high-water mark.
+DELETE FROM sqlite_sequence WHERE name='crm_activity_automation_step_history' AND seq=0
+ AND NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='crm_activity_automation_step_history_w10_old');
 
 DROP TABLE crm_activity_automation_step_history_w10_old;
 
