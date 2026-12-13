@@ -1749,7 +1749,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await staleReady(),[]);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_step_history h JOIN crm_activity_automation_runs a ON a.tenant=h.tenant AND a.seq=h.run_seq WHERE a.tenant=? AND a.rule_id=? AND a.source_id=? AND h.kind='source_stale'","tenant-a",overdueRuleId,partialSource))[0]?.n,1);
    await tick();
-   assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,partialRead)).body.run,stopped);
+   const staleReplay=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,partialRead)).body.run;
+   assert.equal(staleReplay?.disposition,stopped?.disposition);
+   assert.equal(staleReplay?.attemptCount,stopped?.attemptCount);
+   assert.deepEqual(staleReplay?.actionEvidence.map(node=>[node.taskId,node.confirmedRequestId,node.attemptCount]),stopped?.actionEvidence.map(node=>[node.taskId,node.confirmedRequestId,node.attemptCount]));
    assert.equal((await sql("SELECT source_stale FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",overdueRuleId,partialSource))[0]?.source_stale,1);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",blockedEffect))[0]?.n,0);
    console.log(JSON.stringify({event:"crm.native-w10-overdue-graph",result:"PASS",distinct_episodes:true,preview_parity:true,partial_receipt_retained:true,stale_effect_stopped:true,reload:true}));

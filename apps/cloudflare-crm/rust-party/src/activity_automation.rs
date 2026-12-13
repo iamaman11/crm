@@ -3098,8 +3098,7 @@ async fn execute_claimed(
         // Reconcile observed receipts before attempting any new effect.
         for action in row.action_evidence()? {
             if action.confirmed_request_id.is_none() && action.receipt_request_id.is_some() {
-                match execute_graph_action(db, &row, &action, &context).await?
-                {
+                match execute_graph_action(db, &row, &action, &context).await? {
                     GraphActionOutcome::Confirmed => {}
                     GraphActionOutcome::Failed(error) => return Err(error),
                 }

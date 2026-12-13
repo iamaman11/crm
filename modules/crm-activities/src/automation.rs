@@ -886,7 +886,9 @@ impl PlannedAutomationTask {
                 account_id: self.account_id.clone(),
                 deal_id: self.deal_id.clone(),
                 subject: node.subject.clone(),
-                target: node.target_override()?.unwrap_or_else(|| self.target.clone()),
+                target: node
+                    .target_override()?
+                    .unwrap_or_else(|| self.target.clone()),
                 priority: node.priority.map_or(self.priority, TaskPriority::from),
                 due_after_seconds: node.due_after_seconds.or(self.due_after_seconds),
                 retry_delay_seconds: node.retry_delay_seconds,
