@@ -514,24 +514,34 @@ impl RunRow {
                             ActionKind::UpdateTask => {
                                 index > 0
                                     && action.effect_key != action.resource_id
-                                    && actions[..index].iter().any(|prior| {
-                                        prior.action_kind == ActionKind::CreateTask
-                                            && prior.resource_id == action.resource_id
-                                    })
-                                    && action.expected_resource_version
-                                        == 1 + actions[..index]
-                                            .iter()
-                                            .filter(|prior| {
-                                                prior.action_kind == ActionKind::UpdateTask
-                                                    && prior.resource_id == action.resource_id
+                                    && (if self.source_type == "task_overdue"
+                                        && action.resource_id == self.source_overdue_task_id
+                                    {
+                                        index + 1 == actions.len()
+                                            && action.expected_resource_version == self.source_version
+                                            && actions[..index].iter().all(|prior| {
+                                                action.depends_on_task_ids.contains(&prior.effect_key)
                                             })
-                                            .count() as i64
-                                    && actions[..index]
-                                        .iter()
-                                        .rfind(|prior| prior.resource_id == action.resource_id)
-                                        .is_some_and(|prior| {
-                                            action.depends_on_task_ids.contains(&prior.effect_key)
+                                    } else {
+                                        actions[..index].iter().any(|prior| {
+                                            prior.action_kind == ActionKind::CreateTask
+                                                && prior.resource_id == action.resource_id
                                         })
+                                        && action.expected_resource_version
+                                            == 1 + actions[..index]
+                                                .iter()
+                                                .filter(|prior| {
+                                                    prior.action_kind == ActionKind::UpdateTask
+                                                        && prior.resource_id == action.resource_id
+                                                })
+                                                .count() as i64
+                                        && actions[..index]
+                                            .iter()
+                                            .rfind(|prior| prior.resource_id == action.resource_id)
+                                            .is_some_and(|prior| {
+                                                action.depends_on_task_ids.contains(&prior.effect_key)
+                                            })
+                                    })
                                     && (0..=1).contains(&action.clear_due)
                                     && (action.clear_due == 0 || action.due_delay_seconds == 0)
                                     && action.reminder_after_seconds == 0
@@ -1323,6 +1333,12 @@ pub(super) fn normalize_task_nodes(
             }
         }
         if node.kind == ActionKind::UpdateTask {
+            if node.target_action_key.as_deref()
+                == Some(crm_activities::automation::SOURCE_TASK_TARGET)
+                && input.trigger != "task_overdue"
+            {
+                return Err(invalid("ACTIVITIES_AUTOMATION_SOURCE_TASK_REQUIRED"));
+            }
             continue;
         }
         let reminder = node
@@ -4213,7 +4229,12 @@ fn graph_intents(
             if effect.kind == ActionKind::UpdateTask {
                 let description = descriptions
                     .entry(effect.resource_id.as_str())
-                    .or_insert_with(|| primary.description.clone());
+                    .or_insert_with(|| {
+                        effect.source_task.as_ref().map_or_else(
+                            || primary.description.clone(),
+                            |task| task.description().map(str::to_owned),
+                        )
+                    });
                 if let Some(patch) = &effect.description_patch {
                     *description = (!patch.is_empty()).then(|| patch.clone());
                 }

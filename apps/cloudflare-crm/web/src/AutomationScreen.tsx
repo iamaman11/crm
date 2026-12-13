@@ -71,6 +71,8 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Изменить описание":["Change description","Zmień opis"],
   "Целевая задача действия":["Target task","Zadanie docelowe"],
   "Основная задача":["Primary task","Główne zadanie"],
+  "Исходная просроченная задача":["Original overdue task","Pierwotne zaległe zadanie"],
+  "Изменение исходной задачи выполняется после всех остальных действий.":["Update the original task after all other actions.","Zmień pierwotne zadanie po wszystkich pozostałych działaniach."],
   "Новое название (пусто — не изменять)":["New subject (empty keeps it)","Nowa nazwa (puste bez zmian)"],
   "Новое описание (пусто — очистить)":["New description (empty clears it)","Nowy opis (puste usuwa opis)"],
   "Очистить срок":["Clear due date","Usuń termin"],
@@ -2119,8 +2121,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 <SelectField label={tr("Целевая задача действия")} value={node.targetActionKey} disabled={pending}
                   onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,targetActionKey:event.target.value}:n));changedRule();}}>
                   <option value="">{tr("Основная задача")}</option>
+                  {trigger===AutomationTrigger.TASK_OVERDUE&&<option value="source-task">{tr("Исходная просроченная задача")}</option>}
                   {draftActions.filter((candidate,i)=>i!==index&&candidate.kind===AutomationActionKind.CREATE_TASK&&candidate.key.trim()).map(candidate=><option key={candidate.key} value={candidate.key.trim()}>{candidate.subject||candidate.key}</option>)}
                 </SelectField>
+                {node.targetActionKey==="source-task"&&<p>{tr("Изменение исходной задачи выполняется после всех остальных действий.")}</p>}
               </>}
               <TextField label={tr("Ключ действия")} value={node.key} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,key:event.target.value}:n));changedRule();}}/>
               <TextField label={tr("Зависимости (ключи через запятую)")} value={node.dependencies} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,dependencies:event.target.value}:n));changedRule();}}/>
