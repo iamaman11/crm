@@ -517,9 +517,9 @@ impl RunRow {
                 && actions.len() == intents.len() + usize::from(primary)
                 && !actions.is_empty()
                 && (self.status != "committed"
-                    || actions.first().is_some_and(|action| {
-                        action.confirmed_request_id == self.task_request_id
-                    }))
+                    || actions
+                        .first()
+                        .is_some_and(|action| action.confirmed_request_id == self.task_request_id))
                 && actions.iter().enumerate().all(|(index, action)| {
                     action.action_number as usize == index + 1 + offset
                         && action.capability_version == action.action_kind.capability_version()
@@ -612,7 +612,8 @@ impl RunRow {
                             .iter()
                             .all(|id| action.depends_on_task_ids.contains(id))
                         && (action.action_kind == ActionKind::ScheduleReminder
-                            || (0..=action.due_delay_seconds).contains(&action.reminder_after_seconds))
+                            || (0..=action.due_delay_seconds)
+                                .contains(&action.reminder_after_seconds))
                         && (action.action_number != 1
                             || action.reminder_after_seconds == self.reminder_after_seconds)
                         && (1..=3600).contains(&action.retry_delay_seconds)
@@ -1387,7 +1388,10 @@ pub(super) fn normalize_task_nodes(
         if !node.kind.is_create_task() {
             if node.target_action_key.as_deref()
                 == Some(crm_activities::automation::SOURCE_TASK_TARGET)
-                && !matches!(input.trigger.as_str(), "task_overdue" | "task_assignment_changed")
+                && !matches!(
+                    input.trigger.as_str(),
+                    "task_overdue" | "task_assignment_changed"
+                )
             {
                 return Err(invalid("ACTIVITIES_AUTOMATION_SOURCE_TASK_REQUIRED"));
             }
@@ -2821,8 +2825,8 @@ async fn validate_existing_targets(
 ) -> Result<(), ConnectError> {
     // All possible matching condition branches must stay inside the target's
     // account. Schedule and import already bind their destination account.
-    let conditions = RuleConditions::decode(&input.conditions_json)
-        .map_err(|error| invalid_code(error.code))?;
+    let conditions =
+        RuleConditions::decode(&input.conditions_json).map_err(|error| invalid_code(error.code))?;
     for node in draft_actions(&input.draft_actions_json)? {
         let Some(target) = node.existing_task.as_ref() else {
             continue;
@@ -2845,7 +2849,9 @@ async fn validate_existing_targets(
             }),
         };
         if !scoped {
-            return Err(invalid("ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED"));
+            return Err(invalid(
+                "ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED",
+            ));
         }
     }
     Ok(())
@@ -2869,7 +2875,9 @@ async fn bind_existing_tasks(
         }
         let snapshot = existing_task_snapshot(db, tenant, target).await?;
         if snapshot.account_id != plan.account_id {
-            return Err(invalid("ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED"));
+            return Err(invalid(
+                "ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED",
+            ));
         }
         let task = activity_tasks::decode(&snapshot.state).map_err(|_| storage())?;
         plan.existing_tasks.insert(target.task_id.clone(), task);
@@ -4094,9 +4102,9 @@ async fn execute_graph_action(
                 "rejected",
             )
             .await?;
-            return Ok(GraphActionOutcome::Failed(ConnectError::failed_precondition(
-                "AUTOMATION_TASK_MUTATION_NO_EFFECT",
-            )));
+            return Ok(GraphActionOutcome::Failed(
+                ConnectError::failed_precondition("AUTOMATION_TASK_MUTATION_NO_EFFECT"),
+            ));
         }
         return Err(storage());
     };

@@ -1115,12 +1115,12 @@ impl AutomationV2Service {
                     Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_UPDATE_TASK) => {
                         automation::ActionKind::UpdateTask
                     }
-                    Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_SCHEDULE_REMINDER) => {
-                        automation::ActionKind::ScheduleReminder
-                    }
-                    Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_COMPLETE_TASK) => {
-                        automation::ActionKind::CompleteTask
-                    }
+                    Known(
+                        auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_SCHEDULE_REMINDER,
+                    ) => automation::ActionKind::ScheduleReminder,
+                    Known(
+                        auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_COMPLETE_TASK,
+                    ) => automation::ActionKind::CompleteTask,
                     _ => {
                         return Err(ConnectError::invalid_argument(
                             "ACTIVITIES_AUTOMATION_CAPABILITY_UNSUPPORTED",
