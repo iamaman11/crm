@@ -2018,6 +2018,7 @@ CREATE TABLE crm_activity_automation_action_admissions (
  run_attempt INTEGER NOT NULL CHECK(run_attempt>0),
  request_id TEXT NOT NULL,
  actor TEXT NOT NULL,
+ admitted_at_unix_millis INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) CHECK(admitted_at_unix_millis>0),
  PRIMARY KEY(tenant,run_seq,action_number,run_attempt),
  FOREIGN KEY(tenant,run_seq,action_number)
   REFERENCES crm_activity_automation_action_intents(tenant,run_seq,action_number)
@@ -2176,6 +2177,10 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
  JOIN crm_activity_automation_action_execution e ON e.tenant=i.tenant AND e.run_seq=i.run_seq AND e.action_number=i.action_number
  JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ JOIN crm_activity_automation_action_admissions first_admission ON first_admission.tenant=i.tenant
+ AND first_admission.run_seq=i.run_seq AND first_admission.action_number=i.action_number
+ AND first_admission.run_attempt=(SELECT MIN(d.run_attempt) FROM crm_activity_automation_action_admissions d
+ WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number)
  WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.id AND i.action_number>1 AND NEW.idem_key=i.effect_key
  AND a.status='pending' AND a.condition_outcome='matched' AND a.cancel_request_id IS NULL
  AND a.source_stale=0 AND (a.failure_kind<>'rejected' OR EXISTS(
@@ -2206,11 +2211,11 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND u.active=1 AND u.role IN ('admin','viewer') AND u.email NOT LIKE 'service:%'))
  OR EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team t WHERE t.tenant=NEW.tenant
  AND t.id=json_extract(i.intent_json,'$.owner_team_id')))
- AND json_extract(NEW.state,'$.due_at_unix_nanos') IS CASE WHEN COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].due_after_seconds'),a.task_due_delay_seconds)>0 AND e.due_anchor_millis>0
- THEN e.due_anchor_millis*1000000+COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].due_after_seconds'),a.task_due_delay_seconds)*1000000000 END
- AND (COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].due_after_seconds'),a.task_due_delay_seconds)=0 OR e.due_anchor_millis>0)
+ AND json_extract(NEW.state,'$.due_at_unix_nanos') IS CASE WHEN COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].due_after_seconds'),a.task_due_delay_seconds)>0 AND first_admission.admitted_at_unix_millis>0
+ THEN first_admission.admitted_at_unix_millis*1000000+COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].due_after_seconds'),a.task_due_delay_seconds)*1000000000 END
+ AND (COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].due_after_seconds'),a.task_due_delay_seconds)=0 OR first_admission.admitted_at_unix_millis>0)
  AND json_extract(NEW.state,'$.reminder_at_unix_nanos') IS CASE WHEN COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0)>0
- THEN e.due_anchor_millis*1000000+COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0)*1000000000 END)
+ THEN first_admission.admitted_at_unix_millis*1000000+COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0)*1000000000 END)
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;
 
 -- Independent exact source proof; NULL must fail closed.
@@ -2540,6 +2545,7 @@ WHEN NOT EXISTS(
  WHERE f.tenant=a.tenant AND f.run_seq=a.seq AND f.failure_kind='rejected'))
  AND a.source_stale=0 AND a.condition_outcome='matched'
  AND a.attempt_count=NEW.run_attempt AND a.lease_request_id=NEW.request_id AND a.lease_actor=NEW.actor
+ AND NEW.admitted_at_unix_millis=CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)
  AND a.lease_until_unix_millis>unixepoch('now')*1000
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b
  WHERE b.tenant=i.tenant AND b.run_seq=i.run_seq AND b.action_number=i.action_number

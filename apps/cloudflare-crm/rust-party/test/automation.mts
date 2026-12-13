@@ -2258,7 +2258,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(serialActual.map(row=>JSON.parse(String(row.state)).subject),serialPlan.body.hypotheticalEffects.map(node=>node.subject));
    assert.deepEqual(serialActual.map(row=>JSON.parse(String(row.state)).priority),["urgent","low"]);
    assert.deepEqual(serialActual.map(row=>JSON.parse(String(row.state)).owner.actor_id),[serialRule.assigneeEmail,"native-a@example.test"]);
-   const serialDeadlines=await sql("SELECT a.task_due_anchor_millis,CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) due,CAST(json_extract(t.state,'$.reminder_at_unix_nanos') AS TEXT) reminder FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq JOIN crm_activity_task_records t ON t.tenant=i.tenant AND t.id=i.effect_key WHERE a.tenant=? AND a.rule_id=? ORDER BY i.action_number","tenant-a",serialRuleId);
+   const serialDeadlines=await sql("SELECT CASE WHEN i.action_number=1 THEN a.task_due_anchor_millis ELSE (SELECT MIN(d.admitted_at_unix_millis) FROM crm_activity_automation_action_admissions d WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number) END AS task_due_anchor_millis,CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) due,CAST(json_extract(t.state,'$.reminder_at_unix_nanos') AS TEXT) reminder FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq JOIN crm_activity_task_records t ON t.tenant=i.tenant AND t.id=i.effect_key WHERE a.tenant=? AND a.rule_id=? ORDER BY i.action_number","tenant-a",serialRuleId);
    assert.equal(serialDeadlines.length,2);
    assert.ok(Number(serialDeadlines[0]?.task_due_anchor_millis)>0);
    assert.deepEqual(serialDeadlines.map(row=>BigInt(String(row.due))-BigInt(String(row.task_due_anchor_millis))*1_000_000n),[900_000_000_000n,1_800_000_000_000n]);
@@ -2424,6 +2424,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.deepEqual(done.actionEvidence[1]?.unfinishedPredecessorIds,[]);
      assert.equal(done.actionEvidence[0]?.confirmedRequestId,waiting.actionEvidence[0]?.confirmedRequestId);
      assert.ok(done.actionEvidence[1]?.confirmedRequestId);
+     const [deadline]=await sql("SELECT (SELECT MIN(d.admitted_at_unix_millis) FROM crm_activity_automation_action_admissions d WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number) AS anchor,CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) AS due,CAST(json_extract(t.state,'$.reminder_at_unix_nanos') AS TEXT) AS reminder,CAST(json_extract(p.state,'$.completed_at_unix_nanos') AS TEXT) AS completed FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq JOIN crm_activity_task_records t ON t.tenant=i.tenant AND t.id=i.effect_key JOIN crm_activity_task_records p ON p.tenant=a.tenant AND p.id=a.task_id WHERE i.tenant=? AND a.rule_id=? AND i.action_number=2","tenant-a",ruleId);
+     assert.ok(deadline);
+     const anchor=BigInt(String(deadline.anchor));
+     assert.ok(anchor>=BigInt(String(deadline.completed))/1_000_000n);
+     assert.equal(BigInt(String(deadline.due)),anchor*1_000_000n+1_800_000_000_000n);
+     assert.equal(BigInt(String(deadline.reminder)),anchor*1_000_000n+1_200_000_000_000n);
      await tick();assert.deepEqual((await read()).body.run?.actionEvidence,done.actionEvidence);
      console.log(JSON.stringify({event:"crm.native-w10-human-completion-wait",result:"PASS",original_task_completion:true,no_wait_attempts:true,cron:true,reload:true,original_receipts:true}));
    })();

@@ -436,6 +436,7 @@ pub(super) struct ActionEvidenceRow {
     lease_until_unix_millis: i64,
     next_attempt_at_unix_millis: i64,
     due_anchor_millis: i64,
+    action_due_anchor_millis: i64,
     failure_kind: String,
     last_error_code: Option<String>,
     pub receipt_request_id: Option<String>,
@@ -588,6 +589,10 @@ impl RunRow {
                         && action.next_attempt_at_unix_millis
                             == self.coordination_next_attempt_at_unix_millis
                         && action.due_anchor_millis == self.task_due_anchor_millis
+                        && action.action_due_anchor_millis >= 0
+                        && (index == 0
+                            || (action.effect_attempt_count == 0)
+                                == (action.action_due_anchor_millis == 0))
                         && action.failure_kind == self.failure_kind
                         && action.last_error_code == self.last_error_code
                         && (action.confirmed_request_id.is_none()
@@ -2173,6 +2178,9 @@ const RUN_SELECT: &str = concat!(
     " WHERE j.tenant=e.tenant AND j.run_seq=e.run_seq AND j.action_number=e.action_number ORDER BY j.run_attempt) d)),",
     "'lease_request_id',e.lease_request_id,'lease_until_unix_millis',e.lease_until_unix_millis,",
     "'next_attempt_at_unix_millis',e.next_attempt_at_unix_millis,'due_anchor_millis',e.due_anchor_millis,",
+    "'action_due_anchor_millis',CASE WHEN e.action_number=1 THEN e.due_anchor_millis ELSE COALESCE(",
+    " (SELECT MIN(d.admitted_at_unix_millis) FROM crm_activity_automation_action_admissions d",
+    " WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number),0) END,",
     "'failure_kind',e.failure_kind,'last_error_code',e.last_error_code,",
     "'receipt_request_id',e.receipt_request_id,'confirmed_request_id',e.confirmed_request_id))",
     " FROM (SELECT * FROM crm_activity_automation_action_evidence",
@@ -3138,8 +3146,7 @@ async fn execute_claimed(
         // Reconcile observed receipts before attempting any new effect.
         for action in row.action_evidence()? {
             if action.confirmed_request_id.is_none() && action.receipt_request_id.is_some() {
-                match execute_graph_action(db, &row, &action, &context, row.task_due_anchor_millis)
-                    .await?
+                match execute_graph_action(db, &row, &action, &context).await?
                 {
                     GraphActionOutcome::Confirmed => {}
                     GraphActionOutcome::Failed(error) => return Err(error),
@@ -3239,7 +3246,7 @@ async fn execute_claimed(
         if let Some(stale) = stop_stale_overdue(db, &row, &context).await? {
             return Ok(stale);
         }
-        let anchor = acquire_attempt(
+        acquire_attempt(
             db,
             context.tenant,
             &row,
@@ -3275,7 +3282,7 @@ async fn execute_claimed(
             {
                 continue;
             }
-            match execute_graph_action(db, &row, &action, &context, anchor).await? {
+            match execute_graph_action(db, &row, &action, &context).await? {
                 GraphActionOutcome::Confirmed => {
                     confirmed.insert(action.effect_key);
                 }
@@ -3555,7 +3562,6 @@ async fn execute_graph_action(
     row: &RunRow,
     action: &ActionEvidenceRow,
     context: &ExecutionContext<'_>,
-    anchor: i64,
 ) -> Result<GraphActionOutcome, ConnectError> {
     let admitted;
     let action = if action.receipt_request_id.is_none() {
@@ -3568,6 +3574,9 @@ async fn execute_graph_action(
     if input.id != action.effect_key {
         return Err(storage());
     }
+    // The primary retains its original run anchor. Additional effects pin
+    // their own first admission, so human waits do not age their deadlines.
+    let anchor = action.action_due_anchor_millis;
     let due_delay_seconds = action.due_delay_seconds;
     if due_delay_seconds > 0 {
         input.due_at_unix_nanos = Some(
