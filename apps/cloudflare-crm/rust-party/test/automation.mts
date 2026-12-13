@@ -2411,6 +2411,57 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      console.log(JSON.stringify({event:"crm.native-w10-independent-action-deadlines",result:"PASS",short_branch_recovered:true,long_branch_not_admitted:true,join_blocked:true,earliest_deadline:true,reload:true}));
    })();
 
+   // A definitive owner rejection (successful zero-row write, no receipt)
+   // is different from an unknown commit. Both primary and additional nodes
+   // may reject without suppressing a genuinely independent branch.
+   for(const rejectedAction of [1,2]){
+     const ruleId="w10-independent-rejection-"+rejectedAction+"-"+suffix;
+     const candidate={...serialRule,ruleId,retryAttemptLimit:3n,retryDelaySeconds:1n,draftActions:[
+       {key:"a-branch",dependsOn:rejectedAction===1?[]:["primary"],subject:"Branch A",priority:1 as const},
+       {key:"b-recover",dependsOn:rejectedAction===1?[]:["primary"],subject:"Branch B",priority:1 as const},
+       {key:"c-child",dependsOn:["b-recover"],subject:"Independent child",priority:1 as const},
+       {key:"d-join",dependsOn:rejectedAction===1?["primary","c-child"]:["a-branch","c-child"],subject:"Blocked join",priority:1 as const}
+     ]};
+     const draft=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate,baseVersion:0n,precondition:key("independent-rejection-save-"+rejectedAction)});
+     assert.equal(draft.status,200,formatRpcFailure(draft));
+     const published=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{ruleId,draftVersion:1n,precondition:key("independent-rejection-publish-"+rejectedAction)});
+     assert.equal(published.status,200,formatRpcFailure(published));
+     const request={ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("independent-rejection-run-"+rejectedAction)};
+     const read=()=>fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:sourceId});
+     const stopped=()=>fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId,stoppedFailuresOnly:true,includeSummary:true,page:{pageSize:1}});
+     await sql("CREATE TRIGGER fixture_reject_independent_action BEFORE INSERT ON crm_activity_task_records WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.id AND i.action_number="+rejectedAction+" AND a.rule_id LIKE 'w10-independent-rejection-%') BEGIN SELECT RAISE(IGNORE); END");
+     await sql("CREATE TRIGGER fixture_fail_independent_rejection_sibling BEFORE INSERT ON crm_activity_task_receipts WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key AND i.action_number=3 AND a.rule_id LIKE 'w10-independent-rejection-%') BEGIN SELECT RAISE(ABORT,'fixture sibling receipt unavailable'); END");
+     try{assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request)).status>=400);}
+     finally{
+       await sql("DROP TRIGGER fixture_fail_independent_rejection_sibling");
+       await sql("DROP TRIGGER fixture_reject_independent_action");
+     }
+     const partial=(await read()).body.run;assert.ok(partial);
+     const rejected=partial.actionEvidence[rejectedAction-1]!;
+     assert.equal(rejected.admissions[0]?.failureKind,"rejected");
+     assert.equal(rejected.attemptCount,1n);
+     assert.equal(rejected.attemptLimit,3n);
+     assert.equal(rejected.phase,6);
+     assert.equal(rejected.receiptObserved,false);
+     assert.equal(partial.actionEvidence[2]?.attemptCount,1n);
+     assert.equal((await stopped()).body.summary?.total,0n);
+     await awaitGraphRetry(ruleId);
+     await reloadAutomationWorker();
+     assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request)).status>=400);
+     const final=(await read()).body.run;assert.ok(final);
+     assert.equal(final.status,1);
+     assert.equal(final.attemptCount,2n);
+     assert.deepEqual(final.actionEvidence[rejectedAction-1],rejected);
+     assert.deepEqual(final.actionEvidence.map(node=>Boolean(node.confirmedRequestId)),rejectedAction===1?[false,true,true,true,false]:[true,false,true,true,false]);
+     assert.equal(final.actionEvidence[2]?.attemptCount,2n);
+     assert.equal(final.actionEvidence[3]?.attemptCount,1n);
+     assert.equal(final.actionEvidence[4]?.attemptCount,0n);
+     assert.equal((await stopped()).body.summary?.total,1n);
+     assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request)).status>=400);
+     assert.equal((await read()).body.run?.attemptCount,2n);
+     console.log(JSON.stringify({event:"crm.native-w10-independent-action-rejection",result:"PASS",rejected_action:rejectedAction,original_rejection:true,independent_branch_recovered:true,descendant_completed:true,join_blocked:true,stopped_queue:true}));
+   }
+
    // A lost failure acknowledgement is not proof of either success or failure.
    // Preserve the actual admission across lease expiry and later recovery.
    const interruptedRuleId="w10-interrupted-"+suffix;

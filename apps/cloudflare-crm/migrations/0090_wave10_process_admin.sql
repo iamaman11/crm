@@ -2023,7 +2023,9 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
  WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.id AND i.action_number>1 AND NEW.idem_key=i.effect_key
  AND a.status='pending' AND a.condition_outcome='matched' AND a.cancel_request_id IS NULL
- AND a.source_stale=0 AND a.failure_kind<>'rejected'
+ AND a.source_stale=0 AND (a.failure_kind<>'rejected' OR EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_failures f
+ WHERE f.tenant=a.tenant AND f.run_seq=a.seq AND f.failure_kind='rejected'))
  AND a.wait_released_at_unix_millis>=a.wait_until_unix_millis
  AND json_extract(v.state,'$.trigger') IN ('interaction_created','deal_created','deal_changed','case_assignment_changed','task_assignment_changed','health_threshold_crossed','schedule_due','import_finished','task_overdue')
  AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
@@ -2265,7 +2267,10 @@ CREATE VIEW crm_activity_automation_action_budget AS
  WHERE f.tenant=i.tenant AND f.run_seq=i.run_seq AND f.action_number=i.action_number
  AND f.run_attempt=(SELECT MAX(j.run_attempt) FROM crm_activity_automation_action_admissions j
  WHERE j.tenant=i.tenant AND j.run_seq=i.run_seq AND j.action_number=i.action_number)),0)
- END AS retry_not_before_unix_millis
+ END AS retry_not_before_unix_millis,
+ EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f
+ WHERE f.tenant=i.tenant AND f.run_seq=i.run_seq AND f.action_number=i.action_number
+ AND f.failure_kind='rejected') AS rejected
  FROM crm_activity_automation_action_intents i
  JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
  LEFT JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version;
@@ -2278,7 +2283,36 @@ CREATE VIEW crm_activity_automation_action_budget_ready AS
  FROM crm_activity_automation_action_budget b
  JOIN crm_activity_automation_action_dependencies_ready d
  ON d.tenant=b.tenant AND d.run_seq=b.run_seq AND d.action_number=b.action_number
- WHERE b.receipt_exists=0 AND b.attempts<b.attempt_limit;
+ WHERE b.receipt_exists=0 AND b.attempts<b.attempt_limit AND b.rejected=0;
+
+-- A rejected claim (or legacy single effect) is a run-wide rejection.
+-- A recorded graph rejection is terminal only after every independent
+-- eligible node is finished or blocked. The failure journal is authoritative.
+CREATE VIEW crm_activity_automation_run_rejection AS
+ SELECT a.tenant,a.seq AS run_seq,
+ (a.failure_kind='rejected' AND (a.graph_task_intents_json='[]'
+ OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f
+ WHERE f.tenant=a.tenant AND f.run_seq=a.seq AND f.failure_kind='rejected'))) AS claim_rejected,
+ (EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b
+ WHERE b.tenant=a.tenant AND b.run_seq=a.seq AND b.receipt_exists=0 AND b.rejected=1)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d
+ WHERE d.tenant=a.tenant AND d.run_seq=a.seq)) AS graph_rejected
+ FROM crm_activity_automation_runs a;
+
+-- Preserve the original primary Task guard for a rejected claim. A
+-- rejected graph admission is fenced by its own immutable journal, not by
+-- another node's last error copied onto the coordination row.
+DROP TRIGGER crm_activity_automation_rejected_task_guard;
+CREATE TRIGGER crm_activity_automation_rejected_task_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND (
+ (a.failure_kind='rejected' AND (a.graph_task_intents_json='[]'
+ OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f
+ WHERE f.tenant=a.tenant AND f.run_seq=a.seq AND f.failure_kind='rejected')))
+ OR EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f
+ WHERE f.tenant=a.tenant AND f.run_seq=a.seq AND f.action_number=1 AND f.failure_kind='rejected')))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_INTENT_REJECTED'); END;
 
 -- A round is a coordination lease, not an individual effect attempt.
 -- A graph's ceiling is the sum of its pinned node caps. Empty/legacy
@@ -2311,12 +2345,16 @@ WHEN NOT EXISTS(
  AND a.graph_task_intents_json<>'[]' AND (COALESCE(json_extract(v.state,'$.approval_mode'),'none')='none'
  OR EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g
  WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.gate_status='ready')) AND a.status='pending' AND a.cancel_request_id IS NULL
- AND a.failure_kind<>'rejected' AND a.source_stale=0 AND a.condition_outcome='matched'
+ AND (a.failure_kind<>'rejected' OR EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_failures f
+ WHERE f.tenant=a.tenant AND f.run_seq=a.seq AND f.failure_kind='rejected'))
+ AND a.source_stale=0 AND a.condition_outcome='matched'
  AND a.attempt_count=NEW.run_attempt AND a.lease_request_id=NEW.request_id AND a.lease_actor=NEW.actor
  AND a.lease_until_unix_millis>unixepoch('now')*1000
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b
  WHERE b.tenant=i.tenant AND b.run_seq=i.run_seq AND b.action_number=i.action_number
- AND b.attempts<b.attempt_limit AND b.retry_not_before_unix_millis<=unixepoch('now')*1000)
+ AND b.attempts<b.attempt_limit AND b.rejected=0
+ AND b.retry_not_before_unix_millis<=unixepoch('now')*1000)
  AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies_ready d
  WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number))
