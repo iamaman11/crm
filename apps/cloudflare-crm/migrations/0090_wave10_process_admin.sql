@@ -231,7 +231,7 @@ CREATE TABLE crm_activity_automation_runs (
  task_request_id TEXT,
  created_at_unix_millis INTEGER NOT NULL,
  completed_at_unix_millis INTEGER,
- attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count BETWEEN 0 AND 5*(1+json_array_length(graph_task_intents_json))),
+ attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count BETWEEN 0 AND 6*(1+json_array_length(graph_task_intents_json))),
  lease_request_id TEXT,
  lease_actor TEXT,
  lease_until_unix_millis INTEGER NOT NULL DEFAULT 0,
@@ -298,6 +298,15 @@ CREATE TABLE crm_activity_automation_run_requests (
  rule_id TEXT NOT NULL,
  source_event_id TEXT NOT NULL,
  digest TEXT NOT NULL CHECK(length(digest)=64),
+ recovery_action_number INTEGER NOT NULL DEFAULT 0 CHECK(recovery_action_number BETWEEN 0 AND 16),
+ recovery_request_id TEXT NOT NULL DEFAULT '',
+ recovery_actor TEXT NOT NULL DEFAULT '',
+ recovery_reason TEXT NOT NULL DEFAULT '',
+ recovery_at_unix_millis INTEGER NOT NULL DEFAULT 0,
+ CHECK((recovery_action_number=0 AND recovery_request_id='' AND recovery_actor='' AND recovery_reason='' AND recovery_at_unix_millis=0)
+ OR (recovery_action_number>0 AND length(recovery_request_id)>0 AND length(recovery_actor)>0
+ AND length(trim(recovery_reason)) BETWEEN 1 AND 240 AND recovery_reason=trim(recovery_reason)
+ AND recovery_at_unix_millis>0)),
  PRIMARY KEY(tenant,key),
  FOREIGN KEY(tenant,rule_id,source_event_id)
   REFERENCES crm_activity_automation_runs(tenant,rule_id,source_event_id)
@@ -387,7 +396,7 @@ CREATE TABLE crm_activity_automation_step_history (
  run_seq INTEGER NOT NULL,
  attempt INTEGER NOT NULL CHECK(attempt>=0),
  kind TEXT NOT NULL CHECK(kind IN ('claimed','waiting_time','wait_released','started','lease_expired',
-  'rejected','retryable','unknown','committed','cancelled','source_stale','condition_false','condition_unknown','approval_delegated','approval_granted','approval_rejected','approval_escalated','approval_expired')),
+  'rejected','retryable','unknown','committed','cancelled','source_stale','condition_false','condition_unknown','approval_delegated','approval_granted','approval_rejected','approval_escalated','approval_expired','recovery_authorized')),
  request_id TEXT NOT NULL,
  at_unix_millis INTEGER NOT NULL CHECK(at_unix_millis>=0),
  error_code TEXT NOT NULL DEFAULT '',
@@ -439,7 +448,11 @@ CREATE UNIQUE INDEX crm_automation_overdue_episode_once
 INSERT INTO crm_activity_automation_runs(seq,tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,requested_by,original_request_id,task_request_id,created_at_unix_millis,completed_at_unix_millis,attempt_count,lease_request_id,lease_actor,lease_until_unix_millis,next_attempt_at_unix_millis,cancel_key,cancel_digest,cancel_request_id,cancelled_by,cancelled_at_unix_millis,source_stale,last_error_code,source_import_job_id,source_schedule_millis,source_case_id,source_deal_id,source_deal_action,source_health_id,source_health_previous_id,source_task_assignment_id,failure_kind,wait_until_unix_millis,wait_released_at_unix_millis,condition_outcome,condition_evidence_json,manual_initiator_version,source_overdue_task_id,source_overdue_episode,task_due_delay_seconds,task_due_anchor_millis,graph_task_intents_json)
  SELECT seq,tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,requested_by,original_request_id,task_request_id,created_at_unix_millis,completed_at_unix_millis,attempt_count,lease_request_id,lease_actor,lease_until_unix_millis,next_attempt_at_unix_millis,cancel_key,cancel_digest,cancel_request_id,cancelled_by,cancelled_at_unix_millis,source_stale,last_error_code,source_import_job_id,source_schedule_millis,source_case_id,source_deal_id,source_deal_action,source_health_id,source_health_previous_id,source_task_assignment_id,failure_kind,wait_until_unix_millis,wait_released_at_unix_millis,condition_outcome,condition_evidence_json,manual_initiator_version,source_overdue_task_id,source_overdue_episode,task_due_delay_seconds,task_due_anchor_millis,'[]' FROM crm_activity_automation_runs_w10_old;
 
-INSERT INTO crm_activity_automation_run_requests SELECT * FROM crm_activity_automation_run_requests_w10_old;
+INSERT INTO crm_activity_automation_run_requests(tenant,key,rule_id,source_event_id,digest)
+ SELECT tenant,key,rule_id,source_event_id,digest FROM crm_activity_automation_run_requests_w10_old;
+CREATE UNIQUE INDEX crm_automation_operator_recovery_once
+ ON crm_activity_automation_run_requests(tenant,rule_id,source_event_id,recovery_action_number)
+ WHERE recovery_action_number>0;
 
 INSERT INTO crm_activity_automation_approval_gates(tenant,run_seq,mode,first_approver,second_approver,first_member_version,second_member_version,not_before_unix_millis,expires_at_unix_millis,escalation_slot,escalation_approver,escalation_member_version,escalation_due_unix_millis,join_any,action_number)
  SELECT tenant,run_seq,mode,first_approver,second_approver,first_member_version,second_member_version,not_before_unix_millis,expires_at_unix_millis,escalation_slot,escalation_approver,escalation_member_version,escalation_due_unix_millis,join_any,0 FROM crm_activity_automation_approval_gates_w10_old;
@@ -2326,13 +2339,17 @@ CREATE TABLE crm_activity_automation_action_failures (
   REFERENCES crm_activity_automation_action_admissions(tenant,run_seq,action_number,run_attempt)
 );
 
--- Per-effect cap is derived from the exact published revision and actual
--- admission journal. It may restrict, but never extend, the pinned rule cap.
+-- Automatic per-effect budget is pinned to the original revision.
+-- One separately audited operator authorization can add exactly one admission.
+-- Neither authorization nor a replay erases the original admission journal.
 CREATE VIEW crm_activity_automation_action_budget AS
  SELECT i.tenant,i.run_seq,i.action_number,
  min(COALESCE(NULLIF(json_extract(v.state,'$.retry_attempt_limit'),0),5),
  COALESCE(CASE WHEN i.action_number>1 THEN
- json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].retry_attempt_limit') END,5)) AS attempt_limit,
+ json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].retry_attempt_limit') END,5))
+ + EXISTS(SELECT 1 FROM crm_activity_automation_run_requests q
+ WHERE q.tenant=a.tenant AND q.rule_id=a.rule_id AND q.source_event_id=a.source_event_id
+ AND q.recovery_action_number=i.action_number) AS attempt_limit,
  CASE WHEN a.graph_task_intents_json='[]' THEN a.attempt_count ELSE
  (SELECT COUNT(*) FROM crm_activity_automation_action_admissions d
  WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number) END AS attempts,
@@ -2651,3 +2668,70 @@ CREATE VIEW crm_activity_automation_admission_evidence AS
  LEFT JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key
  LEFT JOIN crm_activity_automation_action_confirmations c
  ON c.tenant=d.tenant AND c.run_seq=d.run_seq AND c.action_number=d.action_number;
+
+
+-- The operator can authorize a bounded retry of an exhausted effect, never
+-- waive a definitive owner rejection, approval or original receipt fence.
+-- This uses the existing immutable request ledger and original scheduler.
+CREATE VIEW crm_activity_automation_operator_recovery_ready AS
+ SELECT i.tenant,i.run_seq,i.action_number,i.effect_key,a.rule_id,a.source_event_id
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_action_budget b ON b.tenant=i.tenant AND b.run_seq=i.run_seq AND b.action_number=i.action_number
+ JOIN crm_activity_automation_action_dependencies_ready d ON d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number
+ WHERE a.status='pending' AND a.condition_outcome='matched' AND a.source_stale=0 AND a.cancel_request_id IS NULL
+ AND a.lease_until_unix_millis<=unixepoch('now')*1000
+ AND b.attempts>=b.attempt_limit AND b.receipt_exists=0 AND b.rejected=0
+ AND b.approval_status IN ('none','ready')
+ AND ((a.graph_task_intents_json='[]' AND a.failure_kind IN ('retryable','unknown'))
+ OR (a.graph_task_intents_json<>'[]' AND EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_admissions j
+ WHERE j.tenant=i.tenant AND j.run_seq=i.run_seq AND j.action_number=i.action_number
+ AND j.run_attempt=(SELECT MAX(m.run_attempt) FROM crm_activity_automation_action_admissions m
+ WHERE m.tenant=i.tenant AND m.run_seq=i.run_seq AND m.action_number=i.action_number)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f
+ WHERE f.tenant=j.tenant AND f.run_seq=j.run_seq AND f.action_number=j.action_number
+ AND f.run_attempt=j.run_attempt AND f.failure_kind='rejected'))))
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=i.tenant AND t.id=i.effect_key)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_run_requests q WHERE q.tenant=a.tenant
+ AND q.rule_id=a.rule_id AND q.source_event_id=a.source_event_id AND q.recovery_action_number=i.action_number)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r WHERE r.tenant=a.tenant AND r.run_seq=a.seq)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g WHERE g.tenant=a.tenant
+ AND g.run_seq=a.seq AND g.action_number=0 AND g.gate_status<>'ready')
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version v
+ WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version)
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v
+ WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version)
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_eligible_owner e WHERE e.tenant=a.tenant AND e.run_seq=a.seq)
+ AND (a.manual_initiator_version=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority m
+ WHERE m.tenant=a.tenant AND m.run_seq=a.seq));
+
+CREATE TRIGGER crm_activity_automation_operator_recovery_guard
+BEFORE INSERT ON crm_activity_automation_run_requests WHEN NEW.recovery_action_number>0
+ AND (NOT EXISTS(SELECT 1 FROM crm_activity_automation_operator_recovery_ready r
+ WHERE r.tenant=NEW.tenant AND r.rule_id=NEW.rule_id AND r.source_event_id=NEW.source_event_id
+ AND r.action_number=NEW.recovery_action_number)
+ OR NEW.recovery_actor LIKE 'service:%'
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+ AND u.email=NEW.recovery_actor AND u.active=1 AND u.role='admin')
+ OR NEW.recovery_at_unix_millis<>unixepoch('now')*1000)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_OPERATOR_RECOVERY_NOT_ALLOWED'); END;
+
+CREATE TRIGGER crm_activity_automation_operator_recovery_audit
+AFTER INSERT ON crm_activity_automation_run_requests WHEN NEW.recovery_action_number>0
+BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ SELECT lower(hex(randomblob(16))),NEW.tenant,'activities.automation.action.recovery',
+ i.effect_key,datetime('now'),NEW.recovery_request_id,NEW.recovery_actor
+ FROM crm_activity_automation_runs a JOIN crm_activity_automation_action_intents i
+ ON i.tenant=a.tenant AND i.run_seq=a.seq
+ WHERE a.tenant=NEW.tenant AND a.rule_id=NEW.rule_id AND a.source_event_id=NEW.source_event_id
+ AND i.action_number=NEW.recovery_action_number;
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis,action_number)
+ SELECT a.tenant,a.seq,a.attempt_count,'recovery_authorized',NEW.recovery_request_id,NEW.recovery_at_unix_millis,NEW.recovery_action_number
+ FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.rule_id=NEW.rule_id AND a.source_event_id=NEW.source_event_id;
+END;
+
+CREATE TRIGGER crm_activity_automation_operator_recovery_retained
+BEFORE DELETE ON crm_activity_automation_run_requests WHEN OLD.recovery_action_number>0
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_OPERATOR_RECOVERY_IMMUTABLE'); END;
