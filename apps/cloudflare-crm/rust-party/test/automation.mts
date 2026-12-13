@@ -1632,6 +1632,20 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      {field:AutomationConditionField.SOURCE_TASK_PRIORITY,operator:AutomationConditionOperator.EQUAL,textOperand:"normal"},
      {field:AutomationConditionField.CURRENT_OWNER_KIND,operator:AutomationConditionOperator.EQUAL,textOperand:"actor"}
    ];
+   const thresholdCandidate={ruleId:overdueRuleId,trigger:AutomationTrigger.TASK_OVERDUE,enabled:true,
+     taskSubject:"Overdue follow-up "+suffix,assigneeEmail:person,dueAfterSeconds:0n,overdueGraceSeconds:15n};
+   const thresholdPreview=await fixtureRpc(dispatch,automation.previewAutomationDraft,admin,{baseVersion:0n,candidate:thresholdCandidate});
+   assert.equal(thresholdPreview.status,200,formatRpcFailure(thresholdPreview));
+   assert.equal(thresholdPreview.body.candidate?.overdueGraceSeconds,15n);
+   for(const candidate of [
+     {...thresholdCandidate,overdueGraceSeconds:-1n},
+     {...thresholdCandidate,overdueGraceSeconds:31_536_001n},
+     {...thresholdCandidate,trigger:AutomationTrigger.INTERACTION_CREATED}
+   ]){
+     assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{baseVersion:0n,candidate})).status,400);
+     assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...candidate,precondition:key("invalid-grace")})).status,400);
+   }
+   assert.deepEqual(await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?","tenant-a",overdueRuleId),[]);
    const overdueRule=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ruleId:overdueRuleId,trigger:2,enabled:true,taskSubject:"Overdue follow-up "+suffix,
      assigneeEmail:person,dueAfterSeconds:0n,overdueGraceSeconds:15n,conditions:{anyOf:[
