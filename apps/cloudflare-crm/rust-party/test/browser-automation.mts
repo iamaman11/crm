@@ -828,6 +828,67 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await assertMobileLayout();
      checkpoint("W8C mobile Automation 390px: named Account destination and condition, published rule, closed UI timer, one receipt and immutable history after reload; no viewport overflow");
      await page.setViewportSize(desktopViewport);
+     // Select a real existing Task by name, pin the same owner revision for
+     // two actions, and execute the saved graph with the UI closed.
+     await navigate("automation","Автоматизация");
+     const selectedTitle="Browser selected Task "+runId;
+     const selectedStart=Date.now()+180_000;
+     const selectedTaskId=string(timerRun.task_id);
+     await page.getByLabel("Событие запуска",{exact:true}).selectOption("8");
+     await page.getByLabel("Создавать основную задачу",{exact:true}).uncheck();
+     await page.getByLabel("Название процесса",{exact:true}).fill(selectedTitle);
+     await page.getByLabel("Назначить сотруднику или команде",{exact:true}).selectOption("native-viewer@example.test");
+     await page.getByLabel("Поиск: Клиент для расписания",{exact:true}).fill(accountName);
+     await page.getByLabel("Поиск: Клиент для расписания",{exact:true}).press("Enter");
+     await page.getByLabel("Клиент для расписания",{exact:true}).selectOption(accountId);
+     await page.getByLabel("Первый срок UTC (ISO, с Z)",{exact:true}).fill(new Date(selectedStart).toISOString());
+     const selectedGraph=page.getByRole("group",{name:"Граф черновика",exact:true});
+     const addSelected=async(number:string,kind:string,key:string,dependencies:string)=>{
+       await selectedGraph.getByRole("button",{name:"Добавить действие черновика",exact:true}).click();
+       const node=selectedGraph.getByRole("group",{name:number,exact:true});
+       await node.getByLabel("Операция владельца",{exact:true}).selectOption(kind);
+       await node.getByLabel("Целевая задача действия",{exact:true}).selectOption("@existing-task");
+       await node.getByLabel("Найти открытую задачу",{exact:true}).fill(timerTitle);
+       await node.getByLabel("Найти открытую задачу",{exact:true}).press("Enter");
+       const picker=node.getByLabel("Существующая задача",{exact:true});
+       await picker.locator('option[value="'+selectedTaskId+'"]').waitFor({state:"attached"});
+       await picker.selectOption(selectedTaskId);
+       await expect(node.getByText("Закреплённая версия задачи: "+timerTitle+" · v1",{exact:true})).toBeVisible();
+       await node.getByLabel("Ключ действия",{exact:true}).fill(key);
+       await node.getByLabel("Зависимости (ключи через запятую)",{exact:true}).fill(dependencies);
+       return node;
+     };
+     const editNode=await addSelected("1","2","edit","");
+     await editNode.getByLabel("Новое название (пусто — не изменять)",{exact:true}).fill(selectedTitle);
+     await addSelected("2","4","finish","edit");
+     await page.getByLabel("Активировать правило",{exact:true}).check();
+     await mutation(page.getByRole("button",{name:"Сохранить черновик",exact:true}),AutomationService.method.saveAutomationDraft);
+     const selectedDraft=(await sql("SELECT rule_id,state FROM crm_activity_automation_draft_versions WHERE tenant=? AND json_extract(state,'$.task_subject')=?",tenantA,selectedTitle))[0];
+     assert.ok(selectedDraft);
+     const selectedRuleId=string(selectedDraft.rule_id);
+     const selectedDefinition=JSON.parse(String(selectedDraft.state));
+     assert.equal(selectedDefinition.omit_primary_task,1);
+     assert.deepEqual(JSON.parse(selectedDefinition.draft_actions_json).map((node:{existing_task:{task_id:string;version:number}})=>node.existing_task),
+       [{task_id:selectedTaskId,version:1},{task_id:selectedTaskId,version:1}]);
+     await reloadDocument();
+     const selectedRegion=page.getByRole("region",{name:"Черновик правила "+selectedRuleId,exact:true});
+     await selectedRegion.getByRole("button",{name:"Открыть черновик",exact:true}).click();
+     await expect(selectedGraph.getByText("Закреплённая версия задачи: "+timerTitle+" · v1",{exact:true})).toHaveCount(2);
+     await page.setViewportSize({width:390,height:844});await assertMobileLayout();
+     await page.setViewportSize(desktopViewport);
+     await mutation(selectedRegion.getByRole("button",{name:"Опубликовать сохранённый черновик",exact:true}),AutomationService.method.publishAutomationDraft);
+     await page.goto("about:blank");
+     await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(selectedStart)});
+     await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(selectedStart)});
+     const selectedRun=(await sql("SELECT status,task_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?",tenantA,selectedRuleId))[0];
+     assert.ok(selectedRun);assert.equal(selectedRun.status,"committed");
+     assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?",tenantA,string(selectedRun.task_id)),[]);
+     const selectedOwner=(await sql("SELECT version,json_extract(state,'$.subject') subject,json_extract(state,'$.status') status FROM crm_activity_task_records WHERE tenant=? AND id=?",tenantA,selectedTaskId))[0];
+     assert.deepEqual(selectedOwner,{version:3,subject:selectedTitle,status:"completed"});
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND json_extract(state,'$.task_id')=?",tenantA,selectedTaskId))[0]?.n,3);
+     await page.goto(dealReturnUrl.toString());
+     await page.getByText("Правило: "+selectedRuleId+" · Версия: 1",{exact:true}).waitFor();
+     checkpoint("W10 existing Task picker, exact shared revision, draft reload, mobile, closed UI edit and completion with original receipts");
      // The backup is enrolled through the existing signed Access UI, not
      // a synthetic permission row. The same Automation editor is used.
      const backup="browser-escalation-"+runId+"@example.test";

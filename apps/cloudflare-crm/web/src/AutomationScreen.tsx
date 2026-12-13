@@ -45,7 +45,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Выберите клиента в расписании, импорте или во всех ветвях условий.":["Select the account in the schedule, import or every condition branch.","Wybierz klienta w harmonogramie, imporcie lub każdej gałęzi warunków."],
   "Закреплённая версия задачи":["Pinned task revision","Utrwalona wersja zadania"],
   "Текущая версия отличается. Правило не будет автоматически изменено.":["The current revision differs. The rule will not be changed automatically.","Bieżąca wersja jest inna. Reguła nie zostanie automatycznie zmieniona."],
-  "Использовать текущую версию":["Use current revision","Użyj bieżącej wersji"],
+  "Использовать текущую версию во всех действиях этой задачи":["Use current revision in all actions for this task","Użyj bieżącej wersji we wszystkich działaniach tego zadania"],
   "Задача недоступна для выбранного клиента.":["Task unavailable for the selected account.","Zadanie niedostępne dla wybranego klienta."],
   "Открытых задач нет.":["No open tasks.","Brak otwartych zadań."],
   "Другие задачи":["More tasks","Więcej zadań"],
@@ -1555,9 +1555,10 @@ function nodeApprovalDraft(policy?:AutomationRule["approvalPolicy"]):NodeApprova
 const actionGraphDraft=(rule:AutomationRule)=>rule.draftActions.map(node=>({kind:node.kind===AutomationActionKind.UNSPECIFIED?AutomationActionKind.CREATE_TASK:node.kind,key:node.key,dependencies:node.dependsOn.join(", "),subject:node.subject,targetActionKey:node.existingTask?"@existing-task":node.targetActionKey,existingTaskId:node.existingTask?.taskId??"",existingTaskVersion:node.existingTask?.version.toString()??"",descriptionPatch:node.descriptionPatch,clearDue:node.clearDue,priority:node.priority,due:node.dueAfterSeconds.toString(),reminder:node.reminderAfterSeconds?.toString()??"",owner:node.ownerTeamId?"team:"+node.ownerTeamId:node.assigneeEmail,waitForCompletion:node.waitForCompletion,completionJoinAny:node.completionJoinAny,startAfter:node.startAfterSeconds.toString(),retry:node.retryDelaySeconds.toString(),attempts:node.retryAttemptLimit.toString(),approval:nodeApprovalDraft(node.approvalPolicy)}));
 
 // The existing Task owner provides names, account scope and the exact revision.
-function ExistingTaskPicker({accountId,taskId,version,disabled,locale,onSelect}:{
+function ExistingTaskPicker({accountId,taskId,version,disabled,locale,onSelect,onRefresh}:{
   accountId:string;taskId:string;version:string;disabled:boolean;locale:string;
   onSelect:(taskId:string,version:string)=>void;
+  onRefresh:(taskId:string,version:string)=>void;
 }){
   const tr=(source:string)=>processText(locale,source);
   const [cursor,setCursor]=useState("");
@@ -1595,7 +1596,7 @@ function ExistingTaskPicker({accountId,taskId,version,disabled,locale,onSelect}:
       {current&&current.version.toString()!==version&&<>
         <p>{tr("Текущая версия отличается. Правило не будет автоматически изменено.")}</p>
         <Button variant="secondary" disabled={disabled||selected.busy||!!selected.error||current.status!==TaskStatus.OPEN}
-          onClick={()=>onSelect(current.taskId,current.version.toString())}>{tr("Использовать текущую версию")} · v{current.version.toString()}</Button>
+          onClick={()=>onRefresh(current.taskId,current.version.toString())}>{tr("Использовать текущую версию во всех действиях этой задачи")} · v{current.version.toString()}</Button>
       </>}
     </div>}
   </div>;
@@ -2207,7 +2208,12 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 </SelectField>
                 {node.targetActionKey==="@existing-task"&&<ExistingTaskPicker key={targetAccount} accountId={targetAccount} taskId={node.existingTaskId}
                   version={node.existingTaskVersion} disabled={pending} locale={locale}
-                  onSelect={(existingTaskId,existingTaskVersion)=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,existingTaskId,existingTaskVersion}:n));changedRule();}}/>}
+                  onSelect={(existingTaskId,observedVersion)=>{setDraftActions(old=>{
+                    const pinned=old.find(n=>n.targetActionKey==="@existing-task"&&n.existingTaskId===existingTaskId&&n.existingTaskVersion);
+                    const existingTaskVersion=pinned?.existingTaskVersion??observedVersion;
+                    return old.map((n,i)=>i===index?{...n,existingTaskId,existingTaskVersion}:n);
+                  });changedRule();}}
+                  onRefresh={(existingTaskId,existingTaskVersion)=>{setDraftActions(old=>old.map(n=>n.targetActionKey==="@existing-task"&&n.existingTaskId===existingTaskId?{...n,existingTaskVersion}:n));changedRule();}}/>}
                 {node.targetActionKey==="source-task"&&<p>{tr("Изменение исходной задачи выполняется после всех остальных действий.")}</p>}
               </>}
               <TextField label={tr("Ключ действия")} value={node.key} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,key:event.target.value}:n));changedRule();}}/>
