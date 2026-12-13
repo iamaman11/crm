@@ -312,10 +312,7 @@ impl ConditionPredicate {
                         .integer_operand
                         .is_some_and(|value| (0..=100).contains(&value))
             }
-            (
-                Field::HealthScoreDelta,
-                Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost,
-            ) => {
+            (Field::HealthScoreDelta, Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost) => {
                 self.text_operand.is_none()
                     && self
                         .integer_operand
@@ -358,9 +355,7 @@ impl ConditionPredicate {
                 | Field::CurrentTeamId
                 | Field::TelegramDirection,
                 Op::IsMissing | Op::IsPresent,
-            ) => {
-                self.text_operand.is_none() && self.integer_operand.is_none()
-            }
+            ) => self.text_operand.is_none() && self.integer_operand.is_none(),
             (Field::SourceVersion, Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost) => {
                 self.text_operand.is_none() && self.integer_operand.is_some_and(|value| value > 0)
             }
@@ -431,8 +426,9 @@ impl ConditionPredicate {
                     Field::SourceVersion => Some(version),
                     Field::PreviousHealthScore => health_change.map(|f| f.previous_score),
                     Field::CurrentHealthScore => health_change.map(|f| f.current_score),
-                    Field::HealthScoreDelta => health_change
-                        .and_then(|f| f.current_score.checked_sub(f.previous_score)),
+                    Field::HealthScoreDelta => {
+                        health_change.and_then(|f| f.current_score.checked_sub(f.previous_score))
+                    }
                     Field::ImportSucceededRows => import.map(|f| f.succeeded_rows),
                     Field::ImportInvalidRows => import.map(|f| f.invalid_rows),
                     Field::ImportTotalRows => import.map(|f| f.total_rows),
@@ -568,13 +564,13 @@ impl ConditionPredicate {
                         };
                         present.map(|present| present == (operator == Op::IsPresent))
                     }
-                    _ => fact.zip(self.text_operand.as_deref()).and_then(
-                        |(actual, expected)| match operator {
+                    _ => fact
+                        .zip(self.text_operand.as_deref())
+                        .and_then(|(actual, expected)| match operator {
                             Op::Equal => Some(actual == expected),
                             Op::NotEqual => Some(actual != expected),
                             _ => None,
-                        },
-                    ),
+                        }),
                 }
             }
         };
@@ -2584,10 +2580,7 @@ mod tests {
                 current_score,
             });
             for _ in 0..2 {
-                assert_eq!(
-                    item.evaluate("account-1", None, 1, Some(facts)),
-                    expected
-                );
+                assert_eq!(item.evaluate("account-1", None, 1, Some(facts)), expected);
             }
         }
         assert_eq!(
@@ -2647,7 +2640,12 @@ mod tests {
             ..facts
         }));
         assert_eq!(
-            evaluate(Field::CurrentAssigneeId, Op::IsPresent, false, contradictory),
+            evaluate(
+                Field::CurrentAssigneeId,
+                Op::IsPresent,
+                false,
+                contradictory
+            ),
             Outcome::Unknown
         );
         let case = Some(SourceChangeFacts::CaseQueue(facts));

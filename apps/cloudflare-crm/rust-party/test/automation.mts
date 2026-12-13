@@ -239,8 +239,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const draftSecond=await draftCatalog(AutomationDraftBaseState.UNSPECIFIED,suffix,draftFirst.body.pageInfo!.nextPageToken);
    assert.deepEqual([...draftFirst.body.drafts,...draftSecond.body.drafts].map(item=>item.candidate?.ruleId),[ruleId,otherDraftId].sort());
    assert.equal(draftSecond.body.pageInfo?.nextPageToken,"");
-   const foreignDrafts=await fixtureRpc(dispatch,automation.listAutomationDrafts,tenantB,{search:suffix});
-   if(foreignDrafts.status===200)assert.deepEqual(foreignDrafts.body.drafts,[]);
+   const foreignDrafts=await fixtureRpcRace(dispatch,automation.listAutomationDrafts,tenantB,{search:suffix});
+   if(foreignDrafts.status===200)assert.deepEqual(foreignDrafts.body?.drafts,[]);
    else assert.equal(foreignDrafts.status,403);
    assert.equal((await fixtureRpcError(dispatch,automation.listAutomationDrafts,admin,{search:"x".repeat(201)})).status,400);
    assert.equal((await fixtureRpcError(dispatch,automation.listAutomationDrafts,viewer,{search:suffix})).status,403);
