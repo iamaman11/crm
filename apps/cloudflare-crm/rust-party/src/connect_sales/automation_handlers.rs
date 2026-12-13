@@ -429,7 +429,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .capability_method()
                                 .to_owned(),
                             assignee_email: match &effect.target {
-                                crm_activities::TaskOwner::Actor(actor) => actor.as_str().to_owned(),
+                                crm_activities::TaskOwner::Actor(actor) => {
+                                    actor.as_str().to_owned()
+                                }
                                 crm_activities::TaskOwner::Team(_) => String::new(),
                             },
                             owner_team_id: match &effect.target {

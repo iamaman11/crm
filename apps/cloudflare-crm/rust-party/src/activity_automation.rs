@@ -2194,7 +2194,6 @@ const RUN_SELECT: &str = concat!(
     " WHERE tenant=a.tenant AND run_seq=a.seq ORDER BY action_number) e) AS action_evidence_json,",
     "a.original_request_id,COALESCE(a.run_request_digest,'') AS run_request_digest,a.task_request_id,",
     "a.created_at_unix_millis,a.completed_at_unix_millis,",
-
     "EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r WHERE r.tenant=a.tenant AND r.run_seq=a.seq) AS reconcile_ready,",
     "EXISTS(SELECT 1 FROM crm_activity_automation_overdue_stale_ready r WHERE r.tenant=a.tenant AND r.run_seq=a.seq) AS overdue_stale_ready,",
     "EXISTS(SELECT 1 FROM crm_activity_automation_execution_version r WHERE r.tenant=a.tenant",
