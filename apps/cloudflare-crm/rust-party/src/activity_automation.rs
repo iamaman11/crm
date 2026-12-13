@@ -534,13 +534,13 @@ impl RunRow {
                                 action.action_number > 1
                                     && action.effect_key != action.resource_id
                                     && (if let Some(target) = &action.existing_task {
-                                        let prior = actions[..index].iter().filter(|previous| {
+                                        let mut prior = actions[..index].iter().filter(|previous| {
                                             previous.existing_task.as_ref() == Some(target)
                                         });
                                         action.resource_id == target.task_id
                                             && action.expected_resource_version
                                                 == target.version + prior.clone().count() as i64
-                                            && prior.last().is_none_or(|previous| {
+                                            && prior.next_back().is_none_or(|previous| {
                                                 action
                                                     .depends_on_task_ids
                                                     .contains(&previous.effect_key)
@@ -1430,11 +1430,13 @@ fn normalize_rule(input: &mut RuleInput, version: i64) -> Result<AutomationRule,
 
 fn uses_primary_owner(input: &RuleInput) -> Result<bool, ConnectError> {
     Ok(!input.omit_primary_task
-        || draft_actions(&input.draft_actions_json)?.iter().any(|node| {
-            node.kind.is_create_task()
-                && node.assignee_email.is_none()
-                && node.owner_team_id.is_none()
-        }))
+        || draft_actions(&input.draft_actions_json)?
+            .iter()
+            .any(|node| {
+                node.kind.is_create_task()
+                    && node.assignee_email.is_none()
+                    && node.owner_team_id.is_none()
+            }))
 }
 
 async fn owner_active(
