@@ -2760,6 +2760,8 @@ BEGIN
  JOIN json_each(json_extract(v.state,'$.draft_actions_json')) n ON n.key=i.action_number-2
  WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind IN ('update_task','schedule_reminder','complete_task')
  AND a.status='pending' AND a.cancel_request_id IS NULL AND a.source_stale=0 AND a.condition_outcome='matched'
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_overdue_source_invalid s
+ WHERE s.tenant=a.tenant AND s.run_seq=a.seq)
  AND json_extract(i.intent_json,'$.resource_id')=NEW.id
  AND OLD.version=json_extract(i.intent_json,'$.expected_resource_version')
  AND NEW.version=OLD.version+1
@@ -3207,6 +3209,8 @@ BEGIN
  SELECT 1 FROM crm_activity_automation_action_failures f
  WHERE f.tenant=a.tenant AND f.run_seq=a.seq AND f.failure_kind='rejected'))
  AND a.source_stale=0 AND a.condition_outcome='matched'
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_overdue_source_invalid s
+ WHERE s.tenant=a.tenant AND s.run_seq=a.seq)
  AND a.attempt_count=NEW.run_attempt AND a.lease_request_id=NEW.request_id AND a.lease_actor=NEW.actor
  AND NEW.admitted_at_unix_millis=CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)
  AND a.lease_until_unix_millis>unixepoch('now')*1000
@@ -3653,3 +3657,13 @@ AFTER INSERT ON crm_activity_automation_runs WHEN NEW.source_overdue_episode>0
  AND t.version=NEW.source_version
  AND t.due_nanos<=NEW.source_checked_at_unix_nanos-COALESCE(json_extract(v.state,'$.overdue_grace_seconds'),0)*1000000000)
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_OVERDUE_THRESHOLD_NOT_REACHED'); END;
+
+-- A stale episode cannot acquire a new attempt even if the source changed
+-- between the Worker read and the D1 write. Receipt reconciliation and
+-- lease release do not increment the attempt counter and remain available.
+CREATE TRIGGER crm_activity_automation_overdue_attempt_guard
+BEFORE UPDATE OF attempt_count ON crm_activity_automation_runs
+WHEN NEW.attempt_count>OLD.attempt_count AND OLD.source_type='task_overdue'
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_overdue_source_invalid s
+ WHERE s.tenant=OLD.tenant AND s.run_seq=OLD.seq)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_SOURCE_STALE'); END;

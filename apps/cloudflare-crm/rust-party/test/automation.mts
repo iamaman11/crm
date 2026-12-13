@@ -808,6 +808,59 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w8-overdue-approval",result:"PASS",
      real_timer:true,zero_before_vote:true,viewer_denied:true,tenant_denied:true,
      receipt_replay:true,reload:true,approved_once:true,rescheduled_source_fenced:true,stale_vote_denied_before_and_after_cron:true}));
+
+   // An original Task can stop being overdue while the pinned run is
+   // waiting for its execution deadline. Both the real scheduler and the
+   // atomic attempt boundary must observe the current episode.
+   const waitRuleId="w10-overdue-live-wait-"+suffix;
+   const waitPut={ruleId:waitRuleId,trigger:AutomationTrigger.TASK_OVERDUE,enabled:true,
+     taskSubject:"Overdue after wait "+suffix,assigneeEmail:person,dueAfterSeconds:0n,waitAfterSeconds:120n,
+     conditions:{anyOf:[{allOf:[
+       {field:AutomationConditionField.ACCOUNT_ID,operator:AutomationConditionOperator.EQUAL,textOperand:caseAccountId},
+       {field:AutomationConditionField.SOURCE_TASK_PRIORITY,operator:AutomationConditionOperator.EQUAL,textOperand:"urgent"}
+     ]}]},precondition:key("overdue-live-wait")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,waitPut)).status,200);
+   const liveSources=["w10-overdue-live-control-"+suffix,"w10-overdue-live-complete-"+suffix];
+   const dueMillis=Math.ceil((Date.now()+60_000)/1000)*1000;
+   for(const [index,taskId] of liveSources.entries()){
+     assert.equal((await fixtureRpc(dispatch,tasks.createTask,admin,{
+       taskId,accountId:caseAccountId,subject:"Overdue wait "+index,priority:TaskPriority.URGENT,
+       assigneeEmail:person,dueAt:{seconds:BigInt(dueMillis/1000),nanos:0},precondition:key("overdue-live-source-"+index)
+     })).status,200);
+   }
+   const liveTick=async(at:number)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
+   await liveTick(dueMillis);
+   const liveRead=async(sourceId:string)=>(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
+     ruleId:waitRuleId,sourceType:AutomationTrigger.TASK_OVERDUE,sourceId,expectedRuleVersion:1n
+   })).body.run;
+   const control=await liveRead(liveSources[0]!);
+   const invalidated=await liveRead(liveSources[1]!);
+   assert.ok(control&&invalidated);
+   assert.equal(control.disposition,AutomationRunDisposition.WAITING_TIME);
+   assert.equal(invalidated.disposition,AutomationRunDisposition.WAITING_TIME);
+   assert.equal(control.attemptCount,0n);assert.equal(invalidated.attemptCount,0n);
+   assert.equal((await fixtureRpc(dispatch,tasks.completeTask,admin,{
+     taskId:liveSources[1]!,precondition:key("overdue-live-complete",1n)
+   })).status,200);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_overdue_source_invalid s JOIN crm_activity_automation_runs a ON a.tenant=s.tenant AND a.seq=s.run_seq WHERE a.tenant=? AND a.rule_id=? AND a.source_id=?","tenant-a",waitRuleId,liveSources[1]!))[0]?.n,1);
+   await assert.rejects(()=>sql("UPDATE crm_activity_automation_runs SET attempt_count=attempt_count+1 WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",waitRuleId,liveSources[1]!),/AUTOMATION_TASK_SOURCE_STALE/);
+   await reloadAutomationWorker();
+   await liveTick(Number(control.waitUntilUnixMillis)-1);
+   assert.equal((await receipts(control.taskId))[0]?.n,0);
+   await liveTick(Number(control.waitUntilUnixMillis));await liveTick(Number(control.waitUntilUnixMillis));
+   const controlAfter=await liveRead(liveSources[0]!);
+   const invalidAfter=await liveRead(liveSources[1]!);
+   assert.equal(controlAfter?.status,2);assert.equal((await receipts(control.taskId))[0]?.n,1);
+   assert.equal(invalidAfter?.disposition,AutomationRunDisposition.SOURCE_STALE);
+   assert.equal(invalidAfter?.attemptCount,0n);assert.equal((await receipts(invalidated.taskId))[0]?.n,0);
+   assert.equal((await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:liveSources[1]!})).body.task?.status,TaskStatus.COMPLETED);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...waitPut,enabled:false,precondition:key("overdue-live-disable",1n)
+   })).status,200);
+   assert.equal((await fixtureRpc(dispatch,tasks.completeTask,admin,{
+     taskId:liveSources[0]!,precondition:key("overdue-live-cleanup",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w10-overdue-live-wait",result:"PASS",source_completion_observed:true,atomic_attempt_denied:true,zero_stale_receipt:true,control_once:true,reload:true}));
  })();
  // SK-08A: preserve the signed manual Interaction workflow while scheduled
  // Deal and Task sources use the same durable run ledger and original Task owner.

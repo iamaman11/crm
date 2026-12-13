@@ -6202,6 +6202,8 @@ async fn acquire_attempt(
             " WHERE tenant=? AND rule_id=? AND source_event_id=? AND status='pending'",
             " AND cancel_request_id IS NULL AND condition_outcome='matched' AND attempt_count<?",
             " AND wait_until_unix_millis<=?",
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_overdue_source_invalid s",
+            " WHERE s.tenant=crm_activity_automation_runs.tenant AND s.run_seq=crm_activity_automation_runs.seq)",
             " AND (json_extract(task_intent,'$.owner_team_id') IS NULL OR EXISTS(",
             " SELECT 1 FROM crm_activity_automation_eligible_owner e WHERE e.tenant=crm_activity_automation_runs.tenant",
             " AND e.run_seq=crm_activity_automation_runs.seq))",
