@@ -73,6 +73,7 @@ pub enum ConditionField {
     ImportInvalidRateBps,
     ImportSuccessRateBps,
     SourceTaskPriority,
+    SourceTaskDescriptionLength,
     InteractionKind,
     TelegramDirection,
     ScheduleUtcWeekday,
@@ -386,6 +387,18 @@ impl ConditionPredicate {
                         .integer_operand
                         .is_some_and(|value| (0..=23).contains(&value))
             }
+            (
+                Field::SourceTaskDescriptionLength,
+                Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost,
+            ) => {
+                self.text_operand.is_none()
+                    && self
+                        .integer_operand
+                        .is_some_and(|value| (0..=16_384).contains(&value))
+            }
+            (Field::SourceTaskDescriptionLength, Op::IsMissing | Op::IsPresent) => {
+                self.text_operand.is_none() && self.integer_operand.is_none()
+            }
             (Field::SourceVersion, Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost) => {
                 self.text_operand.is_none() && self.integer_operand.is_some_and(|value| value > 0)
             }
@@ -442,8 +455,11 @@ impl ConditionPredicate {
         let result = match (self.field, self.operator) {
             (Field::DealId, Op::IsMissing) => Some(deal_id.is_none()),
             (Field::DealId, Op::IsPresent) => Some(deal_id.is_some()),
+            (Field::SourceTaskDescriptionLength, Op::IsMissing | Op::IsPresent) => overdue
+                .map(|task| task.description().is_some() == (self.operator == Op::IsPresent)),
             (
                 field @ (Field::SourceVersion
+                | Field::SourceTaskDescriptionLength
                 | Field::PreviousHealthScore
                 | Field::CurrentHealthScore
                 | Field::HealthScoreDelta
@@ -462,6 +478,9 @@ impl ConditionPredicate {
             ) => {
                 let fact = match field {
                     Field::SourceVersion => Some(version),
+                    Field::SourceTaskDescriptionLength => overdue
+                        .and_then(Task::description)
+                        .and_then(|text| i64::try_from(text.chars().count()).ok()),
                     Field::PreviousHealthScore => health_change.map(|f| f.previous_score),
                     Field::CurrentHealthScore => health_change.map(|f| f.current_score),
                     Field::HealthScoreDelta => {
@@ -565,6 +584,7 @@ impl ConditionPredicate {
                         }),
                     Field::ImportOutcome => import.map(|f| f.outcome),
                     Field::SourceVersion
+                    | Field::SourceTaskDescriptionLength
                     | Field::PreviousHealthScore
                     | Field::CurrentHealthScore
                     | Field::HealthScoreDelta
@@ -1448,7 +1468,9 @@ impl AutomationRule {
                         Field::InteractionKind | Field::TelegramDirection => {
                             self.trigger != AutomationTrigger::InteractionCreated
                         }
-                        Field::SourceTaskPriority => self.trigger != AutomationTrigger::TaskOverdue,
+                        Field::SourceTaskPriority | Field::SourceTaskDescriptionLength => {
+                            self.trigger != AutomationTrigger::TaskOverdue
+                        }
                         Field::PreviousOwnerKind => {
                             self.trigger != AutomationTrigger::TaskAssignmentChanged
                         }
@@ -2749,6 +2771,51 @@ mod tests {
                     Outcome::Unknown
                 );
             }
+        }
+    }
+
+    #[test]
+    fn task_description_distinguishes_absence_empty_and_unicode() {
+        use ConditionOperator as Op;
+        use ConditionOutcome as Outcome;
+        let absent = task();
+        let mut snapshot = absent.snapshot();
+        snapshot.description = Some(String::new());
+        let empty = Task::rehydrate(snapshot.clone()).unwrap();
+        snapshot.description = Some("ż😀".into());
+        let text = Task::rehydrate(snapshot).unwrap();
+        let evaluate = |source, operator, integer_operand, negate| {
+            let predicate = ConditionPredicate {
+                field: ConditionField::SourceTaskDescriptionLength,
+                operator,
+                text_operand: None,
+                integer_operand,
+                negate,
+            };
+            assert!(predicate.validate().is_ok());
+            predicate.evaluate("account-1", None, 1, source)
+        };
+        let absent = Some(SourceChangeFacts::Overdue(&absent));
+        let empty = Some(SourceChangeFacts::Overdue(&empty));
+        let text = Some(SourceChangeFacts::Overdue(&text));
+        assert_eq!(evaluate(absent, Op::Equal, Some(0), false), Outcome::Unknown);
+        assert_eq!(evaluate(absent, Op::Equal, Some(0), true), Outcome::Unknown);
+        assert_eq!(evaluate(empty, Op::Equal, Some(0), false), Outcome::Matched);
+        assert_eq!(evaluate(text, Op::Equal, Some(2), false), Outcome::Matched);
+        assert_eq!(evaluate(text, Op::Equal, Some(0), false), Outcome::False);
+        assert_eq!(evaluate(absent, Op::IsMissing, None, false), Outcome::Matched);
+        assert_eq!(evaluate(empty, Op::IsMissing, None, false), Outcome::False);
+        assert_eq!(evaluate(empty, Op::IsPresent, None, false), Outcome::Matched);
+        assert_eq!(evaluate(None, Op::IsMissing, None, false), Outcome::Unknown);
+        for operand in [-1, 16_385] {
+            let predicate = ConditionPredicate {
+                field: ConditionField::SourceTaskDescriptionLength,
+                operator: Op::Equal,
+                text_operand: None,
+                integer_operand: Some(operand),
+                negate: false,
+            };
+            assert!(predicate.validate().is_err());
         }
     }
 

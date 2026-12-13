@@ -1506,6 +1506,9 @@ impl AutomationV2Service {
                     buffa::EnumValue::Known(
                         Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_PRIORITY,
                     ) => ConditionField::SourceTaskPriority,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_DESCRIPTION_LENGTH,
+                    ) => ConditionField::SourceTaskDescriptionLength,
                     buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_INTERACTION_KIND) => {
                         ConditionField::InteractionKind
                     }
@@ -1696,6 +1699,9 @@ impl AutomationV2Service {
                                     }
                                     ConditionField::SourceTaskPriority => {
                                         Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_PRIORITY
+                                    }
+                                    ConditionField::SourceTaskDescriptionLength => {
+                                        Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_DESCRIPTION_LENGTH
                                     }
                                     ConditionField::PreviousAssigneeId => {
                                         Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_ASSIGNEE_ID

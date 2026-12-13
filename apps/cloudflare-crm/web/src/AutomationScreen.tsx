@@ -180,6 +180,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Сбросить поиск запуска":["Clear run search","Wyczyść wyszukiwanie uruchomienia"],
   "Поиск по точному ID:":["Exact ID search:","Wyszukiwanie według dokładnego ID:"],
   "Приоритет исходной задачи":["Source task priority","Priorytet zadania źródłowego"],
+  "Длина описания исходной задачи (символы)":["Source task description length (characters)","Długość opisu zadania źródłowego (znaki)"],
   "Тип взаимодействия":["Interaction type","Typ interakcji"],
   "Направление Telegram":["Telegram direction","Kierunek Telegram"],
   "Звонок":["Call","Rozmowa"],
@@ -892,13 +893,13 @@ const newPredicate=():ConditionDraft=>({field:Field.ACCOUNT_ID,operator:Op.EQUAL
 const presence=(operator:Op)=>operator===Op.IS_MISSING||operator===Op.IS_PRESENT;
 const healthScoreField=(field:Field)=>field===Field.PREVIOUS_HEALTH_SCORE||field===Field.CURRENT_HEALTH_SCORE||field===Field.HEALTH_SCORE_DELTA;
 const importCountField=(field:Field)=>[Field.IMPORT_SUCCEEDED_ROWS,Field.IMPORT_INVALID_ROWS,Field.IMPORT_TOTAL_ROWS,Field.IMPORT_CHECKPOINT,Field.IMPORT_UNPROCESSED_ROWS,Field.IMPORT_INVALID_RATE_BPS,Field.IMPORT_SUCCESS_RATE_BPS].includes(field);
-const integerField=(field:Field)=>field===Field.SOURCE_VERSION||healthScoreField(field)||importCountField(field)||field===Field.SCHEDULE_UTC_WEEKDAY||field===Field.SCHEDULE_UTC_HOUR||field===Field.SCHEDULE_LOCAL_WEEKDAY||field===Field.SCHEDULE_LOCAL_HOUR;
+const integerField=(field:Field)=>field===Field.SOURCE_TASK_DESCRIPTION_LENGTH||field===Field.SOURCE_VERSION||healthScoreField(field)||importCountField(field)||field===Field.SCHEDULE_UTC_WEEKDAY||field===Field.SCHEDULE_UTC_HOUR||field===Field.SCHEDULE_LOCAL_WEEKDAY||field===Field.SCHEDULE_LOCAL_HOUR;
 function conditionOperators(field:Field) {
   return [
     {value:Op.EQUAL,label:"Равно"},
     {value:Op.NOT_EQUAL,label:"Не равно"},
     ...(integerField(field)?[{value:Op.AT_LEAST,label:"Не меньше"},{value:Op.AT_MOST,label:"Не больше"}]:[]),
-    ...([Field.DEAL_ID,Field.PREVIOUS_ASSIGNEE_ID,Field.CURRENT_ASSIGNEE_ID,Field.PREVIOUS_TEAM_ID,Field.CURRENT_TEAM_ID,Field.TELEGRAM_DIRECTION].includes(field)?
+    ...([Field.DEAL_ID,Field.PREVIOUS_ASSIGNEE_ID,Field.CURRENT_ASSIGNEE_ID,Field.PREVIOUS_TEAM_ID,Field.CURRENT_TEAM_ID,Field.TELEGRAM_DIRECTION,Field.SOURCE_TASK_DESCRIPTION_LENGTH].includes(field)?
       [{value:Op.IS_MISSING,label:"Отсутствует"},{value:Op.IS_PRESENT,label:"Присутствует"}]:[])
   ];
 }
@@ -924,6 +925,7 @@ const conditionFieldLabels:Partial<Record<Field,string>>={
   [Field.SCHEDULE_LOCAL_WEEKDAY]:"Местный день недели такта (1 — пн, 7 — вс)",
   [Field.SCHEDULE_LOCAL_HOUR]:"Местный час такта (0–23)",
   [Field.SOURCE_TASK_PRIORITY]:"Приоритет исходной задачи",
+  [Field.SOURCE_TASK_DESCRIPTION_LENGTH]:"Длина описания исходной задачи (символы)",
   [Field.INTERACTION_KIND]:"Тип взаимодействия",[Field.TELEGRAM_DIRECTION]:"Направление Telegram",
 };
 function conditionDescription(field:Field,operator:Op,value:string,negate:boolean,locale="ru-RU"){
@@ -2517,6 +2519,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
                     </>}
                     {trigger===AutomationTrigger.TASK_OVERDUE&&<>
                       <option value={Field.SOURCE_TASK_PRIORITY}>{tr("Приоритет исходной задачи")}</option>
+                      <option value={Field.SOURCE_TASK_DESCRIPTION_LENGTH}>{tr("Длина описания исходной задачи (символы)")}</option>
                       <option value={Field.CURRENT_OWNER_KIND}>{tr("Текущий тип владельца")}</option>
                       <option value={Field.CURRENT_ASSIGNEE_ID}>{tr("Текущий сотрудник (ID)")}</option>
                       <option value={Field.CURRENT_TEAM_ID}>{tr("Текущая команда (ID)")}</option>

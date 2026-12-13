@@ -146,6 +146,8 @@ enum AutomationConditionField {
   // Civil date of the immutable occurrence in the explicit schedule zone.
   AUTOMATION_CONDITION_FIELD_SCHEDULE_LOCAL_WEEKDAY = 35;
   AUTOMATION_CONDITION_FIELD_SCHEDULE_LOCAL_HOUR = 36;
+  // Unicode scalar count of the original Task description. Missing is not zero.
+  AUTOMATION_CONDITION_FIELD_SOURCE_TASK_DESCRIPTION_LENGTH = 37;
 }
 enum AutomationConditionOperator {
   AUTOMATION_CONDITION_OPERATOR_UNSPECIFIED = 0;

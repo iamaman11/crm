@@ -1628,12 +1628,16 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // Task-overdue is a timer over the current open Task version. A completed
    // or rescheduled source before a tick is never dispatched.
    const overdueRuleId="automation-overdue-rule-"+suffix;
+   const commonOverduePredicates=[
+     {field:AutomationConditionField.SOURCE_TASK_PRIORITY,operator:AutomationConditionOperator.EQUAL,textOperand:"normal"},
+     {field:AutomationConditionField.CURRENT_OWNER_KIND,operator:AutomationConditionOperator.EQUAL,textOperand:"actor"}
+   ];
    const overdueRule=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ruleId:overdueRuleId,trigger:2,enabled:true,taskSubject:"Overdue follow-up "+suffix,
-     assigneeEmail:person,dueAfterSeconds:0n,conditions:{anyOf:[{allOf:[
-       {field:AutomationConditionField.SOURCE_TASK_PRIORITY,operator:AutomationConditionOperator.EQUAL,textOperand:"normal"},
-       {field:AutomationConditionField.CURRENT_OWNER_KIND,operator:AutomationConditionOperator.EQUAL,textOperand:"actor"}
-     ]}]},precondition:key("overdue-rule")
+     assigneeEmail:person,dueAfterSeconds:0n,conditions:{anyOf:[
+       {allOf:[...commonOverduePredicates,{field:AutomationConditionField.SOURCE_TASK_DESCRIPTION_LENGTH,operator:AutomationConditionOperator.IS_MISSING}]},
+       {allOf:[...commonOverduePredicates,{field:AutomationConditionField.SOURCE_TASK_DESCRIPTION_LENGTH,operator:AutomationConditionOperator.EQUAL,integerOperand:0n}]}
+     ]},precondition:key("overdue-rule")
    });
    assert.equal(overdueRule.status,200,formatRpcFailure(overdueRule));
    const overdueSourceId="automation-overdue-source-"+suffix;
@@ -1680,7 +1684,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // source. The durable run identity and lease must still commit one Task.
    const concurrentSourceId="automation-overdue-concurrent-"+suffix;
    assert.equal((await fixtureRpc(dispatch,tasks.createTask,admin,{
-     taskId:concurrentSourceId,accountId,subject:"Overdue concurrent source",priority:2,
+     taskId:concurrentSourceId,accountId,subject:"Overdue concurrent source",description:"",priority:2,
      dueAt:{seconds:1700000000n,nanos:0},precondition:key("concurrent-source")
    })).status,200);
    const previewConcurrent=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
@@ -1688,6 +1692,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    });
    assert.equal(previewConcurrent.status,200);assert.equal(previewConcurrent.body.actionPlanned,true);
    assert.equal(previewConcurrent.body.conditionOutcome,1);
+   assert.deepEqual(previewConcurrent.body.conditionEvidence.map(group=>group.predicateOutcomes),[[1,1,2],[1,1,1]]);
+   assert.equal((await sql("SELECT json_extract(state,'$.description') AS description FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",concurrentSourceId))[0]?.description,"");
    const nonmatchingSourceId="automation-overdue-nonmatching-"+suffix;
    assert.equal((await fixtureRpc(dispatch,tasks.createTask,admin,{
      taskId:nonmatchingSourceId,accountId,subject:"Overdue high priority source",priority:TaskPriority.HIGH,
@@ -1710,6 +1716,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(concurrentRuns[0]?.status,"committed");
    assert.equal(concurrentRuns[0]?.attempt_count,1);
    const concurrentTaskId=String(concurrentRuns[0]?.task_id);
+   const actualEmpty=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:overdueRuleId,sourceType:2,sourceId:concurrentSourceId,expectedRuleVersion:1n})).body.run;
+   assert.deepEqual(actualEmpty?.conditionEvidence,previewConcurrent.body.conditionEvidence);
+   const actualAbsent=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:overdueRuleId,sourceType:2,sourceId:overdueSourceId,expectedRuleVersion:1n})).body.run;
+   assert.deepEqual(actualAbsent?.conditionEvidence.map(group=>group.predicateOutcomes),[[1,1,1],[1,1,3]]);
+   console.log(JSON.stringify({event:"crm.native-w10-task-description-conditions",result:"PASS",absent_distinct_from_empty:true,empty_zero:true,real_receipt:true,preview_real_parity:true}));
    assert.equal(concurrentTaskId,previewConcurrent.body.taskId);
    const nonmatchingRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
      ruleId:overdueRuleId,sourceType:2,sourceId:nonmatchingSourceId,expectedRuleVersion:1n
