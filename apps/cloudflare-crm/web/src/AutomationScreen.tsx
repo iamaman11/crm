@@ -69,6 +69,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Изменить основную задачу":["Update the primary task","Zmień główne zadanie"],
   "Не изменять":["Keep unchanged","Bez zmian"],
   "Изменить описание":["Change description","Zmień opis"],
+  "Новое название (пусто — не изменять)":["New subject (empty keeps it)","Nowa nazwa (puste bez zmian)"],
   "Новое описание (пусто — очистить)":["New description (empty clears it)","Nowy opis (puste usuwa opis)"],
   "Очистить срок":["Clear due date","Usuń termin"],
   "Новый срок (секунды от первого допуска; 0 — не изменять)":["New due date (seconds from first admission; 0 keeps it)","Nowy termin (sekundy od pierwszego dopuszczenia; 0 bez zmian)"],
@@ -2122,7 +2123,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 {node.completionJoinAny&&<p>{tr("Все предыдущие задачи должны быть созданы и подтверждены. Остальные задачи не отменяются.")}</p>}
               </>}
               <TextField label={tr("Начало действия (секунды от запуска)")} value={node.startAfter} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,startAfter:event.target.value}:n));changedRule();}}/>
-              <TextField label={tr("Название пробной задачи")} value={node.subject} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,subject:event.target.value}:n));changedRule();}}/>
+              <TextField label={tr(node.kind===AutomationActionKind.UPDATE_TASK?"Новое название (пусто — не изменять)":"Название пробной задачи")} value={node.subject} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,subject:event.target.value}:n));changedRule();}}/>
               <SelectField label={tr("Приоритет задачи ветви")} value={node.priority} disabled={pending} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,priority:Number(event.target.value) as TaskPriority}:n));changedRule();}}>
                 <option value={TaskPriority.UNSPECIFIED}>{tr(node.kind===AutomationActionKind.UPDATE_TASK?"Не изменять":"Как в правиле")}</option>
                 {[TaskPriority.LOW,TaskPriority.NORMAL,TaskPriority.HIGH,TaskPriority.URGENT].map(value=><option key={value} value={value}>{tr(actionPriorityLabel(value))}</option>)}

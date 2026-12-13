@@ -1653,6 +1653,12 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  WHERE json_type(n.value,'$.key') IS NOT 'text'
  OR json_extract(n.value,'$.key') IN ('','primary')
  OR json_type(n.value,'$.subject') IS NOT 'text'
+ OR length(CAST(json_extract(n.value,'$.subject') AS BLOB))>240
+ OR (COALESCE(json_extract(n.value,'$.kind'),'create_task')='create_task' AND length(trim(json_extract(n.value,'$.subject')))=0)
+ OR (json_extract(n.value,'$.kind')='update_task' AND json_extract(n.value,'$.subject')=''
+ AND json_extract(n.value,'$.description_patch') IS NULL AND json_extract(n.value,'$.priority') IS NULL
+ AND json_extract(n.value,'$.assignee_email') IS NULL AND json_extract(n.value,'$.owner_team_id') IS NULL
+ AND json_extract(n.value,'$.due_after_seconds') IS NULL AND COALESCE(json_extract(n.value,'$.clear_due'),0)=0)
  OR (json_extract(n.value,'$.assignee_email') IS NOT NULL AND (
  json_type(n.value,'$.assignee_email')<>'text' OR length(json_extract(n.value,'$.assignee_email')) NOT BETWEEN 3 AND 254
  OR json_extract(n.value,'$.assignee_email') LIKE 'service:%'
@@ -1757,6 +1763,12 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  WHERE json_type(n.value,'$.key') IS NOT 'text'
  OR json_extract(n.value,'$.key') IN ('','primary')
  OR json_type(n.value,'$.subject') IS NOT 'text'
+ OR length(CAST(json_extract(n.value,'$.subject') AS BLOB))>240
+ OR (COALESCE(json_extract(n.value,'$.kind'),'create_task')='create_task' AND length(trim(json_extract(n.value,'$.subject')))=0)
+ OR (json_extract(n.value,'$.kind')='update_task' AND json_extract(n.value,'$.subject')=''
+ AND json_extract(n.value,'$.description_patch') IS NULL AND json_extract(n.value,'$.priority') IS NULL
+ AND json_extract(n.value,'$.assignee_email') IS NULL AND json_extract(n.value,'$.owner_team_id') IS NULL
+ AND json_extract(n.value,'$.due_after_seconds') IS NULL AND COALESCE(json_extract(n.value,'$.clear_due'),0)=0)
  OR (json_extract(n.value,'$.assignee_email') IS NOT NULL AND (
  json_type(n.value,'$.assignee_email')<>'text' OR length(json_extract(n.value,'$.assignee_email')) NOT BETWEEN 3 AND 254
  OR json_extract(n.value,'$.assignee_email') LIKE 'service:%'
@@ -1942,7 +1954,9 @@ WHEN (NEW.condition_outcome<>'matched' AND json_array_length(NEW.graph_task_inte
  OR json_extract(i.value,'$.id') IN ('',NEW.task_id)
  OR (SELECT COUNT(*) FROM json_each(NEW.graph_task_intents_json) j
  WHERE json_extract(j.value,'$.id')=json_extract(i.value,'$.id'))<>1
- OR json_extract(i.value,'$.subject') IS NOT json_extract(n.value,'$.subject')
+ OR json_extract(i.value,'$.subject') IS NOT CASE
+ WHEN json_extract(n.value,'$.kind')='update_task' AND json_extract(n.value,'$.subject')=''
+ THEN json_extract(NEW.task_intent,'$.subject') ELSE json_extract(n.value,'$.subject') END
  OR json_extract(i.value,'$.priority') IS NOT COALESCE(json_extract(n.value,'$.priority'),json_extract(NEW.task_intent,'$.priority'))
  OR json_extract(i.value,'$.account_id') IS NOT json_extract(NEW.task_intent,'$.account_id')
  OR json_extract(i.value,'$.deal_id') IS NOT json_extract(NEW.task_intent,'$.deal_id')

@@ -547,7 +547,11 @@ pub(super) async fn update_automation_typed(
     update_typed_inner(
         UpdateInput {
             expected_version: 1,
-            subject: Change::Set(node.subject),
+            subject: if node.subject.is_empty() {
+                Change::Keep
+            } else {
+                Change::Set(node.subject)
+            },
             description,
             owner: node.assignee_email.map_or(Change::Keep, Change::Set),
             owner_team_id: node.owner_team_id,

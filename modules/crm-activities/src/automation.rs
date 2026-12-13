@@ -825,7 +825,7 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
                 .key
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-            || node.subject.trim().is_empty()
+            || (node.kind == TaskActionKind::CreateTask && node.subject.is_empty())
             || node.subject.trim() != node.subject
             || node.subject.len() > 240
             || node.subject.chars().any(char::is_control)
@@ -853,6 +853,14 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
         if (node.kind != TaskActionKind::UpdateTask
             && (node.description_patch.is_some() || node.clear_due))
             || (node.clear_due && node.due_after_seconds.is_some())
+            || (node.kind == TaskActionKind::UpdateTask
+                && node.subject.is_empty()
+                && node.description_patch.is_none()
+                && node.priority.is_none()
+                && node.assignee_email.is_none()
+                && node.owner_team_id.is_none()
+                && node.due_after_seconds.is_none()
+                && !node.clear_due)
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"));
         }
@@ -986,7 +994,11 @@ impl PlannedAutomationTask {
                 depends_on,
                 account_id: self.account_id.clone(),
                 deal_id: self.deal_id.clone(),
-                subject: node.subject.clone(),
+                subject: if node.subject.is_empty() {
+                    self.subject.clone()
+                } else {
+                    node.subject.clone()
+                },
                 description_patch: node.description_patch.clone(),
                 clear_due: node.clear_due,
                 target: node

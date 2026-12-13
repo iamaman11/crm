@@ -2489,12 +2489,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // Real owner mutation, distinct effect key and primary Task resource.
    await (async function verifyManualTaskUpdate(){
      const ruleId="w10-task-update-"+suffix;
-     const update={key:"rename",kind:2,dependsOn:["primary"],subject:"Renamed by process "+suffix,descriptionPatch:"",clearDue:true};
+     const update={key:"patch",kind:2,dependsOn:["primary"],subject:"",descriptionPatch:"",clearDue:true};
      const candidate={...serialRule,ruleId,draftActions:[update]};
      for(const invalid of [
        {...candidate,draftActions:[{...update,dependsOn:[]}]},
+       {...candidate,draftActions:[{key:"noop",kind:2,dependsOn:["primary"],subject:""}]},
        {...candidate,draftActions:[{...update,dueAfterSeconds:600n}]},
-       {...candidate,draftActions:[update,{...serialRule.draftActions[0],dependsOn:["rename"]}]}
+       {...candidate,draftActions:[update,{...serialRule.draftActions[0],dependsOn:["patch"]}]}
      ]){
        assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:invalid,baseVersion:0n})).status,400);
      }
@@ -2518,7 +2519,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal(effect.kind,2);assert.equal(effect.resourceId,primary.taskId);
      const [record]=await sql("SELECT version,state FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",primary.taskId);
      assert.equal(Number(record?.version),2);
-     assert.equal(JSON.parse(String(record?.state)).subject,update.subject);
+     assert.equal(JSON.parse(String(record?.state)).subject,primary.subject);
      assert.equal(JSON.parse(String(record?.state)).description??null,null);
      assert.equal(JSON.parse(String(record?.state)).due_at_unix_nanos??null,null);
      assert.equal(effect.descriptionPatch,"");
