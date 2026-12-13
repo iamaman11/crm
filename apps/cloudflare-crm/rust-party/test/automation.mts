@@ -3338,12 +3338,27 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w10-approved-graph",result:"PASS",rejection_no_effect:true,viewer_denied:true,partial_retry:true,original_receipts:true,reload:true}));
 
    // An additional graph effect is just as automation-generated as the primary.
-   // Make it actually overdue before testing both preview and native Cron.
-   const dagOverdueTask=dagEffects[1]?.taskId;
+   // A-branch inherits a reminder, so the owner must reject moving its due
+   // time before that reminder. Use the explicitly reminder-free B-branch
+   // for the positive overdue-source cycle guard, without bypassing the owner.
+   const pastDue=BigInt(Math.floor((Date.now()-30_000)/1000));
+   const remindedDagTask=dagEffects[1]?.taskId;
+   assert.ok(remindedDagTask);
+   const remindedDagBefore=(await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:remindedDagTask})).body.task;
+   assert.ok(remindedDagBefore?.reminderAt);
+   assert.ok(remindedDagBefore.reminderAt.seconds>pastDue);
+   const invalidDagDue=await fixtureRpcError(dispatch,tasks.updateTask,admin,{
+     taskId:remindedDagTask,dueAt:{operation:{case:"set",value:{seconds:pastDue,nanos:0}}},
+     precondition:{...key("dag-overdue-reminder-conflict"),expectedVersion:1n}
+   });
+   assert.equal(invalidDagDue.status,400);
+   assert.equal(invalidDagDue.body.code,"invalid_argument");
+   assert.deepEqual((await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:remindedDagTask})).body.task,remindedDagBefore);
+   const dagOverdueTask=dagEffects[2]?.taskId;
    assert.ok(dagOverdueTask);
    const dagOriginalTask=(await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:dagOverdueTask})).body.task;
    assert.ok(dagOriginalTask?.dueAt);
-   const pastDue=BigInt(Math.floor((Date.now()-30_000)/1000));
+   assert.equal(dagOriginalTask.reminderAt,undefined);
    const dagDueUpdate=await fixtureRpc(dispatch,tasks.updateTask,admin,{
      taskId:dagOverdueTask,dueAt:{operation:{case:"set",value:{seconds:pastDue,nanos:0}}},
      precondition:{...key("dag-overdue-source"),expectedVersion:1n}
