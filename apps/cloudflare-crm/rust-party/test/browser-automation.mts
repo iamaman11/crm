@@ -653,17 +653,19 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    const sourceTitle="Browser overdue source "+runId;
    await overdueForm.getByLabel("Тема задачи",{exact:true}).fill(sourceTitle);
    await overdueForm.getByLabel("Приоритет",{exact:true}).selectOption(String(TaskPriority.NORMAL));
-   const past=new Date(Date.now()-120_000);
-   const dueLocal=new Date(past.getTime()-past.getTimezoneOffset()*60_000).toISOString().slice(0,16);
-   await overdueForm.getByLabel("Срок",{exact:true}).fill(dueLocal);
+   // The browser context uses UTC regardless of the Node host timezone.
+   const dueInBrowserZone=new Date(Date.now()-120_000).toISOString().slice(0,16);
+   await overdueForm.getByLabel("Срок",{exact:true}).fill(dueInBrowserZone);
    await mutation(overdueForm.getByRole("button",{name:"Создать задачу",exact:true}),
      TaskService.method.createTask);
    const sourceRow=(await sql(
-     "SELECT id,version FROM crm_activity_task_records WHERE tenant=? AND json_extract(state,'$.subject')=?",
+     "SELECT id,version,CAST(json_extract(state,'$.due_at_unix_nanos') AS TEXT) due_at_nanos "+
+     "FROM crm_activity_task_records WHERE tenant=? AND json_extract(state,'$.subject')=?",
      tenantA,sourceTitle))[0];
    assert.ok(sourceRow);
    const sourceTaskId=string(sourceRow.id);
    assert.equal(sourceRow.version,1);
+   assert.equal(sourceRow.due_at_nanos,(BigInt(Date.parse(dueInBrowserZone+"Z"))*1_000_000n).toString());
    await navigate("automation","Автоматизация");
    const overdueCard=page.getByRole("region",{name:"Правило "+overdueRuleId,exact:true});
    const overduePreview=overdueCard.getByRole("region",{name:"Симуляция правила",exact:true});
@@ -711,7 +713,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    const cancelForm=page.getByRole("dialog");
    await cancelForm.getByLabel("Тема задачи",{exact:true}).fill(cancelSourceTitle);
    await cancelForm.getByLabel("Приоритет",{exact:true}).selectOption(String(TaskPriority.NORMAL));
-   await cancelForm.getByLabel("Срок",{exact:true}).fill(dueLocal);
+   await cancelForm.getByLabel("Срок",{exact:true}).fill(dueInBrowserZone);
    await mutation(cancelForm.getByRole("button",{name:"Создать задачу",exact:true}),
      TaskService.method.createTask);
    const cancelSourceRow=(await sql(
