@@ -227,6 +227,7 @@ pub(super) struct ApprovalGateRow {
 #[derive(Clone, Deserialize)]
 pub(super) struct ApprovalDecisionRow {
     pub run_seq: i64,
+    pub action_number: i32,
     pub slot: i64,
     pub actor: String,
     pub decision: String,
@@ -268,6 +269,7 @@ pub(super) struct RunRow {
     action_budget_exhausted: i64,
     claim_rejected: i64,
     graph_rejected: i64,
+    graph_approval_blocked: i64,
     retry_delay_seconds: i64,
     pub failure_kind: String,
     step_history_json: String,
@@ -333,6 +335,7 @@ pub(super) enum RunDisposition {
 }
 #[derive(Deserialize)]
 pub(super) struct StepEventRow {
+    pub action_number: i32,
     pub kind: String,
     pub attempt: i64,
     pub request_id: String,
@@ -383,6 +386,8 @@ pub(super) struct ActionEvidenceRow {
     pub attempt_limit: i64,
     pub retry_not_before_unix_millis: i64,
     retry_due: i64,
+    approval_status: String,
+    pub approval_gate: Option<ApprovalGateRow>,
     intent_json: String,
     attempt_count: i64,
     pub effect_attempt_count: i64,
@@ -405,6 +410,17 @@ pub(super) struct ActionTaskIntent {
 }
 
 impl ActionEvidenceRow {
+    fn approval_ready(&self) -> bool {
+        matches!(self.approval_status.as_str(), "none" | "ready")
+    }
+
+    fn approval_terminal(&self) -> bool {
+        matches!(
+            self.approval_status.as_str(),
+            "rejected" | "expired" | "superseded" | "cancelled"
+        )
+    }
+
     fn rejected(&self) -> bool {
         self.admissions
             .iter()
@@ -448,6 +464,9 @@ impl RunRow {
                         && action.attempt_limit <= self.attempt_limit
                         && (0..=1).contains(&action.retry_due)
                         && action.retry_not_before_unix_millis >= 0
+                        && action.approval_gate.as_ref().is_none_or(|gate| {
+                            action.action_number > 1 && gate.gate_status == action.approval_status
+                        })
                         && action.effect_attempt_count >= 0
                         && action.effect_attempt_count <= action.attempt_limit
                         && action.effect_attempt_count <= self.attempt_count
@@ -548,7 +567,7 @@ impl RunRow {
             return Ok(ActionPhase::ReconcileReceipt);
         }
         let disposition = self.disposition()?;
-        if action.rejected() {
+        if action.rejected() || action.approval_terminal() {
             return Ok(ActionPhase::Stopped);
         }
         if matches!(
@@ -663,6 +682,7 @@ impl RunRow {
             {
                 Ok(RunDisposition::AttemptsExhausted)
             }
+            "pending" if self.graph_approval_blocked == 1 => Ok(RunDisposition::ApprovalBlocked),
             "pending" if self.backoff_active == 1 => Ok(RunDisposition::Backoff),
             "pending" if self.capacity_full() => Ok(RunDisposition::WaitingCapacity),
             "pending" if self.rate_limit_full() => Ok(RunDisposition::WaitingRateLimit),
@@ -1335,6 +1355,21 @@ async fn validate_dependencies(
             return Err(invalid("AUTOMATION_WAIT_CALENDAR_INVALID"));
         }
     }
+    if input.enabled {
+        for node in draft_actions(&input.draft_actions_json)? {
+            if let Some(policy) = &node.approval_policy {
+                for email in policy.approvers() {
+                    if !super::access_members::get(db, tenant, email)
+                        .await
+                        .map_err(|_| storage())?
+                        .is_some_and(|member| member.active == 1 && member.role == "admin")
+                    {
+                        return Err(invalid("ACTIVITIES_AUTOMATION_APPROVER_NOT_ACTIVE"));
+                    }
+                }
+            }
+        }
+    }
     if input.enabled && input.approval_mode != "none" {
         for email in [
             &input.first_approver,
@@ -1951,11 +1986,15 @@ const RUN_SELECT: &str = concat!(
     " WHERE r.tenant=a.tenant AND r.run_seq=a.seq) AS claim_rejected,",
     "(SELECT r.graph_rejected FROM crm_activity_automation_run_rejection r",
     " WHERE r.tenant=a.tenant AND r.run_seq=a.seq) AS graph_rejected,",
+    "(a.graph_task_intents_json<>'[]' AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d",
+    " WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.approval_ready=0)",
+    " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d",
+    " WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.approval_ready=1)) AS graph_approval_blocked,",
     "COALESCE((SELECT NULLIF(json_extract(v.state,'$.retry_delay_seconds'),0) FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5) AS retry_delay_seconds,",
     "(SELECT json_group_array(json_object('kind',h.kind,'attempt',h.attempt,'request_id',h.request_id,",
-    "'at_unix_millis',h.at_unix_millis,'error_code',h.error_code)) FROM (",
-    " SELECT kind,attempt,request_id,at_unix_millis,error_code FROM crm_activity_automation_step_history",
+    "'at_unix_millis',h.at_unix_millis,'error_code',h.error_code,'action_number',h.action_number)) FROM (",
+    " SELECT kind,attempt,request_id,at_unix_millis,error_code,action_number FROM crm_activity_automation_step_history",
     " WHERE tenant=a.tenant AND run_seq=a.seq ORDER BY seq) h) AS step_history_json,",
     "(SELECT json_group_array(json_object('action_number',e.action_number,'action_kind',e.action_kind,",
     "'effect_key',e.effect_key,'intent_json',e.intent_json,'attempt_count',e.attempt_count,",
@@ -1976,6 +2015,26 @@ const RUN_SELECT: &str = concat!(
     " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
     "'retry_due',(SELECT b.retry_not_before_unix_millis<=unixepoch('now')*1000 FROM crm_activity_automation_action_budget b",
     " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
+    "'approval_status',(SELECT b.approval_status FROM crm_activity_automation_action_budget b",
+    " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
+    "'approval_gate',json((SELECT json_object(",
+    "'mode',g.mode,'first_approver',g.first_approver,'second_approver',g.second_approver,",
+    "'join_any',g.join_any,'first_delegate',g.first_delegate,'second_delegate',g.second_delegate,",
+    "'escalation_slot',g.escalation_slot,'escalation_approver',g.escalation_approver,",
+    "'escalation_due_unix_millis',g.escalation_due_unix_millis,'escalated_at_unix_millis',g.escalated_at_unix_millis,",
+    "'first_decision',g.first_decision,'second_decision',g.second_decision,",
+    "'not_before_unix_millis',g.not_before_unix_millis,'expires_at_unix_millis',g.expires_at_unix_millis,",
+    "'gate_status',g.gate_status,'pinned_subject',json_extract(e.intent_json,'$.subject'),",
+    "'pinned_assignee_email',COALESCE(json_extract(e.intent_json,'$.assignee_email'),''),",
+    "'pinned_owner_team_id',COALESCE(json_extract(e.intent_json,'$.owner_team_id'),''),",
+    "'pinned_due_at_unix_nanos',json_extract(e.intent_json,'$.due_at_unix_nanos'),",
+    "'pinned_due_after_seconds',COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
+    " '$['||(e.action_number-2)||'].due_after_seconds'),a.task_due_delay_seconds),",
+    "'pinned_task_priority',json_extract(e.intent_json,'$.priority'),",
+    "'pinned_reminder_after_seconds',COALESCE(json_extract(v.state,'$.reminder_after_seconds'),0))",
+    " FROM crm_activity_automation_approval_state g JOIN crm_activity_automation_rule_versions v",
+    " ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version",
+    " WHERE g.tenant=e.tenant AND g.run_seq=e.run_seq AND g.action_number=e.action_number)),",
     "'depends_on_task_ids',json((SELECT json_group_array(d.predecessor_key) FROM (",
     " SELECT predecessor_key FROM crm_activity_automation_action_dependencies",
     " WHERE tenant=e.tenant AND run_seq=e.run_seq AND action_number=e.action_number",
@@ -2011,7 +2070,7 @@ const RUN_SELECT: &str = concat!(
     " AS assignee_active,a.attempt_count,a.next_attempt_at_unix_millis AS coordination_next_attempt_at_unix_millis,",
     " CASE WHEN a.graph_task_intents_json='[]' THEN a.next_attempt_at_unix_millis ELSE COALESCE(",
     " (SELECT MIN(d.retry_not_before_unix_millis) FROM crm_activity_automation_action_budget_ready d",
-    " WHERE d.tenant=a.tenant AND d.run_seq=a.seq),0) END AS next_attempt_at_unix_millis,",
+    " WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.approval_ready=1),0) END AS next_attempt_at_unix_millis,",
     "a.lease_until_unix_millis,a.lease_request_id,",
     "(a.lease_until_unix_millis>unixepoch('now')*1000) AS lease_active,",
     "(SELECT COUNT(*) FROM crm_activity_automation_runs q WHERE q.tenant=a.tenant",
@@ -2025,7 +2084,7 @@ const RUN_SELECT: &str = concat!(
     " AND h.kind='started' AND h.at_unix_millis>unixepoch('now')*1000-60000) AS rule_recent_attempts,",
     "(CASE WHEN a.graph_task_intents_json='[]' THEN a.next_attempt_at_unix_millis ELSE COALESCE(",
     " (SELECT MIN(d.retry_not_before_unix_millis) FROM crm_activity_automation_action_budget_ready d",
-    " WHERE d.tenant=a.tenant AND d.run_seq=a.seq),0) END>unixepoch('now')*1000) AS backoff_active,",
+    " WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.approval_ready=1),0) END>unixepoch('now')*1000) AS backoff_active,",
     "EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=a.tenant",
     " AND t.id=a.task_id) AS task_exists,",
     "a.cancel_key,a.cancel_request_id,a.cancelled_by,a.cancelled_at_unix_millis,",
@@ -2553,6 +2612,19 @@ pub(super) async fn simulate(
     let assignee_active =
         owner_active(db, tenant, &rule.assignee_email, &rule.owner_team_id).await?;
     let mut approvers_active = true;
+    for node in draft_actions(&rule.draft_actions_json)? {
+        if let Some(policy) = &node.approval_policy {
+            for email in policy.approvers() {
+                if !super::access_members::get(db, tenant, email)
+                    .await
+                    .map_err(|_| storage())?
+                    .is_some_and(|member| member.active == 1 && member.role == "admin")
+                {
+                    approvers_active = false;
+                }
+            }
+        }
+    }
     if rule.approval_mode != "none" {
         for email in [
             &rule.first_approver,
@@ -3055,6 +3127,7 @@ async fn execute_claimed(
             if confirmed.contains(&action.effect_key)
                 || action.effect_attempt_count >= action.attempt_limit
                 || action.rejected()
+                || !action.approval_ready()
                 || action.retry_due != 1
                 || !action
                     .depends_on_task_ids
@@ -3084,6 +3157,15 @@ async fn execute_claimed(
             let pending = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
                 .await?
                 .ok_or_else(storage)?;
+            if pending.disposition()? == RunDisposition::ApprovalBlocked {
+                return Ok(RunSaved {
+                    original_request_id: (pending.manual_initiator_version > 0)
+                        .then(|| pending.original_request_id.clone()),
+                    replayed: pending.manual_initiator_version > 0
+                        && pending.original_request_id != context.request_id,
+                    run: pending,
+                });
+            }
             return Err(ConnectError::failed_precondition(
                 match pending.disposition()? {
                     RunDisposition::Failed => "AUTOMATION_RUN_REJECTED",
@@ -3274,7 +3356,8 @@ async fn admit_graph_action(
             " AND e.lease_until_unix_millis>unixepoch('now')*1000 AND i.effect_key=?",
             " AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b",
             " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number",
-            " AND b.attempts<b.attempt_limit AND b.rejected=0 AND b.retry_not_before_unix_millis<=unixepoch('now')*1000)",
+            " AND b.attempts<b.attempt_limit AND b.rejected=0 AND b.approval_status IN ('none','ready')",
+            " AND b.retry_not_before_unix_millis<=unixepoch('now')*1000)",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r",
             " WHERE r.tenant=e.tenant AND r.key=i.effect_key)",
             " ON CONFLICT(tenant,run_seq,action_number,run_attempt) DO NOTHING"
@@ -4190,7 +4273,7 @@ async fn dispatch_tenant(
             " AND b.receipt_exists=0 AND b.attempts>=b.attempt_limit))",
             " OR (graph_task_intents_json<>'[]' AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d",
             " WHERE d.tenant=crm_activity_automation_runs.tenant AND d.run_seq=crm_activity_automation_runs.seq",
-            " AND d.retry_not_before_unix_millis<=unixepoch('now')*1000)))",
+            " AND d.approval_ready=1 AND d.retry_not_before_unix_millis<=unixepoch('now')*1000)))",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_run_rejection r",
             " WHERE r.tenant=crm_activity_automation_runs.tenant AND r.run_seq=crm_activity_automation_runs.seq",
             " AND (r.claim_rejected=1 OR r.graph_rejected=1))",
@@ -5237,7 +5320,7 @@ async fn acquire_attempt(
             " AND b.receipt_exists=0 AND b.attempts>=b.attempt_limit))",
             " OR (graph_task_intents_json<>'[]' AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d",
             " WHERE d.tenant=crm_activity_automation_runs.tenant AND d.run_seq=crm_activity_automation_runs.seq",
-            " AND d.retry_not_before_unix_millis<=unixepoch('now')*1000)))",
+            " AND d.approval_ready=1 AND d.retry_not_before_unix_millis<=unixepoch('now')*1000)))",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_run_rejection r",
             " WHERE r.tenant=crm_activity_automation_runs.tenant AND r.run_seq=crm_activity_automation_runs.seq",
             " AND (r.claim_rejected=1 OR r.graph_rejected=1))",
@@ -5513,9 +5596,9 @@ async fn decision_receipt(
     bind(
         db,
         concat!(
-            "SELECT run_seq,slot,actor,decision,digest,request_id,decided_at_unix_millis,'' AS delegate_email",
+            "SELECT run_seq,action_number,slot,actor,decision,digest,request_id,decided_at_unix_millis,'' AS delegate_email",
             " FROM crm_activity_automation_approval_decisions WHERE tenant=? AND idem_key=?",
-            " UNION ALL SELECT run_seq,slot,actor,'delegate',digest,request_id,decided_at_unix_millis,delegate_email",
+            " UNION ALL SELECT run_seq,action_number,slot,actor,'delegate',digest,request_id,decided_at_unix_millis,delegate_email",
             " FROM crm_activity_automation_approval_delegations WHERE tenant=? AND idem_key=?"
         ),
         &[
@@ -5583,12 +5666,24 @@ pub(super) async fn decide_approval(
     )
     .await?
     .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RUN_NOT_FOUND"))?;
-    if run.task_id != input.task_id {
-        return Err(ConnectError::failed_precondition(
-            "AUTOMATION_APPROVAL_INTENT_MISMATCH",
-        ));
+    let selected_action = if run.task_id == input.task_id {
+        None
+    } else {
+        Some(
+            run.action_evidence()?
+                .into_iter()
+                .find(|action| action.effect_key == input.task_id)
+                .ok_or_else(|| {
+                    ConnectError::failed_precondition("AUTOMATION_APPROVAL_INTENT_MISMATCH")
+                })?,
+        )
+    };
+    let action_number = selected_action.as_ref().map_or(0, |action| action.action_number);
+    let gate = match &selected_action {
+        None => run.approval_gate()?,
+        Some(action) => action.approval_gate.clone(),
     }
-    let gate = run.approval_gate()?.ok_or_else(|| {
+    .ok_or_else(|| {
         ConnectError::failed_precondition("AUTOMATION_APPROVAL_GATE_NOT_CONFIGURED")
     })?;
     let first = if delegating || gate.first_delegate.is_empty() {
@@ -5630,6 +5725,12 @@ pub(super) async fn decide_approval(
             .ok_or_else(storage)?
             .push(json!(run.graph_task_intents_json));
     }
+    if let Some(action) = &selected_action {
+        intent
+            .as_array_mut()
+            .ok_or_else(storage)?
+            .push(json!([action_number, action.effect_key, action.intent_json]));
+    }
     if delegating {
         intent
             .as_array_mut()
@@ -5643,6 +5744,7 @@ pub(super) async fn decide_approval(
     let verify = |prior: &ApprovalDecisionRow| {
         if prior.digest == digest
             && prior.run_seq == run.seq
+            && prior.action_number == action_number
             && prior.slot == slot
             && prior.actor == *actor
         {
@@ -5697,13 +5799,14 @@ pub(super) async fn decide_approval(
             db,
             concat!(
                 "INSERT INTO crm_activity_automation_approval_delegations",
-                "(tenant,run_seq,slot,actor,delegate_email,delegate_member_version,idem_key,digest,request_id,decided_at_unix_millis)",
-                " VALUES(?,?,?,?,?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER)*1000+",
+                "(tenant,run_seq,action_number,slot,actor,delegate_email,delegate_member_version,idem_key,digest,request_id,decided_at_unix_millis)",
+                " VALUES(?,?,?,?,?,?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER)*1000+",
                 "CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) ON CONFLICT DO NOTHING"
             ),
             &[
                 JsValue::from_str(tenant),
                 JsValue::from_f64(run.seq as f64),
+                JsValue::from_f64(action_number as f64),
                 JsValue::from_f64(slot as f64),
                 JsValue::from_str(actor),
                 JsValue::from_str(input.delegate_email),
@@ -5721,13 +5824,14 @@ pub(super) async fn decide_approval(
         db,
         concat!(
             "INSERT INTO crm_activity_automation_approval_decisions",
-            "(tenant,run_seq,slot,actor,decision,idem_key,digest,request_id,decided_at_unix_millis)",
-            " VALUES(?,?,?,?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER)*1000+",
+            "(tenant,run_seq,action_number,slot,actor,decision,idem_key,digest,request_id,decided_at_unix_millis)",
+            " VALUES(?,?,?,?,?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER)*1000+",
             "CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) ON CONFLICT DO NOTHING"
         ),
         &[
             JsValue::from_str(tenant),
             JsValue::from_f64(run.seq as f64),
+            JsValue::from_f64(action_number as f64),
             JsValue::from_f64(slot as f64),
             JsValue::from_str(actor),
             JsValue::from_str(input.decision),
@@ -5758,7 +5862,16 @@ pub(super) async fn decide_approval(
     let fresh = read_run(db, tenant, &run.rule_id, &run.source_event_id)
         .await?
         .ok_or_else(storage)?;
-    let gate = fresh.approval_gate()?.ok_or_else(storage)?;
+    let gate = if action_number == 0 {
+        fresh.approval_gate()?
+    } else {
+        fresh
+            .action_evidence()?
+            .into_iter()
+            .find(|action| action.action_number == action_number)
+            .and_then(|action| action.approval_gate)
+    }
+    .ok_or_else(storage)?;
     if gate.gate_status != "waiting_approval"
         || (delegating
             && ((slot == 1 && !gate.first_delegate.is_empty())
