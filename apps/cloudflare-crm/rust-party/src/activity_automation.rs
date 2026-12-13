@@ -621,7 +621,9 @@ impl RunRow {
                 Ok(RunDisposition::WaitingTime)
             }
             "pending" if self.lease_active == 1 => Ok(RunDisposition::Executing),
-            "pending" if self.attempt_count >= self.attempt_limit || self.action_budget_exhausted == 1 => {
+            "pending"
+                if self.attempt_count >= self.attempt_limit || self.action_budget_exhausted == 1 =>
+            {
                 Ok(RunDisposition::AttemptsExhausted)
             }
             "pending" if self.backoff_active == 1 => Ok(RunDisposition::Backoff),
