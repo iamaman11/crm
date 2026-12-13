@@ -3929,6 +3929,28 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const zonedPublished=await fixtureRpc(dispatch,automation.putAutomationRule,admin,zoned);
    assert.equal(zonedPublished.status,200,formatRpcFailure(zonedPublished));
    assert.equal(zonedPublished.body.rule?.scheduleStartMillis,BigInt(zonedStart));
+   // Exercise the same original calendar generator over a DST transition,
+   // without publishing this draft or advancing the real scheduler clock.
+   const dstRule={...zoned,ruleId:"w10-dst-"+suffix,scheduleCalendarCount:2n,
+     scheduleTimezone:"Europe/Warsaw",scheduleLocalStart:"2027-03-27T08:00:00",
+     conditions:{anyOf:[
+       {allOf:[{field:35,operator:1,integerOperand:6n},{field:36,operator:1,integerOperand:8n},{field:34,operator:1,integerOperand:7n}]},
+       {allOf:[{field:35,operator:1,integerOperand:7n},{field:36,operator:1,integerOperand:8n},{field:34,operator:1,integerOperand:6n}]}
+     ]}};
+   for(const [iso,expected] of [
+     ["2027-03-27T07:00:00Z",[[1,1,1],[2,1,2]]],
+     ["2027-03-28T06:00:00Z",[[2,1,2],[1,1,1]]]
+   ] as const){
+     const result=await fixtureRpc(dispatch,automation.simulateAutomationRule,admin,{
+       ruleId:dstRule.ruleId,version:0n,draft:dstRule,scheduleOccurrenceMillis:BigInt(Date.parse(iso))
+     });
+     assert.equal(result.status,200,formatRpcFailure(result));
+     assert.equal(result.body.actionPlanned,true);
+     assert.deepEqual(result.body.conditionEvidence.map(group=>group.predicateOutcomes),expected);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",result.body.taskId))[0]?.n,0);
+   }
+   assert.deepEqual(await sql("SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND id=?","tenant-a",dstRule.ruleId),[]);
+   assert.deepEqual(await sql("SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?","tenant-a",dstRule.ruleId),[]);
    assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{
      baseVersion:0n,candidate:{...put,ruleId:"invalid-zone-"+suffix,conditions:zoned.conditions}
    })).status,400);
