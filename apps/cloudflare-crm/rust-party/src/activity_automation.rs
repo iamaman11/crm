@@ -272,6 +272,7 @@ pub(super) struct RunRow {
     claim_rejected: i64,
     graph_rejected: i64,
     graph_approval_blocked: i64,
+    graph_human_blocked: i64,
     retry_delay_seconds: i64,
     pub failure_kind: String,
     step_history_json: String,
@@ -334,6 +335,7 @@ pub(super) enum RunDisposition {
     Failed,
     WaitingCapacity,
     WaitingRateLimit,
+    WaitingHuman,
 }
 #[derive(Deserialize)]
 pub(super) struct StepEventRow {
@@ -413,6 +415,8 @@ pub(super) struct ActionEvidenceRow {
     pub capability_version: i32,
     pub effect_key: String,
     pub depends_on_task_ids: Vec<String>,
+    pub wait_for_completion: i64,
+    pub unfinished_predecessor_ids: Vec<String>,
     pub due_delay_seconds: i64,
     pub reminder_after_seconds: i64,
     pub retry_delay_seconds: i64,
@@ -505,6 +509,12 @@ impl RunRow {
                 && actions.iter().enumerate().all(|(index, action)| {
                     action.action_number as usize == index + 1
                         && action.capability_version == action.action_kind.capability_version()
+                        && (0..=1).contains(&action.wait_for_completion)
+                        && (action.wait_for_completion == 1
+                            || action.unfinished_predecessor_ids.is_empty())
+                        && action.unfinished_predecessor_ids.iter().all(|id| {
+                            action.depends_on_task_ids.contains(id)
+                        })
                         && (0..=action.due_delay_seconds).contains(&action.reminder_after_seconds)
                         && (index != 0
                             || action.reminder_after_seconds == self.reminder_after_seconds)
@@ -650,7 +660,7 @@ impl RunRow {
         {
             return Ok(ActionPhase::Stopped);
         }
-        if !dependencies_confirmed {
+        if !dependencies_confirmed || !action.unfinished_predecessor_ids.is_empty() {
             return Ok(ActionPhase::WaitingDependency);
         }
         if disposition == RunDisposition::Executing
@@ -743,6 +753,7 @@ impl RunRow {
                 Ok(RunDisposition::AttemptsExhausted)
             }
             "pending" if self.graph_approval_blocked == 1 => Ok(RunDisposition::ApprovalBlocked),
+            "pending" if self.graph_human_blocked == 1 => Ok(RunDisposition::WaitingHuman),
             "pending" if self.backoff_active == 1 => Ok(RunDisposition::Backoff),
             "pending" if self.capacity_full() => Ok(RunDisposition::WaitingCapacity),
             "pending" if self.rate_limit_full() => Ok(RunDisposition::WaitingRateLimit),
@@ -2067,7 +2078,9 @@ const RUN_SELECT: &str = concat!(
     "EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b WHERE b.tenant=a.tenant AND b.run_seq=a.seq",
     " AND b.receipt_exists=0 AND b.attempts>=b.attempt_limit)",
     " AND (a.graph_task_intents_json='[]' OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d",
-    " WHERE d.tenant=a.tenant AND d.run_seq=a.seq)) AS action_budget_exhausted,",
+    " WHERE d.tenant=a.tenant AND d.run_seq=a.seq))",
+    " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_human_wait h",
+    " WHERE h.tenant=a.tenant AND h.run_seq=a.seq) AS action_budget_exhausted,",
     "(SELECT r.claim_rejected FROM crm_activity_automation_run_rejection r",
     " WHERE r.tenant=a.tenant AND r.run_seq=a.seq) AS claim_rejected,",
     "(SELECT r.graph_rejected FROM crm_activity_automation_run_rejection r",
@@ -2076,6 +2089,10 @@ const RUN_SELECT: &str = concat!(
     " WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.approval_ready=0)",
     " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d",
     " WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.approval_ready=1)) AS graph_approval_blocked,",
+    "(EXISTS(SELECT 1 FROM crm_activity_automation_action_human_wait h",
+    " WHERE h.tenant=a.tenant AND h.run_seq=a.seq) AND NOT EXISTS(",
+    " SELECT 1 FROM crm_activity_automation_action_budget_ready d",
+    " WHERE d.tenant=a.tenant AND d.run_seq=a.seq)) AS graph_human_blocked,",
     "COALESCE((SELECT NULLIF(json_extract(v.state,'$.retry_delay_seconds'),0) FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5) AS retry_delay_seconds,",
     "(SELECT json_group_array(json_object('kind',h.kind,'attempt',h.attempt,'request_id',h.request_id,",
@@ -2137,6 +2154,13 @@ const RUN_SELECT: &str = concat!(
     " SELECT predecessor_key FROM crm_activity_automation_action_dependencies",
     " WHERE tenant=e.tenant AND run_seq=e.run_seq AND action_number=e.action_number",
     " ORDER BY dependency_key) d)),",
+    "'wait_for_completion',EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies d",
+    " WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number",
+    " AND d.wait_for_completion=1),",
+    "'unfinished_predecessor_ids',json((SELECT json_group_array(d.predecessor_key) FROM (",
+    " SELECT predecessor_key FROM crm_activity_automation_action_dependencies",
+    " WHERE tenant=e.tenant AND run_seq=e.run_seq AND action_number=e.action_number",
+    " AND wait_for_completion=1 AND task_completed=0 ORDER BY dependency_key) d)),",
     "'effect_attempt_count',CASE WHEN a.graph_task_intents_json='[]' THEN e.attempt_count ELSE",
     " (SELECT COUNT(*) FROM crm_activity_automation_action_admissions d WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number) END,",
     "'last_started_run_attempt',COALESCE((SELECT MAX(d.run_attempt) FROM crm_activity_automation_action_admissions d",
@@ -2255,7 +2279,9 @@ fn run_filter() -> String {
              OR EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b WHERE b.tenant=a.tenant AND b.run_seq=a.seq \
                AND b.receipt_exists=0 AND b.attempts>=b.attempt_limit) \
              AND (a.graph_task_intents_json='[]' OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d \
-               WHERE d.tenant=a.tenant AND d.run_seq=a.seq))))) \
+               WHERE d.tenant=a.tenant AND d.run_seq=a.seq)) \
+             AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_human_wait h \
+               WHERE h.tenant=a.tenant AND h.run_seq=a.seq))) \
          AND (?=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_admission_evidence d \
            WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.outcome='unknown'))"
     )
@@ -3196,7 +3222,7 @@ async fn execute_claimed(
         RunDisposition::SourceStale => {
             return Err(ConnectError::failed_precondition("AUTOMATION_SOURCE_STALE"));
         }
-        RunDisposition::ApprovalBlocked => {
+        RunDisposition::ApprovalBlocked | RunDisposition::WaitingHuman => {
             // Claim is durable, but a wait/decline/expiry is never a Task attempt.
             return Ok(RunSaved {
                 original_request_id: (row.manual_initiator_version > 0)
@@ -3239,6 +3265,7 @@ async fn execute_claimed(
                 || action.effect_attempt_count >= action.attempt_limit
                 || action.rejected()
                 || !action.approval_ready()
+                || !action.unfinished_predecessor_ids.is_empty()
                 || action.retry_due != 1
                 || !action
                     .depends_on_task_ids
@@ -3268,7 +3295,10 @@ async fn execute_claimed(
             let pending = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
                 .await?
                 .ok_or_else(storage)?;
-            if pending.disposition()? == RunDisposition::ApprovalBlocked {
+            if matches!(
+                pending.disposition()?,
+                RunDisposition::ApprovalBlocked | RunDisposition::WaitingHuman
+            ) {
                 return Ok(RunSaved {
                     original_request_id: (pending.manual_initiator_version > 0)
                         .then(|| pending.original_request_id.clone()),

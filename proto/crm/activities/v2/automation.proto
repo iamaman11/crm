@@ -407,6 +407,7 @@ enum AutomationRunDisposition {
   AUTOMATION_RUN_DISPOSITION_WAITING_CAPACITY = 17;
   // Pending intent, no attempt consumed; the rolling minute quota is full.
   AUTOMATION_RUN_DISPOSITION_WAITING_RATE_LIMIT = 18;
+  AUTOMATION_RUN_DISPOSITION_WAITING_HUMAN = 19;
 }
 enum AutomationStepKind {
   AUTOMATION_STEP_KIND_UNSPECIFIED = 0;
@@ -546,6 +547,8 @@ message AutomationActionEvidence {
   // Immutable owner contract of the admitted action.
   int32 capability_version = 23;
   string capability_method = 24;
+  bool wait_for_completion = 25;
+  repeated string unfinished_predecessor_ids = 26;
 }
 message AutomationRun {
   string rule_id = 1;
@@ -792,6 +795,8 @@ message AutomationSimulationTaskNode {
   // Both empty inherit the rule. Otherwise exactly one target is required.
   string assignee_email = 10;
   string owner_team_id = 11;
+  // When true, all dependencies must be completed by the Task owner.
+  bool wait_for_completion = 12;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -812,6 +817,7 @@ message AutomationSimulationTaskEffect {
   // Exact owner contract used by the planned effect.
   int32 capability_version = 14;
   string capability_method = 15;
+  bool wait_for_completion = 16;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

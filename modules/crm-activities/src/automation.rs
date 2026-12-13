@@ -698,6 +698,8 @@ pub struct TaskActionNode {
     pub assignee_email: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_team_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wait_for_completion: bool,
 }
 
 impl TaskActionNode {
@@ -733,17 +735,22 @@ pub struct PlannedTaskEffect {
     pub retry_attempt_limit: Option<i64>,
     pub approval_policy: Option<crate::automation_approvals::ActionApprovalPolicy>,
     pub reminder_after_seconds: Option<i64>,
+    pub wait_for_completion: bool,
 }
 
 impl PlannedTaskEffect {
     /// An observed receipt is not enough: callers supply only effect IDs
     /// already confirmed by their original owner. No I/O or authority here.
     pub fn ready(&self, confirmed: &[RecordId]) -> bool {
+        self.ready_with_completion(confirmed, &[])
+    }
+
+    pub fn ready_with_completion(&self, confirmed: &[RecordId], completed: &[RecordId]) -> bool {
         !confirmed.contains(&self.task_id)
-            && self
-                .depends_on
-                .iter()
-                .all(|dependency| confirmed.contains(dependency))
+            && self.depends_on.iter().all(|dependency| {
+                confirmed.contains(dependency)
+                    && (!self.wait_for_completion || completed.contains(dependency))
+            })
     }
 }
 
@@ -784,6 +791,9 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"));
         }
         node.target_override()?;
+        if node.wait_for_completion && node.depends_on.is_empty() {
+            return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_DEPENDENCY_INVALID"));
+        }
         if let Some(policy) = &node.approval_policy {
             policy.validate()?;
         }
@@ -850,6 +860,7 @@ impl PlannedAutomationTask {
             retry_attempt_limit: None,
             approval_policy: None,
             reminder_after_seconds: None,
+            wait_for_completion: false,
         }];
         for node in ordered {
             let identity = serde_json::to_vec(&(self.task_id.as_str(), node.key.as_str()))
@@ -882,6 +893,7 @@ impl PlannedAutomationTask {
                 retry_attempt_limit: node.retry_attempt_limit,
                 approval_policy: node.approval_policy.clone(),
                 reminder_after_seconds: node.reminder_after_seconds,
+                wait_for_completion: node.wait_for_completion,
             });
         }
         if self.condition_outcome != ConditionOutcome::Matched {
@@ -1549,6 +1561,7 @@ mod tests {
             reminder_after_seconds: None,
             assignee_email: None,
             owner_team_id: None,
+            wait_for_completion: false,
         };
         let mut left = node("left", &["primary"]);
         left.reminder_after_seconds = Some(0);
@@ -1556,7 +1569,8 @@ mod tests {
         right.reminder_after_seconds = Some(60);
         right.assignee_email = Some("other@example.test".into());
         left.owner_team_id = Some("other-team".into());
-        let join = node("join", &["right", "left"]);
+        let mut join = node("join", &["right", "left"]);
+        join.wait_for_completion = true;
         let independent = node("independent", &[]);
         let nodes = vec![
             join.clone(),
@@ -1621,7 +1635,10 @@ mod tests {
         assert!(effects[3].ready(&confirmed));
         assert!(!effects[4].ready(&confirmed));
         assert!(!effects[4].ready(&[effects[2].task_id.clone()]));
-        assert!(effects[4].ready(&[effects[2].task_id.clone(), effects[3].task_id.clone()]));
+        let predecessors = [effects[2].task_id.clone(), effects[3].task_id.clone()];
+        assert!(!effects[4].ready(&predecessors));
+        assert!(!effects[4].ready_with_completion(&predecessors, &predecessors[..1]));
+        assert!(effects[4].ready_with_completion(&predecessors, &predecessors));
         assert_eq!(effects[4].account_id, plan.account_id);
         assert_eq!(effects[4].target, plan.target);
         assert_eq!(effects[4].due_after_seconds, plan.due_after_seconds);
@@ -1651,6 +1668,7 @@ mod tests {
             reminder_after_seconds: None,
             assignee_email: None,
             owner_team_id: None,
+            wait_for_completion: false,
         };
         for nodes in [
             vec![node("a", &["b"]), node("b", &["a"])],

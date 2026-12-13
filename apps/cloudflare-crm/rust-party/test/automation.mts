@@ -2388,6 +2388,46 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      console.log(JSON.stringify({event:"crm.native-w10-operator-recovery",result:"PASS",exact_action:true,one_grant:true,audit_rollback:true,readback:true,replay:true,confirmed_sibling_retained:true,original_failure_retained:true}));
    })();
 
+   // A confirmed creation receipt is not a human completion. Cron must
+   // neither consume attempts while waiting nor create the successor early.
+   await (async function verifyHumanCompletionWait(){
+     const ruleId="w10-human-wait-"+suffix;
+     const candidate={...serialRule,ruleId,draftActions:[
+       {...serialRule.draftActions[0],waitForCompletion:true}
+     ]};
+     const invalid={...candidate,draftActions:[{...candidate.draftActions[0],dependsOn:[]}]};
+     assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:invalid,baseVersion:0n})).status,400);
+     const saved=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate,baseVersion:0n,precondition:key("human-wait-save")});
+     assert.equal(saved.status,200,formatRpcFailure(saved));
+     const published=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{ruleId,draftVersion:1n,precondition:key("human-wait-publish")});
+     assert.equal(published.status,200,formatRpcFailure(published));
+     const plan=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,interactionId:sourceId});
+     assert.equal(plan.status,200,formatRpcFailure(plan));
+     assert.deepEqual(plan.body.hypotheticalEffects.map(node=>node.waitForCompletion),[false,true]);
+     const read=()=>fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:sourceId});
+     const request={ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("human-wait-run")};
+     const started=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
+     assert.equal(started.status,200,formatRpcFailure(started));
+     const waiting=started.body.run;assert.ok(waiting);
+     assert.equal(waiting.disposition,19);
+     assert.deepEqual(waiting.actionEvidence.map(node=>node.attemptCount),[1n,0n]);
+     assert.deepEqual(waiting.actionEvidence[1]?.unfinishedPredecessorIds,[waiting.taskId]);
+     assert.equal(waiting.actionEvidence[1]?.receiptObserved,false);
+     await reloadAutomationWorker();await tick();
+     assert.deepEqual((await read()).body.run?.actionEvidence,waiting.actionEvidence);
+     const complete=await fixtureRpc(dispatch,tasks.completeTask,admin,{taskId:waiting.taskId,precondition:{...key("human-wait-complete"),expectedVersion:1n}});
+     assert.equal(complete.status,200,formatRpcFailure(complete));assert.equal(complete.body.changed,true);
+     await tick();
+     const done=(await read()).body.run;assert.ok(done);
+     assert.equal(done.status,2);
+     assert.deepEqual(done.actionEvidence.map(node=>node.attemptCount),[1n,1n]);
+     assert.deepEqual(done.actionEvidence[1]?.unfinishedPredecessorIds,[]);
+     assert.equal(done.actionEvidence[0]?.confirmedRequestId,waiting.actionEvidence[0]?.confirmedRequestId);
+     assert.ok(done.actionEvidence[1]?.confirmedRequestId);
+     await tick();assert.deepEqual((await read()).body.run?.actionEvidence,done.actionEvidence);
+     console.log(JSON.stringify({event:"crm.native-w10-human-completion-wait",result:"PASS",original_task_completion:true,no_wait_attempts:true,cron:true,reload:true,original_receipts:true}));
+   })();
+
    // More than five coordination rounds are legitimate when each effect
    // remains within its own pinned admission cap. A chain isolates each
    // failure so a later node cannot consume an earlier node's budget.

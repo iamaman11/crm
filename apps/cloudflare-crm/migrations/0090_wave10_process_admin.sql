@@ -1650,6 +1650,9 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (NEW.enabled=1 AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team t
  WHERE t.tenant=NEW.tenant AND t.id=json_extract(n.value,'$.owner_team_id')))))
  OR json_type(n.value,'$.depends_on') IS NOT 'array'
+ OR (json_type(n.value,'$.wait_for_completion') IS NOT NULL AND (
+ json_type(n.value,'$.wait_for_completion') NOT IN ('true','false')
+ OR (json_extract(n.value,'$.wait_for_completion')=1 AND json_array_length(n.value,'$.depends_on')=0)))
  OR (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) k
  WHERE json_extract(k.value,'$.key')=json_extract(n.value,'$.key'))<>1
  OR EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') d
@@ -1726,6 +1729,9 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (NEW.enabled=1 AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team t
  WHERE t.tenant=NEW.tenant AND t.id=json_extract(n.value,'$.owner_team_id')))))
  OR json_type(n.value,'$.depends_on') IS NOT 'array'
+ OR (json_type(n.value,'$.wait_for_completion') IS NOT NULL AND (
+ json_type(n.value,'$.wait_for_completion') NOT IN ('true','false')
+ OR (json_extract(n.value,'$.wait_for_completion')=1 AND json_array_length(n.value,'$.depends_on')=0)))
  OR (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) k
  WHERE json_extract(k.value,'$.key')=json_extract(n.value,'$.key'))<>1
  OR EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') d
@@ -2059,7 +2065,10 @@ CREATE TABLE crm_activity_automation_action_confirmations (
 -- fails closed instead of silently treating a missing dependency as satisfied.
 CREATE VIEW crm_activity_automation_action_dependencies AS
  SELECT i.tenant,i.run_seq,i.action_number,p.action_number AS predecessor_number,
- p.effect_key AS predecessor_key,d.value AS dependency_key
+ p.effect_key AS predecessor_key,d.value AS dependency_key,
+ COALESCE(json_extract(n.value,'$.wait_for_completion'),0) AS wait_for_completion,
+ EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=p.tenant AND t.id=p.effect_key
+ AND json_extract(t.state,'$.status')='completed') AS task_completed
  FROM crm_activity_automation_action_intents i
  JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
  JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
@@ -2085,7 +2094,7 @@ CREATE VIEW crm_activity_automation_action_dependencies_ready AS
  LEFT JOIN crm_activity_automation_action_confirmations c
  ON c.tenant=d.tenant AND c.run_seq=d.run_seq AND c.action_number=d.predecessor_number
  WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number
- AND c.action_number IS NULL);
+ AND (c.action_number IS NULL OR (d.wait_for_completion=1 AND d.task_completed=0)));
 
 CREATE TRIGGER crm_activity_automation_action_confirmation_guard
 BEFORE INSERT ON crm_activity_automation_action_confirmations
@@ -2175,6 +2184,8 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_eligible_owner x WHERE x.tenant=a.tenant AND x.run_seq=a.seq)
  AND (NEW.actor='service:crm-automation' OR EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'))
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies_ready d
+ WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number)
  AND e.lease_request_id=NEW.request_id AND e.lease_actor=NEW.actor AND e.lease_until_unix_millis>unixepoch('now')*1000
  AND a.lease_request_id=e.lease_request_id AND a.lease_actor=e.lease_actor AND a.lease_until_unix_millis=e.lease_until_unix_millis
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions d
@@ -2444,6 +2455,22 @@ CREATE VIEW crm_activity_automation_action_budget_ready AS
  WHERE b.receipt_exists=0 AND b.attempts<b.attempt_limit AND b.rejected=0
  AND b.approval_status NOT IN ('rejected','expired','superseded','cancelled');
 
+-- A human wait is not a failed attempt. Use the same pinned dependency
+-- relation and original Task status as the admission fence.
+CREATE VIEW crm_activity_automation_action_human_wait AS
+ SELECT b.tenant,b.run_seq,b.action_number
+ FROM crm_activity_automation_action_budget b
+ WHERE b.receipt_exists=0 AND b.attempts<b.attempt_limit AND b.rejected=0
+ AND b.approval_status NOT IN ('rejected','expired','superseded','cancelled')
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies d
+ WHERE d.tenant=b.tenant AND d.run_seq=b.run_seq AND d.action_number=b.action_number
+ AND d.wait_for_completion=1 AND d.task_completed=0)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies d
+ LEFT JOIN crm_activity_automation_action_confirmations c ON c.tenant=d.tenant
+ AND c.run_seq=d.run_seq AND c.action_number=d.predecessor_number
+ WHERE d.tenant=b.tenant AND d.run_seq=b.run_seq AND d.action_number=b.action_number
+ AND c.action_number IS NULL);
+
 -- A rejected claim (or legacy single effect) is a run-wide rejection.
 -- A recorded graph rejection is terminal only after every independent
 -- eligible node is finished or blocked. The failure journal is authoritative.
@@ -2456,7 +2483,9 @@ CREATE VIEW crm_activity_automation_run_rejection AS
  WHERE b.tenant=a.tenant AND b.run_seq=a.seq AND b.receipt_exists=0
  AND (b.rejected=1 OR b.approval_status IN ('rejected','expired','superseded','cancelled')))
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d
- WHERE d.tenant=a.tenant AND d.run_seq=a.seq)) AS graph_rejected
+ WHERE d.tenant=a.tenant AND d.run_seq=a.seq)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_human_wait h
+ WHERE h.tenant=a.tenant AND h.run_seq=a.seq)) AS graph_rejected
  FROM crm_activity_automation_runs a;
 
 -- Preserve the original primary Task guard for a rejected claim. A
