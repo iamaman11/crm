@@ -216,6 +216,20 @@ try{
  const migrations=readdirSync(migrationDir).filter(name=>name.endsWith(".sql")).sort();
  assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),migrations,
    "local D1 must have applied the entire configured migration history once");
+ // W10A regression: SQLite reparses every persisted schema object during
+ // ALTER TABLE RENAME. The D1 limit is lower than desktop SQLite's default.
+ // Exercise the real complete migration chain before any business scenario.
+ if(denialProof===undefined){
+   await sql("CREATE TABLE fixture_w10_schema_reparse (id INTEGER PRIMARY KEY)");
+   try{
+     await sql("ALTER TABLE fixture_w10_schema_reparse RENAME TO fixture_w10_schema_reparse_renamed");
+     assert.equal((await sql("SELECT name FROM sqlite_schema WHERE type='table' AND name='fixture_w10_schema_reparse_renamed'")).length,1);
+     console.log(JSON.stringify({event:"crm.native-w10-schema-reparse",result:"PASS",source_sha:sourceSha}));
+   }finally{
+     await sql("DROP TABLE IF EXISTS fixture_w10_schema_reparse_renamed");
+     await sql("DROP TABLE IF EXISTS fixture_w10_schema_reparse");
+   }
+ }
  console.log(JSON.stringify({event:"crm.native-ci.d1-runtime",source_sha:sourceSha,
    runtime:"Wrangler createTestHarness/workerd",fixture_access:"D1 binding",
    worker_count:1,d1_count:1}));
