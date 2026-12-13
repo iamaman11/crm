@@ -85,9 +85,10 @@ impl Values {
         {
             return Err("ACCESS_PROCESS_FIELD_LABEL_DUPLICATE");
         }
-        if self.process_text_max_length.is_some_and(|max| {
-            !(1..=240).contains(&max) || self.process_text_field.is_empty()
-        }) {
+        if self
+            .process_text_max_length
+            .is_some_and(|max| !(1..=240).contains(&max) || self.process_text_field.is_empty())
+        {
             return Err("ACCESS_PROCESS_TEXT_LENGTH_INVALID");
         }
         let min = self.process_number_min.unwrap_or(0);

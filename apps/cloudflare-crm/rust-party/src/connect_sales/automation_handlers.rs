@@ -143,12 +143,20 @@ impl auto_wire::AutomationService for AutomationV2Service {
             buffa::EnumValue::Known(State::AUTOMATION_DRAFT_BASE_STATE_UNSPECIFIED) => Filter::All,
             buffa::EnumValue::Known(State::AUTOMATION_DRAFT_BASE_STATE_CURRENT) => Filter::Current,
             buffa::EnumValue::Known(State::AUTOMATION_DRAFT_BASE_STATE_STALE) => Filter::Stale,
-            buffa::EnumValue::Known(State::AUTOMATION_DRAFT_BASE_STATE_ARCHIVED) => Filter::Archived,
-            _ => return Err(ConnectError::invalid_argument("AUTOMATION_DRAFT_FILTER_INVALID")),
+            buffa::EnumValue::Known(State::AUTOMATION_DRAFT_BASE_STATE_ARCHIVED) => {
+                Filter::Archived
+            }
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "AUTOMATION_DRAFT_FILTER_INVALID",
+                ));
+            }
         };
         let search = input.search.as_str();
         if search.chars().count() > 200 || search.chars().any(char::is_control) {
-            return Err(ConnectError::invalid_argument("AUTOMATION_DRAFT_SEARCH_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "AUTOMATION_DRAFT_SEARCH_INVALID",
+            ));
         }
         let mut rows = automation::list_drafts(
             &self.d1()?,
@@ -734,11 +742,17 @@ impl auto_wire::AutomationService for AutomationV2Service {
             buffa::EnumValue::Known(Lifecycle::AUTOMATION_RULE_LIFECYCLE_RETIRED) => {
                 Filter::Retired
             }
-            _ => return Err(ConnectError::invalid_argument("AUTOMATION_RULE_FILTER_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "AUTOMATION_RULE_FILTER_INVALID",
+                ));
+            }
         };
         let search = input.search.as_str();
         if search.chars().count() > 200 || search.chars().any(char::is_control) {
-            return Err(ConnectError::invalid_argument("AUTOMATION_RULE_SEARCH_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "AUTOMATION_RULE_SEARCH_INVALID",
+            ));
         }
         let mut rows = automation::list_rules(
             &self.d1()?,
