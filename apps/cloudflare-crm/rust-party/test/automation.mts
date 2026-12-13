@@ -3905,8 +3905,18 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
    assert.equal(published.status,200,formatRpcFailure(published));
    assert.equal(published.body.rule?.scheduleStartMillis,BigInt(start));
-   const once={...put,ruleId:"w8-once-"+suffix,scheduleIntervalSeconds:0n,draftActions:[{key:"review",dependsOn:["primary"],subject:"Review "+suffix,priority:3},{key:"follow-up",dependsOn:["primary","review"],subject:"Follow up "+suffix}],precondition:key("once")};
+   const occurrence=new Date(start);
+   const weekday=BigInt(occurrence.getUTCDay()||7),hour=BigInt(occurrence.getUTCHours());
+   const scheduleConditions={anyOf:[{allOf:[
+     {field:33,operator:1,integerOperand:weekday},
+     {field:34,operator:1,integerOperand:hour}
+   ]}]};
+   const once={...put,ruleId:"w8-once-"+suffix,scheduleIntervalSeconds:0n,conditions:scheduleConditions,draftActions:[{key:"review",dependsOn:["primary"],subject:"Review "+suffix,priority:3},{key:"follow-up",dependsOn:["primary","review"],subject:"Follow up "+suffix}],precondition:key("once")};
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,once)).status,200);
+   for(const [field,value] of [[33,0n],[34,24n]] as const){
+     const invalid={...once,ruleId:"invalid-time-"+suffix,conditions:{anyOf:[{allOf:[{field,operator:1,integerOperand:value}]}]}};
+     assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{baseVersion:0n,candidate:invalid})).status,400);
+   }
    // Real autonomous owner operations: explicit Create -> ScheduleReminder -> Complete.
    const work={...put,ruleId:"w10-task-work-"+suffix,scheduleIntervalSeconds:0n,omitPrimaryTask:true,dueAfterSeconds:3600n,
      draftActions:[
@@ -4040,6 +4050,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const oncePreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:once.ruleId,version:1n,scheduleOccurrenceMillis:BigInt(start)});
    const onceRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,ruleId:once.ruleId})).body.run;
    assert.ok(onceRun);assert.equal(onceRun.status,2);assert.equal(onceRun.actionEvidence.length,3);
+   assert.equal(oncePreview.body.actionPlanned,true);
+   assert.deepEqual(onceRun.conditionEvidence,oncePreview.body.conditionEvidence);
+   assert.deepEqual(onceRun.conditionEvidence.map(group=>group.predicateOutcomes),[[1,1]]);
    assert.deepEqual(onceRun.actionEvidence.map(node=>node.taskId),oncePreview.body.hypotheticalEffects.map(node=>node.taskId));
    for(const node of onceRun.actionEvidence)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",node.taskId))[0]?.n,1);
    console.log(JSON.stringify({event:"crm.native-w10-schedule-graph",result:"PASS",preview_parity:true,original_receipts:true,duplicate_tick:true,reload:true}));

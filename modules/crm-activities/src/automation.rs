@@ -75,6 +75,8 @@ pub enum ConditionField {
     SourceTaskPriority,
     InteractionKind,
     TelegramDirection,
+    ScheduleUtcWeekday,
+    ScheduleUtcHour,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -206,6 +208,7 @@ enum SourceChangeFacts<'a> {
     Import(ImportResultFacts<'a>),
     Overdue(&'a Task),
     Interaction(&'a Interaction),
+    Schedule(i64),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -356,6 +359,18 @@ impl ConditionPredicate {
                 | Field::TelegramDirection,
                 Op::IsMissing | Op::IsPresent,
             ) => self.text_operand.is_none() && self.integer_operand.is_none(),
+            (Field::ScheduleUtcWeekday, Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost) => {
+                self.text_operand.is_none()
+                    && self
+                        .integer_operand
+                        .is_some_and(|value| (1..=7).contains(&value))
+            }
+            (Field::ScheduleUtcHour, Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost) => {
+                self.text_operand.is_none()
+                    && self
+                        .integer_operand
+                        .is_some_and(|value| (0..=23).contains(&value))
+            }
             (Field::SourceVersion, Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost) => {
                 self.text_operand.is_none() && self.integer_operand.is_some_and(|value| value > 0)
             }
@@ -405,6 +420,10 @@ impl ConditionPredicate {
             Some(SourceChangeFacts::Import(facts)) => Some(facts),
             _ => None,
         };
+        let schedule = match change {
+            Some(SourceChangeFacts::Schedule(millis)) if millis > 0 => Some(millis),
+            _ => None,
+        };
         let result = match (self.field, self.operator) {
             (Field::DealId, Op::IsMissing) => Some(deal_id.is_none()),
             (Field::DealId, Op::IsPresent) => Some(deal_id.is_some()),
@@ -419,7 +438,9 @@ impl ConditionPredicate {
                 | Field::ImportCheckpoint
                 | Field::ImportUnprocessedRows
                 | Field::ImportInvalidRateBps
-                | Field::ImportSuccessRateBps),
+                | Field::ImportSuccessRateBps
+                | Field::ScheduleUtcWeekday
+                | Field::ScheduleUtcHour),
                 operator,
             ) => {
                 let fact = match field {
@@ -442,6 +463,9 @@ impl ConditionPredicate {
                     Field::ImportSuccessRateBps => {
                         import.and_then(|f| import_rate_bps(f.succeeded_rows, f.total_rows))
                     }
+                    // Unix day zero was Thursday (ISO weekday 4).
+                    Field::ScheduleUtcWeekday => schedule.map(|ms| (ms / 86_400_000 + 3) % 7 + 1),
+                    Field::ScheduleUtcHour => schedule.map(|ms| (ms / 3_600_000) % 24),
                     _ => None,
                 };
                 fact.zip(self.integer_operand)
@@ -525,7 +549,9 @@ impl ConditionPredicate {
                     | Field::ImportCheckpoint
                     | Field::ImportUnprocessedRows
                     | Field::ImportInvalidRateBps
-                    | Field::ImportSuccessRateBps => None,
+                    | Field::ImportSuccessRateBps
+                    | Field::ScheduleUtcWeekday
+                    | Field::ScheduleUtcHour => None,
                 };
                 match operator {
                     Op::IsMissing | Op::IsPresent => {
@@ -1385,6 +1411,9 @@ impl AutomationRule {
                         Field::PreviousQueueId | Field::CurrentQueueId => {
                             self.trigger != AutomationTrigger::CaseAssignmentChanged
                         }
+                        Field::ScheduleUtcWeekday | Field::ScheduleUtcHour => {
+                            self.trigger != AutomationTrigger::ScheduleDue
+                        }
                         Field::InteractionKind | Field::TelegramDirection => {
                             self.trigger != AutomationTrigger::InteractionCreated
                         }
@@ -1649,7 +1678,7 @@ impl AutomationRule {
                     occurrence_millis,
                     account_id.to_owned(),
                     None,
-                    None,
+                    Some(SourceChangeFacts::Schedule(occurrence_millis)),
                 )
             }
             AutomationSource::TaskOverdue {
@@ -2549,6 +2578,67 @@ mod tests {
                 );
             }
             assert_eq!(item.evaluate("account-1", None, 1, None), Outcome::Unknown);
+        }
+    }
+
+    #[test]
+    fn scheduled_conditions_use_immutable_utc_occurrence() {
+        use ConditionField as Field;
+        use ConditionOperator as Op;
+        use ConditionOutcome as Outcome;
+        // 1970-01-04 23:59:59.999 UTC (Sunday), followed by Monday midnight.
+        for (millis, weekday, hour) in [(345_599_999, 7, 23), (345_600_000, 1, 0)] {
+            for (field, operand) in [
+                (Field::ScheduleUtcWeekday, weekday),
+                (Field::ScheduleUtcHour, hour),
+            ] {
+                let predicate = ConditionPredicate {
+                    field,
+                    operator: Op::Equal,
+                    text_operand: None,
+                    integer_operand: Some(operand),
+                    negate: false,
+                };
+                assert!(predicate.validate().is_ok());
+                assert_eq!(
+                    predicate.evaluate("account-1", None, 1, Some(SourceChangeFacts::Schedule(millis))),
+                    Outcome::Matched
+                );
+                assert_eq!(predicate.evaluate("account-1", None, 1, None), Outcome::Unknown);
+                let mut rule = rule(AutomationTrigger::ScheduleDue);
+                rule.conditions = Some(RuleConditions {
+                    any_of: vec![ConditionGroup {
+                        all_of: vec![predicate],
+                        source: None,
+                        task_action: None,
+                    }],
+                });
+                let plan = rule
+                    .plan(
+                        AutomationSource::ScheduleDue {
+                            occurrence_id: "schedule-1",
+                            account_id: "account-1",
+                            occurrence_millis: millis,
+                        },
+                        (millis + 86_400_000) * 1_000_000,
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(plan.condition_outcome, Outcome::Matched);
+                rule.trigger = AutomationTrigger::DealCreated;
+                assert!(rule.validate().is_err());
+            }
+        }
+        for (field, operand) in [(Field::ScheduleUtcWeekday, 0), (Field::ScheduleUtcHour, 24)] {
+            assert!(ConditionPredicate {
+                field,
+                operator: Op::Equal,
+                text_operand: None,
+                integer_operand: Some(operand),
+                negate: false,
+            }
+            .validate()
+            .is_err());
         }
     }
 

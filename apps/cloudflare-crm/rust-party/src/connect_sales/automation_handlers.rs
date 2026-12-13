@@ -1487,6 +1487,12 @@ impl AutomationV2Service {
                         Field::AUTOMATION_CONDITION_FIELD_IMPORT_SUCCESS_RATE_BPS,
                     ) => ConditionField::ImportSuccessRateBps,
                     buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_SCHEDULE_UTC_WEEKDAY,
+                    ) => ConditionField::ScheduleUtcWeekday,
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_SCHEDULE_UTC_HOUR) => {
+                        ConditionField::ScheduleUtcHour
+                    }
+                    buffa::EnumValue::Known(
                         Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_PRIORITY,
                     ) => ConditionField::SourceTaskPriority,
                     buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_INTERACTION_KIND) => {
@@ -1715,6 +1721,12 @@ impl AutomationV2Service {
                                     }
                                     ConditionField::ImportSuccessRateBps => {
                                         Field::AUTOMATION_CONDITION_FIELD_IMPORT_SUCCESS_RATE_BPS
+                                    }
+                                    ConditionField::ScheduleUtcWeekday => {
+                                        Field::AUTOMATION_CONDITION_FIELD_SCHEDULE_UTC_WEEKDAY
+                                    }
+                                    ConditionField::ScheduleUtcHour => {
+                                        Field::AUTOMATION_CONDITION_FIELD_SCHEDULE_UTC_HOUR
                                     }
                                 }
                                 .into(),

@@ -139,6 +139,10 @@ enum AutomationConditionField {
   // Shares of all source rows, in integer basis points (10000 = 100%), rounded down.
   AUTOMATION_CONDITION_FIELD_IMPORT_INVALID_RATE_BPS = 31;
   AUTOMATION_CONDITION_FIELD_IMPORT_SUCCESS_RATE_BPS = 32;
+  // Immutable scheduled occurrence in UTC; Monday=1, Sunday=7.
+  AUTOMATION_CONDITION_FIELD_SCHEDULE_UTC_WEEKDAY = 33;
+  // Immutable scheduled occurrence in UTC; midnight=0, 23:00=23.
+  AUTOMATION_CONDITION_FIELD_SCHEDULE_UTC_HOUR = 34;
 }
 enum AutomationConditionOperator {
   AUTOMATION_CONDITION_OPERATOR_UNSPECIFIED = 0;
