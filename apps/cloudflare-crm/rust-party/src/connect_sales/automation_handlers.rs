@@ -1970,7 +1970,9 @@ impl AutomationV2Service {
             }
             RunDisposition::Cancelled => WireDisposition::AUTOMATION_RUN_DISPOSITION_CANCELLED,
             RunDisposition::SourceStale => WireDisposition::AUTOMATION_RUN_DISPOSITION_SOURCE_STALE,
-            RunDisposition::WaitingHuman => WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_HUMAN,
+            RunDisposition::WaitingHuman => {
+                WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_HUMAN
+            }
             RunDisposition::ApprovalBlocked => {
                 WireDisposition::AUTOMATION_RUN_DISPOSITION_APPROVAL_BLOCKED
             }

@@ -512,9 +512,10 @@ impl RunRow {
                         && (0..=1).contains(&action.wait_for_completion)
                         && (action.wait_for_completion == 1
                             || action.unfinished_predecessor_ids.is_empty())
-                        && action.unfinished_predecessor_ids.iter().all(|id| {
-                            action.depends_on_task_ids.contains(id)
-                        })
+                        && action
+                            .unfinished_predecessor_ids
+                            .iter()
+                            .all(|id| action.depends_on_task_ids.contains(id))
                         && (0..=action.due_delay_seconds).contains(&action.reminder_after_seconds)
                         && (index != 0
                             || action.reminder_after_seconds == self.reminder_after_seconds)
@@ -2281,7 +2282,7 @@ fn run_filter() -> String {
              AND (a.graph_task_intents_json='[]' OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d \
                WHERE d.tenant=a.tenant AND d.run_seq=a.seq)) \
              AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_human_wait h \
-               WHERE h.tenant=a.tenant AND h.run_seq=a.seq))) \
+               WHERE h.tenant=a.tenant AND h.run_seq=a.seq)))) \
          AND (?=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_admission_evidence d \
            WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.outcome='unknown'))"
     )
