@@ -462,6 +462,7 @@ message AutomationImportResult {
 enum AutomationActionKind {
   AUTOMATION_ACTION_KIND_UNSPECIFIED = 0;
   AUTOMATION_ACTION_KIND_CREATE_TASK = 1;
+  AUTOMATION_ACTION_KIND_UPDATE_TASK = 2;
 }
 // Current action-level readback; not a separate scheduler or lease.
 enum AutomationActionPhase {
@@ -564,6 +565,10 @@ message AutomationActionEvidence {
   bool completion_join_any = 30;
   // Current completion condition is not satisfied; unfinished IDs remain factual.
   bool completion_pending = 31;
+  // Target owner resource; task_id is the unique effect identity.
+  string resource_id = 32;
+  // Zero for creation; exact CAS version for mutation.
+  int64 expected_resource_version = 33;
 }
 message AutomationRun {
   string rule_id = 1;
@@ -820,6 +825,9 @@ message AutomationSimulationTaskNode {
   int64 start_after_seconds = 13;
   // Requires wait_for_completion and at least two dependencies.
   bool completion_join_any = 14;
+  // UNSPECIFIED means CreateTask. UpdateTask is a manual-only terminal
+  // subject update to this run's primary Task, expected version 1.
+  AutomationActionKind kind = 15;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -843,6 +851,9 @@ message AutomationSimulationTaskEffect {
   bool wait_for_completion = 16;
   int64 start_after_seconds = 17;
   bool completion_join_any = 18;
+  AutomationActionKind kind = 19;
+  string resource_id = 20;
+  int64 expected_resource_version = 21;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

@@ -1666,6 +1666,20 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (json_type(n.value,'$.start_after_seconds') IS NOT NULL AND (
  json_type(n.value,'$.start_after_seconds')<>'integer'
  OR json_extract(n.value,'$.start_after_seconds') NOT BETWEEN 1 AND 31536000))
+ OR COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task')
+ OR (json_extract(n.value,'$.kind')='update_task' AND (
+ NEW.trigger_kind<>'interaction_created'
+ OR COALESCE(NEW.is_deal_changed,0)<>0 OR COALESCE(NEW.is_case_assignment_changed,0)<>0
+ OR COALESCE(NEW.is_task_assignment_changed,0)<>0 OR COALESCE(NEW.is_health_threshold_crossed,0)<>0
+ OR NEW.schedule_start_millis<>0 OR NEW.import_account_id<>''
+ OR (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) x WHERE json_extract(x.value,'$.kind')='update_task')<>1
+ OR NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value='primary')
+ OR json_extract(n.value,'$.priority') IS NOT NULL OR json_extract(n.value,'$.due_after_seconds') IS NOT NULL
+ OR json_extract(n.value,'$.reminder_after_seconds') IS NOT NULL
+ OR json_extract(n.value,'$.assignee_email') IS NOT NULL OR json_extract(n.value,'$.owner_team_id') IS NOT NULL
+ OR COALESCE(json_extract(n.value,'$.wait_for_completion'),0)<>0
+ OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) x JOIN json_each(x.value,'$.depends_on') y
+ WHERE y.value=json_extract(n.value,'$.key'))))
  OR json_type(n.value,'$.depends_on') IS NOT 'array'
  OR (json_type(n.value,'$.wait_for_completion') IS NOT NULL AND (
  json_type(n.value,'$.wait_for_completion') NOT IN ('true','false')
@@ -1752,6 +1766,20 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (json_type(n.value,'$.start_after_seconds') IS NOT NULL AND (
  json_type(n.value,'$.start_after_seconds')<>'integer'
  OR json_extract(n.value,'$.start_after_seconds') NOT BETWEEN 1 AND 31536000))
+ OR COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task')
+ OR (json_extract(n.value,'$.kind')='update_task' AND (
+ NEW.trigger_kind<>'interaction_created'
+ OR COALESCE(NEW.is_deal_changed,0)<>0 OR COALESCE(NEW.is_case_assignment_changed,0)<>0
+ OR COALESCE(NEW.is_task_assignment_changed,0)<>0 OR COALESCE(NEW.is_health_threshold_crossed,0)<>0
+ OR NEW.schedule_start_millis<>0 OR NEW.import_account_id<>''
+ OR (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) x WHERE json_extract(x.value,'$.kind')='update_task')<>1
+ OR NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value='primary')
+ OR json_extract(n.value,'$.priority') IS NOT NULL OR json_extract(n.value,'$.due_after_seconds') IS NOT NULL
+ OR json_extract(n.value,'$.reminder_after_seconds') IS NOT NULL
+ OR json_extract(n.value,'$.assignee_email') IS NOT NULL OR json_extract(n.value,'$.owner_team_id') IS NOT NULL
+ OR COALESCE(json_extract(n.value,'$.wait_for_completion'),0)<>0
+ OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) x JOIN json_each(x.value,'$.depends_on') y
+ WHERE y.value=json_extract(n.value,'$.key'))))
  OR json_type(n.value,'$.depends_on') IS NOT 'array'
  OR (json_type(n.value,'$.wait_for_completion') IS NOT NULL AND (
  json_type(n.value,'$.wait_for_completion') NOT IN ('true','false')
@@ -1937,7 +1965,7 @@ CREATE TABLE crm_activity_automation_action_intents (
  tenant TEXT NOT NULL,
  run_seq INTEGER NOT NULL,
  action_number INTEGER NOT NULL CHECK(action_number BETWEEN 1 AND 16),
- action_kind TEXT NOT NULL CHECK(action_kind='create_task'),
+ action_kind TEXT NOT NULL CHECK(action_kind IN ('create_task','update_task')),
  -- create_task is permanently bound to the existing TaskService.CreateTask v2.
  -- A future incompatible capability must have a distinct binding, not reinterpret this one.
  capability_version INTEGER NOT NULL DEFAULT 2 CHECK(capability_version=2),
@@ -1952,10 +1980,13 @@ BEFORE INSERT ON crm_activity_automation_action_intents
 WHEN NOT EXISTS(
  SELECT 1 FROM crm_activity_automation_runs a
  WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq AND a.condition_outcome='matched'
- AND ((NEW.action_number=1 AND a.task_id=NEW.effect_key AND a.task_intent=NEW.intent_json)
+ AND ((NEW.action_number=1 AND NEW.action_kind='create_task' AND a.task_id=NEW.effect_key AND a.task_intent=NEW.intent_json)
  OR (CASE WHEN NEW.action_number>1 THEN
  json_extract(a.graph_task_intents_json,'$['||(NEW.action_number-2)||'].id')=NEW.effect_key
- AND json_extract(a.graph_task_intents_json,'$['||(NEW.action_number-2)||']')=NEW.intent_json END)))
+ AND json_extract(a.graph_task_intents_json,'$['||(NEW.action_number-2)||']')=NEW.intent_json
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_versions v
+ WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ AND NEW.action_kind=COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(NEW.action_number-2)||'].kind'),'create_task')) END)))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_INTENT_MISMATCH'); END;
 INSERT INTO crm_activity_automation_action_intents(tenant,run_seq,action_number,action_kind,effect_key,intent_json)
  SELECT tenant,seq,1,'create_task',task_id,task_intent
@@ -1966,8 +1997,12 @@ BEGIN
  INSERT INTO crm_activity_automation_action_intents(tenant,run_seq,action_number,action_kind,effect_key,intent_json)
  VALUES(NEW.tenant,NEW.seq,1,'create_task',NEW.task_id,NEW.task_intent);
  INSERT INTO crm_activity_automation_action_intents(tenant,run_seq,action_number,action_kind,effect_key,intent_json)
- SELECT NEW.tenant,NEW.seq,CAST(i.key AS INTEGER)+2,'create_task',json_extract(i.value,'$.id'),i.value
- FROM json_each(NEW.graph_task_intents_json) i ORDER BY CAST(i.key AS INTEGER);
+ SELECT NEW.tenant,NEW.seq,CAST(i.key AS INTEGER)+2,
+ COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||i.key||'].kind'),'create_task'),
+ json_extract(i.value,'$.id'),i.value
+ FROM json_each(NEW.graph_task_intents_json) i
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
+ ORDER BY CAST(i.key AS INTEGER);
 END;
 CREATE TRIGGER crm_activity_automation_action_intent_immutable
 BEFORE UPDATE ON crm_activity_automation_action_intents
@@ -2145,6 +2180,7 @@ WHEN NOT EXISTS(
  JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key
  WHERE i.tenant=NEW.tenant AND i.run_seq=NEW.run_seq AND i.action_number=NEW.action_number
  AND r.original_request_id=NEW.receipt_request_id
+ AND (i.action_kind='create_task' OR (json_extract(r.state,'$.task_id')=a.task_id AND json_extract(r.state,'$.version')=2))
  AND ((a.graph_task_intents_json='[]' AND a.status='committed'
  AND a.task_request_id=NEW.receipt_request_id AND a.completed_at_unix_millis=NEW.confirmed_at_unix_millis)
  OR (a.graph_task_intents_json<>'[]' AND a.status='pending' AND a.cancel_request_id IS NULL
@@ -2223,7 +2259,7 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND first_admission.run_seq=i.run_seq AND first_admission.action_number=i.action_number
  AND first_admission.run_attempt=(SELECT MIN(d.run_attempt) FROM crm_activity_automation_action_admissions d
  WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number)
- WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.id AND i.action_number>1 AND NEW.idem_key=i.effect_key
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.id AND i.action_number>1 AND i.action_kind='create_task' AND NEW.idem_key=i.effect_key
  AND a.status='pending' AND a.condition_outcome='matched' AND a.cancel_request_id IS NULL
  AND a.source_stale=0 AND (a.failure_kind<>'rejected' OR EXISTS(
  SELECT 1 FROM crm_activity_automation_action_failures f
@@ -2259,6 +2295,36 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND json_extract(NEW.state,'$.reminder_at_unix_nanos') IS CASE WHEN COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0)>0
  THEN first_admission.admitted_at_unix_millis*1000000+COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0)*1000000000 END)
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;
+
+-- A mutation effect has its own receipt key, never a new Task identity.
+-- The original owner performs the versioned update. This additional fence
+-- restricts the automation key to the exact signed human lease and subject.
+CREATE TRIGGER crm_activity_automation_task_update_effect_guard
+BEFORE UPDATE ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key)
+ AND NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_action_admissions d ON d.tenant=i.tenant AND d.run_seq=i.run_seq
+ AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='update_task'
+ AND a.source_type='interaction_created' AND a.manual_initiator_version>0
+ AND a.status='pending' AND a.cancel_request_id IS NULL AND a.source_stale=0 AND a.condition_outcome='matched'
+ AND a.task_id=NEW.id AND OLD.version=1 AND NEW.version=2
+ AND NEW.actor NOT LIKE 'service:%' AND NEW.actor=a.lease_actor AND NEW.request_id=a.lease_request_id
+ AND d.actor=NEW.actor AND d.request_id=NEW.request_id AND a.lease_until_unix_millis>unixepoch('now')*1000
+ AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin')
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority m WHERE m.tenant=a.tenant AND m.run_seq=a.seq)
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f WHERE f.tenant=d.tenant AND f.run_seq=d.run_seq AND f.action_number=d.action_number AND f.run_attempt=d.run_attempt)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.action_number IN (0,i.action_number) AND g.gate_status<>'ready')
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_action_confirmations c WHERE c.tenant=a.tenant AND c.run_seq=a.seq AND c.action_number=1)
+ AND json_extract(NEW.state,'$.subject') IS json_extract(i.intent_json,'$.subject')
+ AND json_extract(NEW.state,'$.version')=2
+ AND json_remove(NEW.state,'$.subject','$.version','$.updated_at_unix_nanos')=json_remove(OLD.state,'$.subject','$.version','$.updated_at_unix_nanos'))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_UPDATE_EFFECT_FENCE'); END;
 
 -- Independent exact source proof; NULL must fail closed.
 CREATE TRIGGER crm_activity_automation_graph_source_interaction_created
@@ -2580,7 +2646,10 @@ WHEN NOT EXISTS(
  JOIN crm_activity_automation_action_intents i ON i.tenant=a.tenant AND i.run_seq=a.seq
  JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
  WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq AND i.action_number=NEW.action_number
- AND a.graph_task_intents_json<>'[]' AND (COALESCE(json_extract(v.state,'$.approval_mode'),'none')='none'
+ AND a.graph_task_intents_json<>'[]'
+ AND (i.action_kind='create_task' OR (a.manual_initiator_version>0 AND NEW.actor NOT LIKE 'service:%'
+ AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin')))
+ AND (COALESCE(json_extract(v.state,'$.approval_mode'),'none')='none'
  OR EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g
  WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.action_number=0 AND g.gate_status='ready')) AND a.status='pending' AND a.cancel_request_id IS NULL
  AND (a.failure_kind<>'rejected' OR EXISTS(

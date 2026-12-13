@@ -677,8 +677,35 @@ pub struct PlannedAutomationTask {
 /// Additional typed Task nodes in an immutable rule revision. The original
 /// Task is always node "primary"; its existing identity remains unchanged.
 /// This is planning only: a worker must still claim and authorize each effect.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskActionKind {
+    #[default]
+    CreateTask,
+    UpdateTask,
+}
+
+impl TaskActionKind {
+    pub fn is_create_task(&self) -> bool {
+        *self == Self::CreateTask
+    }
+
+    pub const fn capability_version(self) -> i32 {
+        2
+    }
+
+    pub const fn capability_method(self) -> &'static str {
+        match self {
+            Self::CreateTask => "crm.activities.v2.TaskService/CreateTask",
+            Self::UpdateTask => "crm.activities.v2.TaskService/UpdateTask",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TaskActionNode {
+    #[serde(default, skip_serializing_if = "TaskActionKind::is_create_task")]
+    pub kind: TaskActionKind,
     pub key: String,
     pub depends_on: Vec<String>,
     pub subject: String,
@@ -728,8 +755,11 @@ impl TaskActionNode {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlannedTaskEffect {
+    pub kind: TaskActionKind,
     pub key: String,
+    /// Unique effect identity, not necessarily a new Task resource.
     pub task_id: RecordId,
+    pub resource_id: RecordId,
     pub depends_on: Vec<RecordId>,
     pub account_id: String,
     pub deal_id: Option<String>,
@@ -824,7 +854,32 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_DUPLICATE"));
         }
     }
+    // Initial governed mutation scope: one terminal subject update to the
+    // primary Task at version 1. No dependency may refer to a mutation as
+    // though its distinct effect ID were another created Task.
+    if additional
+        .iter()
+        .filter(|node| node.kind == TaskActionKind::UpdateTask)
+        .count()
+        > 1
+    {
+        return Err(invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"));
+    }
     for node in additional {
+        if node.kind == TaskActionKind::UpdateTask
+            && (!node.depends_on.iter().any(|key| key == PRIMARY)
+                || node.priority.is_some()
+                || node.due_after_seconds.is_some()
+                || node.reminder_after_seconds.is_some()
+                || node.assignee_email.is_some()
+                || node.owner_team_id.is_some()
+                || node.wait_for_completion
+                || additional
+                    .iter()
+                    .any(|other| other.depends_on.contains(&node.key)))
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"));
+        }
         let mut seen = BTreeSet::new();
         for dependency in &node.depends_on {
             if dependency == &node.key
@@ -870,8 +925,10 @@ impl PlannedAutomationTask {
         let ordered = ordered_task_nodes(additional)?;
         let mut identities = BTreeMap::from([(PRIMARY.to_owned(), self.task_id.clone())]);
         let mut effects = vec![PlannedTaskEffect {
+            kind: TaskActionKind::CreateTask,
             key: PRIMARY.to_owned(),
             task_id: self.task_id.clone(),
+            resource_id: self.task_id.clone(),
             depends_on: Vec::new(),
             account_id: self.account_id.clone(),
             deal_id: self.deal_id.clone(),
@@ -905,7 +962,13 @@ impl PlannedAutomationTask {
                 .collect::<Result<Vec<_>, _>>()?;
             identities.insert(node.key.clone(), task_id.clone());
             effects.push(PlannedTaskEffect {
+                kind: node.kind,
                 key: node.key.clone(),
+                resource_id: if node.kind == TaskActionKind::UpdateTask {
+                    self.task_id.clone()
+                } else {
+                    task_id.clone()
+                },
                 task_id,
                 depends_on,
                 account_id: self.account_id.clone(),
@@ -915,7 +978,11 @@ impl PlannedAutomationTask {
                     .target_override()?
                     .unwrap_or_else(|| self.target.clone()),
                 priority: node.priority.map_or(self.priority, TaskPriority::from),
-                due_after_seconds: node.due_after_seconds.or(self.due_after_seconds),
+                due_after_seconds: if node.kind == TaskActionKind::UpdateTask {
+                    None
+                } else {
+                    node.due_after_seconds.or(self.due_after_seconds)
+                },
                 retry_delay_seconds: node.retry_delay_seconds,
                 retry_attempt_limit: node.retry_attempt_limit,
                 approval_policy: node.approval_policy.clone(),
@@ -1579,6 +1646,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let node = |key: &str, dependencies: &[&str]| TaskActionNode {
+            kind: TaskActionKind::CreateTask,
             key: key.into(),
             depends_on: dependencies.iter().map(|value| (*value).into()).collect(),
             subject: format!("Task {key}"),
@@ -1700,6 +1768,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let node = |key: &str, dependencies: &[&str]| TaskActionNode {
+            kind: TaskActionKind::CreateTask,
             key: key.into(),
             depends_on: dependencies.iter().map(|value| (*value).into()).collect(),
             subject: "Follow up".into(),

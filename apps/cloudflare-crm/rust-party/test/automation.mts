@@ -2486,6 +2486,54 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      console.log(JSON.stringify({event:"crm.native-w10-reusable-graph",result:"PASS",exact_source_revision:true,full_graph:true,tampering_denied:true,original_receipts:true}));
    })();
 
+   // Real owner mutation, distinct effect key and primary Task resource.
+   await (async function verifyManualTaskUpdate(){
+     const ruleId="w10-task-update-"+suffix;
+     const update={key:"rename",kind:2,dependsOn:["primary"],subject:"Renamed by process "+suffix};
+     const candidate={...serialRule,ruleId,draftActions:[update]};
+     for(const invalid of [
+       {...candidate,trigger:AutomationTrigger.DEAL_CREATED},
+       {...candidate,draftActions:[{...update,dependsOn:[]}]},
+       {...candidate,draftActions:[{...update,dueAfterSeconds:600n}]},
+       {...candidate,draftActions:[update,{...serialRule.draftActions[0],dependsOn:["rename"]}]}
+     ]){
+       assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:invalid,baseVersion:0n})).status,400);
+     }
+     const saved=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...candidate,precondition:key("task-update-rule")});
+     assert.equal(saved.status,200,formatRpcFailure(saved));
+     const plan=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,interactionId:sourceId});
+     assert.equal(plan.status,200,formatRpcFailure(plan));
+     assert.deepEqual(plan.body.hypotheticalEffects.map(node=>node.kind),[1,2]);
+     const [primary,mutation]=plan.body.hypotheticalEffects;
+     assert.ok(primary&&mutation);
+     assert.equal(mutation.resourceId,primary.taskId);
+     assert.notEqual(mutation.taskId,mutation.resourceId);
+     assert.equal(mutation.expectedResourceVersion,1n);
+     assert.equal(mutation.capabilityMethod,"crm.activities.v2.TaskService/UpdateTask");
+     const request={ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("task-update-run")};
+     assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,viewer,request)).status,403);
+     const ran=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
+     assert.equal(ran.status,200,formatRpcFailure(ran));
+     assert.equal(ran.body.run?.status,2);
+     const effect=ran.body.run?.actionEvidence[1];assert.ok(effect);
+     assert.equal(effect.kind,2);assert.equal(effect.resourceId,primary.taskId);
+     const [record]=await sql("SELECT version,state FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",primary.taskId);
+     assert.equal(Number(record?.version),2);
+     assert.equal(JSON.parse(String(record?.state)).subject,update.subject);
+     assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",mutation.taskId),[]);
+     const [receipt]=await sql("SELECT original_request_id,digest,state FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",mutation.taskId);
+     assert.equal(receipt?.original_request_id,effect.confirmedRequestId);
+     assert.equal(receipt?.digest,effect.confirmedInputDigest);
+     assert.equal(JSON.parse(String(receipt?.state)).task_id,primary.taskId);
+     assert.equal(JSON.parse(String(receipt?.state)).version,2);
+     await reloadAutomationWorker();
+     const replay=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
+     assert.equal(replay.status,200,formatRpcFailure(replay));
+     assert.deepEqual(replay.body.run?.actionEvidence,ran.body.run?.actionEvidence);
+     assert.deepEqual(await sql("SELECT version,state FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",primary.taskId),[record]);
+     console.log(JSON.stringify({event:"crm.native-w10-task-update",result:"PASS",original_owner:true,distinct_effect:true,version_cas:true,original_receipt:true,replay:true}));
+   })();
+
    // A confirmed creation receipt is not a human completion. Cron must
    // neither consume attempts while waiting nor create the successor early.
    await (async function verifyHumanCompletionWait(){

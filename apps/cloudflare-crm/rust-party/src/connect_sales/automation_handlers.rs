@@ -425,11 +425,15 @@ impl auto_wire::AutomationService for AutomationV2Service {
                             wait_for_completion: effect.wait_for_completion,
                             completion_join_any: effect.completion_join_any,
                             start_after_seconds: effect.start_after_seconds.unwrap_or_default(),
-                            capability_version: automation::ActionKind::CreateTask
-                                .capability_version(),
-                            capability_method: automation::ActionKind::CreateTask
-                                .capability_method()
-                                .to_owned(),
+                            kind: Self::action_kind_wire(effect.kind).into(),
+                            resource_id: effect.resource_id.as_str().to_owned(),
+                            expected_resource_version: if effect.kind == automation::ActionKind::UpdateTask {
+                                1
+                            } else {
+                                0
+                            },
+                            capability_version: effect.kind.capability_version(),
+                            capability_method: effect.kind.capability_method().to_owned(),
                             assignee_email: match &effect.target {
                                 crm_activities::TaskOwner::Actor(actor) => {
                                     actor.as_str().to_owned()
@@ -448,9 +452,11 @@ impl auto_wire::AutomationService for AutomationV2Service {
                             }
                             .into(),
                             due_after_seconds: effect.due_after_seconds.unwrap_or_default(),
-                            reminder_after_seconds: effect
-                                .reminder_after_seconds
-                                .unwrap_or(preview.rule.reminder_after_seconds),
+                            reminder_after_seconds: if effect.kind == automation::ActionKind::UpdateTask {
+                                0
+                            } else {
+                                effect.reminder_after_seconds.unwrap_or(preview.rule.reminder_after_seconds)
+                            },
                             retry_delay_seconds: effect
                                 .retry_delay_seconds
                                 .unwrap_or(retry_delay_seconds),
@@ -1059,6 +1065,17 @@ impl AutomationV2Service {
         }
     }
 
+    fn action_kind_wire(kind: automation::ActionKind) -> auto_wire::AutomationActionKind {
+        match kind {
+            automation::ActionKind::CreateTask => {
+                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_TASK
+            }
+            automation::ActionKind::UpdateTask => {
+                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_UPDATE_TASK
+            }
+        }
+    }
+
     fn task_nodes(
         nodes: &[auto_wire::AutomationSimulationTaskNode],
     ) -> Result<Vec<crm_activities::automation::TaskActionNode>, ConnectError> {
@@ -1080,7 +1097,22 @@ impl AutomationV2Service {
                         ));
                     }
                 };
+                let kind = match node.kind {
+                    Known(
+                        auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_UNSPECIFIED
+                        | auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_TASK,
+                    ) => automation::ActionKind::CreateTask,
+                    Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_UPDATE_TASK) => {
+                        automation::ActionKind::UpdateTask
+                    }
+                    _ => {
+                        return Err(ConnectError::invalid_argument(
+                            "ACTIVITIES_AUTOMATION_CAPABILITY_UNSUPPORTED",
+                        ));
+                    }
+                };
                 Ok(crm_activities::automation::TaskActionNode {
+                    kind,
                     key: node.key.clone(),
                     depends_on: node.depends_on.clone(),
                     subject: node.subject.clone(),
@@ -1805,6 +1837,7 @@ impl AutomationV2Service {
                 .map(|node| {
                     use task_wire::TaskPriority as Wire;
                     auto_wire::AutomationSimulationTaskNode {
+                        kind: Self::action_kind_wire(node.kind).into(),
                         key: node.key,
                         depends_on: node.depends_on,
                         subject: node.subject,
@@ -2221,12 +2254,13 @@ impl AutomationV2Service {
                         .map_or_else(Default::default, |gate| gate.status);
                     evidence.push(auto_wire::AutomationActionEvidence {
                         action_number: action.action_number,
-                        kind: match action.action_kind {
-                            automation::ActionKind::CreateTask => {
-                                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_TASK
-                            }
-                        }
-                        .into(),
+                        kind: Self::action_kind_wire(action.action_kind).into(),
+                        resource_id: action.resource_id,
+                        expected_resource_version: if action.action_kind == automation::ActionKind::UpdateTask {
+                            1
+                        } else {
+                            0
+                        },
                         capability_version: action.capability_version,
                         wait_for_completion: action.wait_for_completion == 1,
                         completion_join_any: action.completion_join_any == 1,

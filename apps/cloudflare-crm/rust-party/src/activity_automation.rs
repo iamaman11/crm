@@ -392,25 +392,7 @@ pub(super) struct ActionRecoveryRow {
 }
 
 /// The persisted kind is permanently bound to this owner contract.
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum ActionKind {
-    CreateTask,
-}
-
-impl ActionKind {
-    pub(super) const fn capability_version(self) -> i32 {
-        match self {
-            Self::CreateTask => 2,
-        }
-    }
-
-    pub(super) const fn capability_method(self) -> &'static str {
-        match self {
-            Self::CreateTask => "crm.activities.v2.TaskService/CreateTask",
-        }
-    }
-}
+pub(super) use crm_activities::automation::TaskActionKind as ActionKind;
 
 #[derive(Clone, Deserialize)]
 pub(super) struct ActionEvidenceRow {
@@ -418,6 +400,7 @@ pub(super) struct ActionEvidenceRow {
     pub action_kind: ActionKind,
     pub capability_version: i32,
     pub effect_key: String,
+    pub resource_id: String,
     pub depends_on_task_ids: Vec<String>,
     pub wait_for_completion: i64,
     pub completion_join_any: i64,
@@ -520,6 +503,18 @@ impl RunRow {
                 && actions.iter().enumerate().all(|(index, action)| {
                     action.action_number as usize == index + 1
                         && action.capability_version == action.action_kind.capability_version()
+                        && (match action.action_kind {
+                            ActionKind::CreateTask => action.resource_id == action.effect_key,
+                            ActionKind::UpdateTask => {
+                                index > 0
+                                    && self.manual_initiator_version > 0
+                                    && action.resource_id == self.task_id
+                                    && action.effect_key != action.resource_id
+                                    && action.depends_on_task_ids.contains(&self.task_id)
+                                    && action.due_delay_seconds == 0
+                                    && action.reminder_after_seconds == 0
+                            }
+                        })
                         && (0..=1).contains(&action.wait_for_completion)
                         && (0..=1).contains(&action.completion_join_any)
                         && (0..=1).contains(&action.completion_pending)
@@ -1298,6 +1293,12 @@ pub(super) fn normalize_task_nodes(
         .collect::<Vec<_>>();
     for node in &mut ordered {
         node.depends_on.sort_unstable();
+        if node.kind == ActionKind::UpdateTask {
+            if input.trigger != "interaction_created" {
+                return Err(invalid("AUTOMATION_TASK_UPDATE_MANUAL_ONLY"));
+            }
+            continue;
+        }
         if let Some(email) = &node.assignee_email {
             let canonical = super::access_members::email(email)
                 .map_err(|_| invalid("ACTIVITIES_AUTOMATION_ASSIGNEE_INVALID"))?;
@@ -2212,15 +2213,16 @@ const RUN_SELECT: &str = concat!(
     " WHERE tenant=a.tenant AND run_seq=a.seq ORDER BY seq) h) AS step_history_json,",
     "(SELECT json_group_array(json_object('action_number',e.action_number,'action_kind',e.action_kind,",
     "'capability_version',e.capability_version,",
-    "'effect_key',e.effect_key,'intent_json',e.intent_json,'attempt_count',e.attempt_count,",
-    "'due_delay_seconds',CASE WHEN e.action_number=1 THEN a.task_due_delay_seconds ELSE COALESCE((SELECT",
+    "'effect_key',e.effect_key,'resource_id',CASE WHEN e.action_kind='update_task' THEN a.task_id ELSE e.effect_key END,",
+    "'intent_json',e.intent_json,'attempt_count',e.attempt_count,",
+    "'due_delay_seconds',CASE WHEN e.action_kind='update_task' THEN 0 WHEN e.action_number=1 THEN a.task_due_delay_seconds ELSE COALESCE((SELECT",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].due_after_seconds')",
     " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant",
     " AND v.rule_id=a.rule_id AND v.version=a.rule_version),a.task_due_delay_seconds) END,",
-    "'reminder_after_seconds',COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
+    "'reminder_after_seconds',CASE WHEN e.action_kind='update_task' THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].reminder_after_seconds') END,",
     " json_extract(v.state,'$.reminder_after_seconds')) FROM crm_activity_automation_rule_versions v",
-    " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0),",
+    " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) END,",
     "'retry_delay_seconds',COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].retry_delay_seconds') END,",
     " NULLIF(json_extract(v.state,'$.retry_delay_seconds'),0)) FROM crm_activity_automation_rule_versions v",
@@ -3086,6 +3088,18 @@ pub(super) async fn execute_interaction(
         }
     }
     let row = existing.ok_or_else(storage)?;
+    if row
+        .action_evidence()?
+        .iter()
+        .any(|action| action.action_kind == ActionKind::UpdateTask)
+        && (principal.role != "admin"
+            || principal.identity.starts_with("service:")
+            || principal.scope_grant_id.is_some())
+    {
+        return Err(ConnectError::permission_denied(
+            "AUTOMATION_TASK_UPDATE_HUMAN_ADMIN_REQUIRED",
+        ));
+    }
     if row.status == "pending" && expected_version != row.rule_version {
         return Err(ConnectError::failed_precondition(
             "ACTIVITIES_AUTOMATION_PINNED_RULE_VERSION_REQUIRED",
@@ -3141,6 +3155,7 @@ pub(super) async fn execute_interaction(
             request_id,
             now: super::now_nanos(),
             system_actor: false,
+            principal: Some(principal),
             rpc_method: "RunInteractionAutomation",
         },
     )
@@ -3153,6 +3168,7 @@ struct ExecutionContext<'a> {
     request_id: &'a str,
     now: i64,
     system_actor: bool,
+    principal: Option<&'a access::Actor>,
     rpc_method: &'static str,
 }
 
@@ -3653,49 +3669,82 @@ async fn execute_graph_action(
     } else {
         action
     };
-    let mut input = action.create_task_input()?;
-    if input.id != action.effect_key {
-        return Err(storage());
-    }
-    // The primary retains its original run anchor. Additional effects pin
-    // their own first admission, so human waits do not age their deadlines.
-    let anchor = action.action_due_anchor_millis;
-    let due_delay_seconds = action.due_delay_seconds;
-    if due_delay_seconds > 0 {
-        input.due_at_unix_nanos = Some(
-            crm_activities::automation::deadline_from_attempt(anchor, due_delay_seconds)
-                .map_err(|error| invalid_code(error.code))?,
-        );
-    }
-    if action.reminder_after_seconds > 0 {
-        input.reminder_at_unix_nanos = Some(
-            crm_activities::automation::deadline_from_attempt(
-                anchor,
-                action.reminder_after_seconds,
-            )
-            .map_err(|error| invalid_code(error.code))?,
-        );
-    }
-    let result = if context.system_actor {
-        activity_tasks::create_automation_typed(
-            input,
+    let result = if action.action_kind == ActionKind::UpdateTask {
+        let principal = context
+            .principal
+            .filter(|actor| {
+                actor.role == "admin"
+                    && !actor.identity.starts_with("service:")
+                    && actor.scope_grant_id.is_none()
+            })
+            .ok_or_else(|| {
+                ConnectError::permission_denied("AUTOMATION_TASK_UPDATE_HUMAN_ADMIN_REQUIRED")
+            })?;
+        let intent = action.task_intent()?;
+        activity_tasks::update_typed(
+            activity_tasks::UpdateInput {
+                expected_version: 1,
+                subject: activity_tasks::Change::Set(intent.subject),
+                description: activity_tasks::Change::Keep,
+                owner: activity_tasks::Change::Keep,
+                owner_team_id: None,
+                priority: activity_tasks::Change::Keep,
+                due_at_unix_nanos: activity_tasks::Change::Keep,
+                team_distribution: None,
+            },
             &action.effect_key,
             db,
             context.tenant,
-            context.actor,
+            &action.resource_id,
+            principal,
             context.request_id,
         )
         .await
     } else {
-        activity_tasks::create_typed(
-            input,
-            &action.effect_key,
-            db,
-            context.tenant,
-            context.actor,
-            context.request_id,
-        )
-        .await
+        let mut input = action.create_task_input()?;
+        if input.id != action.effect_key {
+            return Err(storage());
+        }
+        // The primary retains its original run anchor. Additional effects pin
+        // their own first admission, so human waits do not age their deadlines.
+        let anchor = action.action_due_anchor_millis;
+        let due_delay_seconds = action.due_delay_seconds;
+        if due_delay_seconds > 0 {
+            input.due_at_unix_nanos = Some(
+                crm_activities::automation::deadline_from_attempt(anchor, due_delay_seconds)
+                    .map_err(|error| invalid_code(error.code))?,
+            );
+        }
+        if action.reminder_after_seconds > 0 {
+            input.reminder_at_unix_nanos = Some(
+                crm_activities::automation::deadline_from_attempt(
+                    anchor,
+                    action.reminder_after_seconds,
+                )
+                .map_err(|error| invalid_code(error.code))?,
+            );
+        }
+        if context.system_actor {
+            activity_tasks::create_automation_typed(
+                input,
+                &action.effect_key,
+                db,
+                context.tenant,
+                context.actor,
+                context.request_id,
+            )
+            .await
+        } else {
+            activity_tasks::create_typed(
+                input,
+                &action.effect_key,
+                db,
+                context.tenant,
+                context.actor,
+                context.request_id,
+            )
+            .await
+        }
     };
     let outcome = match result {
         Ok(Ok(outcome)) => outcome,
@@ -3726,7 +3775,7 @@ async fn execute_graph_action(
             return Err(storage());
         }
     };
-    if outcome.task.task_id().as_str() != action.effect_key {
+    if outcome.task.task_id().as_str() != action.resource_id {
         return Err(storage());
     }
     let trace = outcome.original_request_id.ok_or_else(storage)?;
@@ -3735,7 +3784,7 @@ async fn execute_graph_action(
         concat!(
             "INSERT INTO crm_activity_automation_action_confirmations",
             "(tenant,run_seq,action_number,receipt_request_id,confirmed_at_unix_millis)",
-            " VALUES(?,?,?,?,unixepoch('now')*1000) ON CONFLICT DO NOTHING"
+            " VALUES(?,?,?,?,CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) ON CONFLICT DO NOTHING"
         ),
         &[
             JsValue::from_str(context.tenant),
@@ -4507,6 +4556,7 @@ async fn dispatch_tenant(
         concat!(
             "SELECT rule_id,source_event_id FROM crm_activity_automation_runs",
             " WHERE tenant=? AND (source_type IN ('deal_created','task_overdue') OR manual_initiator_version>0)",
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i WHERE i.tenant=crm_activity_automation_runs.tenant AND i.run_seq=crm_activity_automation_runs.seq AND i.action_kind='update_task')",
             " AND status='pending' AND source_stale=0 AND cancel_request_id IS NULL AND condition_outcome='matched' AND (",
             " EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r",
             "  WHERE r.tenant=crm_activity_automation_runs.tenant AND r.run_seq=crm_activity_automation_runs.seq)",
@@ -4590,6 +4640,7 @@ async fn dispatch_tenant(
                 request_id: &request_id,
                 now,
                 system_actor: true,
+                principal: None,
                 rpc_method: "ScheduledAutomation",
             },
         )
@@ -4712,6 +4763,7 @@ async fn dispatch_tenant(
                     request_id: &request_id,
                     now,
                     system_actor: true,
+                    principal: None,
                     rpc_method: "ScheduledAutomation",
                 },
             )
@@ -4853,6 +4905,7 @@ async fn dispatch_tenant(
                     request_id: &request_id,
                     now,
                     system_actor: true,
+                    principal: None,
                     rpc_method: "ScheduledAutomation",
                 },
             )
@@ -4984,6 +5037,7 @@ async fn dispatch_tenant(
                     request_id: &request_id,
                     now,
                     system_actor: true,
+                    principal: None,
                     rpc_method: "ScheduledAutomation",
                 },
             )
@@ -5115,6 +5169,7 @@ async fn dispatch_tenant(
                     request_id: &request_id,
                     now,
                     system_actor: true,
+                    principal: None,
                     rpc_method: "ScheduledAutomation",
                 },
             )
@@ -5243,6 +5298,7 @@ async fn dispatch_tenant(
                     request_id: &request_id,
                     now,
                     system_actor: true,
+                    principal: None,
                     rpc_method: "ScheduledAutomation",
                 },
             )
@@ -5374,6 +5430,7 @@ async fn dispatch_tenant(
                     request_id: &request_id,
                     now,
                     system_actor: true,
+                    principal: None,
                     rpc_method: "ScheduledAutomation",
                 },
             )
@@ -5516,6 +5573,7 @@ async fn dispatch_tenant(
                     request_id: &request_id,
                     now,
                     system_actor: true,
+                    principal: None,
                     rpc_method: "ScheduledAutomation",
                 },
             )
