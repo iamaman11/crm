@@ -1428,6 +1428,15 @@ fn normalize_rule(input: &mut RuleInput, version: i64) -> Result<AutomationRule,
     check(input, version)
 }
 
+fn uses_primary_owner(input: &RuleInput) -> Result<bool, ConnectError> {
+    Ok(!input.omit_primary_task
+        || draft_actions(&input.draft_actions_json)?.iter().any(|node| {
+            node.kind.is_create_task()
+                && node.assignee_email.is_none()
+                && node.owner_team_id.is_none()
+        }))
+}
+
 async fn owner_active(
     db: &D1Database,
     tenant: &str,
@@ -1550,6 +1559,7 @@ async fn validate_dependencies(
         }
     }
     if input.enabled
+        && uses_primary_owner(input)?
         && !owner_active(db, tenant, &input.assignee_email, &input.owner_team_id).await?
     {
         return Err(invalid("ACTIVITIES_AUTOMATION_ASSIGNEE_NOT_ACTIVE"));
@@ -3192,8 +3202,8 @@ pub(super) async fn simulate(
         .map_err(|_| storage())?
         .is_some()
     };
-    let mut assignee_active =
-        owner_active(db, tenant, &rule.assignee_email, &rule.owner_team_id).await?;
+    let mut assignee_active = !uses_primary_owner(&rule)?
+        || owner_active(db, tenant, &rule.assignee_email, &rule.owner_team_id).await?;
     let mut approvers_active = true;
     for node in draft_actions(&rule.draft_actions_json)? {
         if (node.assignee_email.is_some() || node.owner_team_id.is_some())

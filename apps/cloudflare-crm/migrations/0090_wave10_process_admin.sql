@@ -1495,7 +1495,11 @@ CREATE VIEW crm_activity_automation_eligible_team AS
  WHERE json_extract(tm.state,'$.active')=1 AND u.email NOT LIKE 'service:%';
 CREATE TRIGGER crm_activity_automation_rule_assignee_insert
 BEFORE INSERT ON crm_activity_automation_rules
-WHEN NEW.enabled=1 AND NOT (
+WHEN NEW.enabled=1 AND (NEW.omit_primary_task=0 OR EXISTS(
+ SELECT 1 FROM json_each(NULLIF(NEW.draft_actions_json,'')) n
+ WHERE COALESCE(json_extract(n.value,'$.kind'),'create_task')='create_task'
+ AND json_extract(n.value,'$.assignee_email') IS NULL AND json_extract(n.value,'$.owner_team_id') IS NULL))
+ AND NOT (
  (NEW.owner_team_id='' AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=NEW.tenant
  AND email=NEW.assignee_email AND active=1 AND role IN ('admin','viewer') AND email NOT LIKE 'service:%'))
  OR (NEW.owner_team_id<>'' AND EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team
@@ -1503,7 +1507,11 @@ WHEN NEW.enabled=1 AND NOT (
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ASSIGNEE_NOT_ACTIVE'); END;
 CREATE TRIGGER crm_activity_automation_rule_assignee_update
 BEFORE UPDATE ON crm_activity_automation_rules
-WHEN NEW.enabled=1 AND NOT (
+WHEN NEW.enabled=1 AND (NEW.omit_primary_task=0 OR EXISTS(
+ SELECT 1 FROM json_each(NULLIF(NEW.draft_actions_json,'')) n
+ WHERE COALESCE(json_extract(n.value,'$.kind'),'create_task')='create_task'
+ AND json_extract(n.value,'$.assignee_email') IS NULL AND json_extract(n.value,'$.owner_team_id') IS NULL))
+ AND NOT (
  (NEW.owner_team_id='' AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=NEW.tenant
  AND email=NEW.assignee_email AND active=1 AND role IN ('admin','viewer') AND email NOT LIKE 'service:%'))
  OR (NEW.owner_team_id<>'' AND EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team
@@ -1511,7 +1519,13 @@ WHEN NEW.enabled=1 AND NOT (
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ASSIGNEE_NOT_ACTIVE'); END;
 CREATE VIEW crm_activity_automation_eligible_owner AS
  SELECT a.tenant,a.seq AS run_seq FROM crm_activity_automation_runs a
- WHERE (json_extract(a.task_intent,'$.owner_team_id') IS NULL AND EXISTS(
+ WHERE (a.omit_primary_task=1 AND EXISTS(
+ SELECT 1 FROM crm_activity_automation_rule_versions v
+ WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ AND NOT EXISTS(SELECT 1 FROM json_each(NULLIF(json_extract(v.state,'$.draft_actions_json'),'')) n
+ WHERE COALESCE(json_extract(n.value,'$.kind'),'create_task')='create_task'
+ AND json_extract(n.value,'$.assignee_email') IS NULL AND json_extract(n.value,'$.owner_team_id') IS NULL)))
+ OR (json_extract(a.task_intent,'$.owner_team_id') IS NULL AND EXISTS(
  SELECT 1 FROM crm_users u WHERE u.tenant_id=a.tenant
  AND u.email=json_extract(a.task_intent,'$.assignee_email') AND u.active=1))
  OR EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team e WHERE e.tenant=a.tenant

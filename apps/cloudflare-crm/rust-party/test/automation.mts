@@ -3745,7 +3745,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      priority:TaskPriority.NORMAL,assigneeEmail:"native-a@example.test",precondition:key("selected-task")
    })).status,200);
    const target={taskId:selectedTaskId,version:1n};
-   const selected={...work,ruleId:"w10-selected-rule-"+suffix,
+   // A rootless graph of mutations never uses the template assignee.
+   // An unrelated inactive/nonexistent template assignee must not block it.
+   const selected={...work,ruleId:"w10-selected-rule-"+suffix,assigneeEmail:"unused-template@example.test",
      draftActions:[
        {key:"edit",kind:2,existingTask:target,dependsOn:[],subject:"Updated existing task"},
        {key:"remind",kind:3,existingTask:target,dependsOn:["edit"],subject:"",reminderAfterSeconds:600n},
@@ -3757,6 +3759,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      {...selected,draftActions:selected.draftActions.map(node=>node.key==="edit"?{...node,targetActionKey:"source-task"}:node)},
      {...selected,trigger:AutomationTrigger.INTERACTION_CREATED,scheduleAccountId:"",scheduleStartMillis:0n}
    ])assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:invalid,baseVersion:0n})).status,400);
+   // The same missing assignee is still rejected if an actual creation inherits it.
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...work,ruleId:"w10-missing-inherited-owner-"+suffix,assigneeEmail:selected.assigneeEmail,precondition:key("missing-inherited-owner")
+   })).status,400);
    const selectedPublished=await fixtureRpc(dispatch,automation.putAutomationRule,admin,selected);
    assert.equal(selectedPublished.status,200,formatRpcFailure(selectedPublished));
    const selectedPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:selected.ruleId,version:1n,scheduleOccurrenceMillis:BigInt(start)});
