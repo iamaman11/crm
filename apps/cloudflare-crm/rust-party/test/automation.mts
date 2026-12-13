@@ -481,7 +481,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const ownerRule={...taskPut,ruleId:"w8-task-owner-rule-"+suffix,draftActions:[{key:"review",dependsOn:["primary"],subject:"Review "+suffix,priority:3},{key:"follow-up",dependsOn:["primary","review"],subject:"Follow up "+suffix}],
      conditions:{anyOf:[{allOf:[
        {field:AutomationConditionField.PREVIOUS_OWNER_KIND,operator:AutomationConditionOperator.EQUAL,textOperand:"actor"},
-       {field:AutomationConditionField.CURRENT_OWNER_KIND,operator:AutomationConditionOperator.EQUAL,textOperand:"team"}
+       {field:AutomationConditionField.CURRENT_OWNER_KIND,operator:AutomationConditionOperator.EQUAL,textOperand:"team"},
+       {field:AutomationConditionField.PREVIOUS_ASSIGNEE_ID,operator:AutomationConditionOperator.IS_PRESENT},
+       {field:AutomationConditionField.PREVIOUS_TEAM_ID,operator:AutomationConditionOperator.IS_MISSING},
+       {field:AutomationConditionField.CURRENT_ASSIGNEE_ID,operator:AutomationConditionOperator.IS_MISSING},
+       {field:AutomationConditionField.CURRENT_TEAM_ID,operator:AutomationConditionOperator.IS_PRESENT}
      ]}]},precondition:key("owner-rule")};
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,ownerRule)).status,200);
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
@@ -536,6 +540,14 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    });
    assert.equal(taskGraphPreview.status,200,formatRpcFailure(taskGraphPreview));
    assert.equal(taskGraphPreview.body.hypotheticalEffects.length,3);
+   const incompleteOwnerPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:ownerRule.ruleId,version:1n,taskAssignment:{recordId:sourceTask,accountId:caseAccountId,sourceVersion:3n,
+       previousAssignment:"actor",currentAssignment:"team",previousAssignee:person}
+   });
+   assert.equal(incompleteOwnerPreview.status,200,formatRpcFailure(incompleteOwnerPreview));
+   assert.equal(incompleteOwnerPreview.body.conditionOutcome,3);
+   assert.equal(incompleteOwnerPreview.body.actionPlanned,false);
+   assert.deepEqual(incompleteOwnerPreview.body.hypotheticalEffects,[]);
    const ownerRuns=await sql("SELECT source_version,condition_outcome,task_id,source_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_version","tenant-a",ownerRule.ruleId);
    for(const row of ownerRuns){
      const result=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:ownerRule.ruleId,sourceType:7,sourceId:String(row.source_id),expectedRuleVersion:1n});

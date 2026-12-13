@@ -318,7 +318,15 @@ impl ConditionPredicate {
                         .integer_operand
                         .is_some_and(|value| (0..=100_000).contains(&value))
             }
-            (Field::DealId, Op::IsMissing | Op::IsPresent) => {
+            (
+                Field::DealId
+                | Field::PreviousAssigneeId
+                | Field::CurrentAssigneeId
+                | Field::PreviousTeamId
+                | Field::CurrentTeamId
+                | Field::TelegramDirection,
+                Op::IsMissing | Op::IsPresent,
+            ) => {
                 self.text_operand.is_none() && self.integer_operand.is_none()
             }
             (Field::SourceVersion, Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost) => {
@@ -472,12 +480,51 @@ impl ConditionPredicate {
                     | Field::ImportTotalRows
                     | Field::ImportCheckpoint => None,
                 };
-                fact.zip(self.text_operand.as_deref())
-                    .and_then(|(actual, expected)| match operator {
-                        Op::Equal => Some(actual == expected),
-                        Op::NotEqual => Some(actual != expected),
-                        _ => None,
-                    })
+                match operator {
+                    Op::IsMissing | Op::IsPresent => {
+                        // A missing value is not proof of absence. An exclusive
+                        // owner kind or a non-Telegram interaction can establish
+                        // absence; an omitted or unknown source fact cannot.
+                        let known_absent = match field {
+                            Field::PreviousAssigneeId => {
+                                task_owner.and_then(|f| f.previous) == Some("team")
+                            }
+                            Field::PreviousTeamId => {
+                                task_owner.and_then(|f| f.previous) == Some("actor")
+                            }
+                            Field::CurrentAssigneeId => {
+                                task_owner.and_then(|f| f.current) == Some("team")
+                                    || overdue.is_some_and(|task| {
+                                        matches!(task.owner(), TaskOwner::Team(_))
+                                    })
+                            }
+                            Field::CurrentTeamId => {
+                                task_owner.and_then(|f| f.current) == Some("actor")
+                                    || overdue.is_some_and(|task| {
+                                        matches!(task.owner(), TaskOwner::Actor(_))
+                                    })
+                            }
+                            Field::TelegramDirection => interaction.is_some_and(|item| {
+                                item.kind != crate::interactions::InteractionKind::Telegram
+                            }),
+                            _ => false,
+                        };
+                        let present = if fact.is_some() && known_absent {
+                            // Contradictory synthetic facts cannot prove presence.
+                            None
+                        } else {
+                            fact.map(|_| true).or(known_absent.then_some(false))
+                        };
+                        present.map(|present| present == (operator == Op::IsPresent))
+                    }
+                    _ => fact.zip(self.text_operand.as_deref()).and_then(
+                        |(actual, expected)| match operator {
+                            Op::Equal => Some(actual == expected),
+                            Op::NotEqual => Some(actual != expected),
+                            _ => None,
+                        },
+                    ),
+                }
             }
         };
         let outcome = match result {
@@ -2410,6 +2457,85 @@ mod tests {
             "invented",
         )]));
         assert!(rule.validate().is_err());
+    }
+
+    #[test]
+    fn presence_conditions_require_known_absence_and_preserve_unknown() {
+        use ConditionField as Field;
+        use ConditionOperator as Op;
+        use ConditionOutcome as Outcome;
+        let predicate = |field, operator, negate| ConditionPredicate {
+            field,
+            operator,
+            text_operand: None,
+            integer_operand: None,
+            negate,
+        };
+        let facts = AssignmentChangeFacts {
+            previous: Some("actor"),
+            current: Some("team"),
+            previous_assignee: Some("alice"),
+            current_assignee: None,
+            previous_team: None,
+            current_team: Some("team-one"),
+        };
+        let evaluate = |field, operator, negate, change| {
+            let item = predicate(field, operator, negate);
+            item.validate().unwrap();
+            item.evaluate("account-1", None, 2, change)
+        };
+        let change = Some(SourceChangeFacts::TaskOwner(facts));
+        assert_eq!(
+            evaluate(Field::CurrentAssigneeId, Op::IsMissing, false, change),
+            Outcome::Matched
+        );
+        assert_eq!(
+            evaluate(Field::PreviousTeamId, Op::IsPresent, false, change),
+            Outcome::False
+        );
+        assert_eq!(
+            evaluate(Field::CurrentTeamId, Op::IsPresent, false, change),
+            Outcome::Matched
+        );
+        let incomplete = Some(SourceChangeFacts::TaskOwner(AssignmentChangeFacts {
+            current_team: None,
+            ..facts
+        }));
+        assert_eq!(
+            evaluate(Field::CurrentTeamId, Op::IsMissing, true, incomplete),
+            Outcome::Unknown
+        );
+        let contradictory = Some(SourceChangeFacts::TaskOwner(AssignmentChangeFacts {
+            current_assignee: Some("alice"),
+            ..facts
+        }));
+        assert_eq!(
+            evaluate(Field::CurrentAssigneeId, Op::IsPresent, false, contradictory),
+            Outcome::Unknown
+        );
+        let case = Some(SourceChangeFacts::CaseQueue(facts));
+        assert_eq!(
+            evaluate(Field::CurrentAssigneeId, Op::IsMissing, false, case),
+            Outcome::Unknown
+        );
+        let overdue = task();
+        assert_eq!(
+            evaluate(
+                Field::CurrentTeamId,
+                Op::IsMissing,
+                false,
+                Some(SourceChangeFacts::Overdue(&overdue))
+            ),
+            Outcome::Matched
+        );
+        assert!(
+            ConditionPredicate {
+                text_operand: Some("alice".into()),
+                ..predicate(Field::CurrentAssigneeId, Op::IsMissing, false)
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]

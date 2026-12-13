@@ -860,7 +860,8 @@ function conditionOperators(field:Field) {
     {value:Op.EQUAL,label:"Равно"},
     {value:Op.NOT_EQUAL,label:"Не равно"},
     ...(integerField(field)?[{value:Op.AT_LEAST,label:"Не меньше"},{value:Op.AT_MOST,label:"Не больше"}]:[]),
-    ...(field===Field.DEAL_ID?[{value:Op.IS_MISSING,label:"Отсутствует"},{value:Op.IS_PRESENT,label:"Присутствует"}]:[])
+    ...([Field.DEAL_ID,Field.PREVIOUS_ASSIGNEE_ID,Field.CURRENT_ASSIGNEE_ID,Field.PREVIOUS_TEAM_ID,Field.CURRENT_TEAM_ID,Field.TELEGRAM_DIRECTION].includes(field)?
+      [{value:Op.IS_MISSING,label:"Отсутствует"},{value:Op.IS_PRESENT,label:"Присутствует"}]:[])
   ];
 }
 

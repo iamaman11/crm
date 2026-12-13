@@ -139,6 +139,8 @@ enum AutomationConditionOperator {
   AUTOMATION_CONDITION_OPERATOR_NOT_EQUAL = 2;
   AUTOMATION_CONDITION_OPERATOR_AT_LEAST = 3;
   AUTOMATION_CONDITION_OPERATOR_AT_MOST = 4;
+  // Presence requires known evidence; an omitted source fact is UNKNOWN.
+  // An exclusive Task owner kind can prove absence of the other owner ID.
   AUTOMATION_CONDITION_OPERATOR_IS_MISSING = 5;
   AUTOMATION_CONDITION_OPERATOR_IS_PRESENT = 6;
 }
