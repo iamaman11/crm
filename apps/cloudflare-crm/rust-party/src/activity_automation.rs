@@ -2046,7 +2046,7 @@ const RUN_SELECT: &str = concat!(
     " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id",
     " AND v.version=a.rule_version),0)) END AS approval_gate_json",
     " FROM crm_activity_automation_runs a LEFT JOIN crm_activity_automation_approval_state g",
-    " ON g.tenant=a.tenant AND g.run_seq=a.seq"
+    " ON g.tenant=a.tenant AND g.run_seq=a.seq AND g.action_number=0"
 );
 
 async fn read_run(
@@ -4123,15 +4123,15 @@ async fn dispatch_tenant(
     bind(
         db,
         concat!(
-            "INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)",
+            "INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis,action_number)",
             " SELECT g.tenant,g.run_seq,0,'approval_expired',?,",
-            " CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)",
+            " CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER),g.action_number",
             " FROM crm_activity_automation_approval_state g",
             " JOIN crm_activity_automation_runs a ON a.tenant=g.tenant AND a.seq=g.run_seq",
             " WHERE g.tenant=? AND g.gate_status='expired' AND a.status='pending' AND a.cancel_request_id IS NULL",
             " AND g.expires_at_unix_millis<=?",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_step_history h",
-            " WHERE h.tenant=g.tenant AND h.run_seq=g.run_seq AND h.kind='approval_expired')",
+            " WHERE h.tenant=g.tenant AND h.run_seq=g.run_seq AND h.action_number=g.action_number AND h.kind='approval_expired')",
             " ORDER BY g.expires_at_unix_millis,g.run_seq LIMIT ? ON CONFLICT DO NOTHING"
         ),
         &[
@@ -4152,8 +4152,8 @@ async fn dispatch_tenant(
         db,
         concat!(
             "INSERT INTO crm_activity_automation_approval_escalations",
-            "(tenant,run_seq,slot,approver,member_version,request_id,at_unix_millis)",
-            " SELECT tenant,run_seq,escalation_slot,escalation_approver,escalation_member_version,?,",
+            "(tenant,run_seq,action_number,slot,approver,member_version,request_id,at_unix_millis)",
+            " SELECT tenant,run_seq,action_number,escalation_slot,escalation_approver,escalation_member_version,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)",
             " FROM crm_activity_automation_escalation_ready WHERE tenant=? AND escalation_due_unix_millis<=?",
             " ORDER BY escalation_due_unix_millis,run_seq LIMIT ? ON CONFLICT DO NOTHING"
@@ -4208,7 +4208,7 @@ async fn dispatch_tenant(
             " AND h.at_unix_millis>unixepoch('now')*1000-60000)<?",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g",
             " WHERE g.tenant=crm_activity_automation_runs.tenant AND g.run_seq=crm_activity_automation_runs.seq",
-            " AND g.gate_status<>'ready')",
+            " AND g.action_number=0 AND g.gate_status<>'ready')",
             " AND (graph_task_intents_json<>'[]' OR next_attempt_at_unix_millis<=unixepoch('now')*1000)",
             " AND (manual_initiator_version=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority m",
             " WHERE m.tenant=crm_activity_automation_runs.tenant AND m.run_seq=crm_activity_automation_runs.seq))",
@@ -5262,7 +5262,7 @@ async fn acquire_attempt(
             " WHERE m.tenant=crm_activity_automation_runs.tenant AND m.run_seq=crm_activity_automation_runs.seq))",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g",
             " WHERE g.tenant=crm_activity_automation_runs.tenant AND g.run_seq=crm_activity_automation_runs.seq",
-            " AND g.gate_status<>'ready')",
+            " AND g.action_number=0 AND g.gate_status<>'ready')",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r",
             " WHERE r.tenant=crm_activity_automation_runs.tenant",
             " AND r.run_seq=crm_activity_automation_runs.seq)"

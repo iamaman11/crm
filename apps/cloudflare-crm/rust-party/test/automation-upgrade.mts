@@ -161,6 +161,10 @@ export async function verifyAutomationUpgrade(sourceSql:SourceSql,ruleId:string,
   assert.deepEqual(await familySnapshot(),beforeWave10);
   assert.deepEqual(await sequence(),beforeSequence);
   assert.deepEqual(await approvalState(),historicalApprovals);
+  for(const name of ["gates","decisions","delegations","escalations"]){
+   assert.deepEqual(await sql("SELECT action_number FROM crm_activity_automation_approval_"+name+" WHERE action_number<>0"),[]);
+  }
+  assert.deepEqual(await sql("SELECT action_number FROM crm_activity_automation_step_history WHERE action_number<>0"),[]);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   assert.deepEqual(await sql("SELECT name FROM sqlite_schema WHERE name LIKE '%_w10_old'"),[]);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_action_confirmations"))[0]?.n,1);
