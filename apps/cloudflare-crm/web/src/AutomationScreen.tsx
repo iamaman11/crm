@@ -16,7 +16,7 @@ import {SearchField} from "./SearchField";
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Зависимости проверенной версии":["Dependencies of validated revision","Zależności zweryfikowanej wersji"],
-  "Разрешённые действия определения":["Declared definition actions","Zadeklarowane działania definicji"],
+  "Заявленные действия определения":["Declared definition actions","Zadeklarowane działania definicji"],
   "Activities v2 · создание задачи штатным владельцем":["Activities v2 · create task through original owner","Activities v2 · utworzenie zadania przez właściwego właściciela"],
   "Начальная версия выбранного ресурса":["Selected resource base revision","Wersja początkowa wybranego zasobu"],
   "Зависимости действия":["Action dependencies","Zależności działania"],
@@ -1378,23 +1378,28 @@ function DefinitionDependencies({rule,locale}:{rule:AutomationRule;locale:string
       {destination&&<div><dt>{tr("Клиент назначения")}</dt><dd>{destination}</dd></div>}
       {rule.waitCalendarId&&<div><dt>{tr("Рабочий календарь")}</dt><dd>{rule.waitCalendarId} · v{rule.waitCalendarVersion.toString()}</dd></div>}
       {approval&&<div><dt>{tr("Согласующие")}</dt><dd>{[approval.firstApprover,approval.secondApprover,approval.escalationApprover].filter(Boolean).join(" · ")}</dd></div>}
-      {rule.conditions?.anyOf.map((group,index)=>group.source?<div key={index}><dt>{tr("Источник группы {number}",{number:String(index+1)})}</dt><dd>{sourceLabel(group.source)} · {tr("Снимок источника закреплён")}</dd></div>:null)}
+      {rule.conditions?.anyOf.map((group,index)=>group.source?<div key={index}><dt>{tr("Источник группы {number}",{number:String(index+1)})}</dt><dd>{sourceLabel(group.source,locale)} · {tr("Снимок источника закреплён")}</dd></div>:null)}
     </dl>
-    <h5>{tr("Разрешённые действия определения")}</h5>
+    <h5>{tr("Заявленные действия определения")}</h5>
     {rule.omitPrimaryTask&&<p>{tr("Процесс без создания основной задачи")}</p>}
     <ul>
       {!rule.omitPrimaryTask&&<li>
         primary · {tr("Activities v2 · создание задачи штатным владельцем")}
         <p>{tr("Исполнитель из правила")}: {rule.ownerTeamId?tr("Команда")+": "+rule.ownerTeamId:rule.assigneeEmail}</p>
       </li>}
-      {rule.draftActions.map(node=><li key={node.key}>
-        <strong>{node.key} · {tr(taskOperationLabel(node.kind))}</strong>
-        {node.existingTask&&<p>{tr("Начальная версия выбранного ресурса")}: {node.existingTask.taskId} · v{node.existingTask.version.toString()}</p>}
-        {node.targetActionKey&&<p>{tr("Целевой ресурс")}: {node.targetActionKey}</p>}
-        <p>{tr("Зависимости действия")}: {node.dependsOn.join(", ")||tr("Нет зависимостей")}</p>
-        {(node.ownerTeamId||node.assigneeEmail)&&<p>{tr("Явный исполнитель")}: {node.ownerTeamId?tr("Команда")+": "+node.ownerTeamId:node.assigneeEmail}</p>}
-        {node.approvalPolicy&&<p>{tr("Согласующие")}: {[node.approvalPolicy.firstApprover,node.approvalPolicy.secondApprover,node.approvalPolicy.escalationApprover].filter(Boolean).join(" · ")}</p>}
-      </li>)}
+      {rule.draftActions.map(node=>{
+        // Display the documented typed defaults, without evaluating eligibility.
+        const creates=node.kind===AutomationActionKind.CREATE_TASK||node.kind===AutomationActionKind.UNSPECIFIED;
+        return <li key={node.key}>
+          <strong>{node.key} · {tr(taskOperationLabel(node.kind))}</strong>
+          {node.existingTask&&<p>{tr("Начальная версия выбранного ресурса")}: {node.existingTask.taskId} · v{node.existingTask.version.toString()}</p>}
+          {!creates&&!node.existingTask&&<p>{tr("Целевой ресурс")}: {node.targetActionKey||"primary"}</p>}
+          <p>{tr("Зависимости действия")}: {node.dependsOn.join(", ")||tr("Нет зависимостей")}</p>
+          {node.ownerTeamId||node.assigneeEmail?<p>{tr("Явный исполнитель")}: {node.ownerTeamId?tr("Команда")+": "+node.ownerTeamId:node.assigneeEmail}</p>:
+            creates?<p>{tr("Исполнитель из правила")}: {rule.ownerTeamId?tr("Команда")+": "+rule.ownerTeamId:rule.assigneeEmail}</p>:null}
+          {node.approvalPolicy&&<p>{tr("Согласующие")}: {[node.approvalPolicy.firstApprover,node.approvalPolicy.secondApprover,node.approvalPolicy.escalationApprover].filter(Boolean).join(" · ")}</p>}
+        </li>;
+      })}
     </ul>
     <p>{tr("Права и факты проверяются при исполнении. Валидация не исполняет действия и не предоставляет дополнительных прав. Симуляция показывает точные операции и версии ресурсов для выбранного события.")}</p>
   </section>;
