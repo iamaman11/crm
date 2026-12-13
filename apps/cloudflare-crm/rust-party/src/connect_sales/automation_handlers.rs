@@ -423,6 +423,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .collect(),
                             subject: effect.subject,
                             wait_for_completion: effect.wait_for_completion,
+                            start_after_seconds: effect.start_after_seconds.unwrap_or_default(),
                             capability_version: automation::ActionKind::CreateTask
                                 .capability_version(),
                             capability_method: automation::ActionKind::CreateTask
@@ -1091,6 +1092,8 @@ impl AutomationV2Service {
                         .then_some(node.retry_attempt_limit),
                     reminder_after_seconds: node.reminder_after_seconds,
                     wait_for_completion: node.wait_for_completion,
+                    start_after_seconds: (node.start_after_seconds != 0)
+                        .then_some(node.start_after_seconds),
                     assignee_email: (!node.assignee_email.is_empty())
                         .then(|| node.assignee_email.clone()),
                     owner_team_id: (!node.owner_team_id.is_empty())
@@ -1816,6 +1819,7 @@ impl AutomationV2Service {
                         retry_attempt_limit: node.retry_attempt_limit.unwrap_or_default(),
                         reminder_after_seconds: node.reminder_after_seconds,
                         wait_for_completion: node.wait_for_completion,
+                        start_after_seconds: node.start_after_seconds.unwrap_or_default(),
                         assignee_email: node.assignee_email.unwrap_or_default(),
                         owner_team_id: node.owner_team_id.unwrap_or_default(),
                         approval_policy: node
@@ -1976,6 +1980,9 @@ impl AutomationV2Service {
             RunDisposition::SourceStale => WireDisposition::AUTOMATION_RUN_DISPOSITION_SOURCE_STALE,
             RunDisposition::WaitingHuman => {
                 WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_HUMAN
+            }
+            RunDisposition::WaitingActionTime => {
+                WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_ACTION_TIME
             }
             RunDisposition::ApprovalBlocked => {
                 WireDisposition::AUTOMATION_RUN_DISPOSITION_APPROVAL_BLOCKED
@@ -2145,6 +2152,9 @@ impl AutomationV2Service {
                         ActionPhase::WaitingDependency => {
                             WirePhase::AUTOMATION_ACTION_PHASE_WAITING_DEPENDENCY
                         }
+                        ActionPhase::WaitingTime => {
+                            WirePhase::AUTOMATION_ACTION_PHASE_WAITING_TIME
+                        }
                         ActionPhase::Admitted => WirePhase::AUTOMATION_ACTION_PHASE_ADMITTED,
                         ActionPhase::ReconcileReceipt => {
                             WirePhase::AUTOMATION_ACTION_PHASE_RECONCILE_RECEIPT
@@ -2215,6 +2225,7 @@ impl AutomationV2Service {
                         .into(),
                         capability_version: action.capability_version,
                         wait_for_completion: action.wait_for_completion == 1,
+                        start_not_before_unix_millis: action.start_not_before_unix_millis,
                         unfinished_predecessor_ids: action.unfinished_predecessor_ids,
                         capability_method: action.action_kind.capability_method().to_owned(),
                         task_id: action.effect_key,

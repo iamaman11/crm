@@ -1663,6 +1663,9 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  json_type(n.value,'$.owner_team_id')<>'text' OR length(json_extract(n.value,'$.owner_team_id'))=0
  OR (NEW.enabled=1 AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team t
  WHERE t.tenant=NEW.tenant AND t.id=json_extract(n.value,'$.owner_team_id')))))
+ OR (json_type(n.value,'$.start_after_seconds') IS NOT NULL AND (
+ json_type(n.value,'$.start_after_seconds')<>'integer'
+ OR json_extract(n.value,'$.start_after_seconds') NOT BETWEEN 1 AND 31536000))
  OR json_type(n.value,'$.depends_on') IS NOT 'array'
  OR (json_type(n.value,'$.wait_for_completion') IS NOT NULL AND (
  json_type(n.value,'$.wait_for_completion') NOT IN ('true','false')
@@ -1742,6 +1745,9 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  json_type(n.value,'$.owner_team_id')<>'text' OR length(json_extract(n.value,'$.owner_team_id'))=0
  OR (NEW.enabled=1 AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team t
  WHERE t.tenant=NEW.tenant AND t.id=json_extract(n.value,'$.owner_team_id')))))
+ OR (json_type(n.value,'$.start_after_seconds') IS NOT NULL AND (
+ json_type(n.value,'$.start_after_seconds')<>'integer'
+ OR json_extract(n.value,'$.start_after_seconds') NOT BETWEEN 1 AND 31536000))
  OR json_type(n.value,'$.depends_on') IS NOT 'array'
  OR (json_type(n.value,'$.wait_for_completion') IS NOT NULL AND (
  json_type(n.value,'$.wait_for_completion') NOT IN ('true','false')
@@ -2451,6 +2457,10 @@ CREATE VIEW crm_activity_automation_action_budget AS
  AND f.run_attempt=(SELECT MAX(j.run_attempt) FROM crm_activity_automation_action_admissions j
  WHERE j.tenant=i.tenant AND j.run_seq=i.run_seq AND j.action_number=i.action_number)),0)
  END AS retry_not_before_unix_millis,
+ CASE WHEN i.action_number>1 AND COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),
+ '$['||(i.action_number-2)||'].start_after_seconds'),0)>0
+ THEN a.created_at_unix_millis+1000*json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),
+ '$['||(i.action_number-2)||'].start_after_seconds') ELSE 0 END AS start_not_before_unix_millis,
  EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f
  WHERE f.tenant=i.tenant AND f.run_seq=i.run_seq AND f.action_number=i.action_number
  AND f.failure_kind='rejected') AS rejected,
@@ -2468,6 +2478,8 @@ CREATE VIEW crm_activity_automation_action_budget AS
 -- Authority, approval, capacity and the coordination lease remain mandatory.
 CREATE VIEW crm_activity_automation_action_budget_ready AS
  SELECT b.tenant,b.run_seq,b.action_number,b.retry_not_before_unix_millis,
+ b.start_not_before_unix_millis,
+ max(b.retry_not_before_unix_millis,b.start_not_before_unix_millis) AS eligible_not_before_unix_millis,
  b.approval_status IN ('none','ready') AS approval_ready
  FROM crm_activity_automation_action_budget b
  JOIN crm_activity_automation_action_dependencies_ready d
@@ -2564,7 +2576,8 @@ WHEN NOT EXISTS(
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b
  WHERE b.tenant=i.tenant AND b.run_seq=i.run_seq AND b.action_number=i.action_number
  AND b.attempts<b.attempt_limit AND b.rejected=0 AND b.approval_status IN ('none','ready')
- AND b.retry_not_before_unix_millis<=unixepoch('now')*1000)
+ AND b.retry_not_before_unix_millis<=unixepoch('now')*1000
+ AND b.start_not_before_unix_millis<=unixepoch('now')*1000)
  AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies_ready d
  WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number))

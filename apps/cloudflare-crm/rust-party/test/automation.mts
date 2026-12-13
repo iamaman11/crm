@@ -2513,6 +2513,58 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      console.log(JSON.stringify({event:"crm.native-w10-human-completion-wait",result:"PASS",original_task_completion:true,no_wait_attempts:true,cron:true,reload:true,original_receipts:true}));
    })();
 
+   // An individual timer is pinned to run creation, not the Task deadline
+   // or retry. A future Cron timestamp cannot bypass the actual D1 clock.
+   await (async function verifyIndividualActionTimer(){
+     const ruleId="w10-action-timer-"+suffix;
+     const candidate={...serialRule,ruleId,draftActions:[
+       {...serialRule.draftActions[0],startAfterSeconds:12n}
+     ]};
+     for(const startAfterSeconds of [-1n,31536001n]){
+       const invalid={...candidate,draftActions:[{...candidate.draftActions[0],startAfterSeconds}]};
+       assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:invalid,baseVersion:0n})).status,400);
+     }
+     const saved=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate,baseVersion:0n,precondition:key("timer-save")});
+     assert.equal(saved.status,200,formatRpcFailure(saved));
+     const published=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{ruleId,draftVersion:1n,precondition:key("timer-publish")});
+     assert.equal(published.status,200,formatRpcFailure(published));
+     const plan=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,interactionId:sourceId});
+     assert.equal(plan.status,200,formatRpcFailure(plan));
+     assert.deepEqual(plan.body.hypotheticalEffects.map(node=>node.startAfterSeconds),[0n,12n]);
+     const read=async()=>(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:sourceId})).body.run;
+     const started=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,{ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("timer-run")});
+     assert.equal(started.status,200,formatRpcFailure(started));
+     const waiting=started.body.run;assert.ok(waiting);
+     assert.equal(waiting.disposition,20);
+     assert.deepEqual(waiting.actionEvidence.map(node=>node.attemptCount),[1n,0n]);
+     const deadline=waiting.actionEvidence[1]!.startNotBeforeUnixMillis;
+     assert.equal(deadline,waiting.createdAtUnixMillis+12000n);
+     assert.equal(waiting.actionEvidence[1]?.phase,7);
+     assert.equal(waiting.actionEvidence[1]?.retryNotBeforeUnixMillis,0n);
+     await reloadAutomationWorker();
+     const [clock]=await sql("SELECT unixepoch('now')*1000 now");
+     if(BigInt(String(clock?.now))<deadline){
+       await tick();
+       const pending=await read();
+       assert.equal(pending?.attemptCount,waiting.attemptCount);
+       assert.equal(pending?.actionEvidence[1]?.attemptCount,0n);
+       assert.equal(pending?.actionEvidence[1]?.startNotBeforeUnixMillis,deadline);
+     }
+     const remaining=Number(deadline)-Date.now();
+     if(remaining>=0)await new Promise(resolve=>setTimeout(resolve,remaining+1000));
+     else if(remaining>-1000)await new Promise(resolve=>setTimeout(resolve,remaining+1000));
+     await tick();
+     const done=await read();assert.ok(done);
+     assert.equal(done.status,2);
+     assert.deepEqual(done.actionEvidence.map(node=>node.attemptCount),[1n,1n]);
+     assert.equal(done.actionEvidence[0]?.confirmedRequestId,waiting.actionEvidence[0]?.confirmedRequestId);
+     assert.equal(done.actionEvidence[1]?.startNotBeforeUnixMillis,deadline);
+     const [admission]=await sql("SELECT d.admitted_at_unix_millis admitted FROM crm_activity_automation_action_admissions d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? AND d.action_number=2","tenant-a",ruleId);
+     assert.ok(BigInt(String(admission?.admitted))>=deadline);
+     await tick();assert.deepEqual((await read())?.actionEvidence,done.actionEvidence);
+     console.log(JSON.stringify({event:"crm.native-w10-action-timer",result:"PASS",pinned_start:true,no_wait_attempts:true,real_clock:true,reload:true,original_receipts:true}));
+   })();
+
    // Cancellation after a confirmed predecessor stops only remaining work.
    await (async function verifyPartialGraphCancellation(){
      const ruleId="w10-cancel-human-wait-"+suffix;

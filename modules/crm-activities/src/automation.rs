@@ -700,6 +700,9 @@ pub struct TaskActionNode {
     pub owner_team_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wait_for_completion: bool,
+    /// Optional earliest start relative to immutable run creation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_after_seconds: Option<i64>,
 }
 
 impl TaskActionNode {
@@ -736,6 +739,7 @@ pub struct PlannedTaskEffect {
     pub approval_policy: Option<crate::automation_approvals::ActionApprovalPolicy>,
     pub reminder_after_seconds: Option<i64>,
     pub wait_for_completion: bool,
+    pub start_after_seconds: Option<i64>,
 }
 
 impl PlannedTaskEffect {
@@ -781,6 +785,9 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
                 !(0..=31_536_000).contains(&seconds)
                     || node.due_after_seconds.is_some_and(|due| seconds > due)
             })
+            || node
+                .start_after_seconds
+                .is_some_and(|seconds| !(1..=31_536_000).contains(&seconds))
             || node
                 .retry_delay_seconds
                 .is_some_and(|seconds| !(1..=3600).contains(&seconds))
@@ -861,6 +868,7 @@ impl PlannedAutomationTask {
             approval_policy: None,
             reminder_after_seconds: None,
             wait_for_completion: false,
+            start_after_seconds: None,
         }];
         for node in ordered {
             let identity = serde_json::to_vec(&(self.task_id.as_str(), node.key.as_str()))
@@ -896,6 +904,7 @@ impl PlannedAutomationTask {
                 approval_policy: node.approval_policy.clone(),
                 reminder_after_seconds: node.reminder_after_seconds,
                 wait_for_completion: node.wait_for_completion,
+                start_after_seconds: node.start_after_seconds,
             });
         }
         if self.condition_outcome != ConditionOutcome::Matched {
@@ -1564,6 +1573,7 @@ mod tests {
             assignee_email: None,
             owner_team_id: None,
             wait_for_completion: false,
+            start_after_seconds: None,
         };
         let mut left = node("left", &["primary"]);
         left.reminder_after_seconds = Some(0);
@@ -1671,6 +1681,7 @@ mod tests {
             assignee_email: None,
             owner_team_id: None,
             wait_for_completion: false,
+            start_after_seconds: None,
         };
         for nodes in [
             vec![node("a", &["b"]), node("b", &["a"])],

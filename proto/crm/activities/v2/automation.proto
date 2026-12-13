@@ -409,6 +409,7 @@ enum AutomationRunDisposition {
   // Pending intent, no attempt consumed; the rolling minute quota is full.
   AUTOMATION_RUN_DISPOSITION_WAITING_RATE_LIMIT = 18;
   AUTOMATION_RUN_DISPOSITION_WAITING_HUMAN = 19;
+  AUTOMATION_RUN_DISPOSITION_WAITING_ACTION_TIME = 20;
 }
 enum AutomationStepKind {
   AUTOMATION_STEP_KIND_UNSPECIFIED = 0;
@@ -471,6 +472,7 @@ enum AutomationActionPhase {
   AUTOMATION_ACTION_PHASE_RECONCILE_RECEIPT = 4;
   AUTOMATION_ACTION_PHASE_CONFIRMED = 5;
   AUTOMATION_ACTION_PHASE_STOPPED = 6;
+  AUTOMATION_ACTION_PHASE_WAITING_TIME = 7;
 }
 // Current evidence classification of an immutable admission. A lease is not a receipt.
 enum AutomationActionAdmissionOutcome {
@@ -550,6 +552,8 @@ message AutomationActionEvidence {
   string capability_method = 24;
   bool wait_for_completion = 25;
   repeated string unfinished_predecessor_ids = 26;
+  // Earliest start from original run creation; zero = no individual timer.
+  int64 start_not_before_unix_millis = 27;
 }
 message AutomationRun {
   string rule_id = 1;
@@ -801,6 +805,9 @@ message AutomationSimulationTaskNode {
   string owner_team_id = 11;
   // When true, all dependencies must be completed by the Task owner.
   bool wait_for_completion = 12;
+  // Earliest start relative to run creation, ANDed with dependencies and approval.
+  // Zero disables the individual timer. Not a due date or retry delay.
+  int64 start_after_seconds = 13;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -822,6 +829,7 @@ message AutomationSimulationTaskEffect {
   int32 capability_version = 14;
   string capability_method = 15;
   bool wait_for_completion = 16;
+  int64 start_after_seconds = 17;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

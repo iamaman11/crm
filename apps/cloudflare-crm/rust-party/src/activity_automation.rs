@@ -274,6 +274,7 @@ pub(super) struct RunRow {
     graph_rejected: i64,
     graph_approval_blocked: i64,
     graph_human_blocked: i64,
+    graph_time_blocked: i64,
     retry_delay_seconds: i64,
     pub failure_kind: String,
     step_history_json: String,
@@ -336,6 +337,7 @@ pub(super) enum RunDisposition {
     WaitingCapacity,
     WaitingRateLimit,
     WaitingHuman,
+    WaitingActionTime,
 }
 #[derive(Deserialize)]
 pub(super) struct StepEventRow {
@@ -351,6 +353,7 @@ pub(super) struct StepEventRow {
 pub(super) enum ActionPhase {
     Waiting,
     WaitingDependency,
+    WaitingTime,
     Admitted,
     ReconcileReceipt,
     Confirmed,
@@ -423,6 +426,8 @@ pub(super) struct ActionEvidenceRow {
     pub attempt_limit: i64,
     pub retry_not_before_unix_millis: i64,
     retry_due: i64,
+    start_due: i64,
+    pub start_not_before_unix_millis: i64,
     approval_status: String,
     pub approval_gate: Option<ApprovalGateRow>,
     pub can_recover: i64,
@@ -535,6 +540,8 @@ impl RunRow {
                         })
                         && action.attempt_limit <= self.attempt_limit
                         && (0..=1).contains(&action.retry_due)
+                        && (0..=1).contains(&action.start_due)
+                        && action.start_not_before_unix_millis >= 0
                         && action.retry_not_before_unix_millis >= 0
                         && action.approval_gate.as_ref().is_none_or(|gate| {
                             action.action_number > 1 && gate.gate_status == action.approval_status
@@ -669,6 +676,9 @@ impl RunRow {
         if !dependencies_confirmed || !action.unfinished_predecessor_ids.is_empty() {
             return Ok(ActionPhase::WaitingDependency);
         }
+        if action.start_due == 0 && action.approval_ready() {
+            return Ok(ActionPhase::WaitingTime);
+        }
         if disposition == RunDisposition::Executing
             && (self.graph_task_intents_json == "[]"
                 || action.admissions.last().is_some_and(|admission| {
@@ -755,6 +765,7 @@ impl RunRow {
             }
             "pending" if self.graph_approval_blocked == 1 => Ok(RunDisposition::ApprovalBlocked),
             "pending" if self.graph_human_blocked == 1 => Ok(RunDisposition::WaitingHuman),
+            "pending" if self.graph_time_blocked == 1 => Ok(RunDisposition::WaitingActionTime),
             "pending" if self.backoff_active == 1 => Ok(RunDisposition::Backoff),
             "pending" if self.capacity_full() => Ok(RunDisposition::WaitingCapacity),
             "pending" if self.rate_limit_full() => Ok(RunDisposition::WaitingRateLimit),
@@ -2151,6 +2162,10 @@ const RUN_SELECT: &str = concat!(
     " WHERE h.tenant=a.tenant AND h.run_seq=a.seq) AND NOT EXISTS(",
     " SELECT 1 FROM crm_activity_automation_action_budget_ready d",
     " WHERE d.tenant=a.tenant AND d.run_seq=a.seq)) AS graph_human_blocked,",
+    "COALESCE((SELECT d.start_not_before_unix_millis>unixepoch('now')*1000",
+    " AND d.start_not_before_unix_millis>=d.retry_not_before_unix_millis",
+    " FROM crm_activity_automation_action_budget_ready d WHERE d.tenant=a.tenant AND d.run_seq=a.seq",
+    " AND d.approval_ready=1 ORDER BY d.eligible_not_before_unix_millis,d.action_number LIMIT 1),0) AS graph_time_blocked,",
     "COALESCE((SELECT NULLIF(json_extract(v.state,'$.retry_delay_seconds'),0) FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5) AS retry_delay_seconds,",
     "(SELECT json_group_array(json_object('kind',h.kind,'attempt',h.attempt,'request_id',h.request_id,",
@@ -2186,6 +2201,10 @@ const RUN_SELECT: &str = concat!(
     " FROM crm_activity_automation_run_requests q WHERE q.tenant=a.tenant AND q.rule_id=a.rule_id",
     " AND q.source_event_id=a.source_event_id AND q.recovery_action_number=e.action_number)),",
     "'retry_due',(SELECT b.retry_not_before_unix_millis<=unixepoch('now')*1000 FROM crm_activity_automation_action_budget b",
+    " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
+    "'start_due',(SELECT b.start_not_before_unix_millis<=unixepoch('now')*1000 FROM crm_activity_automation_action_budget b",
+    " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
+    "'start_not_before_unix_millis',(SELECT b.start_not_before_unix_millis FROM crm_activity_automation_action_budget b",
     " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
     "'approval_status',(SELECT b.approval_status FROM crm_activity_automation_action_budget b",
     " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number),",
@@ -2252,7 +2271,7 @@ const RUN_SELECT: &str = concat!(
     " AND e.run_seq=a.seq)",
     " AS assignee_active,a.attempt_count,a.next_attempt_at_unix_millis AS coordination_next_attempt_at_unix_millis,",
     " CASE WHEN a.graph_task_intents_json='[]' THEN a.next_attempt_at_unix_millis ELSE COALESCE(",
-    " (SELECT MIN(d.retry_not_before_unix_millis) FROM crm_activity_automation_action_budget_ready d",
+    " (SELECT MIN(d.eligible_not_before_unix_millis) FROM crm_activity_automation_action_budget_ready d",
     " WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.approval_ready=1),0) END AS next_attempt_at_unix_millis,",
     "a.lease_until_unix_millis,a.lease_request_id,",
     "(a.lease_until_unix_millis>unixepoch('now')*1000) AS lease_active,",
@@ -2266,7 +2285,7 @@ const RUN_SELECT: &str = concat!(
     " ON q.tenant=h.tenant AND q.seq=h.run_seq WHERE h.tenant=a.tenant AND q.rule_id=a.rule_id",
     " AND h.kind='started' AND h.at_unix_millis>unixepoch('now')*1000-60000) AS rule_recent_attempts,",
     "(CASE WHEN a.graph_task_intents_json='[]' THEN a.next_attempt_at_unix_millis ELSE COALESCE(",
-    " (SELECT MIN(d.retry_not_before_unix_millis) FROM crm_activity_automation_action_budget_ready d",
+    " (SELECT MIN(d.eligible_not_before_unix_millis) FROM crm_activity_automation_action_budget_ready d",
     " WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.approval_ready=1),0) END>unixepoch('now')*1000) AS backoff_active,",
     "EXISTS(SELECT 1 FROM crm_activity_automation_cancel_ready c WHERE c.tenant=a.tenant",
     " AND c.run_seq=a.seq) AS cancel_ready,",
@@ -3248,7 +3267,9 @@ async fn execute_claimed(
         RunDisposition::SourceStale => {
             return Err(ConnectError::failed_precondition("AUTOMATION_SOURCE_STALE"));
         }
-        RunDisposition::ApprovalBlocked | RunDisposition::WaitingHuman => {
+        RunDisposition::ApprovalBlocked
+        | RunDisposition::WaitingHuman
+        | RunDisposition::WaitingActionTime => {
             // Claim is durable, but a wait/decline/expiry is never a Task attempt.
             return Ok(RunSaved {
                 original_request_id: (row.manual_initiator_version > 0)
@@ -3290,6 +3311,7 @@ async fn execute_claimed(
                 || !action.approval_ready()
                 || !action.unfinished_predecessor_ids.is_empty()
                 || action.retry_due != 1
+                || action.start_due != 1
                 || !action
                     .depends_on_task_ids
                     .iter()
@@ -3320,7 +3342,9 @@ async fn execute_claimed(
                 .ok_or_else(storage)?;
             if matches!(
                 pending.disposition()?,
-                RunDisposition::ApprovalBlocked | RunDisposition::WaitingHuman
+                RunDisposition::ApprovalBlocked
+                    | RunDisposition::WaitingHuman
+                    | RunDisposition::WaitingActionTime
             ) {
                 return Ok(RunSaved {
                     original_request_id: (pending.manual_initiator_version > 0)
@@ -3517,7 +3541,8 @@ async fn admit_graph_action(
             " AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b",
             " WHERE b.tenant=e.tenant AND b.run_seq=e.run_seq AND b.action_number=e.action_number",
             " AND b.attempts<b.attempt_limit AND b.rejected=0 AND b.approval_status IN ('none','ready')",
-            " AND b.retry_not_before_unix_millis<=unixepoch('now')*1000)",
+            " AND b.retry_not_before_unix_millis<=unixepoch('now')*1000",
+            " AND b.start_not_before_unix_millis<=unixepoch('now')*1000)",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r",
             " WHERE r.tenant=e.tenant AND r.key=i.effect_key)",
             " ON CONFLICT(tenant,run_seq,action_number,run_attempt) DO NOTHING"
@@ -4449,7 +4474,7 @@ async fn dispatch_tenant(
             " AND b.receipt_exists=0 AND b.attempts>=b.attempt_limit))",
             " OR (graph_task_intents_json<>'[]' AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d",
             " WHERE d.tenant=crm_activity_automation_runs.tenant AND d.run_seq=crm_activity_automation_runs.seq",
-            " AND d.approval_ready=1 AND d.retry_not_before_unix_millis<=unixepoch('now')*1000)))",
+            " AND d.approval_ready=1 AND d.eligible_not_before_unix_millis<=unixepoch('now')*1000)))",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_run_rejection r",
             " WHERE r.tenant=crm_activity_automation_runs.tenant AND r.run_seq=crm_activity_automation_runs.seq",
             " AND (r.claim_rejected=1 OR r.graph_rejected=1))",
@@ -5496,7 +5521,7 @@ async fn acquire_attempt(
             " AND b.receipt_exists=0 AND b.attempts>=b.attempt_limit))",
             " OR (graph_task_intents_json<>'[]' AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d",
             " WHERE d.tenant=crm_activity_automation_runs.tenant AND d.run_seq=crm_activity_automation_runs.seq",
-            " AND d.approval_ready=1 AND d.retry_not_before_unix_millis<=unixepoch('now')*1000)))",
+            " AND d.approval_ready=1 AND d.eligible_not_before_unix_millis<=unixepoch('now')*1000)))",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_run_rejection r",
             " WHERE r.tenant=crm_activity_automation_runs.tenant AND r.run_seq=crm_activity_automation_runs.seq",
             " AND (r.claim_rejected=1 OR r.graph_rejected=1))",
