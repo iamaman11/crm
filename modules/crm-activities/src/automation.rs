@@ -843,7 +843,8 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
         }
         node.target_override()?;
         if (node.wait_for_completion && node.depends_on.is_empty())
-            || (node.completion_join_any && (!node.wait_for_completion || node.depends_on.len() < 2))
+            || (node.completion_join_any
+                && (!node.wait_for_completion || node.depends_on.len() < 2))
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_DEPENDENCY_INVALID"));
         }
@@ -1749,7 +1750,10 @@ mod tests {
         assert!(!any_effect.ready_with_completion(&predecessors[..1], &predecessors[1..]));
         assert!(any_effect.ready_with_completion(&predecessors, &predecessors[1..]));
         any_join.wait_for_completion = false;
-        assert!(plan.plan_effects(&[left.clone(), right.clone(), any_join]).is_err());
+        assert!(
+            plan.plan_effects(&[left.clone(), right.clone(), any_join])
+                .is_err()
+        );
         assert_eq!(effects[4].account_id, plan.account_id);
         assert_eq!(effects[4].target, plan.target);
         assert_eq!(effects[4].due_after_seconds, plan.due_after_seconds);
