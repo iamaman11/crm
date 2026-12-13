@@ -422,7 +422,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .map(|id| id.as_str().to_owned())
                                 .collect(),
                             subject: effect.subject,
-                            capability_version: automation::ActionKind::CreateTask.capability_version(),
+                            capability_version: automation::ActionKind::CreateTask
+                                .capability_version(),
                             capability_method: automation::ActionKind::CreateTask
                                 .capability_method()
                                 .to_owned(),
