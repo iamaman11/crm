@@ -268,6 +268,21 @@ impl member_wire::MemberService for MemberV2Service {
             || current.values.process_number_field != candidate.process_number_field
             || current.values.process_number_min != candidate.process_number_min
             || current.values.process_number_max != candidate.process_number_max;
+        let impact =
+            crate::activity_automation::metadata_impact(&self.d1()?, &self.actor.tenant, &candidate)
+                .await?;
+        let incompatible_active_rule_count = impact.first().map_or(0, |row| row.total);
+        let incompatible_active_rules = impact
+            .into_iter()
+            .map(|row| member_wire::WorkspaceProcessRuleImpact {
+                rule_id: row.rule_id,
+                rule_version: row.rule_version,
+                text_label_mismatch: row.text_label_mismatch == 1,
+                number_label_mismatch: row.number_label_mismatch == 1,
+                number_range_mismatch: row.number_range_mismatch == 1,
+                ..Default::default()
+            })
+            .collect();
         RpcResponse::ok(member_wire::PreviewWorkspaceSettingsResponse {
             current: Some(workspace_wire(current)).into(),
             candidate: Some(workspace_values(candidate)).into(),
@@ -278,6 +293,8 @@ impl member_wire::MemberService for MemberV2Service {
             display_timezone_changed,
             automation_history_view_changed,
             process_fields_changed,
+            incompatible_active_rule_count,
+            incompatible_active_rules,
             ..Default::default()
         })
     }

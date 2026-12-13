@@ -2049,6 +2049,52 @@ pub(super) async fn list_rules(
     .results::<RuleRow>()
     .map_err(|_| storage())
 }
+#[derive(Deserialize)]
+pub(super) struct MetadataImpact {
+    pub rule_id: String,
+    pub rule_version: i64,
+    pub text_label_mismatch: i64,
+    pub number_label_mismatch: i64,
+    pub number_range_mismatch: i64,
+    pub total: i64,
+}
+
+/// Original rule owner projects the candidate schema against active heads.
+/// Match the current-schema publication fence, not runtime eligibility.
+/// One bounded read with an exact count; never expose stored field values.
+pub(super) async fn metadata_impact(
+    db: &D1Database,
+    tenant: &str,
+    candidate: &super::access_workspace::Values,
+) -> Result<Vec<MetadataImpact>, ConnectError> {
+    bind(
+        db,
+        concat!(
+            "WITH compared AS (SELECT id AS rule_id,version AS rule_version,",
+            " COALESCE(json_extract(NULLIF(process_metadata_json,''),'$.text_label'),'')<>?2 AS text_label_mismatch,",
+            " COALESCE(json_extract(NULLIF(process_metadata_json,''),'$.number_label'),'')<>?3 AS number_label_mismatch,",
+            " COALESCE(json_extract(NULLIF(process_metadata_json,''),'$.number_value') NOT BETWEEN ?4 AND ?5,0) AS number_range_mismatch",
+            " FROM crm_activity_automation_rules WHERE tenant=?1 AND enabled=1)",
+            " SELECT *,COUNT(*) OVER() AS total FROM compared",
+            " WHERE text_label_mismatch=1 OR number_label_mismatch=1 OR number_range_mismatch=1",
+            " ORDER BY rule_id LIMIT 25"
+        ),
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(&candidate.process_text_field),
+            JsValue::from_str(&candidate.process_number_field),
+            JsValue::from_f64(f64::from(candidate.process_number_min.unwrap_or(0))),
+            JsValue::from_f64(f64::from(candidate.process_number_max.unwrap_or(1_000_000))),
+        ],
+    )
+    .map_err(|_| storage())?
+    .all()
+    .await
+    .map_err(|_| storage())?
+    .results::<MetadataImpact>()
+    .map_err(|_| storage())
+}
+
 async fn source(
     db: &D1Database,
     tenant: &str,

@@ -234,6 +234,27 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.deepEqual((await fixtureRpc(dispatch,auto.getAutomationRule,viewer,{ruleId})).body.rule,savedRule.body.rule);
   const physical=await rows();assert.equal(physical.length,1);
   assert.equal(JSON.parse(JSON.parse(String(physical[0]?.state)).process_metadata_json).number_value,0);
+  const compatible=await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:5n,values:schema});
+  assert.equal(compatible.status,200,formatRpcFailure(compatible));
+  assert.ok(!compatible.body.incompatibleActiveRules.some(rule=>rule.ruleId===ruleId));
+  const impact=await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{
+    baseVersion:5n,values:{...schema,processNumberMin:1}
+  });
+  assert.equal(impact.status,200,formatRpcFailure(impact));
+  assert.ok(impact.body.incompatibleActiveRuleCount>=1n);
+  assert.deepEqual(impact.body.incompatibleActiveRules.find(rule=>rule.ruleId===ruleId),{
+    $typeName:"crm.access.v2.WorkspaceProcessRuleImpact",ruleId,ruleVersion:1n,
+    textLabelMismatch:false,numberLabelMismatch:false,numberRangeMismatch:true
+  });
+  const renamed=await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{
+    baseVersion:5n,values:{...schema,processTextField:"New code",processNumberField:"New estimate"}
+  });
+  assert.equal(renamed.status,200,formatRpcFailure(renamed));
+  const renamedRule=renamed.body.incompatibleActiveRules.find(rule=>rule.ruleId===ruleId);
+  assert.ok(renamedRule?.textLabelMismatch&&renamedRule.numberLabelMismatch);
+  assert.equal(renamedRule.numberRangeMismatch,false);
+  assert.deepEqual(await rows(),physical);
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,admin,{})).body.settings?.version,5n);
   const schemaRestore=await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,{
     values:{...schema,processNumberMin:1},precondition:{idempotencyKey:"workspace-process-restore-"+suffix,expectedVersion:5n}
   });
@@ -254,6 +275,9 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.equal(disabled.body.rule?.processMetadata?.textValue,"OPS-42");
   assert.deepEqual((await rows()).slice(0,1),physical);
   assert.deepEqual((await fixtureRpc(dispatch,auto.getAutomationRule,viewer,{ruleId,version:1n})).body.rule,savedRule.body.rule);
+  const disabledImpact=await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:6n,values:{...schema,processNumberMin:1}});
+  assert.equal(disabledImpact.status,200,formatRpcFailure(disabledImpact));
+  assert.ok(!disabledImpact.body.incompatibleActiveRules.some(rule=>rule.ruleId===ruleId));
   console.log(JSON.stringify({event:"crm.native-w10-process-metadata",result:"PASS",typed_values:true,zero_integer:true,configured_bounds:true,current_range_revalidation:true,invalid_no_write:true,immutable_schema:true,tenant_isolation:true,viewer_denial:true,disable_old_schema:true}));
   console.log(JSON.stringify({event:"crm.native-w10-workspace",result:"PASS",preview_no_effects:true,tenant_isolation:true,immutable_restore:true,receipt_replay:true,viewer_denial:true,stable_history_pagination:true}));
 }

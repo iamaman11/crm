@@ -320,6 +320,21 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         <p>Часовой пояс: {preview.displayTimezoneChanged?timezoneLabel(original.displayTimezone)+" → "+timezoneLabel(preview.candidate.displayTimezone):"без изменений"}</p>
         <p>Представление журнала: {preview.automationHistoryViewChanged?historyViewLabel(original.automationHistoryView)+" → "+historyViewLabel(preview.candidate.automationHistoryView):"без изменений"}</p>
         <p>Поля процесса: {preview.processFieldsChanged?"Изменены; будут проверяться при новых активных публикациях":"без изменений"}</p>
+        <section aria-label="Влияние на активные правила">
+          <p>Активных правил, несовместимых с предложенной схемой при следующей публикации: {preview.incompatibleActiveRuleCount.toString()}.</p>
+          {preview.incompatibleActiveRules.length>0&&<ul>
+            {preview.incompatibleActiveRules.map(rule=><li key={rule.ruleId}>
+              {rule.ruleId} · версия {rule.ruleVersion.toString()} · {[
+                rule.textLabelMismatch?"Изменено текстовое поле":"",
+                rule.numberLabelMismatch?"Изменено числовое поле":"",
+                rule.numberRangeMismatch?"Число вне диапазона":""
+              ].filter(Boolean).join("; ")}
+            </li>)}
+          </ul>}
+          {preview.incompatibleActiveRuleCount>BigInt(preview.incompatibleActiveRules.length)&&
+            <p>Показаны первые {preview.incompatibleActiveRules.length} правил по ID.</p>}
+          <p>Действующие версии не изменяются. Перед следующей активной публикацией потребуется привести указанные поля в соответствие со схемой.</p>
+        </section>
         <p>Стартовый раздел: {preview.homeChanged?original.homeSection+" → "+preview.candidate.homeSection:"без изменений"}</p>
         <p>Профиль навигации: {preview.navigationChanged?(navigationLabels[original.navigationProfile]??original.navigationProfile)+" → "+(navigationLabels[preview.candidate.navigationProfile]??preview.candidate.navigationProfile):"без изменений"}</p>
         <p>Роли, записи и активные процессы не изменяются.</p>
