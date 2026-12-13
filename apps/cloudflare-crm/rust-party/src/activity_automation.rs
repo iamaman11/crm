@@ -541,7 +541,12 @@ impl RunRow {
                         && action.attempt_limit <= self.attempt_limit
                         && (0..=1).contains(&action.retry_due)
                         && (0..=1).contains(&action.start_due)
-                        && action.start_not_before_unix_millis >= 0
+                        && (action.start_not_before_unix_millis == 0
+                            || (index > 0
+                                && (1_000..=31_536_000_000).contains(
+                                    &(action.start_not_before_unix_millis
+                                        - self.created_at_unix_millis),
+                                )))
                         && action.retry_not_before_unix_millis >= 0
                         && action.approval_gate.as_ref().is_none_or(|gate| {
                             action.action_number > 1 && gate.gate_status == action.approval_status
@@ -3345,6 +3350,7 @@ async fn execute_claimed(
                 RunDisposition::ApprovalBlocked
                     | RunDisposition::WaitingHuman
                     | RunDisposition::WaitingActionTime
+                    | RunDisposition::RetryReady
             ) {
                 return Ok(RunSaved {
                     original_request_id: (pending.manual_initiator_version > 0)

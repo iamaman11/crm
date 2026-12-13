@@ -2544,15 +2544,19 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      await reloadAutomationWorker();
      const [clock]=await sql("SELECT unixepoch('now')*1000 now");
      if(BigInt(String(clock?.now))<deadline){
-       await tick();
+       assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Number(deadline)+60_000)})).outcome,"ok");
        const pending=await read();
-       assert.equal(pending?.attemptCount,waiting.attemptCount);
-       assert.equal(pending?.actionEvidence[1]?.attemptCount,0n);
+       const [afterClock]=await sql("SELECT unixepoch('now')*1000 now");
+       if(BigInt(String(afterClock?.now))<deadline){
+         assert.equal(pending?.attemptCount,waiting.attemptCount);
+         assert.equal(pending?.actionEvidence[1]?.attemptCount,0n);
+       }
        assert.equal(pending?.actionEvidence[1]?.startNotBeforeUnixMillis,deadline);
      }
-     const remaining=Number(deadline)-Date.now();
-     if(remaining>=0)await new Promise(resolve=>setTimeout(resolve,remaining+1000));
-     else if(remaining>-1000)await new Promise(resolve=>setTimeout(resolve,remaining+1000));
+     // The existing admission fence uses D1 seconds. Wait only until that
+     // actual wall-clock deadline, never mutate timestamps or fake a tick.
+     const remaining=Math.ceil(Number(deadline)/1000)*1000-Date.now();
+     if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));
      await tick();
      const done=await read();assert.ok(done);
      assert.equal(done.status,2);

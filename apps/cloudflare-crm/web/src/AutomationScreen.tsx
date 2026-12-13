@@ -969,6 +969,7 @@ function revisionFields(rule:AutomationRule):[string,string][] {
       (node.priority?actionPriorityLabel(node.priority):"Как в правиле")+" · "+
       (node.dueAfterSeconds>0n?node.dueAfterSeconds.toString()+" сек.":"Как в правиле")+" · "+
       (node.waitForCompletion?"Ждать завершения предыдущих задач · ":"")+
+      (node.startAfterSeconds>0n?"Начало действия (секунды от запуска): "+node.startAfterSeconds.toString()+" · ":"")+
       "Ответственный действия: "+(node.ownerTeamId||node.assigneeEmail||"Как в правиле")+" · "+
       "Напоминание: "+(node.reminderAfterSeconds===undefined?"Как в правиле":node.reminderAfterSeconds.toString()+" сек.")+" · "+
       (node.retryDelaySeconds>0n?node.retryDelaySeconds.toString()+" сек.":"Как в правиле")+" · "+
