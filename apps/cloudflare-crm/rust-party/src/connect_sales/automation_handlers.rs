@@ -312,7 +312,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
         } else {
             automation::PreviewSource::Overdue(&input.overdue_task_id)
         };
-        let draft = if let Some(draft) = input.draft.as_option() {
+        let mut draft = if let Some(draft) = input.draft.as_option() {
             if self.actor.role != "admin" || self.actor.scope_grant_id.is_some() {
                 return Err(ConnectError::permission_denied(
                     "AUTOMATION_DRAFT_ADMIN_REQUIRED",
@@ -333,7 +333,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             ));
         }
         let mut hypothetical_actions = Self::task_nodes(&input.hypothetical_actions)?;
-        if let Some(candidate) = &draft {
+        if let Some(candidate) = &mut draft {
             let saved = automation::draft_actions(&candidate.draft_actions_json)?;
             if !saved.is_empty() {
                 if !hypothetical_actions.is_empty() {
@@ -345,6 +345,12 @@ impl auto_wire::AutomationService for AutomationV2Service {
             }
             hypothetical_actions =
                 automation::normalize_task_nodes(&hypothetical_actions, candidate)?;
+            // Validate transient nodes through the same read-only draft dependency
+            // checks as saved nodes. This candidate is never published here.
+            if !hypothetical_actions.is_empty() {
+                candidate.draft_actions_json = serde_json::to_string(&hypothetical_actions)
+                    .map_err(|_| ConnectError::internal("AUTOMATION_DRAFT_ENCODING_FAILED"))?;
+            }
         }
         let preview = automation::simulate(
             &self.d1()?,
