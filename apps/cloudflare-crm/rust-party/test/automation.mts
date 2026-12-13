@@ -2364,11 +2364,16 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",secondTask),[]);
    // Respect the original action deadline, including after rule publication.
    await awaitGraphRetry(serialRuleId);
+   const retryReady=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:serialRuleId,interactionId:sourceId})).body.run;
+   assert.ok(retryReady);
+   assert.equal(retryReady.actionEvidence[1]?.retryNotBeforeUnixMillis,secondFailure.retryNotBeforeUnixMillis);
+   assert.equal(retryReady.disposition,AutomationRunDisposition.RETRY_READY);
    // Lose the second confirmation after the original Task owner commits.
    // The first confirmation and both receipts must survive worker reload.
    await sql("CREATE TRIGGER fixture_fail_serial_confirmation BEFORE INSERT ON crm_activity_automation_action_confirmations WHEN NEW.action_number=2 BEGIN SELECT RAISE(ABORT,'fixture second confirmation unavailable'); END");
    try{
-     assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,serialRequest)).status>=400);
+     const unconfirmed=await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,serialRequest);
+     assert.equal(unconfirmed.body.code,"unavailable",JSON.stringify(unconfirmed.body));
    }finally{await sql("DROP TRIGGER fixture_fail_serial_confirmation");}
    const partial=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:serialRuleId,interactionId:sourceId});
    assert.equal(partial.body.run?.status,1);

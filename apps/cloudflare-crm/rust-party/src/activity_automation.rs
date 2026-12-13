@@ -2455,7 +2455,7 @@ const RUN_SELECT: &str = concat!(
     " AND h.kind='started' AND h.at_unix_millis>unixepoch('now')*1000-60000) AS rule_recent_attempts,",
     "(CASE WHEN a.graph_task_intents_json='[]' THEN a.next_attempt_at_unix_millis ELSE COALESCE(",
     " (SELECT MIN(d.eligible_not_before_unix_millis) FROM crm_activity_automation_action_budget_ready d",
-    " WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.approval_ready=1),0) END>unixepoch('now')*1000) AS backoff_active,",
+    " WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.approval_ready=1),0) END>(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))) AS backoff_active,",
     "EXISTS(SELECT 1 FROM crm_activity_automation_cancel_ready c WHERE c.tenant=a.tenant",
     " AND c.run_seq=a.seq) AS cancel_ready,",
     "a.cancel_key,a.cancel_request_id,a.cancelled_by,a.cancelled_at_unix_millis,",
