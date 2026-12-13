@@ -1547,6 +1547,9 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
  OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_eligible_owner e WHERE e.tenant=a.tenant AND e.run_seq=a.seq)))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_OWNER_MISMATCH'); END;
 
+ALTER TABLE crm_activity_automation_rules ADD COLUMN overdue_grace_seconds INTEGER NOT NULL DEFAULT 0
+ CHECK(overdue_grace_seconds BETWEEN 0 AND 31536000 AND (overdue_grace_seconds=0 OR trigger_kind='task_overdue'));
+
 -- Preserve the original publication transaction, now including retirement in
 -- both immutable revision and idempotency receipt. Existing rows are untouched.
 DROP TRIGGER crm_activity_automation_rule_update_receipt;
@@ -1574,7 +1577,7 @@ BEGIN
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
    'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,
    'approval_escalation_slot',NEW.approval_escalation_slot,'approval_escalation_approver',NEW.approval_escalation_approver,
-   'approval_escalation_after_seconds',NEW.approval_escalation_after_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
+   'approval_escalation_after_seconds',NEW.approval_escalation_after_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'overdue_grace_seconds',NEW.overdue_grace_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
   NEW.actor,NEW.request_id,COALESCE((SELECT u.version FROM crm_users u
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
@@ -1596,7 +1599,7 @@ BEGIN
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
    'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,
    'approval_escalation_slot',NEW.approval_escalation_slot,'approval_escalation_approver',NEW.approval_escalation_approver,
-   'approval_escalation_after_seconds',NEW.approval_escalation_after_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
+   'approval_escalation_after_seconds',NEW.approval_escalation_after_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'overdue_grace_seconds',NEW.overdue_grace_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,
   'activities.automation.rule.update',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
@@ -1625,7 +1628,7 @@ BEGIN
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
    'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,
    'approval_escalation_slot',NEW.approval_escalation_slot,'approval_escalation_approver',NEW.approval_escalation_approver,
-   'approval_escalation_after_seconds',NEW.approval_escalation_after_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
+   'approval_escalation_after_seconds',NEW.approval_escalation_after_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'overdue_grace_seconds',NEW.overdue_grace_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
   NEW.actor,NEW.request_id,COALESCE((SELECT u.version FROM crm_users u
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
@@ -1647,7 +1650,7 @@ BEGIN
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
    'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,
    'approval_escalation_slot',NEW.approval_escalation_slot,'approval_escalation_approver',NEW.approval_escalation_approver,
-   'approval_escalation_after_seconds',NEW.approval_escalation_after_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
+   'approval_escalation_after_seconds',NEW.approval_escalation_after_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'overdue_grace_seconds',NEW.overdue_grace_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,
   'activities.automation.rule.create',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
@@ -3639,3 +3642,14 @@ BEFORE INSERT ON crm_activity_automation_action_admissions
 WHEN COALESCE((SELECT w.automation_paused FROM crm_access_workspace_versions w
  WHERE w.tenant=NEW.tenant ORDER BY w.version DESC LIMIT 1),0)=1
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_MODULE_PAUSED'); END;
+
+-- Atomically verify the threshold against the original Task episode and pinned
+-- publication, using the same exact integer clock units as discovery.
+CREATE TRIGGER crm_activity_automation_overdue_grace_guard
+AFTER INSERT ON crm_activity_automation_runs WHEN NEW.source_overdue_episode>0
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_overdue_episodes t
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
+ WHERE t.tenant=NEW.tenant AND t.id=NEW.source_overdue_task_id AND t.episode=NEW.source_overdue_episode
+ AND t.version=NEW.source_version
+ AND t.due_nanos<=NEW.source_checked_at_unix_nanos-COALESCE(json_extract(v.state,'$.overdue_grace_seconds'),0)*1000000000)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_OVERDUE_THRESHOLD_NOT_REACHED'); END;

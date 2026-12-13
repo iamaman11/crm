@@ -335,6 +335,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Изменилась категория здоровья клиента (балл пересёк границу категории)":["Customer health band changed (score crossed band boundary)","Zmieniono kategorię kondycji klienta (wynik przekroczył próg)"],
   "Владелец задачи изменён (сотрудник или команда)":["Task owner changed (staff or team)","Zmieniono właściciela zadania (pracownik lub zespół)"],
   "Задача просрочена (автоматически)":["Task overdue (automatic)","Zadanie przeterminowane (automatycznie)"],
+  "Порог просрочки (секунды после срока)":["Overdue threshold (seconds after deadline)","Próg przeterminowania (sekundy po terminie)"],
   "Выберите сотрудника":["Select staff member","Wybierz pracownika"],
   "Однократно или интервал секунд":["Once or seconds interval","Jednorazowo lub interwał sekund"],
   "Календарные дни":["Calendar days","Dni kalendarzowe"],
@@ -1071,6 +1072,7 @@ function revisionFields(rule:AutomationRule):[string,string][] {
     ["Срок задачи",rule.dueAfterSeconds.toString()],
     ["Напоминание",rule.reminderAfterSeconds.toString()],
     ["Ожидание",rule.waitAfterSeconds.toString()],
+    ["Порог просрочки (секунды после срока)",rule.overdueGraceSeconds.toString()],
     ["Календарь ожидания",rule.waitCalendarId?rule.waitCalendarId+" v"+rule.waitCalendarVersion.toString():"UTC"],
     ["Повторы",rule.retryAttemptLimit.toString()+" / "+rule.retryDelaySeconds.toString()],
     ["Расписание",rule.trigger===AutomationTrigger.SCHEDULE_DUE?scheduleDescription(rule):"—"],
@@ -1344,7 +1346,7 @@ function lifecycleInput(rule:AutomationRule,key:string,retire=false):RuleDraftIn
     ...(rule.processMetadata?{processMetadata:rule.processMetadata}:{}),
     ...(rule.approvalPolicy?{approvalPolicy:rule.approvalPolicy}:{}),
     ...(rule.conditions?{conditions:rule.conditions}:{}),
-    waitAfterSeconds:rule.waitAfterSeconds,retryAttemptLimit:rule.retryAttemptLimit,
+    waitAfterSeconds:rule.waitAfterSeconds,overdueGraceSeconds:rule.overdueGraceSeconds,retryAttemptLimit:rule.retryAttemptLimit,
     retryDelaySeconds:rule.retryDelaySeconds,waitCalendarId:rule.waitCalendarId,
     waitCalendarVersion:rule.waitCalendarVersion,scheduleAccountId:rule.scheduleAccountId,
     scheduleStartMillis:rule.scheduleStartMillis,scheduleIntervalSeconds:rule.scheduleIntervalSeconds,
@@ -1741,6 +1743,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
   const [delay,setDelay]=useState("0");
   const [reminderDelay,setReminderDelay]=useState("0");
   const [executionWait,setExecutionWait]=useState("0");
+  const [overdueGrace,setOverdueGrace]=useState("0");
   const [waitCalendar,setWaitCalendar]=useState<{id:string;version:bigint}>();
   const [calendarCursor,setCalendarCursor]=useState("");
   const [attemptLimit,setAttemptLimit]=useState("0");
@@ -1897,7 +1900,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
   const reset=()=>{
     setProcessTextValue("");setProcessNumber("");
     setActionSource(undefined);setEditing(undefined);setDraftId(newId());setDraftVersion(undefined);setSubject("");setOmitPrimaryTask(false);setTaskPriority(TaskPriority.HIGH);setAssignee("");
-    setDelay("0");setReminderDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(initialScheduleAccountId?AutomationTrigger.SCHEDULE_DUE:AutomationTrigger.INTERACTION_CREATED);
+    setDelay("0");setReminderDelay("0");setExecutionWait("0");setOverdueGrace("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(initialScheduleAccountId?AutomationTrigger.SCHEDULE_DUE:AutomationTrigger.INTERACTION_CREATED);
     setScheduleAccount(initialScheduleAccountId);setScheduleStart("");setScheduleInterval("0");setCalendarFrequency(AutomationCalendarFrequency.UNSPECIFIED);setCalendarInterval("1");setCalendarCount("12");setScheduleTimezone("");setScheduleLocalStart("");
     setConditions([]);setDraftActions([]);resetApproval();changedRule();
   };
@@ -1908,7 +1911,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
     setEditing(mode==="clone"?undefined:current);setDraftId(mode==="clone"?newId():current.ruleId);setSubject(rule.taskSubject);setOmitPrimaryTask(rule.omitPrimaryTask);setTaskPriority(rule.taskPriority||TaskPriority.HIGH);
     setActionSource(rule.actionSourceRuleId?{ruleId:rule.actionSourceRuleId,version:rule.actionSourceVersion}:undefined);
     setAssignee(rule.ownerTeamId?"team:"+rule.ownerTeamId:rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));setReminderDelay(String(rule.reminderAfterSeconds));
-    setExecutionWait(String(rule.waitAfterSeconds));
+    setExecutionWait(String(rule.waitAfterSeconds));setOverdueGrace(String(rule.overdueGraceSeconds));
     setWaitCalendar(rule.waitCalendarId?{id:rule.waitCalendarId,version:rule.waitCalendarVersion}:undefined);
     setAttemptLimit(String(rule.retryAttemptLimit));setRetryDelay(String(rule.retryDelaySeconds));
     setEnabled(mode==="clone"?false:rule.enabled);setTrigger(rule.trigger);
@@ -2010,6 +2013,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
         {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>Клиент для задачи по импорту: {rule.importAccountId}</p>}
       {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
         {rule.reminderAfterSeconds>0n&&<p>{tr("Напоминание")}: {rule.reminderAfterSeconds.toString()} {tr("сек.")}</p>}
+        {rule.trigger===AutomationTrigger.TASK_OVERDUE&&<p>{tr("Порог просрочки (секунды после срока)")}: {rule.overdueGraceSeconds.toString()}</p>}
         {rule.waitAfterSeconds>0n&&<p>Ожидание до выполнения: {rule.waitAfterSeconds.toString()} сек.
           {rule.waitCalendarId?" · Рабочий календарь "+rule.waitCalendarId+" · Версия "+rule.waitCalendarVersion.toString():" · UTC"}</p>}
         {rule.conditions&&<p>Условия: {rule.conditions.anyOf.length} групп (ИЛИ), внутри каждой — И.</p>}
@@ -2094,12 +2098,13 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           // Only guard conversion into the typed wire integers here.
           // Business ranges, relative deadlines and approval policy belong to Rust.
           const seconds=Number(delay),reminderSeconds=Number(reminderDelay),executionSeconds=Number(executionWait);
+          const graceSeconds=trigger===AutomationTrigger.TASK_OVERDUE?Number(overdueGrace):0;
           const attempts=Number(attemptLimit),backoff=Number(retryDelay);
           const gated=approvalMode!==AutomationApprovalMode.UNSPECIFIED;
           const wait=Number(approvalDelay),expiry=Number(approvalExpiry);
           const escalate=gated&&escalationSlot!=="0";
           const escalationSeconds=Number(escalationAfter);
-          if([seconds,reminderSeconds,executionSeconds,attempts,backoff,
+          if([seconds,reminderSeconds,executionSeconds,graceSeconds,attempts,backoff,
             ...(gated?[wait,expiry]:[]),...(escalate?[escalationSeconds]:[])].some(value=>!Number.isSafeInteger(value))){
             void ruleMutation.reportError(new Error(tr("Введите целые числа, допустимые для передачи на сервер.")));
             return;
@@ -2140,7 +2145,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
               ...(calendarSeries?{scheduleCalendarFrequency:calendarFrequency,scheduleCalendarInterval:BigInt(civilInterval),scheduleCalendarCount:BigInt(civilCount),
                 ...(localSeries?{scheduleTimezone:scheduleTimezone.trim(),scheduleLocalStart}:{})}:{})}:{}),
             ...(importFinished?{importAccountId:scheduleAccount.trim()}:{}),
-            dueAfterSeconds:BigInt(seconds),reminderAfterSeconds:BigInt(reminderSeconds),waitAfterSeconds:BigInt(executionSeconds),
+            dueAfterSeconds:BigInt(seconds),reminderAfterSeconds:BigInt(reminderSeconds),waitAfterSeconds:BigInt(executionSeconds),overdueGraceSeconds:BigInt(graceSeconds),
             draftActions:draftActions.map(node=>({kind:node.kind,key:node.key.trim(),dependsOn:dependencyKeys(node.dependencies),subject:node.subject.trim(),targetActionKey:node.targetActionKey==="@existing-task"?"":node.targetActionKey,...(node.targetActionKey==="@existing-task"?{existingTask:{taskId:node.existingTaskId.trim(),version:BigInt(node.existingTaskVersion||"0")}}:{}),...(node.descriptionPatch===undefined?{}:{descriptionPatch:node.descriptionPatch}),clearDue:node.clearDue,priority:node.priority,dueAfterSeconds:BigInt(node.due||"0"),retryDelaySeconds:BigInt(node.retry||"0"),retryAttemptLimit:BigInt(node.attempts||"0"),
               ...(node.reminder===""?{}:{reminderAfterSeconds:BigInt(node.reminder)}),
               assigneeEmail:node.owner.startsWith("team:")?"":node.owner,ownerTeamId:node.owner.startsWith("team:")?node.owner.slice(5):"",waitForCompletion:node.waitForCompletion,completionJoinAny:node.completionJoinAny,startAfterSeconds:BigInt(node.startAfter||"0"),
@@ -2241,7 +2246,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           <div id="automation-edit-source" tabIndex={-1}>
           <SelectField label={tr("Событие запуска")} value={String(trigger)}
             onChange={e=>{const next=Number(e.target.value) as AutomationTrigger;setTrigger(next);
-              changedRule();}}>
+              if(next!==AutomationTrigger.TASK_OVERDUE)setOverdueGrace("0");changedRule();}}>
             <option value={AutomationTrigger.INTERACTION_CREATED}>{tr("Взаимодействие создано (ручной запуск)")}</option>
             <option value={AutomationTrigger.SCHEDULE_DUE}>{tr("Расписание")}</option>
             <option value={AutomationTrigger.IMPORT_FINISHED}>{tr("Итог импорта данных")}</option>
@@ -2252,6 +2257,8 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
             <option value={AutomationTrigger.TASK_ASSIGNMENT_CHANGED}>{tr("Владелец задачи изменён (сотрудник или команда)")}</option>
             <option value={AutomationTrigger.TASK_OVERDUE}>{tr("Задача просрочена (автоматически)")}</option>
           </SelectField>
+          {trigger===AutomationTrigger.TASK_OVERDUE&&<TextField label={tr("Порог просрочки (секунды после срока)")} type="number" value={overdueGrace} required
+            onChange={event=>{setOverdueGrace(event.target.value);changedRule();}}/>}
           </div>
           {(processTextLabel||processNumberLabel)&&<fieldset style={{minInlineSize:0}}>
             <legend>Дополнительные поля процесса</legend>

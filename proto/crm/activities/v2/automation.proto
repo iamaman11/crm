@@ -258,6 +258,8 @@ message AutomationRule {
   repeated AutomationSimulationTaskNode draft_actions = 31;
   // Execute explicit graph nodes without creating an implicit Task.
   bool omit_primary_task = 32;
+  // Elapsed UTC seconds after the original Task deadline before claiming its overdue episode.
+  int64 overdue_grace_seconds = 33;
 }
 
 message PutAutomationRuleRequest {
@@ -312,6 +314,8 @@ message PutAutomationRuleRequest {
   repeated AutomationSimulationTaskNode draft_actions = 31;
   // Execute explicit graph nodes without creating an implicit Task.
   bool omit_primary_task = 32;
+  // Elapsed UTC seconds after the original Task deadline before claiming its overdue episode.
+  int64 overdue_grace_seconds = 33;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;

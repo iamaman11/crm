@@ -1413,6 +1413,16 @@ fn invalid(code: &'static str) -> SdkError {
     )
 }
 
+/// Eligibility before a Task overdue episode is claimed. A grace period does
+/// not change the original deadline, start a wait, or consume an episode.
+pub fn overdue_threshold_reached(due: Option<i64>, grace_seconds: i64, now_nanos: i64) -> bool {
+    if !(0..=31_536_000).contains(&grace_seconds) {
+        return false;
+    }
+    due.zip(now_nanos.checked_sub(grace_seconds * 1_000_000_000))
+        .is_some_and(|(due, threshold)| due <= threshold)
+}
+
 impl AutomationRule {
     pub fn validate(&self) -> Result<(), SdkError> {
         if self.version < 1
@@ -2357,6 +2367,18 @@ mod tests {
             .unwrap()
             .is_none()
         );
+    }
+
+    #[test]
+    fn overdue_grace_is_relative_to_original_deadline() {
+        let due = 100_000_000_000;
+        assert!(!overdue_threshold_reached(Some(due), 15, due));
+        assert!(!overdue_threshold_reached(Some(due), 15, due + 14_999_999_999));
+        assert!(overdue_threshold_reached(Some(due), 15, due + 15_000_000_000));
+        assert!(overdue_threshold_reached(Some(due), 0, due));
+        assert!(!overdue_threshold_reached(None, 0, due));
+        assert!(!overdue_threshold_reached(Some(due), -1, due));
+        assert!(!overdue_threshold_reached(Some(i64::MAX), 1, i64::MAX));
     }
 
     #[test]

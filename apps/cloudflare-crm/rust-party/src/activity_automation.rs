@@ -9,7 +9,7 @@ use crm_activities::automation::{
     AssignmentChangeFacts, AutomationRule, AutomationSource, AutomationTrigger, ConditionField,
     ConditionOperator, ConditionOutcome, DealChangeFacts, ExistingTaskTarget, HealthChangeFacts,
     ImportResultFacts, PlannedAutomationTask, PlannedTaskEffect, RuleConditions,
-    ScheduleLocalFacts, TaskActionNode,
+    ScheduleLocalFacts, TaskActionNode, overdue_threshold_reached,
 };
 use crm_activities::automation_approvals::{ApprovalMode, ApprovalPolicy};
 use crm_activities::{TaskOwner, TaskPriority, TaskStatus, TeamId};
@@ -93,6 +93,8 @@ pub(super) struct RuleRow {
     #[serde(default)]
     pub wait_after_seconds: i64,
     #[serde(default)]
+    pub overdue_grace_seconds: i64,
+    #[serde(default)]
     pub retry_attempt_limit: i64,
     #[serde(default)]
     pub retry_delay_seconds: i64,
@@ -168,6 +170,8 @@ pub(super) struct RuleInput {
     pub conditions_json: String,
     #[serde(skip_serializing_if = "zero")]
     pub wait_after_seconds: i64,
+    #[serde(skip_serializing_if = "zero")]
+    pub overdue_grace_seconds: i64,
     #[serde(skip_serializing_if = "zero")]
     pub retry_attempt_limit: i64,
     #[serde(skip_serializing_if = "zero")]
@@ -1147,6 +1151,8 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
         || input.due_after_seconds > 31_536_000
         || !(0..=input.due_after_seconds).contains(&input.reminder_after_seconds)
         || !(0..=31_536_000).contains(&input.wait_after_seconds)
+        || !(0..=31_536_000).contains(&input.overdue_grace_seconds)
+        || (input.overdue_grace_seconds > 0 && trigger != AutomationTrigger::TaskOverdue)
         || !(0..=MAX_ATTEMPTS).contains(&input.retry_attempt_limit)
         || !(0..=1).contains(&input.approval_join_any)
         || !(0..=3600).contains(&input.retry_delay_seconds)
@@ -1284,6 +1290,7 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         approval_escalation_after_seconds: row.approval_escalation_after_seconds,
         conditions_json: row.conditions_json.clone(),
         wait_after_seconds: row.wait_after_seconds,
+        overdue_grace_seconds: row.overdue_grace_seconds,
         retry_attempt_limit: row.retry_attempt_limit,
         retry_delay_seconds: row.retry_delay_seconds,
         wait_calendar_id: row.wait_calendar_id.clone(),
@@ -1350,7 +1357,7 @@ pub(super) async fn get(
         concat!(
             "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_priority,task_subject,",
             "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,draft_actions_json,omit_primary_task,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
+            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,overdue_grace_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
         ),
         &[JsValue::from_str(tenant), JsValue::from_str(id)],
@@ -1800,6 +1807,7 @@ fn draft_candidate(input: RuleInput, version: i64) -> RuleRow {
         approval_escalation_after_seconds: input.approval_escalation_after_seconds,
         conditions_json: input.conditions_json,
         wait_after_seconds: input.wait_after_seconds,
+        overdue_grace_seconds: input.overdue_grace_seconds,
         retry_attempt_limit: input.retry_attempt_limit,
         retry_delay_seconds: input.retry_delay_seconds,
         wait_calendar_id: input.wait_calendar_id,
@@ -2088,9 +2096,9 @@ pub(super) async fn put(
             "INSERT INTO crm_activity_automation_rules",
             "(tenant,id,version,trigger,trigger_kind,is_deal_changed,is_case_assignment_changed,is_health_threshold_crossed,is_task_assignment_changed,enabled,task_priority,task_subject,assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,draft_actions_json,omit_primary_task,",
             "due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,schedule_occurrences_json,import_account_id,published_at_unix_nanos,published_after_deal_event_rowid,published_after_case_event_rowid,published_after_health_rowid,published_after_task_receipt_rowid,published_after_import_result_seq,",
+            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,overdue_grace_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,schedule_occurrences_json,import_account_id,published_at_unix_nanos,published_after_deal_event_rowid,published_after_case_event_rowid,published_after_health_rowid,published_after_task_receipt_rowid,published_after_import_result_seq,",
             "idem_key,idem_digest,request_id,actor)",
-            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
+            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             " CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             " COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -2105,7 +2113,7 @@ pub(super) async fn put(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
             "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,is_task_assignment_changed=?,enabled=?,retired=?,task_priority=?,task_subject=?,assignee_email=?,owner_team_id=?,action_source_rule_id=?,action_source_version=?,process_metadata_json=?,draft_actions_json=?,omit_primary_task=?,",
             "due_after_seconds=?,reminder_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
-            "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,approval_escalation_slot=?,approval_escalation_approver=?,approval_escalation_after_seconds=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,wait_calendar_id=?,wait_calendar_version=?,schedule_account_id=?,schedule_start_millis=?,schedule_interval_seconds=?,schedule_calendar_frequency=?,schedule_calendar_interval=?,schedule_calendar_count=?,schedule_timezone=?,schedule_local_start=?,schedule_occurrences_json=?,import_account_id=?,published_at_unix_nanos=",
+            "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,approval_escalation_slot=?,approval_escalation_approver=?,approval_escalation_after_seconds=?,conditions_json=?,wait_after_seconds=?,overdue_grace_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,wait_calendar_id=?,wait_calendar_version=?,schedule_account_id=?,schedule_start_millis=?,schedule_interval_seconds=?,schedule_calendar_frequency=?,schedule_calendar_interval=?,schedule_calendar_count=?,schedule_timezone=?,schedule_local_start=?,schedule_occurrences_json=?,import_account_id=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             "CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             "published_after_deal_event_rowid=COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -2157,6 +2165,7 @@ pub(super) async fn put(
             JsValue::from_f64(input.approval_escalation_after_seconds as f64),
             JsValue::from_str(&input.conditions_json),
             JsValue::from_f64(input.wait_after_seconds as f64),
+            JsValue::from_f64(input.overdue_grace_seconds as f64),
             JsValue::from_f64(input.retry_attempt_limit as f64),
             JsValue::from_f64(input.retry_delay_seconds as f64),
             JsValue::from_str(&input.wait_calendar_id),
@@ -2220,6 +2229,7 @@ pub(super) async fn put(
             JsValue::from_f64(input.approval_escalation_after_seconds as f64),
             JsValue::from_str(&input.conditions_json),
             JsValue::from_f64(input.wait_after_seconds as f64),
+            JsValue::from_f64(input.overdue_grace_seconds as f64),
             JsValue::from_f64(input.retry_attempt_limit as f64),
             JsValue::from_f64(input.retry_delay_seconds as f64),
             JsValue::from_str(&input.wait_calendar_id),
@@ -2305,7 +2315,7 @@ pub(super) async fn list_rules(
             concat!(
                 "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_priority,task_subject,",
                 "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,draft_actions_json,omit_primary_task,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
-                "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
+                "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,overdue_grace_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
                 " WHERE tenant=?1 AND id>?2 AND (?4='' OR instr(id,?4)>0 OR instr(task_subject,?4)>0)",
                 " AND {} ORDER BY id LIMIT ?3"
             ),
@@ -3256,15 +3266,23 @@ pub(super) async fn simulate(
             .await
             .map_err(|_| storage())?
             .is_some();
-            let mut plan = domain
-                .plan(
-                    AutomationSource::TaskOverdue {
-                        task: &task,
-                        generated_by_automation,
-                    },
-                    now,
-                )
-                .map_err(|error| invalid_code(error.code))?;
+            let mut plan = if overdue_threshold_reached(
+                task.due_at_unix_nanos(),
+                rule.overdue_grace_seconds,
+                now,
+            ) {
+                domain
+                    .plan(
+                        AutomationSource::TaskOverdue {
+                            task: &task,
+                            generated_by_automation,
+                        },
+                        now,
+                    )
+                    .map_err(|error| invalid_code(error.code))?
+            } else {
+                None
+            };
             if let Some(plan) = plan.as_mut() {
                 #[derive(Deserialize)]
                 struct EpisodeIdentity {
@@ -6022,7 +6040,7 @@ async fn dispatch_tenant(
             " WHERE v.tenant=r.tenant AND v.rule_id=r.id AND v.version=r.version)",
             " AND json_extract(t.state,'$.status')='open'",
             " AND json_type(t.state,'$.due_at_unix_nanos')='integer'",
-            " AND CAST(json_extract(t.state,'$.due_at_unix_nanos') AS INTEGER)<=CAST(? AS INTEGER)",
+            " AND t.due_nanos<=CAST(? AS INTEGER)-r.overdue_grace_seconds*1000000000",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_runs made",
             "  WHERE made.tenant=t.tenant AND made.task_id=t.id)",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i",
@@ -6058,6 +6076,9 @@ async fn dispatch_tenant(
             continue;
         }
         let task = activity_tasks::decode(&candidate.state).map_err(|_| storage())?;
+        if !overdue_threshold_reached(task.due_at_unix_nanos(), rule.overdue_grace_seconds, now) {
+            continue;
+        }
         let domain = check(&wire_input(&rule), rule.version)?;
         let plan = domain
             .plan(
