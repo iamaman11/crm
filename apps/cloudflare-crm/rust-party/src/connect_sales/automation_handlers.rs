@@ -1926,8 +1926,8 @@ impl AutomationV2Service {
                 .map(Self::step_event)
                 .collect::<std::result::Result<Vec<_>, _>>()?,
             action_evidence: {
-                use auto_wire::AutomationActionPhase as WirePhase;
                 use auto_wire::AutomationActionAdmissionOutcome as WireOutcome;
+                use auto_wire::AutomationActionPhase as WirePhase;
                 use automation::{ActionAdmissionOutcome, ActionPhase};
                 use crm_activities::TaskPriority;
                 use task_wire::TaskPriority as WirePriority;
@@ -1982,7 +1982,8 @@ impl AutomationV2Service {
                                 failure_kind: admission.failure_kind.clone(),
                                 error_code: admission.error_code.clone(),
                                 failed_at_unix_millis: admission.failed_at_unix_millis,
-                                retry_not_before_unix_millis: admission.retry_not_before_unix_millis,
+                                retry_not_before_unix_millis: admission
+                                    .retry_not_before_unix_millis,
                                 outcome: outcome.into(),
                                 ..Default::default()
                             }

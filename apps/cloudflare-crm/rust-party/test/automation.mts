@@ -2234,6 +2234,51 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await physicalAttempts(),attempts);
    console.log(JSON.stringify({event:"crm.native-w10-executable-serial",result:"PASS",effects:2,preview_parity:true,partial_confirmation_recovery:true,second_receipt_rollback:true,replay:true,typed_admission_history:true}));
 
+   // A lost failure acknowledgement is not proof of either success or failure.
+   // Preserve the actual admission across lease expiry and later recovery.
+   const interruptedRuleId="w10-interrupted-"+suffix;
+   const interruptedDraft=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{
+     candidate:{...serialRule,ruleId:interruptedRuleId},baseVersion:0n,precondition:key("interrupted-save")
+   });
+   assert.equal(interruptedDraft.status,200,formatRpcFailure(interruptedDraft));
+   const interruptedPublication=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{
+     ruleId:interruptedRuleId,draftVersion:1n,precondition:key("interrupted-publish")
+   });
+   assert.equal(interruptedPublication.status,200,formatRpcFailure(interruptedPublication));
+   const interruptedRead={ruleId:interruptedRuleId,interactionId:sourceId};
+   const interruptedRequest={...interruptedRead,expectedRuleVersion:1n,precondition:key("interrupted-execute")};
+   await sql("CREATE TRIGGER fixture_fail_interrupted_receipt BEFORE INSERT ON crm_activity_task_receipts WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key AND i.action_number=1 AND a.rule_id LIKE 'w10-interrupted-%') BEGIN SELECT RAISE(ABORT,'fixture interrupted receipt'); END");
+   await sql("CREATE TRIGGER fixture_fail_interrupted_release BEFORE UPDATE OF lease_until_unix_millis ON crm_activity_automation_runs WHEN OLD.rule_id LIKE 'w10-interrupted-%' AND OLD.lease_until_unix_millis>0 AND NEW.lease_until_unix_millis=0 BEGIN SELECT RAISE(ABORT,'fixture interrupted release'); END");
+   try{
+     assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,interruptedRequest)).status>=400);
+   }finally{
+     await sql("DROP TRIGGER fixture_fail_interrupted_release");
+     await sql("DROP TRIGGER fixture_fail_interrupted_receipt");
+   }
+   const interrupted=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,interruptedRead)).body.run;
+   assert.ok(interrupted);
+   const initialAdmission=interrupted.actionEvidence[0]?.admissions[0];
+   assert.ok(initialAdmission);
+   assert.equal(initialAdmission.outcome,AutomationActionAdmissionOutcome.IN_FLIGHT);
+   assert.equal(initialAdmission.failureKind,"");
+   assert.equal(interrupted.actionEvidence[0]?.receiptObserved,false);
+   assert.equal(interrupted.actionEvidence[1]?.attemptCount,0n);
+   await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",interruptedRuleId);
+   await reloadAutomationWorker();
+   const unknownAdmission=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,interruptedRead)).body.run?.actionEvidence[0]?.admissions[0];
+   assert.deepEqual(unknownAdmission,{...initialAdmission,outcome:AutomationActionAdmissionOutcome.UNKNOWN});
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,interruptedRead)).status,404);
+   const interruptedRecovered=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,interruptedRequest);
+   assert.equal(interruptedRecovered.status,200,formatRpcFailure(interruptedRecovered));
+   assert.equal(interruptedRecovered.body.run?.status,2);
+   assert.deepEqual(interruptedRecovered.body.run?.actionEvidence.map(node=>node.admissions.map(a=>a.outcome)),[
+     [AutomationActionAdmissionOutcome.UNKNOWN,AutomationActionAdmissionOutcome.CONFIRMED],
+     [AutomationActionAdmissionOutcome.CONFIRMED]
+   ]);
+   assert.deepEqual(interruptedRecovered.body.run?.actionEvidence[0]?.admissions[0],unknownAdmission);
+   assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,interruptedRequest)).body.receipt?.replayed,true);
+   console.log(JSON.stringify({event:"crm.native-w10-action-admission-outcome",result:"PASS",active:true,unknown:true,recovered:true,original_receipt:true,tenant_isolation:true}));
+
    // Diamond: the join must wait for both original Task confirmations.
    const dagRuleId="w10-executable-diamond-"+suffix;
    const dagRule={...serialRule,ruleId:dagRuleId,draftActions:[

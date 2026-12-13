@@ -2306,7 +2306,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               </details>}
             </li>)}</ol>}
         </section>
-        <p>{tr(run.actionEvidence.length>1?"Общий лимит попыток графа":"Попыток исполнения")}: {run.attemptCount.toString()} / {run.attemptLimit.toString()}</p>
+        {run.actionEvidence.length>1?<p>{tr("Общий лимит попыток графа")}: {run.attemptCount.toString()} / {run.attemptLimit.toString()}</p>:
+          <p>Попыток исполнения: {run.attemptCount.toString()} из {run.attemptLimit.toString()}</p>}
         {run.waitCalendarId&&<p>Рабочий календарь ожидания: {run.waitCalendarId} · Версия {run.waitCalendarVersion.toString()}</p>}
         {run.waitUntilUnixMillis>0n&&<p>Не ранее: {new Date(Number(run.waitUntilUnixMillis)).toISOString()}
           {run.waitReleasedAtUnixMillis>0n&&" · Ожидание завершено"}</p>}

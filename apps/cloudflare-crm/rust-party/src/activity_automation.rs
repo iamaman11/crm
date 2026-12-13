@@ -394,6 +394,16 @@ pub(super) struct ActionTaskIntent {
 }
 
 impl ActionEvidenceRow {
+    fn receipt_has_admission(&self) -> bool {
+        self.receipt_request_id.as_ref().is_none_or(|receipt| {
+            self.admissions
+                .iter()
+                .filter(|admission| &admission.request_id == receipt)
+                .count()
+                == 1
+        })
+    }
+
     pub(super) fn task_intent(&self) -> Result<ActionTaskIntent, ConnectError> {
         serde_json::from_str(&self.intent_json).map_err(|_| storage())
     }
@@ -450,14 +460,7 @@ impl RunRow {
                                     == action.last_started_run_attempt
                                 && action.last_started_run_attempt >= action.effect_attempt_count
                                 && action.last_started_run_attempt <= self.attempt_count
-                                && action.receipt_request_id.as_ref().is_none_or(|receipt| {
-                                    action
-                                        .admissions
-                                        .iter()
-                                        .filter(|admission| &admission.request_id == receipt)
-                                        .count()
-                                        == 1
-                                })
+                                && action.receipt_has_admission()
                         } else {
                             action.effect_attempt_count == self.attempt_count
                                 && action.last_started_run_attempt == 0
