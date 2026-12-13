@@ -1910,6 +1910,40 @@ mod tests {
         assert_eq!(effects[2].target, effects[1].target);
         assert_eq!(effects[2].depends_on, vec![effects[1].task_id.clone()]);
         assert_ne!(effects[1].task_id, effects[2].task_id);
+        let branch = node("branch", &["primary"]);
+        let mut branch_patch = node("branch-patch", &["branch"]);
+        branch_patch.kind = TaskActionKind::UpdateTask;
+        branch_patch.target_action_key = Some("branch".into());
+        branch_patch.subject.clear();
+        branch_patch.priority = Some(ConditionTaskPriority::Low);
+        let mut branch_next = node("branch-next", &["branch-patch"]);
+        branch_next.kind = TaskActionKind::UpdateTask;
+        branch_next.target_action_key = Some("branch".into());
+        branch_next.subject.clear();
+        branch_next.description_patch = Some("Branch notes".into());
+        let graph = plan
+            .plan_effects(&[
+                first.clone(),
+                second.clone(),
+                branch.clone(),
+                branch_patch.clone(),
+                branch_next,
+            ])
+            .unwrap();
+        let find = |key: &str| graph.iter().find(|effect| effect.key == key).unwrap();
+        assert_eq!(find("branch-patch").resource_id, find("branch").task_id);
+        assert_eq!(find("branch-patch").expected_resource_version, 1);
+        assert_eq!(find("branch-next").expected_resource_version, 2);
+        assert_eq!(find("branch-next").priority, TaskPriority::Low);
+        assert_eq!(find("second").expected_resource_version, 2);
+        assert_eq!(find("second").priority, TaskPriority::Urgent);
+        for bad_target in ["missing", "first", "primary"] {
+            let mut bad = branch_patch.clone();
+            bad.target_action_key = Some(bad_target.into());
+            assert!(plan.plan_effects(&[first.clone(), branch.clone(), bad]).is_err());
+        }
+        branch_patch.depends_on = vec!["primary".into()];
+        assert!(plan.plan_effects(&[branch, branch_patch]).is_err());
         second.depends_on = vec!["primary".into()];
         assert!(plan.plan_effects(&[first, second]).is_err());
     }

@@ -2498,7 +2498,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
        {...candidate,draftActions:[{key:"noop",kind:2,dependsOn:["primary"],subject:""}]},
        {...candidate,draftActions:[{...update,dueAfterSeconds:600n}]},
        {...candidate,draftActions:[update,{...serialRule.draftActions[0],dependsOn:["patch"],waitForCompletion:true}]},
-       {...candidate,draftActions:[update,{key:"parallel-patch",kind:2,dependsOn:["primary"],subject:"Unordered"}]}
+       {...candidate,draftActions:[update,{key:"parallel-patch",kind:2,dependsOn:["primary"],subject:"Unordered"}]},
+       {...candidate,draftActions:[{...update,targetActionKey:"missing"}]},
+       {...candidate,draftActions:[update,{key:"bad-target",kind:2,targetActionKey:"patch",dependsOn:["patch"],subject:"Wrong resource"}]},
+       {...candidate,draftActions:[{key:"branch",dependsOn:["primary"],subject:"Branch"},{...update,targetActionKey:"branch"}]}
      ]){
        assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:invalid,baseVersion:0n})).status,400);
      }
@@ -2556,7 +2559,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal(replay.status,200,formatRpcFailure(replay));
      assert.deepEqual(replay.body.run?.actionEvidence,ran.body.run?.actionEvidence);
      assert.deepEqual(await sql("SELECT version,state FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",primary.taskId),[record]);
-     console.log(JSON.stringify({event:"crm.native-w10-task-update",result:"PASS",original_owner:true,distinct_effect:true,version_cas:true,original_receipt:true,replay:true}));
+     assert.deepEqual(await sql("SELECT version,state FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",secondary.taskId),[secondaryRecord]);
+     console.log(JSON.stringify({event:"crm.native-w10-task-update",result:"PASS",original_owner:true,distinct_effect:true,version_cas:true,multiple_resources:true,original_receipt:true,replay:true}));
    })();
 
    // A confirmed creation receipt is not a human completion. Cron must
