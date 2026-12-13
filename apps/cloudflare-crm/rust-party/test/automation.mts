@@ -210,7 +210,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      [activeId,"clone-"+suffix,ruleId].sort());
    assert.equal(third.body.pageInfo?.nextPageToken,"");
    assert.deepEqual((await catalog(AutomationRuleLifecycle.UNSPECIFIED,"Second "+suffix)).body.rules.map(item=>item.ruleId),[ruleId]);
-   assert.deepEqual((await catalog(AutomationRuleLifecycle.UNSPECIFIED,"%")).body.rules,[]);
+   assert.deepEqual((await catalog(AutomationRuleLifecycle.UNSPECIFIED,"%"+suffix)).body.rules,[]);
    assert.deepEqual((await fixtureRpc(dispatch,automation.listAutomationRules,tenantB,{search:suffix})).body.rules,[]);
    assert.equal((await fixtureRpcError(dispatch,automation.listAutomationRules,viewer,{search:"x".repeat(201)})).status,400);
    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),beforeCatalog);

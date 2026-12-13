@@ -23,6 +23,9 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Отключённые правила":["Disabled rules","Wyłączone reguły"],
   "Выведенные правила":["Retired rules","Wycofane reguły"],
   "Правила не найдены":["No matching rules","Brak pasujących reguł"],
+  "Поиск учитывает регистр букв.":["Search is case-sensitive.","Wyszukiwanie rozróżnia wielkość liter."],
+  "Найти":["Find","Szukaj"],
+  "Сбросить поиск":["Reset search","Wyczyść wyszukiwanie"],
   "Текст до {length} символов.":["Text up to {length} characters.","Tekst do {length} znaków."],
   "Зависимости проверенной версии":["Dependencies of validated revision","Zależności zweryfikowanej wersji"],
   "Заявленные действия определения":["Declared definition actions","Zadeklarowane działania definicji"],
@@ -1940,7 +1943,9 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
       <h2>Правила</h2>
       {initialRuleId&&<p>{tr("Текущая версия выбранного правила")}: {initialRuleId} · <a href="#automation">{tr("Все правила")}</a></p>}
       {!initialRuleId&&<>
-        <SearchField label={tr("Поиск по ID или названию правила")} onSearch={value=>{setRuleSearch(value);setRuleCursor("");}}/>
+        <SearchField label={tr("Поиск по ID или названию правила")} submitted={ruleSearch}
+          searchLabel={tr("Найти")} resetLabel={tr("Сбросить поиск")} caseHint={tr("Поиск учитывает регистр букв.")}
+          onSearch={value=>{setRuleSearch(value);setRuleCursor("");}}/>
         <SelectField label={tr("Состояние правила")} value={String(ruleLifecycle)}
           onChange={event=>{setRuleLifecycle(Number(event.target.value) as AutomationRuleLifecycle);setRuleCursor("");}}>
           <option value={AutomationRuleLifecycle.UNSPECIFIED}>{tr("Все правила")}</option>
