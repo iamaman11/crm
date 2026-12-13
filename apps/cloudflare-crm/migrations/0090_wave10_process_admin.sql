@@ -1341,6 +1341,8 @@ CREATE TABLE crm_access_workspace_versions (
  automation_history_view TEXT NOT NULL DEFAULT '' CHECK(automation_history_view IN ('','pending','errors','cancelled')),
  process_text_field TEXT NOT NULL DEFAULT '' CHECK(length(process_text_field)<=60 AND trim(process_text_field)=process_text_field),
  process_number_field TEXT NOT NULL DEFAULT '' CHECK(length(process_number_field)<=60 AND trim(process_number_field)=process_number_field AND (process_number_field='' OR lower(process_number_field)<>lower(process_text_field))),
+ process_number_min INTEGER CHECK(process_number_min IS NULL OR (typeof(process_number_min)='integer' AND process_number_min BETWEEN 0 AND 1000000 AND process_number_field<>'')),
+ process_number_max INTEGER CHECK(process_number_max IS NULL OR (typeof(process_number_max)='integer' AND process_number_max BETWEEN COALESCE(process_number_min,0) AND 1000000 AND process_number_field<>'')),
  actor TEXT NOT NULL,
  request_id TEXT NOT NULL,
  idem_key TEXT NOT NULL,
@@ -1444,24 +1446,36 @@ WHEN (NEW.process_metadata_json<>'' AND NOT EXISTS(
  SELECT 1 FROM crm_access_workspace_versions w WHERE w.tenant=NEW.tenant
  AND w.version=json_extract(NULLIF(NEW.process_metadata_json,''),'$.workspace_version')
  AND w.process_text_field=json_extract(NULLIF(NEW.process_metadata_json,''),'$.text_label')
- AND w.process_number_field=json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_label')))
+ AND w.process_number_field=json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_label')
+ AND (w.process_number_field='' OR json_extract(NEW.process_metadata_json,'$.number_value')
+ BETWEEN COALESCE(w.process_number_min,0) AND COALESCE(w.process_number_max,1000000))))
  OR (NEW.enabled=1 AND (
  COALESCE(json_extract(NULLIF(NEW.process_metadata_json,''),'$.text_label'),'')<>
  COALESCE((SELECT process_text_field FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),'')
  OR COALESCE(json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_label'),'')<>
- COALESCE((SELECT process_number_field FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),'')))
+ COALESCE((SELECT process_number_field FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),'')
+ OR (json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_value') IS NOT NULL AND
+ json_extract(NEW.process_metadata_json,'$.number_value') NOT BETWEEN
+ COALESCE((SELECT process_number_min FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),0)
+ AND COALESCE((SELECT process_number_max FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),1000000))))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_PROCESS_METADATA_SCHEMA_MISMATCH'); END;
 CREATE TRIGGER crm_activity_automation_metadata_update BEFORE UPDATE OF version ON crm_activity_automation_rules
 WHEN (NEW.process_metadata_json<>'' AND NOT EXISTS(
  SELECT 1 FROM crm_access_workspace_versions w WHERE w.tenant=NEW.tenant
  AND w.version=json_extract(NULLIF(NEW.process_metadata_json,''),'$.workspace_version')
  AND w.process_text_field=json_extract(NULLIF(NEW.process_metadata_json,''),'$.text_label')
- AND w.process_number_field=json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_label')))
+ AND w.process_number_field=json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_label')
+ AND (w.process_number_field='' OR json_extract(NEW.process_metadata_json,'$.number_value')
+ BETWEEN COALESCE(w.process_number_min,0) AND COALESCE(w.process_number_max,1000000))))
  OR (NEW.enabled=1 AND (
  COALESCE(json_extract(NULLIF(NEW.process_metadata_json,''),'$.text_label'),'')<>
  COALESCE((SELECT process_text_field FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),'')
  OR COALESCE(json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_label'),'')<>
- COALESCE((SELECT process_number_field FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),'')))
+ COALESCE((SELECT process_number_field FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),'')
+ OR (json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_value') IS NOT NULL AND
+ json_extract(NEW.process_metadata_json,'$.number_value') NOT BETWEEN
+ COALESCE((SELECT process_number_min FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),0)
+ AND COALESCE((SELECT process_number_max FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),1000000))))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_PROCESS_METADATA_SCHEMA_MISMATCH'); END;
 DROP TRIGGER crm_activity_automation_rule_assignee_insert;
 DROP TRIGGER crm_activity_automation_rule_assignee_update;

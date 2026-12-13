@@ -1441,6 +1441,8 @@ function nodeApprovalDraft(policy?:AutomationRule["approvalPolicy"]):NodeApprova
 export function AutomationScreen({initialInteractionId="",initialScheduleAccountId="",locale="ru-RU",initialHistoryView="",workspace}:{initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string;initialHistoryView?:string;workspace?:WorkspaceSettings|undefined}) {
   const processTextLabel=workspace?.values?.processTextField??"";
   const processNumberLabel=workspace?.values?.processNumberField??"";
+  const processNumberMin=workspace?.values?.processNumberMin??0;
+  const processNumberMax=workspace?.values?.processNumberMax??1_000_000;
   const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const [ruleCursor,setRuleCursor]=useState("");
   const [runCursor,setRunCursor]=useState("");
@@ -1839,7 +1841,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             return;
           }
           if((processTextLabel&&(!processTextValue.trim()||processTextValue.trim().length>240))||
-            (processNumberLabel&&(!/^\d{1,7}$/.test(processNumber)||Number(processNumber)>1_000_000))){
+            (processNumberLabel&&(!/^\d{1,7}$/.test(processNumber)||Number(processNumber)<processNumberMin||Number(processNumber)>processNumberMax))){
             void ruleMutation.reportError(new Error("Заполните допустимые дополнительные поля процесса."));
             return;
           }
@@ -1989,8 +1991,11 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             <legend>Дополнительные поля процесса</legend>
             {processTextLabel&&<TextField label={processTextLabel} value={processTextValue} required
               onChange={event=>{setProcessTextValue(event.target.value);changedRule();}}/>}
-            {processNumberLabel&&<TextField label={processNumberLabel} type="number" value={processNumber} required
-              onChange={event=>{setProcessNumber(event.target.value);changedRule();}}/>}
+            {processNumberLabel&&<>
+              <TextField label={processNumberLabel} type="number" value={processNumber} required
+                onChange={event=>{setProcessNumber(event.target.value);changedRule();}}/>
+              <p>{processNumberMin} – {processNumberMax}</p>
+            </>}
             <p>Текст до 240 символов; целое число от 0 до 1 000 000.</p>
           </fieldset>}
           <div id="automation-edit-task" tabIndex={-1}>

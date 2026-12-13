@@ -1320,6 +1320,9 @@ async fn validate_dependencies(
         {
             return Err(invalid("AUTOMATION_PROCESS_METADATA_SCHEMA_MISMATCH"));
         }
+        if !schema.values.accepts_process_number(metadata.number_value) {
+            return Err(invalid("AUTOMATION_PROCESS_NUMBER_RANGE_INVALID"));
+        }
     }
     // Existing published rules keep their immutable schema. Only a new
     // enabled publication must satisfy the current tenant configuration.
@@ -1335,6 +1338,12 @@ async fn validate_dependencies(
                 != current.values.process_number_field
         {
             return Err(invalid("AUTOMATION_PROCESS_METADATA_SCHEMA_MISMATCH"));
+        }
+        if !current
+            .values
+            .accepts_process_number(metadata.as_ref().and_then(|m| m.number_value))
+        {
+            return Err(invalid("AUTOMATION_PROCESS_NUMBER_RANGE_INVALID"));
         }
     }
     if let Some(conditions) =

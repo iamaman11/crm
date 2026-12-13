@@ -265,7 +265,9 @@ impl member_wire::MemberService for MemberV2Service {
             current.values.automation_history_view != candidate.automation_history_view;
         let process_fields_changed = current.values.process_text_field
             != candidate.process_text_field
-            || current.values.process_number_field != candidate.process_number_field;
+            || current.values.process_number_field != candidate.process_number_field
+            || current.values.process_number_min != candidate.process_number_min
+            || current.values.process_number_max != candidate.process_number_max;
         RpcResponse::ok(member_wire::PreviewWorkspaceSettingsResponse {
             current: Some(workspace_wire(current)).into(),
             candidate: Some(workspace_values(candidate)).into(),
@@ -663,6 +665,8 @@ fn workspace_input(
         automation_history_view: input.automation_history_view.clone(),
         process_text_field: input.process_text_field.clone(),
         process_number_field: input.process_number_field.clone(),
+        process_number_min: input.process_number_min,
+        process_number_max: input.process_number_max,
     };
     values.validate().map_err(ConnectError::invalid_argument)?;
     Ok(values)
@@ -678,6 +682,8 @@ fn workspace_values(values: access_workspace::Values) -> member_wire::WorkspaceS
         automation_history_view: values.automation_history_view,
         process_text_field: values.process_text_field,
         process_number_field: values.process_number_field,
+        process_number_min: values.process_number_min,
+        process_number_max: values.process_number_max,
         ..Default::default()
     }
 }

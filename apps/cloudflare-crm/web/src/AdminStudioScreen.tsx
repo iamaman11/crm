@@ -5,7 +5,7 @@ import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate
 import {api,dateMillisText,workspaceDisplayTimezones} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 
-type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string;processTextField:string;processNumberField:string};
+type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string;processTextField:string;processNumberField:string;processNumberMin?:number;processNumberMax?:number};
 const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:"",automationHistoryView:"",processTextField:"",processNumberField:""};
 const homeLabels:Record<string,string>={accounts:"Клиенты",workday:"Рабочий день",sales:"Сделки",tasks:"Задачи",service:"Обращения",projects:"Проекты","customer-success":"Успех клиентов",insights:"Аналитика бизнеса"};
 const navigationLabels:Record<string,string>={standard:"Стандартный",sales:"Продажи",service:"Сервис",operations:"Операции"};
@@ -20,6 +20,8 @@ const workspaceFields:ReadonlyArray<{key:keyof Values;label:string;display?:(val
   {key:"automationHistoryView",label:"Представление журнала процессов",display:historyViewLabel},
   {key:"processTextField",label:"Текстовое поле процесса",display:value=>value||"Выключено"},
   {key:"processNumberField",label:"Числовое поле процесса",display:value=>value||"Выключено"},
+  {key:"processNumberMin",label:"Минимум числа процесса",display:value=>value||"0 (по умолчанию)"},
+  {key:"processNumberMax",label:"Максимум числа процесса",display:value=>value||"1 000 000 (по умолчанию)"},
   {key:"homeSection",label:"Стартовый раздел",display:value=>homeLabels[value]??value},
   {key:"navigationProfile",label:"Профиль навигации",display:value=>navigationLabels[value]??value},
 ];
@@ -30,7 +32,7 @@ function WorkspaceDiff({previous,current}:{previous:WorkspaceSettings;current:Wo
     <h4>Версия {previous.version.toString()} → текущая {current.version.toString()}</h4>
     {changed.length===0?<p>Настройки совпадают.</p>:<dl>{changed.map(field=>{
       const display=field.display??((value:string)=>value);
-      return <div key={field.key}><dt>{field.label}</dt><dd>{display(before[field.key])} → {display(after[field.key])}</dd></div>;
+      return <div key={field.key}><dt>{field.label}</dt><dd>{display(String(before[field.key]??""))} → {display(String(after[field.key]??""))}</dd></div>;
     })}</dl>}
     <p>Сравнение не изменяет настройки и права.</p>
   </section>;
@@ -290,8 +292,14 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         <TextField label="Название текстового поля процесса" value={values.processTextField} disabled={pending||previewBusy}
           onChange={event=>change({processTextField:event.target.value})}/>
         <TextField label="Название числового поля процесса" value={values.processNumberField} disabled={pending||previewBusy}
-          onChange={event=>change({processNumberField:event.target.value})}/>
-        <p>Текст: до 240 символов. Целое число: от 0 до 1 000 000.</p>
+          onChange={event=>change({processNumberField:event.target.value,...(!event.target.value?{processNumberMin:undefined,processNumberMax:undefined}:{})})}/>
+        {values.processNumberField&&<>
+          <TextField label="Минимальное число (включительно)" type="number" value={values.processNumberMin?.toString()??""} disabled={pending||previewBusy}
+            onChange={event=>change({processNumberMin:event.target.value===""?undefined:Number(event.target.value)})}/>
+          <TextField label="Максимальное число (включительно)" type="number" value={values.processNumberMax?.toString()??""} disabled={pending||previewBusy}
+            onChange={event=>change({processNumberMax:event.target.value===""?undefined:Number(event.target.value)})}/>
+        </>}
+        <p>Текст: до 240 символов. Целое число: от 0 до 1 000 000. Пустые границы используют значения по умолчанию.</p>
       </fieldset>
       <SelectField label="Стартовый раздел" value={values.homeSection} disabled={pending||previewBusy}
         onChange={event=>change({homeSection:event.target.value})}>
