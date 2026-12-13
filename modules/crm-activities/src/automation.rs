@@ -2,7 +2,7 @@
 //! This pure domain module never executes a Task or grants authority: the
 //! existing Access policy, Task owner and D1 receipt must authorize/commit it.
 //! No UI/client rule interpreter, generic JSON workflow or second Task owner.
-use crate::domain::{Task, TaskOwner, TaskPriority, TaskStatus};
+use crate::domain::{Task, TaskOwner, TaskPriority, TaskStatus, TeamId};
 use crate::interactions::Interaction;
 use crm_module_sdk::{ActorId, ErrorCategory, RecordId, SdkError};
 use serde::{Deserialize, Serialize};
@@ -694,6 +694,28 @@ pub struct TaskActionNode {
     // None inherits the rule. Some(0) explicitly disables the reminder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminder_after_seconds: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee_email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_team_id: Option<String>,
+}
+
+impl TaskActionNode {
+    pub fn target_override(&self) -> Result<Option<TaskOwner>, SdkError> {
+        let error = || invalid("ACTIVITIES_AUTOMATION_ASSIGNEE_INVALID");
+        match (&self.assignee_email, &self.owner_team_id) {
+            (None, None) => Ok(None),
+            (Some(email), None) => ActorId::try_new(email.as_str())
+                .map(TaskOwner::Actor)
+                .map(Some)
+                .map_err(|_| error()),
+            (None, Some(team)) => TeamId::try_new(team.as_str())
+                .map(TaskOwner::Team)
+                .map(Some)
+                .map_err(|_| error()),
+            (Some(_), Some(_)) => Err(error()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -761,6 +783,7 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"));
         }
+        node.target_override()?;
         if let Some(policy) = &node.approval_policy {
             policy.validate()?;
         }
@@ -852,7 +875,7 @@ impl PlannedAutomationTask {
                 account_id: self.account_id.clone(),
                 deal_id: self.deal_id.clone(),
                 subject: node.subject.clone(),
-                target: self.target.clone(),
+                target: node.target_override()?.unwrap_or_else(|| self.target.clone()),
                 priority: node.priority.map_or(self.priority, TaskPriority::from),
                 due_after_seconds: node.due_after_seconds.or(self.due_after_seconds),
                 retry_delay_seconds: node.retry_delay_seconds,
@@ -1524,11 +1547,15 @@ mod tests {
             retry_attempt_limit: None,
             approval_policy: None,
             reminder_after_seconds: None,
+            assignee_email: None,
+            owner_team_id: None,
         };
         let mut left = node("left", &["primary"]);
         left.reminder_after_seconds = Some(0);
         let mut right = node("right", &["primary"]);
         right.reminder_after_seconds = Some(60);
+        right.assignee_email = Some("other@example.test".into());
+        left.owner_team_id = Some("other-team".into());
         let join = node("join", &["right", "left"]);
         let independent = node("independent", &[]);
         let nodes = vec![
@@ -1555,6 +1582,23 @@ mod tests {
             Some(60)
         );
         assert_eq!(effects[0].reminder_after_seconds, None);
+        assert_eq!(
+            effects
+                .iter()
+                .find(|effect| effect.key == "right")
+                .unwrap()
+                .target,
+            TaskOwner::Actor(ActorId::try_new("other@example.test").unwrap())
+        );
+        assert_eq!(
+            effects
+                .iter()
+                .find(|effect| effect.key == "left")
+                .unwrap()
+                .target,
+            TaskOwner::Team(TeamId::try_new("other-team").unwrap())
+        );
+        assert_eq!(effects[0].target, plan.target);
         assert_eq!(
             effects
                 .iter()
@@ -1605,6 +1649,8 @@ mod tests {
             retry_attempt_limit: None,
             approval_policy: None,
             reminder_after_seconds: None,
+            assignee_email: None,
+            owner_team_id: None,
         };
         for nodes in [
             vec![node("a", &["b"]), node("b", &["a"])],

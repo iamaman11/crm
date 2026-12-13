@@ -1639,6 +1639,16 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  WHERE json_type(n.value,'$.key') IS NOT 'text'
  OR json_extract(n.value,'$.key') IN ('','primary')
  OR json_type(n.value,'$.subject') IS NOT 'text'
+ OR (json_extract(n.value,'$.assignee_email') IS NOT NULL AND (
+ json_type(n.value,'$.assignee_email')<>'text' OR length(json_extract(n.value,'$.assignee_email')) NOT BETWEEN 3 AND 254
+ OR json_extract(n.value,'$.assignee_email') LIKE 'service:%'
+ OR json_extract(n.value,'$.owner_team_id') IS NOT NULL
+ OR (NEW.enabled=1 AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+ AND u.email=json_extract(n.value,'$.assignee_email') AND u.active=1 AND u.role IN ('admin','viewer')))))
+ OR (json_extract(n.value,'$.owner_team_id') IS NOT NULL AND (
+ json_type(n.value,'$.owner_team_id')<>'text' OR length(json_extract(n.value,'$.owner_team_id'))=0
+ OR (NEW.enabled=1 AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team t
+ WHERE t.tenant=NEW.tenant AND t.id=json_extract(n.value,'$.owner_team_id')))))
  OR json_type(n.value,'$.depends_on') IS NOT 'array'
  OR (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) k
  WHERE json_extract(k.value,'$.key')=json_extract(n.value,'$.key'))<>1
@@ -1705,6 +1715,16 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  WHERE json_type(n.value,'$.key') IS NOT 'text'
  OR json_extract(n.value,'$.key') IN ('','primary')
  OR json_type(n.value,'$.subject') IS NOT 'text'
+ OR (json_extract(n.value,'$.assignee_email') IS NOT NULL AND (
+ json_type(n.value,'$.assignee_email')<>'text' OR length(json_extract(n.value,'$.assignee_email')) NOT BETWEEN 3 AND 254
+ OR json_extract(n.value,'$.assignee_email') LIKE 'service:%'
+ OR json_extract(n.value,'$.owner_team_id') IS NOT NULL
+ OR (NEW.enabled=1 AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+ AND u.email=json_extract(n.value,'$.assignee_email') AND u.active=1 AND u.role IN ('admin','viewer')))))
+ OR (json_extract(n.value,'$.owner_team_id') IS NOT NULL AND (
+ json_type(n.value,'$.owner_team_id')<>'text' OR length(json_extract(n.value,'$.owner_team_id'))=0
+ OR (NEW.enabled=1 AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team t
+ WHERE t.tenant=NEW.tenant AND t.id=json_extract(n.value,'$.owner_team_id')))))
  OR json_type(n.value,'$.depends_on') IS NOT 'array'
  OR (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) k
  WHERE json_extract(k.value,'$.key')=json_extract(n.value,'$.key'))<>1
@@ -1856,8 +1876,12 @@ WHEN (NEW.condition_outcome<>'matched' AND json_array_length(NEW.graph_task_inte
  OR json_extract(i.value,'$.priority') IS NOT COALESCE(json_extract(n.value,'$.priority'),json_extract(NEW.task_intent,'$.priority'))
  OR json_extract(i.value,'$.account_id') IS NOT json_extract(NEW.task_intent,'$.account_id')
  OR json_extract(i.value,'$.deal_id') IS NOT json_extract(NEW.task_intent,'$.deal_id')
- OR json_extract(i.value,'$.assignee_email') IS NOT json_extract(NEW.task_intent,'$.assignee_email')
- OR json_extract(i.value,'$.owner_team_id') IS NOT json_extract(NEW.task_intent,'$.owner_team_id')
+ OR json_extract(i.value,'$.assignee_email') IS NOT CASE
+ WHEN json_extract(n.value,'$.owner_team_id') IS NOT NULL THEN NULL
+ ELSE COALESCE(json_extract(n.value,'$.assignee_email'),json_extract(NEW.task_intent,'$.assignee_email')) END
+ OR json_extract(i.value,'$.owner_team_id') IS NOT CASE
+ WHEN json_extract(n.value,'$.assignee_email') IS NOT NULL THEN NULL
+ ELSE COALESCE(json_extract(n.value,'$.owner_team_id'),json_extract(NEW.task_intent,'$.owner_team_id')) END
  OR json_extract(i.value,'$.description') IS NOT json_extract(NEW.task_intent,'$.description')
  OR json_extract(i.value,'$.due_at_unix_nanos') IS NOT NULL
  OR json_extract(i.value,'$.reminder_at_unix_nanos') IS NOT NULL
@@ -2162,6 +2186,11 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND json_extract(NEW.state,'$.priority') IS json_extract(i.intent_json,'$.priority')
  AND json_extract(NEW.state,'$.owner.actor_id') IS json_extract(i.intent_json,'$.assignee_email')
  AND json_extract(NEW.state,'$.owner.team_id') IS json_extract(i.intent_json,'$.owner_team_id')
+ AND ((json_extract(i.intent_json,'$.owner_team_id') IS NULL AND EXISTS(
+ SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=json_extract(i.intent_json,'$.assignee_email')
+ AND u.active=1 AND u.role IN ('admin','viewer') AND u.email NOT LIKE 'service:%'))
+ OR EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team t WHERE t.tenant=NEW.tenant
+ AND t.id=json_extract(i.intent_json,'$.owner_team_id')))
  AND json_extract(NEW.state,'$.due_at_unix_nanos') IS CASE WHEN COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].due_after_seconds'),a.task_due_delay_seconds)>0 AND e.due_anchor_millis>0
  THEN e.due_anchor_millis*1000000+COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].due_after_seconds'),a.task_due_delay_seconds)*1000000000 END
  AND (COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].due_after_seconds'),a.task_due_delay_seconds)=0 OR e.due_anchor_millis>0)

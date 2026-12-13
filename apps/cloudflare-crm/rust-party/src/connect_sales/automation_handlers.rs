@@ -416,6 +416,14 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .map(|id| id.as_str().to_owned())
                                 .collect(),
                             subject: effect.subject,
+                            assignee_email: match &effect.target {
+                                crm_activities::TaskOwner::Actor(actor) => actor.as_str().to_owned(),
+                                crm_activities::TaskOwner::Team(_) => String::new(),
+                            },
+                            owner_team_id: match &effect.target {
+                                crm_activities::TaskOwner::Team(team) => team.as_str().to_owned(),
+                                crm_activities::TaskOwner::Actor(_) => String::new(),
+                            },
                             priority: match effect.priority {
                                 TaskPriority::Low => Wire::TASK_PRIORITY_LOW,
                                 TaskPriority::Normal => Wire::TASK_PRIORITY_NORMAL,
@@ -1067,6 +1075,10 @@ impl AutomationV2Service {
                     retry_attempt_limit: (node.retry_attempt_limit != 0)
                         .then_some(node.retry_attempt_limit),
                     reminder_after_seconds: node.reminder_after_seconds,
+                    assignee_email: (!node.assignee_email.is_empty())
+                        .then(|| node.assignee_email.clone()),
+                    owner_team_id: (!node.owner_team_id.is_empty())
+                        .then(|| node.owner_team_id.clone()),
                     approval_policy: node
                         .approval_policy
                         .as_option()
@@ -1786,6 +1798,8 @@ impl AutomationV2Service {
                         retry_delay_seconds: node.retry_delay_seconds.unwrap_or_default(),
                         retry_attempt_limit: node.retry_attempt_limit.unwrap_or_default(),
                         reminder_after_seconds: node.reminder_after_seconds,
+                        assignee_email: node.assignee_email.unwrap_or_default(),
+                        owner_team_id: node.owner_team_id.unwrap_or_default(),
                         approval_policy: node
                             .approval_policy
                             .as_ref()
@@ -2177,6 +2191,8 @@ impl AutomationV2Service {
                         task_id: action.effect_key,
                         depends_on_task_ids: action.depends_on_task_ids,
                         task_subject: intent.subject,
+                        assignee_email: intent.assignee_email.unwrap_or_default(),
+                        owner_team_id: intent.owner_team_id.unwrap_or_default(),
                         task_priority: match TaskPriority::from(intent.priority) {
                             TaskPriority::Low => WirePriority::TASK_PRIORITY_LOW,
                             TaskPriority::Normal => WirePriority::TASK_PRIORITY_NORMAL,

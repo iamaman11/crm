@@ -420,6 +420,8 @@ pub(super) struct ActionEvidenceRow {
 pub(super) struct ActionTaskIntent {
     pub subject: String,
     pub priority: activity_tasks::Priority,
+    pub assignee_email: Option<String>,
+    pub owner_team_id: Option<String>,
 }
 
 impl ActionEvidenceRow {
@@ -1202,6 +1204,13 @@ pub(super) fn normalize_task_nodes(
         .collect::<Vec<_>>();
     for node in &mut ordered {
         node.depends_on.sort_unstable();
+        if let Some(email) = &node.assignee_email {
+            let canonical = super::access_members::email(email)
+                .map_err(|_| invalid("ACTIVITIES_AUTOMATION_ASSIGNEE_INVALID"))?;
+            if canonical != *email {
+                return Err(invalid("ACTIVITIES_AUTOMATION_ASSIGNEE_INVALID"));
+            }
+        }
         let reminder = node
             .reminder_after_seconds
             .unwrap_or(input.reminder_after_seconds);
@@ -1390,6 +1399,17 @@ async fn validate_dependencies(
     }
     if input.enabled {
         for node in draft_actions(&input.draft_actions_json)? {
+            if (node.assignee_email.is_some() || node.owner_team_id.is_some())
+                && !owner_active(
+                    db,
+                    tenant,
+                    node.assignee_email.as_deref().unwrap_or_default(),
+                    node.owner_team_id.as_deref().unwrap_or_default(),
+                )
+                .await?
+            {
+                return Err(invalid("ACTIVITIES_AUTOMATION_ASSIGNEE_NOT_ACTIVE"));
+            }
             if let Some(policy) = &node.approval_policy {
                 for email in policy.approvers() {
                     if !super::access_members::get(db, tenant, email)
@@ -2655,10 +2675,21 @@ pub(super) async fn simulate(
         .map_err(|_| storage())?
         .is_some()
     };
-    let assignee_active =
+    let mut assignee_active =
         owner_active(db, tenant, &rule.assignee_email, &rule.owner_team_id).await?;
     let mut approvers_active = true;
     for node in draft_actions(&rule.draft_actions_json)? {
+        if (node.assignee_email.is_some() || node.owner_team_id.is_some())
+            && !owner_active(
+                db,
+                tenant,
+                node.assignee_email.as_deref().unwrap_or_default(),
+                node.owner_team_id.as_deref().unwrap_or_default(),
+            )
+            .await?
+        {
+            assignee_active = false;
+        }
         if let Some(policy) = &node.approval_policy {
             for email in policy.approvers() {
                 if !super::access_members::get(db, tenant, email)
@@ -3946,6 +3977,17 @@ fn graph_intents(
             value["id"] = json!(effect.task_id.as_str());
             value["subject"] = json!(effect.subject);
             value["priority"] = json!(action_priority(effect.priority));
+            let fields = value.as_object_mut().ok_or_else(storage)?;
+            fields.remove("assignee_email");
+            fields.remove("owner_team_id");
+            match &effect.target {
+                TaskOwner::Actor(actor) => {
+                    fields.insert("assignee_email".into(), json!(actor.as_str()));
+                }
+                TaskOwner::Team(team) => {
+                    fields.insert("owner_team_id".into(), json!(team.as_str()));
+                }
+            }
             Ok(value)
         })
         .collect::<Result<Vec<_>, ConnectError>>()?;

@@ -351,6 +351,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Удалить ветвь":["Remove branch","Usuń gałąź"],
   "Название задачи ветви":["Branch task title","Tytuł zadania gałęzi"],
   "Приоритет задачи ветви":["Branch task priority","Priorytet zadania gałęzi"],
+  "Ответственный действия":["Action assignee","Odpowiedzialny za działanie"],
   "Срок задачи ветви (секунды)":["Branch task deadline (seconds)","Termin zadania gałęzi (sekundy)"],
   "Напоминание ветви (секунды; пусто — как в правиле, 0 — отключить)":["Branch reminder (seconds; blank = inherit, 0 = disable)","Przypomnienie gałęzi (sekundy; puste = dziedzicz, 0 = wyłącz)"],
   "Напоминание ветви должно быть целым числом от 0 до 31 536 000.":["Branch reminder must be an integer from 0 to 31,536,000.","Przypomnienie gałęzi musi być liczbą całkowitą od 0 do 31 536 000."],
@@ -899,6 +900,7 @@ function revisionFields(rule:AutomationRule):[string,string][] {
       node.key+" ["+node.dependsOn.join(", ")+"] "+JSON.stringify(node.subject)+" · "+
       (node.priority?actionPriorityLabel(node.priority):"Как в правиле")+" · "+
       (node.dueAfterSeconds>0n?node.dueAfterSeconds.toString()+" сек.":"Как в правиле")+" · "+
+      "Ответственный действия: "+(node.ownerTeamId||node.assigneeEmail||"Как в правиле")+" · "+
       "Напоминание: "+(node.reminderAfterSeconds===undefined?"Как в правиле":node.reminderAfterSeconds.toString()+" сек.")+" · "+
       (node.retryDelaySeconds>0n?node.retryDelaySeconds.toString()+" сек.":"Как в правиле")+" · "+
       (node.retryAttemptLimit>0n?node.retryAttemptLimit.toString():"Как в правиле")+
@@ -1004,7 +1006,7 @@ function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
 // The screen is ONLY a generated Connect/Rust projection. No browser rule
 // interpreter, callback that mutates Tasks, tenant field, or stored second state.
 type FlowStep="source"|"conditions"|"wait"|"approval"|"task"|"retry";
-type FlowAction={key:string;dependencies:string;subject:string;reminder:string};
+type FlowAction={key:string;dependencies:string;subject:string;reminder:string;owner:string};
 const dependencyKeys=(value:string)=>value.split(",").map(key=>key.trim()).filter(Boolean);
 type FlowDraft={trigger:AutomationTrigger;groups:GroupDraft[];wait:string;approval:AutomationApprovalMode;
   joinAny:boolean;firstApprover:string;secondApprover:string;subject:string;assigneeLabel:string;priority:TaskPriority;reminder:string;attempts:string;enabled:boolean;actions:readonly FlowAction[]};
@@ -1113,6 +1115,7 @@ function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,onAddAction,onFocu
           onDrop={event=>{const from=draggedAction.current;draggedAction.current=undefined;if(pending||from===undefined||!available.includes(from))return;event.preventDefault();onConnect(from,index);}}>
           <p>{key||tr("Ключ ещё не задан")} · {node.subject||tr("Укажите название задачи")}</p>
           <Button type="button" variant="secondary" onClick={()=>onFocusAction(index)}>{tr("Изменить параметры действия")}</Button>
+          <p>{tr("Ответственный действия")}: {node.owner?(node.owner.startsWith("team:")?tr("Команда")+": "+node.owner.slice(5):node.owner):tr("Как в правиле")}</p>
           <p>{tr("Напоминание")}: {node.reminder===""?tr("Как в правиле"):node.reminder+" "+tr("сек.")}</p>
           {dependencies.length===0?<p>{tr("Нет предшественников")}</p>:
             <ul aria-label={tr("Предшественники")}>{dependencies.map((dependency,i)=><li key={i}>
@@ -1402,6 +1405,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
           <h4>{tr("План пробного графа")}</h4>
           <ol>{result.hypotheticalEffects.map(effect=><li key={effect.key}>
             <strong>{effect.key}</strong> · {effect.subject} · {tr(actionPriorityLabel(effect.priority))} · {effect.dueAfterSeconds.toString()} {tr("сек.")}
+            <p>{tr("Ответственный действия")}: {effect.ownerTeamId?tr("Команда")+": "+effect.ownerTeamId:effect.assigneeEmail}</p>
             <p>{tr("Напоминание")}: {effect.reminderAfterSeconds.toString()} {tr("сек.")}</p>
             <p>{tr("Базовая задержка повтора")}: {effect.retryDelaySeconds.toString()} {tr("сек.")} · {tr("Лимит попыток действия")}: {effect.attemptLimit.toString()}</p>
             <p>{effect.dependsOnTaskIds.map(id=>result.hypotheticalEffects.find(node=>node.taskId===id)?.key??id).join(", ")||tr("Нет зависимостей")}</p>
@@ -1436,7 +1440,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const validationGeneration=useRef(0);
   const [draftId,setDraftId]=useState<string>(newId);
   const [draftVersion,setDraftVersion]=useState<bigint>();
-  const [draftActions,setDraftActions]=useState<{key:string;dependencies:string;subject:string;priority:TaskPriority;due:string;reminder:string;retry:string;attempts:string;approval:NodeApprovalDraft}[]>([]);
+  const [draftActions,setDraftActions]=useState<{key:string;dependencies:string;subject:string;priority:TaskPriority;due:string;reminder:string;retry:string;attempts:string;owner:string;approval:NodeApprovalDraft}[]>([]);
   const [draftCursor,setDraftCursor]=useState("");
   const [subject,setSubject]=useState("");
   const [processTextValue,setProcessTextValue]=useState("");
@@ -1604,7 +1608,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setCalendarCount(String(rule.scheduleCalendarCount||12n));
     setScheduleTimezone(rule.scheduleTimezone);setScheduleLocalStart(rule.scheduleLocalStart);
     setConditions(rule.conditions?.anyOf.map(groupDraft)??[]);
-    setDraftActions(rule.draftActions.map(node=>({key:node.key,dependencies:node.dependsOn.join(", "),subject:node.subject,priority:node.priority,due:node.dueAfterSeconds.toString(),reminder:node.reminderAfterSeconds?.toString()??"",retry:node.retryDelaySeconds.toString(),attempts:node.retryAttemptLimit.toString(),approval:nodeApprovalDraft(node.approvalPolicy)})));
+    setDraftActions(rule.draftActions.map(node=>({key:node.key,dependencies:node.dependsOn.join(", "),subject:node.subject,priority:node.priority,due:node.dueAfterSeconds.toString(),reminder:node.reminderAfterSeconds?.toString()??"",owner:node.ownerTeamId?"team:"+node.ownerTeamId:node.assigneeEmail,retry:node.retryDelaySeconds.toString(),attempts:node.retryAttemptLimit.toString(),approval:nodeApprovalDraft(node.approvalPolicy)})));
     setApprovalMode(rule.approvalPolicy?.mode??AutomationApprovalMode.UNSPECIFIED);
     setJoinAny(rule.approvalPolicy?.joinAny??false);
     setFirstApprover(rule.approvalPolicy?.firstApprover??"");
@@ -1625,7 +1629,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     recoveryMutation.busy||recoveryMutation.pending;
   const addDraftAction=()=>{
     if(pending)return;
-    setDraftActions(old=>old.length>=15?old:[...old,{key:"",dependencies:"primary",subject:"",priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",retry:"0",attempts:"0",approval:nodeApprovalDraft()}]);
+    setDraftActions(old=>old.length>=15?old:[...old,{key:"",dependencies:"primary",subject:"",priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",retry:"0",attempts:"0",owner:"",approval:nodeApprovalDraft()}]);
     changedRule();
   };
   const changeDraftLink=(key:string,index:number,connect:boolean)=>{
@@ -1859,6 +1863,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             dueAfterSeconds:BigInt(seconds),reminderAfterSeconds:BigInt(reminderSeconds),waitAfterSeconds:BigInt(executionSeconds),
             draftActions:draftActions.map(node=>({key:node.key.trim(),dependsOn:dependencyKeys(node.dependencies),subject:node.subject.trim(),priority:node.priority,dueAfterSeconds:BigInt(node.due||"0"),retryDelaySeconds:BigInt(node.retry||"0"),retryAttemptLimit:BigInt(node.attempts||"0"),
               ...(node.reminder===""?{}:{reminderAfterSeconds:BigInt(node.reminder)}),
+              assigneeEmail:node.owner.startsWith("team:")?"":node.owner,ownerTeamId:node.owner.startsWith("team:")?node.owner.slice(5):"",
               ...(node.approval.mode===AutomationApprovalMode.UNSPECIFIED?{}:{approvalPolicy:{
                 mode:node.approval.mode,firstApprover:node.approval.first,secondApprover:node.approval.mode===AutomationApprovalMode.SINGLE?"":node.approval.second,
                 delaySeconds:BigInt(node.approval.delay),expirySeconds:BigInt(node.approval.expiry),joinAny:node.approval.mode===AutomationApprovalMode.PARALLEL&&node.approval.joinAny,
@@ -1998,6 +2003,13 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               <SelectField label={tr("Приоритет задачи ветви")} value={node.priority} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,priority:Number(event.target.value) as TaskPriority}:n));changedRule();}}>
                 <option value={TaskPriority.UNSPECIFIED}>{tr("Как в правиле")}</option>
                 {[TaskPriority.LOW,TaskPriority.NORMAL,TaskPriority.HIGH,TaskPriority.URGENT].map(value=><option key={value} value={value}>{tr(actionPriorityLabel(value))}</option>)}
+              </SelectField>
+              <SelectField label={tr("Ответственный действия")} value={node.owner} disabled={pending}
+                onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,owner:event.target.value}:n));changedRule();}}>
+                <option value="">{tr("Как в правиле")}</option>
+                {eligible.map(member=><option key={member.email} value={member.email}>{member.email}</option>)}
+                {eligibleTeams.map(team=><option key={team.teamId} value={"team:"+team.teamId}>{tr("Команда")}: {team.name}</option>)}
+                {node.owner&&!eligible.some(member=>member.email===node.owner)&&!eligibleTeams.some(team=>"team:"+team.teamId===node.owner)&&<option value={node.owner}>{node.owner}</option>}
               </SelectField>
               <TextField label={tr("Срок задачи ветви (секунды)")} value={node.due} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,due:event.target.value}:n));changedRule();}}/>
               <TextField label={tr("Напоминание ветви (секунды; пусто — как в правиле, 0 — отключить)")} value={node.reminder} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,reminder:event.target.value}:n));changedRule();}}/>
@@ -2468,6 +2480,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               {action.kind===AutomationActionKind.CREATE_TASK?tr("Создать задачу"):tr("Неизвестный тип действия")} · {action.taskId} · {tr("Попыток исполнения")}: {action.attemptCount.toString()}
               {action.taskSubject&&<p>{tr("Закреплённое действие")}: {action.taskSubject} · {tr(actionPriorityLabel(action.taskPriority))}
                 {action.dueAfterSeconds>0n&&<> · {tr("Относительный срок")}: {action.dueAfterSeconds.toString()} {tr("сек.")}</>}</p>}
+              <p>{tr("Ответственный действия")}: {action.ownerTeamId?tr("Команда")+": "+action.ownerTeamId:action.assigneeEmail}</p>
               <p>{tr("Напоминание")}: {action.reminderAfterSeconds.toString()} {tr("сек.")}</p>
               <p>{tr("Базовая задержка повтора")}: {action.retryDelaySeconds.toString()} {tr("сек.")} · {tr("Лимит попыток действия")}: {action.attemptLimit.toString()}</p>
               <p>{action.dependsOnTaskIds.map(id=>run.actionEvidence.find(node=>node.taskId===id)?.taskSubject||id).join(", ")||tr("Нет зависимостей")}</p>

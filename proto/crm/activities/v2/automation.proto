@@ -540,6 +540,9 @@ message AutomationActionEvidence {
   AutomationActionRecovery recovery = 19;
   // Effective reminder offset pinned to the original action; zero = none.
   int64 reminder_after_seconds = 20;
+  // Original planned target, not the current Task owner.
+  string assignee_email = 21;
+  string owner_team_id = 22;
 }
 message AutomationRun {
   string rule_id = 1;
@@ -783,6 +786,9 @@ message AutomationSimulationTaskNode {
   AutomationApprovalPolicy approval_policy = 8;
   // Absent inherits rule reminder; zero explicitly disables it.
   optional int64 reminder_after_seconds = 9;
+  // Both empty inherit the rule. Otherwise exactly one target is required.
+  string assignee_email = 10;
+  string owner_team_id = 11;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -798,6 +804,8 @@ message AutomationSimulationTaskEffect {
   bool approval_required = 9;
   AutomationApprovalPolicy action_approval_policy = 10;
   int64 reminder_after_seconds = 11;
+  string assignee_email = 12;
+  string owner_team_id = 13;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;
