@@ -689,6 +689,8 @@ pub struct TaskActionNode {
     pub retry_delay_seconds: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_attempt_limit: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_policy: Option<crate::automation_approvals::ActionApprovalPolicy>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -704,6 +706,7 @@ pub struct PlannedTaskEffect {
     pub due_after_seconds: Option<i64>,
     pub retry_delay_seconds: Option<i64>,
     pub retry_attempt_limit: Option<i64>,
+    pub approval_policy: Option<crate::automation_approvals::ActionApprovalPolicy>,
 }
 
 impl PlannedTaskEffect {
@@ -749,6 +752,9 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
                 .is_some_and(|attempts| !(1..=5).contains(&attempts))
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"));
+        }
+        if let Some(policy) = &node.approval_policy {
+            policy.validate()?;
         }
         if pending.insert(node.key.clone(), node).is_some() {
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_DUPLICATE"));
@@ -811,6 +817,7 @@ impl PlannedAutomationTask {
             due_after_seconds: self.due_after_seconds,
             retry_delay_seconds: None,
             retry_attempt_limit: None,
+            approval_policy: None,
         }];
         for node in ordered {
             let identity = serde_json::to_vec(&(self.task_id.as_str(), node.key.as_str()))
@@ -841,6 +848,7 @@ impl PlannedAutomationTask {
                 due_after_seconds: node.due_after_seconds.or(self.due_after_seconds),
                 retry_delay_seconds: node.retry_delay_seconds,
                 retry_attempt_limit: node.retry_attempt_limit,
+                approval_policy: node.approval_policy.clone(),
             });
         }
         if self.condition_outcome != ConditionOutcome::Matched {
@@ -1504,6 +1512,7 @@ mod tests {
             due_after_seconds: None,
             retry_delay_seconds: None,
             retry_attempt_limit: None,
+            approval_policy: None,
         };
         let left = node("left", &["primary"]);
         let right = node("right", &["primary"]);
@@ -1564,6 +1573,7 @@ mod tests {
             due_after_seconds: None,
             retry_delay_seconds: None,
             retry_attempt_limit: None,
+            approval_policy: None,
         };
         for nodes in [
             vec![node("a", &["b"]), node("b", &["a"])],

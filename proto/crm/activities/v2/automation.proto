@@ -435,6 +435,8 @@ message AutomationStepEvent {
   string request_id = 3;
   int64 at_unix_millis = 4;
   string error_code = 5;
+  // Approval scope, zero for whole-run events.
+  int32 action_number = 6;
 }
 enum AutomationConditionOutcome {
   AUTOMATION_CONDITION_OUTCOME_UNSPECIFIED = 0;
@@ -523,6 +525,9 @@ message AutomationActionEvidence {
   // Current status of the gate covering this effect, if configured.
   // UNSPECIFIED means no gate covers it.
   AutomationApprovalGateStatus approval_gate_status = 16;
+  // Additional gate for this exact effect; the whole-run gate, if any,
+  // remains a separate mandatory prerequisite.
+  AutomationApprovalGate action_approval_gate = 17;
 }
 message AutomationRun {
   string rule_id = 1;
@@ -670,6 +675,8 @@ message DecideAutomationApprovalRequest {
   string rule_id = 1;
   int64 rule_version = 2;
   string source_id = 3;
+  // Primary Task identity selects the whole-run gate. An additional
+  // Task identity selects only that action's own configured gate.
   string expected_task_id = 4;
   AutomationApprovalDecision decision = 5;
   crm.core.v2.MutationPrecondition precondition = 6;
@@ -684,6 +691,8 @@ message AutomationApprovalDecisionEvidence {
   int64 decided_at_unix_millis = 4;
   string original_request_id = 5;
   string delegate_email = 6;
+  // Zero identifies the whole-run gate; positive identifies an exact action.
+  int32 action_number = 7;
 }
 message DecideAutomationApprovalResponse {
   AutomationRun run = 1;
@@ -744,6 +753,7 @@ message AutomationSimulationTaskNode {
   int64 retry_delay_seconds = 6;
   // Zero inherits the rule cap; 1..5 may further restrict an action.
   int64 retry_attempt_limit = 7;
+  AutomationApprovalPolicy approval_policy = 8;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -757,6 +767,7 @@ message AutomationSimulationTaskEffect {
   int64 attempt_limit = 8;
   // The planned effect requires approval; a simulation never grants it.
   bool approval_required = 9;
+  AutomationApprovalPolicy action_approval_policy = 10;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

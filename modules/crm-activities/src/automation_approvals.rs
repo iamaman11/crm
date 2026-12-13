@@ -4,7 +4,8 @@ use crm_module_sdk::{ErrorCategory, SdkError};
 
 pub const MAX_APPROVAL_WINDOW_SECONDS: i64 = 2_592_000;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ApprovalMode {
     #[default]
     None,
@@ -34,7 +35,7 @@ impl ApprovalMode {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct ApprovalPolicy {
     pub mode: ApprovalMode,
     pub first_approver: String,
@@ -42,6 +43,41 @@ pub struct ApprovalPolicy {
     pub delay_seconds: i64,
     pub expiry_seconds: i64,
     pub join_any: bool,
+}
+
+/// An action uses the same approval policy and escalation invariants as a
+/// whole run. Absence of this policy means no additional action gate.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct ActionApprovalPolicy {
+    #[serde(flatten)]
+    pub policy: ApprovalPolicy,
+    pub escalation_slot: i64,
+    pub escalation_approver: String,
+    pub escalation_after_seconds: i64,
+}
+
+impl ActionApprovalPolicy {
+    pub fn validate(&self) -> Result<(), SdkError> {
+        if self.policy.mode == ApprovalMode::None {
+            return Err(invalid());
+        }
+        self.policy.validate(true)?;
+        self.policy.validate_escalation(
+            self.escalation_slot,
+            &self.escalation_approver,
+            self.escalation_after_seconds,
+        )
+    }
+
+    pub fn approvers(&self) -> impl Iterator<Item = &str> {
+        [
+            self.policy.first_approver.as_str(),
+            self.policy.second_approver.as_str(),
+            self.escalation_approver.as_str(),
+        ]
+        .into_iter()
+        .filter(|email| !email.is_empty())
+    }
 }
 
 fn invalid() -> SdkError {
