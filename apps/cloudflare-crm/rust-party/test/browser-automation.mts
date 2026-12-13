@@ -860,7 +860,13 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      };
      const editNode=await addSelected("1","2","edit","");
      await editNode.getByLabel("Новое название (пусто — не изменять)",{exact:true}).fill(selectedTitle);
-     await addSelected("2","4","finish","edit");
+     const finishNode=await addSelected("2","4","finish","edit");
+     const readCurrent=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(TaskService.method.getTask)
+       && response.request().method()==="POST");
+     await finishNode.getByRole("button",{name:"Проверить актуальную версию задачи",exact:true}).click();
+     assert.equal((await readCurrent).status(),200);
+     await expect(selectedGraph.getByText("Закреплённая версия задачи: "+timerTitle+" · v1",{exact:true})).toHaveCount(2);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND json_extract(state,'$.task_id')=?",tenantA,selectedTaskId))[0]?.n,1);
      await page.getByLabel("Активировать правило",{exact:true}).check();
      await mutation(page.getByRole("button",{name:"Сохранить черновик",exact:true}),AutomationService.method.saveAutomationDraft);
      const selectedDraft=(await sql("SELECT rule_id,state FROM crm_activity_automation_draft_versions WHERE tenant=? AND json_extract(state,'$.task_subject')=?",tenantA,selectedTitle))[0];

@@ -44,6 +44,9 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Найти открытую задачу":["Find an open task","Znajdź otwarte zadanie"],
   "Выберите клиента в расписании, импорте или во всех ветвях условий.":["Select the account in the schedule, import or every condition branch.","Wybierz klienta w harmonogramie, imporcie lub każdej gałęzi warunków."],
   "Закреплённая версия задачи":["Pinned task revision","Utrwalona wersja zadania"],
+  "Проверить актуальную версию задачи":["Check current task revision","Sprawdź bieżącą wersję zadania"],
+  "Текущая задача":["Current task","Bieżące zadanie"],
+  "Задача больше не открыта. Выберите другую задачу.":["The task is no longer open. Select another task.","Zadanie nie jest już otwarte. Wybierz inne zadanie."],
   "Текущая версия отличается. Правило не будет автоматически изменено.":["The current revision differs. The rule will not be changed automatically.","Bieżąca wersja jest inna. Reguła nie zostanie automatycznie zmieniona."],
   "Использовать текущую версию во всех действиях этой задачи":["Use current revision in all actions for this task","Użyj bieżącej wersji we wszystkich działaniach tego zadania"],
   "Задача недоступна для выбранного клиента.":["Task unavailable for the selected account.","Zadanie niedostępne dla wybranego klienta."],
@@ -1573,6 +1576,7 @@ function ExistingTaskPicker({accountId,taskId,version,disabled,locale,onSelect,o
     return task;
   },[accountId,taskId]));
   const current=selected.data;
+  const matchesRevision=current?.version.toString()===version;
   return <div>
     {!accountId?<p>{tr("Выберите клиента в расписании, импорте или во всех ветвях условий.")}</p>:<>
       <SearchField label={tr("Найти открытую задачу")} onSearch={text=>{setSearch(text);setCursor("");}}/>
@@ -1591,9 +1595,15 @@ function ExistingTaskPicker({accountId,taskId,version,disabled,locale,onSelect,o
       {cursor&&<Button variant="secondary" disabled={disabled||query.busy} onClick={()=>setCursor("")}>{tr("В начало задач")}</Button>}
     </>}
     {taskId&&<div>
-      <p>{tr("Закреплённая версия задачи")}: {current?.subject??taskId} · v{version}</p>
-      {accountId&&<QueryNotice query={selected}/>}
-      {current&&current.version.toString()!==version&&<>
+      <p>{tr("Закреплённая версия задачи")}: {matchesRevision?current?.subject:taskId} · v{version}</p>
+      {accountId&&<>
+        <Button type="button" variant="secondary" disabled={disabled||selected.busy}
+          onClick={()=>void selected.reload()}>{tr("Проверить актуальную версию задачи")}</Button>
+        <QueryNotice query={selected}/>
+      </>}
+      {current&&current.status!==TaskStatus.OPEN&&<p>{tr("Задача больше не открыта. Выберите другую задачу.")}</p>}
+      {current&&!matchesRevision&&<>
+        <p>{tr("Текущая задача")}: {current.subject} · v{current.version.toString()}</p>
         <p>{tr("Текущая версия отличается. Правило не будет автоматически изменено.")}</p>
         <Button variant="secondary" disabled={disabled||selected.busy||!!selected.error||current.status!==TaskStatus.OPEN}
           onClick={()=>onRefresh(current.taskId,current.version.toString())}>{tr("Использовать текущую версию во всех действиях этой задачи")} · v{current.version.toString()}</Button>
