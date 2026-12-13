@@ -2661,6 +2661,60 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // An approval authorizes the entire immutable graph. A rejected gate has
    // no owner receipts; an approved graph can recover after a partial effect.
    const approvalPolicy={mode:1,firstApprover:"native-a@example.test",secondApprover:"",delaySeconds:0n,expirySeconds:3600n};
+   // A vote for one exact action must never authorize its sibling or join.
+   for(const firstDecision of [1,2]){
+     const ruleId="w10-scoped-approval-"+firstDecision+"-"+suffix;
+     const candidate={...serialRule,ruleId,draftActions:[
+       {key:"a-vote",dependsOn:["primary"],subject:"First gated branch",priority:1 as const,approvalPolicy},
+       {key:"b-vote",dependsOn:["primary"],subject:"Second gated branch",priority:1 as const,approvalPolicy},
+       {key:"c-free",dependsOn:["primary"],subject:"Ungated branch",priority:1 as const},
+       {key:"d-join",dependsOn:["a-vote","b-vote","c-free"],subject:"Approval join",priority:1 as const}
+     ]};
+     const draft=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate,baseVersion:0n,precondition:key("scoped-approval-save-"+firstDecision)});
+     assert.equal(draft.status,200,formatRpcFailure(draft));
+     const published=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{ruleId,draftVersion:1n,precondition:key("scoped-approval-publish-"+firstDecision)});
+     assert.equal(published.status,200,formatRpcFailure(published));
+     const planned=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,interactionId:sourceId});
+     assert.equal(planned.status,200,formatRpcFailure(planned));
+     assert.deepEqual(planned.body.hypotheticalEffects.map(node=>node.approvalRequired),[false,true,true,false,false]);
+     assert.deepEqual(planned.body.hypotheticalEffects.map(node=>Boolean(node.actionApprovalPolicy)),[false,true,true,false,false]);
+     const request={ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("scoped-approval-run-"+firstDecision)};
+     const read=()=>fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:sourceId});
+     const initial=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
+     assert.equal(initial.status,200,formatRpcFailure(initial));
+     const run=initial.body.run;assert.ok(run);
+     assert.equal(run.approvalGate,undefined);
+     assert.deepEqual(run.actionEvidence.map(node=>Boolean(node.confirmedRequestId)),[true,false,false,true,false]);
+     assert.deepEqual(run.actionEvidence.map(node=>node.attemptCount),[1n,0n,0n,1n,0n]);
+     assert.deepEqual(run.actionEvidence.map(node=>node.actionApprovalGate?.status??0),[0,1,1,0,0]);
+     const first=run.actionEvidence[1]!,second=run.actionEvidence[2]!;
+     assert.deepEqual(first.actionApprovalGate?.coveredTaskIds,[first.taskId]);
+     assert.deepEqual(second.actionApprovalGate?.coveredTaskIds,[second.taskId]);
+     const vote={ruleId,ruleVersion:1n,sourceType:AutomationTrigger.INTERACTION_CREATED,sourceId,expectedTaskId:first.taskId,
+       decision:firstDecision,precondition:key("scoped-approval-vote-a-"+firstDecision)};
+     assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,viewer,vote)).status,403);
+     assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,tenantB,vote)).status,404);
+     const voted=await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,vote);
+     assert.equal(voted.status,200,formatRpcFailure(voted));assert.equal(voted.body.evidence?.actionNumber,2);
+     assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,vote)).body.receipt?.replayed,true);
+     assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,admin,{...vote,expectedTaskId:second.taskId})).status,409);
+     await reloadAutomationWorker();await tick();
+     const progressed=(await read()).body.run;assert.ok(progressed);
+     assert.equal(progressed.actionEvidence[2]?.attemptCount,0n);
+     assert.equal(progressed.actionEvidence[2]?.actionApprovalGate?.status,1);
+     assert.equal(Boolean(progressed.actionEvidence[1]?.confirmedRequestId),firstDecision===1);
+     const votedB=await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,{...vote,expectedTaskId:second.taskId,decision:1,precondition:key("scoped-approval-vote-b-"+firstDecision)});
+     assert.equal(votedB.status,200,formatRpcFailure(votedB));assert.equal(votedB.body.evidence?.actionNumber,3);
+     await tick();
+     const done=(await read()).body.run;assert.ok(done);
+     assert.deepEqual(done.actionEvidence.map(node=>Boolean(node.confirmedRequestId)),firstDecision===1?[true,true,true,true,true]:[true,false,true,true,false]);
+     assert.equal(done.status,firstDecision===1?2:1);
+     assert.equal(done.actionEvidence[0]?.confirmedRequestId,run.actionEvidence[0]?.confirmedRequestId);
+     assert.equal(done.actionEvidence[3]?.confirmedRequestId,run.actionEvidence[3]?.confirmedRequestId);
+     assert.equal(done.actionEvidence[2]?.actionApprovalGate?.status,9);
+     assert.deepEqual(done.stepHistory.filter(step=>step.actionNumber>0).map(step=>step.actionNumber),[2,3]);
+     console.log(JSON.stringify({event:"crm.native-w10-action-approval",result:"PASS",first_decision:firstDecision,isolated_votes:true,ungated_branch:true,original_receipts:true,join_fenced:true,reload:true}));
+   }
    for(const decision of [2,1]){
      const approvedGraphId="w10-approved-graph-"+decision+"-"+suffix;
      const graphRule={...serialRule,ruleId:approvedGraphId,approvalPolicy};

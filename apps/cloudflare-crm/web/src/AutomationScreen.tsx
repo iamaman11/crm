@@ -72,6 +72,16 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Зафиксировано ошибок действий":["Recorded action failures","Zarejestrowane błędy działań"],
   "Повтор не ранее":["Retry not before","Ponowienie nie wcześniej niż"],
   "Состояние общего согласования":["Shared approval status","Stan wspólnego zatwierdzenia"],
+  "Индивидуальное согласование действия":["Individual action approval","Indywidualne zatwierdzenie działania"],
+  "Одобрить действие":["Approve action","Zatwierdź działanie"],
+  "Отклонить действие":["Reject action","Odrzuć działanie"],
+  "Согласование действия":["Action approval","Zatwierdzenie działania"],
+  "Первый согласующий действия":["First action approver","Pierwszy zatwierdzający działanie"],
+  "Второй согласующий действия":["Second action approver","Drugi zatwierdzający działanie"],
+  "Задержка согласования действия (сек.)":["Action approval delay (sec.)","Opóźnienie zatwierdzenia działania (sek.)"],
+  "Истечение согласования действия (сек.)":["Action approval expiry (sec.)","Wygaśnięcie zatwierdzenia działania (sek.)"],
+  "Эскалация согласования действия":["Action approval escalation","Eskalacja zatwierdzenia działania"],
+  "Сроки согласования действия должны быть целыми неотрицательными числами.":["Action approval times must be non-negative integers.","Czasy zatwierdzenia działania muszą być nieujemnymi liczbami całkowitymi."],
   "Действия, охваченные согласованием":["Actions covered by approval","Działania objęte zatwierdzeniem"],
   "Исполняемые действия отсутствуют":["No executable actions","Brak działań do wykonania"],
   "Шаблон действия":["Action template","Szablon działania"],
@@ -872,7 +882,10 @@ function revisionFields(rule:AutomationRule):[string,string][] {
       (node.priority?actionPriorityLabel(node.priority):"Как в правиле")+" · "+
       (node.dueAfterSeconds>0n?node.dueAfterSeconds.toString()+" сек.":"Как в правиле")+" · "+
       (node.retryDelaySeconds>0n?node.retryDelaySeconds.toString()+" сек.":"Как в правиле")+" · "+
-      (node.retryAttemptLimit>0n?node.retryAttemptLimit.toString():"Как в правиле")).join("; ")||"—"],
+      (node.retryAttemptLimit>0n?node.retryAttemptLimit.toString():"Как в правиле")+
+      (node.approvalPolicy?" · "+[approvalModeLabel(node.approvalPolicy.mode),node.approvalPolicy.firstApprover,node.approvalPolicy.secondApprover,
+        node.approvalPolicy.delaySeconds.toString(),node.approvalPolicy.expirySeconds.toString(),node.approvalPolicy.joinAny,
+        node.approvalPolicy.escalationSlot.toString(),node.approvalPolicy.escalationApprover,node.approvalPolicy.escalationAfterSeconds.toString()].join(" / "):"")).join("; ")||"—"],
     ["Согласование",approval?[approvalModeLabel(approval.mode),approval.firstApprover,approval.secondApprover,
       approval.joinAny?"Любой":"Все",approval.delaySeconds.toString(),approval.expirySeconds.toString(),
       approval.escalationSlot.toString(),approval.escalationApprover,approval.escalationAfterSeconds.toString()].join(" · "):"Без согласования"]
@@ -1336,12 +1349,20 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
             <p>{tr("Базовая задержка повтора")}: {effect.retryDelaySeconds.toString()} {tr("сек.")} · {tr("Лимит попыток действия")}: {effect.attemptLimit.toString()}</p>
             <p>{effect.dependsOnTaskIds.map(id=>result.hypotheticalEffects.find(node=>node.taskId===id)?.key??id).join(", ")||tr("Нет зависимостей")}</p>
             <p>{tr(effect.approvalRequired?"нужно согласование":"без согласования")}</p>
+            {effect.actionApprovalPolicy&&<p>{tr("Индивидуальное согласование действия")}: {approvalModeLabel(effect.actionApprovalPolicy.mode)} · {effect.actionApprovalPolicy.firstApprover} {effect.actionApprovalPolicy.secondApprover}</p>}
           </li>)}</ol>
         </section>}
         <SimulationTrace result={result} rule={rule} locale={locale}/>
       </div>}
     </form>}
   </section>;
+}
+
+type NodeApprovalDraft={mode:AutomationApprovalMode;first:string;second:string;delay:string;expiry:string;joinAny:boolean;escalationSlot:string;escalationApprover:string;escalationAfter:string};
+function nodeApprovalDraft(policy?:AutomationRule["approvalPolicy"]):NodeApprovalDraft{
+  return {mode:policy?.mode??AutomationApprovalMode.UNSPECIFIED,first:policy?.firstApprover??"",second:policy?.secondApprover??"",
+    delay:String(policy?.delaySeconds??0n),expiry:String(policy?.expirySeconds??86400n),joinAny:policy?.joinAny??false,
+    escalationSlot:String(policy?.escalationSlot??0n),escalationApprover:policy?.escalationApprover??"",escalationAfter:String(policy?.escalationAfterSeconds??0n)};
 }
 
 export function AutomationScreen({initialInteractionId="",initialScheduleAccountId="",locale="ru-RU",initialHistoryView="",workspace}:{initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string;initialHistoryView?:string;workspace?:WorkspaceSettings|undefined}) {
@@ -1358,7 +1379,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const validationGeneration=useRef(0);
   const [draftId,setDraftId]=useState<string>(newId);
   const [draftVersion,setDraftVersion]=useState<bigint>();
-  const [draftActions,setDraftActions]=useState<{key:string;dependencies:string;subject:string;priority:TaskPriority;due:string;retry:string;attempts:string}[]>([]);
+  const [draftActions,setDraftActions]=useState<{key:string;dependencies:string;subject:string;priority:TaskPriority;due:string;retry:string;attempts:string;approval:NodeApprovalDraft}[]>([]);
   const [draftCursor,setDraftCursor]=useState("");
   const [subject,setSubject]=useState("");
   const [processTextValue,setProcessTextValue]=useState("");
@@ -1514,7 +1535,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setCalendarCount(String(rule.scheduleCalendarCount||12n));
     setScheduleTimezone(rule.scheduleTimezone);setScheduleLocalStart(rule.scheduleLocalStart);
     setConditions(rule.conditions?.anyOf.map(groupDraft)??[]);
-    setDraftActions(rule.draftActions.map(node=>({key:node.key,dependencies:node.dependsOn.join(", "),subject:node.subject,priority:node.priority,due:node.dueAfterSeconds.toString(),retry:node.retryDelaySeconds.toString(),attempts:node.retryAttemptLimit.toString()})));
+    setDraftActions(rule.draftActions.map(node=>({key:node.key,dependencies:node.dependsOn.join(", "),subject:node.subject,priority:node.priority,due:node.dueAfterSeconds.toString(),retry:node.retryDelaySeconds.toString(),attempts:node.retryAttemptLimit.toString(),approval:nodeApprovalDraft(node.approvalPolicy)})));
     setApprovalMode(rule.approvalPolicy?.mode??AutomationApprovalMode.UNSPECIFIED);
     setJoinAny(rule.approvalPolicy?.joinAny??false);
     setFirstApprover(rule.approvalPolicy?.firstApprover??"");
@@ -1532,10 +1553,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   }
   const pending=draftMutation.busy||draftMutation.pending||ruleMutation.busy||ruleMutation.pending||runMutation.busy||runMutation.pending||
     cancelMutation.busy||cancelMutation.pending||approvalMutation.busy||approvalMutation.pending;
-  const decide=(run:AutomationRun,decision:AutomationApprovalDecision,delegateEmail="")=>{
+  const decide=(run:AutomationRun,decision:AutomationApprovalDecision,delegateEmail="",taskId=run.taskId)=>{
     void approvalMutation.runIntent(()=>prepareMutation(api.automations.decideAutomationApproval,{
       ruleId:run.ruleId,ruleVersion:run.ruleVersion,sourceId:run.sourceId,sourceType:run.sourceType,
-      expectedTaskId:run.taskId,decision,delegateEmail,precondition:{idempotencyKey:approvalMutation.key}
+      expectedTaskId:taskId,decision,delegateEmail,precondition:{idempotencyKey:approvalMutation.key}
     },runResource(run.ruleId,run.sourceType,run.sourceId,run.ruleVersion)),async()=>{await runs.reload();});
   };
   const executeRun=(ruleId:string,sourceId:string,version:bigint)=>
@@ -1719,6 +1740,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           if(draftActions.some(node=>!/^[0-5]$/.test(node.attempts||"0"))){
             void ruleMutation.reportError(new Error(tr("Лимит попыток ветви: от 0 до 5.")));return;
           }
+          if(draftActions.some(node=>node.approval.mode!==AutomationApprovalMode.UNSPECIFIED&&
+            [node.approval.delay,node.approval.expiry,node.approval.escalationAfter].some(value=>!/^\d{1,7}$/.test(value)))){
+            void ruleMutation.reportError(new Error(tr("Сроки согласования действия должны быть целыми неотрицательными числами.")));return;
+          }
           const id=editing?.ruleId??draftId;
           const input:RuleDraftInput={
             ruleId:id,trigger,enabled,
@@ -1733,7 +1758,12 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 ...(localSeries?{scheduleTimezone:scheduleTimezone.trim(),scheduleLocalStart}:{})}:{})}:{}),
             ...(importFinished?{importAccountId:scheduleAccount.trim()}:{}),
             dueAfterSeconds:BigInt(seconds),reminderAfterSeconds:BigInt(reminderSeconds),waitAfterSeconds:BigInt(executionSeconds),
-            draftActions:draftActions.map(node=>({key:node.key.trim(),dependsOn:node.dependencies.split(",").map(key=>key.trim()).filter(Boolean),subject:node.subject.trim(),priority:node.priority,dueAfterSeconds:BigInt(node.due||"0"),retryDelaySeconds:BigInt(node.retry||"0"),retryAttemptLimit:BigInt(node.attempts||"0")})),
+            draftActions:draftActions.map(node=>({key:node.key.trim(),dependsOn:node.dependencies.split(",").map(key=>key.trim()).filter(Boolean),subject:node.subject.trim(),priority:node.priority,dueAfterSeconds:BigInt(node.due||"0"),retryDelaySeconds:BigInt(node.retry||"0"),retryAttemptLimit:BigInt(node.attempts||"0"),
+              ...(node.approval.mode===AutomationApprovalMode.UNSPECIFIED?{}:{approvalPolicy:{
+                mode:node.approval.mode,firstApprover:node.approval.first,secondApprover:node.approval.mode===AutomationApprovalMode.SINGLE?"":node.approval.second,
+                delaySeconds:BigInt(node.approval.delay),expirySeconds:BigInt(node.approval.expiry),joinAny:node.approval.mode===AutomationApprovalMode.PARALLEL&&node.approval.joinAny,
+                ...(node.approval.escalationSlot==="0"?{}:{escalationSlot:BigInt(node.approval.escalationSlot),escalationApprover:node.approval.escalationApprover,escalationAfterSeconds:BigInt(node.approval.escalationAfter)})
+              }})})),
             retryAttemptLimit:BigInt(attempts),retryDelaySeconds:BigInt(backoff),
             ...(executionSeconds>0&&waitCalendar?{waitCalendarId:waitCalendar.id,waitCalendarVersion:waitCalendar.version}:{}),
             ...(conditions.length?{conditions:{anyOf:conditions.map(group=>({...(group.source?{source:group.source}:{}),...((group.taskSubject?.trim()||group.taskPriority||group.taskDue)?{taskAction:{subject:group.taskSubject?.trim()??"",priority:group.taskPriority??TaskPriority.UNSPECIFIED,dueAfterSeconds:BigInt(group.taskDue||"0")}}:{}),allOf:group.predicates.map(predicate=>({
@@ -1854,7 +1884,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <fieldset>
             <legend>{tr("Граф черновика")}</legend>
             <p>{tr("Публикация поддерживает до 16 задач с зависимостями для всех поддерживаемых событий. Для отдельного срока задайте положительный основной срок.")}</p>
-            {draftActions.map((node,index)=><fieldset key={index}>
+            {draftActions.map((node,index)=>{
+              const changeApproval=(patch:Partial<NodeApprovalDraft>)=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,approval:{...n.approval,...patch}}:n));changedRule();};
+              return <fieldset key={index}>
               <legend>{index+1}</legend>
               <TextField label={tr("Ключ действия")} value={node.key} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,key:event.target.value}:n));changedRule();}}/>
               <TextField label={tr("Зависимости (ключи через запятую)")} value={node.dependencies} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,dependencies:event.target.value}:n));changedRule();}}/>
@@ -1866,9 +1898,35 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               <TextField label={tr("Срок задачи ветви (секунды)")} value={node.due} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,due:event.target.value}:n));changedRule();}}/>
               <TextField label={tr("Задержка повтора ветви (0 — как в правиле)")} value={node.retry} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,retry:event.target.value}:n));changedRule();}}/>
               <TextField label={tr("Лимит попыток ветви (0 — как в правиле)")} value={node.attempts} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,attempts:event.target.value}:n));changedRule();}}/>
+              <SelectField label={tr("Индивидуальное согласование действия")} value={node.approval.mode} onChange={event=>changeApproval({mode:Number(event.target.value) as AutomationApprovalMode})}>
+                {[AutomationApprovalMode.UNSPECIFIED,AutomationApprovalMode.SINGLE,AutomationApprovalMode.SERIAL,AutomationApprovalMode.PARALLEL].map(mode=><option key={mode} value={mode}>{approvalModeLabel(mode)}</option>)}
+              </SelectField>
+              {node.approval.mode!==AutomationApprovalMode.UNSPECIFIED&&<>
+                <SelectField label={tr("Первый согласующий действия")} value={node.approval.first} onChange={event=>changeApproval({first:event.target.value})}>
+                  <option value="">—</option>{approvers.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
+                  {node.approval.first&&!approvers.some(m=>m.email===node.approval.first)&&<option value={node.approval.first}>{node.approval.first}</option>}
+                </SelectField>
+                {node.approval.mode!==AutomationApprovalMode.SINGLE&&<SelectField label={tr("Второй согласующий действия")} value={node.approval.second} onChange={event=>changeApproval({second:event.target.value})}>
+                  <option value="">—</option>{approvers.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
+                  {node.approval.second&&!approvers.some(m=>m.email===node.approval.second)&&<option value={node.approval.second}>{node.approval.second}</option>}
+                </SelectField>}
+                {node.approval.mode===AutomationApprovalMode.PARALLEL&&<label><input type="checkbox" checked={node.approval.joinAny} onChange={event=>changeApproval({joinAny:event.target.checked})}/> {tr("Достаточно одного одобрения")}</label>}
+                <TextField label={tr("Задержка согласования действия (сек.)")} type="number" value={node.approval.delay} onChange={event=>changeApproval({delay:event.target.value})}/>
+                <TextField label={tr("Истечение согласования действия (сек.)")} type="number" value={node.approval.expiry} onChange={event=>changeApproval({expiry:event.target.value})}/>
+                <SelectField label={tr("Эскалация согласования действия")} value={node.approval.escalationSlot} onChange={event=>changeApproval({escalationSlot:event.target.value})}>
+                  <option value="0">—</option><option value="1">1</option>{node.approval.mode!==AutomationApprovalMode.SINGLE&&<option value="2">2</option>}
+                </SelectField>
+                {node.approval.escalationSlot!=="0"&&<>
+                  <SelectField label={tr("Согласующий при эскалации")} value={node.approval.escalationApprover} onChange={event=>changeApproval({escalationApprover:event.target.value})}>
+                    <option value="">—</option>{approvers.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
+                    {node.approval.escalationApprover&&!approvers.some(m=>m.email===node.approval.escalationApprover)&&<option value={node.approval.escalationApprover}>{node.approval.escalationApprover}</option>}
+                  </SelectField>
+                  <TextField label={tr("Эскалация через (сек.)")} type="number" value={node.approval.escalationAfter} onChange={event=>changeApproval({escalationAfter:event.target.value})}/>
+                </>}
+              </>}
               <Button type="button" variant="secondary" disabled={pending} onClick={()=>{setDraftActions(old=>old.filter((_,i)=>i!==index));changedRule();}}>{tr("Удалить пробное действие")}</Button>
-            </fieldset>)}
-            <Button type="button" variant="secondary" disabled={pending||draftActions.length>=15} onClick={()=>{setDraftActions(old=>[...old,{key:"",dependencies:"primary",subject:"",priority:TaskPriority.UNSPECIFIED,due:"0",retry:"0",attempts:"0"}]);changedRule();}}>{tr("Добавить действие черновика")}</Button>
+            </fieldset>})}
+            <Button type="button" variant="secondary" disabled={pending||draftActions.length>=15} onClick={()=>{setDraftActions(old=>[...old,{key:"",dependencies:"primary",subject:"",priority:TaskPriority.UNSPECIFIED,due:"0",retry:"0",attempts:"0",approval:nodeApprovalDraft()}]);changedRule();}}>{tr("Добавить действие черновика")}</Button>
           </fieldset>
           <SelectField label={tr("Приоритет создаваемой задачи")} value={taskPriority} disabled={!!actionSource}
             onChange={e=>{setTaskPriority(Number(e.target.value) as TaskPriority);changedRule();}}>
@@ -2316,7 +2374,33 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 [AutomationActionPhase.STOPPED]:"Исполнение остановлено",
                 [AutomationActionPhase.UNSPECIFIED]:"Состояние неизвестно",
               } satisfies Record<AutomationActionPhase,string>)[action.phase]??"Состояние неизвестно")}</p>
-              {action.approvalGateStatus!==AutomationApprovalGateStatus.UNSPECIFIED&&<p>{tr("Состояние общего согласования")}: {approvalStatusLabel(action.approvalGateStatus)}</p>}
+              {action.actionApprovalGate?(()=>{
+                const own=action.actionApprovalGate;
+                const canVote=isAdmin&&humanMember(email)&&own.status===AutomationApprovalGateStatus.WAITING_APPROVAL&&(
+                  (email===(own.firstDelegate||own.firstApprover)&&own.firstDecision===AutomationApprovalDecision.UNSPECIFIED)||
+                  (email===(own.secondDelegate||own.secondApprover)&&own.secondDecision===AutomationApprovalDecision.UNSPECIFIED&&
+                    (own.mode===AutomationApprovalMode.PARALLEL||own.firstDecision===AutomationApprovalDecision.APPROVE)));
+                return <section aria-label={tr("Согласование действия")}>
+                  <p>{tr("Индивидуальное согласование действия")}: {approvalStatusLabel(own.status)} · {approvalModeLabel(own.mode)}</p>
+                  <p>{own.firstApprover}{own.firstDelegate&&" → "+own.firstDelegate}: {decisionLabel(own.firstDecision)}</p>
+                  {own.secondApprover&&<p>{own.secondApprover}{own.secondDelegate&&" → "+own.secondDelegate}: {decisionLabel(own.secondDecision)}</p>}
+                  <p>{dateMillisText(Number(own.notBeforeUnixMillis))} — {dateMillisText(Number(own.expiresAtUnixMillis))}</p>
+                  {own.escalationSlot>0n&&<p>{tr("Эскалация согласования действия")}: {own.escalationApprover} · {dateMillisText(Number(own.escalationDueUnixMillis))}</p>}
+                  {canVote&&<>
+                    <Button disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.APPROVE,"",action.taskId)}>{tr("Одобрить действие")}</Button>{" "}
+                    <Button variant="secondary" disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.REJECT,"",action.taskId)}>{tr("Отклонить действие")}</Button>
+                    {((email===own.firstApprover&&!own.firstDelegate)||(email===own.secondApprover&&!own.secondDelegate))&&<>
+                      <SelectField label="Передать свой голос действующему администратору" value={delegateByRun[action.taskId]??""}
+                        onChange={event=>setDelegateByRun(old=>({...old,[action.taskId]:event.target.value}))}>
+                        <option value="">—</option>{approvers.filter(m=>![own.firstApprover,own.secondApprover,own.firstDelegate,own.secondDelegate,own.escalationApprover].includes(m.email))
+                          .map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
+                      </SelectField>
+                      <Button variant="secondary" disabled={pending||!delegateByRun[action.taskId]}
+                        onClick={()=>decide(run,AutomationApprovalDecision.DELEGATE,delegateByRun[action.taskId],action.taskId)}>Передать согласование</Button>
+                    </>}
+                  </>}
+                </section>;
+              })():action.approvalGateStatus!==AutomationApprovalGateStatus.UNSPECIFIED&&<p>{tr("Состояние общего согласования")}: {approvalStatusLabel(action.approvalGateStatus)}</p>}
               {action.retryNotBeforeUnixMillis>0n&&<p>{tr("Повтор не ранее")}: {dateMillisText(Number(action.retryNotBeforeUnixMillis))}</p>}
               {action.phase===AutomationActionPhase.CONFIRMED&&<p><a href={taskHref(action.taskId,"")}>{tr("Открыть задачу действия")}</a></p>}
               <p>{action.confirmedRequestId?tr("Квитанция подтверждена")+": "+action.confirmedRequestId:
