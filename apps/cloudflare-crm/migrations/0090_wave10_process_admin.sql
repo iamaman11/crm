@@ -1903,13 +1903,15 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED'); END;
 -- Claim the complete immutable graph in one run INSERT before any Task effect.
 CREATE TRIGGER crm_activity_automation_graph_claim_guard
 BEFORE INSERT ON crm_activity_automation_runs
-WHEN (NEW.condition_outcome<>'matched' AND json_array_length(NEW.graph_task_intents_json)<>0)
+BEGIN
+ SELECT RAISE(ABORT,'AUTOMATION_GRAPH_CLAIM_INVALID') WHERE (NEW.condition_outcome<>'matched' AND json_array_length(NEW.graph_task_intents_json)<>0)
  OR (NEW.condition_outcome='matched' AND EXISTS(
  SELECT 1 FROM crm_activity_automation_rule_versions v
  WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
  AND json_array_length(COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]'))
- <>json_array_length(NEW.graph_task_intents_json)))
- OR (json_array_length(NEW.graph_task_intents_json)>0 AND NOT EXISTS(
+ <>json_array_length(NEW.graph_task_intents_json)));
+ SELECT RAISE(ABORT,'AUTOMATION_GRAPH_CLAIM_INVALID')
+ WHERE json_array_length(NEW.graph_task_intents_json)>0 AND NOT EXISTS(
  SELECT 1 FROM crm_activity_automation_rule_versions v
  WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
  AND NEW.condition_outcome='matched'
@@ -1978,7 +1980,11 @@ WHEN (NEW.condition_outcome<>'matched' AND json_array_length(NEW.graph_task_inte
  AND json_extract(NEW.task_intent,'$.deal_id') IS (SELECT json_extract(r.value,'$.resource_id')
  FROM json_each(t.state,'$.related_resources') r WHERE json_extract(r.value,'$.resource_type')='sales.deal' LIMIT 1)
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i WHERE i.tenant=t.tenant AND i.effect_key=t.id)
- AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_runs a WHERE a.tenant=t.tenant AND a.task_id=t.id))))
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_runs a WHERE a.tenant=t.tenant AND a.task_id=t.id)))));
+ SELECT RAISE(ABORT,'AUTOMATION_GRAPH_CLAIM_INVALID')
+ WHERE json_array_length(NEW.graph_task_intents_json)>0 AND NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_rule_versions v
+ WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
  AND json_array_length(NULLIF(json_extract(v.state,'$.draft_actions_json'),''))
  =json_array_length(NEW.graph_task_intents_json)
  AND NOT EXISTS(
@@ -2058,8 +2064,8 @@ WHEN (NEW.condition_outcome<>'matched' AND json_array_length(NEW.graph_task_inte
  OR (json_extract(n.value,'$.due_after_seconds') IS NOT NULL
  AND ((COALESCE(json_extract(n.value,'$.kind'),'create_task')='create_task' AND (NEW.task_due_delay_seconds<=0 OR json_extract(v.state,'$.due_after_seconds')<=0))
  OR json_type(n.value,'$.due_after_seconds')<>'integer'
- OR json_extract(n.value,'$.due_after_seconds') NOT BETWEEN 1 AND 31536000)))))
-BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_CLAIM_INVALID'); END;
+ OR json_extract(n.value,'$.due_after_seconds') NOT BETWEEN 1 AND 31536000))));
+END;
 CREATE TRIGGER crm_activity_automation_graph_claim_immutable
 BEFORE UPDATE ON crm_activity_automation_runs WHEN NEW.graph_task_intents_json IS NOT OLD.graph_task_intents_json
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_INTENT_IMMUTABLE'); END;
@@ -2408,11 +2414,14 @@ BEFORE INSERT ON crm_activity_task_records
 WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  WHERE i.tenant=NEW.tenant AND i.action_kind='update_task' AND i.effect_key=NEW.idem_key)
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_UPDATE_EFFECT_FENCE'); END;
+-- Keep each independent owner-write predicate shallow under the D1 expression
+-- limit. Every statement belongs to the same atomic BEFORE UPDATE trigger.
 CREATE TRIGGER crm_activity_automation_task_update_effect_guard
 BEFORE UPDATE ON crm_activity_task_records
 WHEN (NEW.actor='service:crm-automation' OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key))
- AND NOT EXISTS(
+BEGIN
+ SELECT RAISE(ABORT,'AUTOMATION_TASK_UPDATE_EFFECT_FENCE') WHERE NOT EXISTS(
  SELECT 1 FROM crm_activity_automation_action_intents i
  JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
  JOIN crm_activity_automation_action_admissions d ON d.tenant=i.tenant AND d.run_seq=i.run_seq
@@ -2427,12 +2436,36 @@ WHEN (NEW.actor='service:crm-automation' OR EXISTS(SELECT 1 FROM crm_activity_au
  AND NEW.actor=a.lease_actor AND NEW.request_id=a.lease_request_id
  AND d.actor=NEW.actor AND d.request_id=NEW.request_id AND a.lease_until_unix_millis>unixepoch('now')*1000
  AND (NEW.actor='service:crm-automation' OR (a.manual_initiator_version>0 AND NEW.actor NOT LIKE 'service:%'
- AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin')))
+ AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'))));
+ SELECT RAISE(ABORT,'AUTOMATION_TASK_UPDATE_EFFECT_FENCE') WHERE NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_action_admissions d ON d.tenant=i.tenant AND d.run_seq=i.run_seq
+ AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ JOIN json_each(json_extract(v.state,'$.draft_actions_json')) n ON n.key=i.action_number-2
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='update_task'
  AND (a.manual_initiator_version=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority m WHERE m.tenant=a.tenant AND m.run_seq=a.seq))
  AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
- AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f WHERE f.tenant=d.tenant AND f.run_seq=d.run_seq AND f.action_number=d.action_number AND f.run_attempt=d.run_attempt)
- AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.action_number IN (0,i.action_number) AND g.gate_status<>'ready')
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f WHERE f.tenant=d.tenant AND f.run_seq=d.run_seq AND f.action_number=d.action_number AND f.run_attempt=d.run_attempt));
+ SELECT RAISE(ABORT,'AUTOMATION_TASK_UPDATE_EFFECT_FENCE') WHERE NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_action_admissions d ON d.tenant=i.tenant AND d.run_seq=i.run_seq
+ AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ JOIN json_each(json_extract(v.state,'$.draft_actions_json')) n ON n.key=i.action_number-2
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='update_task'
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.action_number IN (0,i.action_number) AND g.gate_status<>'ready'));
+ SELECT RAISE(ABORT,'AUTOMATION_TASK_UPDATE_EFFECT_FENCE') WHERE NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_action_admissions d ON d.tenant=i.tenant AND d.run_seq=i.run_seq
+ AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ JOIN json_each(json_extract(v.state,'$.draft_actions_json')) n ON n.key=i.action_number-2
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='update_task'
  AND ((json_extract(n.value,'$.target_action_key')='source-task'
  AND a.source_type='task_overdue' AND a.source_overdue_task_id=NEW.id
  AND a.source_version=OLD.version AND OLD.account_id=json_extract(i.intent_json,'$.account_id')
@@ -2451,7 +2484,15 @@ WHEN (NEW.actor='service:crm-automation' OR EXISTS(SELECT 1 FROM crm_activity_au
  WHERE p.tenant=i.tenant AND p.run_seq=i.run_seq AND p.action_kind='update_task' AND p.action_number<i.action_number
  AND json_extract(p.intent_json,'$.resource_id')=NEW.id
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_confirmations c
- WHERE c.tenant=p.tenant AND c.run_seq=p.run_seq AND c.action_number=p.action_number))
+ WHERE c.tenant=p.tenant AND c.run_seq=p.run_seq AND c.action_number=p.action_number)));
+ SELECT RAISE(ABORT,'AUTOMATION_TASK_UPDATE_EFFECT_FENCE') WHERE NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_action_admissions d ON d.tenant=i.tenant AND d.run_seq=i.run_seq
+ AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ JOIN json_each(json_extract(v.state,'$.draft_actions_json')) n ON n.key=i.action_number-2
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='update_task'
  AND json_extract(NEW.state,'$.subject') IS json_extract(i.intent_json,'$.subject')
  AND json_extract(NEW.state,'$.priority') IS json_extract(i.intent_json,'$.priority')
  AND json_extract(NEW.state,'$.owner.actor_id') IS json_extract(i.intent_json,'$.assignee_email')
@@ -2470,8 +2511,8 @@ WHEN (NEW.actor='service:crm-automation' OR EXISTS(SELECT 1 FROM crm_activity_au
  +json_extract(n.value,'$.due_after_seconds')*1000000000
  ELSE json_extract(OLD.state,'$.due_at_unix_nanos') END
  AND json_extract(NEW.state,'$.version')=NEW.version
- AND json_remove(NEW.state,'$.subject','$.description','$.due_at_unix_nanos','$.priority','$.owner','$.version','$.updated_at_unix_nanos')=json_remove(OLD.state,'$.subject','$.description','$.due_at_unix_nanos','$.priority','$.owner','$.version','$.updated_at_unix_nanos'))
-BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_UPDATE_EFFECT_FENCE'); END;
+ AND json_remove(NEW.state,'$.subject','$.description','$.due_at_unix_nanos','$.priority','$.owner','$.version','$.updated_at_unix_nanos')=json_remove(OLD.state,'$.subject','$.description','$.due_at_unix_nanos','$.priority','$.owner','$.version','$.updated_at_unix_nanos'));
+END;
 
 -- Independent exact source proof; NULL must fail closed.
 CREATE TRIGGER crm_activity_automation_graph_source_interaction_created
