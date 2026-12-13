@@ -891,6 +891,19 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      assert.equal((await invalidNode).status(),400);
      assert.deepEqual(await sql("SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,selectedTitle),[]);
      await actionReminder.fill("600");
+     const validNode=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(AutomationService.method.previewAutomationDraft)
+       &&response.request().method()==="POST");
+     await page.getByRole("button",{name:"Проверить структуру и зависимости",exact:true}).click();
+     assert.equal((await validNode).status(),200);
+     const selectedDependencies=page.getByRole("region",{name:"Зависимости проверенной версии",exact:true});
+     await expect(selectedDependencies).toContainText("Процесс без создания основной задачи");
+     await expect(selectedDependencies).not.toContainText("Activities v2 · создание задачи штатным владельцем");
+     await expect(selectedDependencies.getByRole("listitem")).toHaveCount(3);
+     await expect(selectedDependencies.getByRole("listitem").filter({hasText:"edit · Изменить задачу"})).toContainText(selectedTaskId+" · v1");
+     await expect(selectedDependencies.getByRole("listitem").filter({hasText:"remind · Запланировать напоминание"})).toContainText("Зависимости действия: edit");
+     await expect(selectedDependencies.getByRole("listitem").filter({hasText:"finish · Завершить задачу"})).toContainText("Зависимости действия: remind");
+     assert.deepEqual(await sql("SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,selectedTitle),[]);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND json_extract(state,'$.task_id')=?",tenantA,selectedTaskId))[0]?.n,1);
      await mutation(page.getByRole("button",{name:"Сохранить черновик",exact:true}),AutomationService.method.saveAutomationDraft);
      const selectedDraft=(await sql("SELECT rule_id,state FROM crm_activity_automation_draft_versions WHERE tenant=? AND json_extract(state,'$.task_subject')=?",tenantA,selectedTitle))[0];
      assert.ok(selectedDraft);

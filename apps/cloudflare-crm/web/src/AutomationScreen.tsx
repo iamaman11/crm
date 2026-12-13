@@ -15,6 +15,19 @@ import {SearchField} from "./SearchField";
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Зависимости проверенной версии":["Dependencies of validated revision","Zależności zweryfikowanej wersji"],
+  "Разрешённые действия определения":["Declared definition actions","Zadeklarowane działania definicji"],
+  "Activities v2 · создание задачи штатным владельцем":["Activities v2 · create task through original owner","Activities v2 · utworzenie zadania przez właściwego właściciela"],
+  "Начальная версия выбранного ресурса":["Selected resource base revision","Wersja początkowa wybranego zasobu"],
+  "Зависимости действия":["Action dependencies","Zależności działania"],
+  "Явный исполнитель":["Explicit owner","Jawny wykonawca"],
+  "Исполнитель из правила":["Owner inherited from rule","Wykonawca z reguły"],
+  "Клиент назначения":["Destination account","Klient docelowy"],
+  "Рабочий календарь":["Business calendar","Kalendarz roboczy"],
+  "Согласующие":["Approvers","Zatwierdzający"],
+  "Источник группы {number}":["Group {number} source","Źródło grupy {number}"],
+  "Снимок источника закреплён":["Source snapshot pinned","Utrwalono migawkę źródła"],
+  "Права и факты проверяются при исполнении. Валидация не исполняет действия и не предоставляет дополнительных прав. Симуляция показывает точные операции и версии ресурсов для выбранного события.":["Permissions and facts are checked at execution. Validation does not execute actions or grant additional rights. Simulation shows exact operations and resource revisions for the selected event.","Uprawnienia i fakty są sprawdzane podczas wykonania. Walidacja nie wykonuje działań ani nie nadaje dodatkowych uprawnień. Symulacja pokazuje dokładne operacje i wersje zasobów dla wybranego zdarzenia."],
   "Команда":["Team","Zespół"],
   "Граф черновика":["Draft graph","Graf wersji roboczej"],
   "Публикация поддерживает до 16 задач с зависимостями для всех поддерживаемых событий. Для отдельного срока задайте положительный основной срок.":["Publication supports up to 16 dependent tasks for all supported events. Set a positive primary deadline to override a task deadline.","Publikacja obsługuje do 16 zadań z zależnościami dla wszystkich obsługiwanych zdarzeń. Aby ustawić osobny termin, podaj dodatni termin główny."],
@@ -1353,22 +1366,37 @@ function SimulationTrace({result,rule,locale,omitPrimary}:{result:SimulateAutoma
   </section>;
 }
 
-function DefinitionDependencies({rule}:{rule:AutomationRule}){
+function DefinitionDependencies({rule,locale}:{rule:AutomationRule;locale:string}){
+  const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const approval=rule.approvalPolicy;
   const destination=rule.scheduleAccountId||rule.importAccountId;
-  return <section aria-label="Зависимости проверенной версии">
-    <h4>Зависимости проверенной версии</h4>
+  return <section lang={locale} aria-label={tr("Зависимости проверенной версии")}>
+    <h4>{tr("Зависимости проверенной версии")}</h4>
     <dl>
-      <div><dt>Событие</dt><dd>{triggerLabel(rule.trigger)}</dd></div>
-      <div><dt>Разрешённое действие</dt><dd>Activities v2 · создание задачи штатным владельцем</dd></div>
-      {rule.actionSourceRuleId&&<div><dt>Шаблон действия</dt><dd>{rule.actionSourceRuleId} · v{rule.actionSourceVersion.toString()}</dd></div>}
-      <div><dt>Исполнитель</dt><dd>{rule.ownerTeamId?"Команда: "+rule.ownerTeamId:rule.assigneeEmail} · {rule.enabled?"активность проверена":"проверка при активации"}</dd></div>
-      {destination&&<div><dt>Клиент назначения</dt><dd>{destination} · наличие проверено</dd></div>}
-      {rule.waitCalendarId&&<div><dt>Рабочий календарь</dt><dd>{rule.waitCalendarId} · v{rule.waitCalendarVersion.toString()}</dd></div>}
-      {approval&&<div><dt>Согласующие</dt><dd>{[approval.firstApprover,approval.secondApprover,approval.escalationApprover].filter(Boolean).join(" · ")} · {rule.enabled?"полномочия проверены":"проверка при активации"}</dd></div>}
-      {rule.conditions?.anyOf.map((group,index)=>group.source?<div key={index}><dt>Источник группы {index+1}</dt><dd>{sourceLabel(group.source)} · снимок проверен</dd></div>:null)}
+      <div><dt>{tr("Событие запуска")}</dt><dd>{tr(triggerLabel(rule.trigger))}</dd></div>
+      {rule.actionSourceRuleId&&<div><dt>{tr("Шаблон действия")}</dt><dd>{rule.actionSourceRuleId} · v{rule.actionSourceVersion.toString()}</dd></div>}
+      {destination&&<div><dt>{tr("Клиент назначения")}</dt><dd>{destination}</dd></div>}
+      {rule.waitCalendarId&&<div><dt>{tr("Рабочий календарь")}</dt><dd>{rule.waitCalendarId} · v{rule.waitCalendarVersion.toString()}</dd></div>}
+      {approval&&<div><dt>{tr("Согласующие")}</dt><dd>{[approval.firstApprover,approval.secondApprover,approval.escalationApprover].filter(Boolean).join(" · ")}</dd></div>}
+      {rule.conditions?.anyOf.map((group,index)=>group.source?<div key={index}><dt>{tr("Источник группы {number}",{number:String(index+1)})}</dt><dd>{sourceLabel(group.source)} · {tr("Снимок источника закреплён")}</dd></div>:null)}
     </dl>
-    <p>Валидация не исполняет действие и не предоставляет дополнительных прав.</p>
+    <h5>{tr("Разрешённые действия определения")}</h5>
+    {rule.omitPrimaryTask&&<p>{tr("Процесс без создания основной задачи")}</p>}
+    <ul>
+      {!rule.omitPrimaryTask&&<li>
+        primary · {tr("Activities v2 · создание задачи штатным владельцем")}
+        <p>{tr("Исполнитель из правила")}: {rule.ownerTeamId?tr("Команда")+": "+rule.ownerTeamId:rule.assigneeEmail}</p>
+      </li>}
+      {rule.draftActions.map(node=><li key={node.key}>
+        <strong>{node.key} · {tr(taskOperationLabel(node.kind))}</strong>
+        {node.existingTask&&<p>{tr("Начальная версия выбранного ресурса")}: {node.existingTask.taskId} · v{node.existingTask.version.toString()}</p>}
+        {node.targetActionKey&&<p>{tr("Целевой ресурс")}: {node.targetActionKey}</p>}
+        <p>{tr("Зависимости действия")}: {node.dependsOn.join(", ")||tr("Нет зависимостей")}</p>
+        {(node.ownerTeamId||node.assigneeEmail)&&<p>{tr("Явный исполнитель")}: {node.ownerTeamId?tr("Команда")+": "+node.ownerTeamId:node.assigneeEmail}</p>}
+        {node.approvalPolicy&&<p>{tr("Согласующие")}: {[node.approvalPolicy.firstApprover,node.approvalPolicy.secondApprover,node.approvalPolicy.escalationApprover].filter(Boolean).join(" · ")}</p>}
+      </li>)}
+    </ul>
+    <p>{tr("Права и факты проверяются при исполнении. Валидация не исполняет действия и не предоставляет дополнительных прав. Симуляция показывает точные операции и версии ресурсов для выбранного события.")}</p>
   </section>;
 }
 function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;interactionId:string;draft?:RuleDraftInput;locale:string}) {
@@ -2513,7 +2541,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             <p>{tr(validation.candidate.enabled?"Проверены зависимости активного правила.":"Правило будет отключено; права исполнителя и согласующих повторно проверяются при активации.")}</p>
             <p>{validation.candidate.omitPrimaryTask?tr("Процесс без создания основной задачи"):"Действие: создать задачу"} · {validation.candidate.taskSubject}{!validation.candidate.omitPrimaryTask&&" · "+(validation.candidate.ownerTeamId?tr("Команда")+": "+validation.candidate.ownerTeamId:validation.candidate.assigneeEmail)}</p>
             <p>Групп условий: {validation.candidate.conditions?.anyOf.length??0} · Ожидание: {validation.candidate.waitAfterSeconds.toString()} сек.</p>
-            <DefinitionDependencies rule={validation.candidate}/>
+            <DefinitionDependencies rule={validation.candidate} locale={locale}/>
             {validation.current&&<dl>{revisionFields(validation.candidate).filter(([name,value])=>
               new Map(revisionFields(validation.current!)).get(name)!==value).map(([name,value])=>
               <div key={name}><dt>{name}</dt><dd>{new Map(revisionFields(validation.current!)).get(name)} → {value}</dd></div>)}</dl>}
