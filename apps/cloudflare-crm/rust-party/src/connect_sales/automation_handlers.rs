@@ -2360,8 +2360,7 @@ impl AutomationV2Service {
             && row.manual_initiator_version > 0)
             .then(|| auto_wire::AutomationServiceInitiation {
                 member_version: row.manual_initiator_version,
-                scope: WireServiceScope::AUTOMATION_SERVICE_SCOPE_INTERACTION_SINGLE_TASK
-                    .into(),
+                scope: WireServiceScope::AUTOMATION_SERVICE_SCOPE_INTERACTION_SINGLE_TASK.into(),
                 ..Default::default()
             });
         Ok(auto_wire::AutomationRun {
