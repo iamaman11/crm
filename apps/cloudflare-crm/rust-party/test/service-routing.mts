@@ -455,6 +455,43 @@ export async function verifyServiceRouting({
   assert.equal(allSkills.find(skill=>skill.skillId===returnsSkill)?.active,false);
   assert.deepEqual(activeSkills.map(skill=>skill.skillId),allSkills.filter(skill=>skill.active).map(skill=>skill.skillId));
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantId),auditBeforeList);
+  // AR13: a member who actually loses current assignment eligibility
+  // is different from a merely inactive routing profile. Keep the existing
+  // Case history, explicitly reassign it, and restore the member afterwards.
+  const unavailable={email:first,active:false,precondition:pre(1n)};
+  const membershipChange=(await fixtureRpc(dispatch,member.updateMember,admin,unavailable)).body;
+  assert.equal(membershipChange.member?.active,false);
+  assert.equal(membershipChange.member?.version,2n);
+  assert.ok(membershipChange.receipt?.requestId);
+  const inactiveMemberProof=(await fixtureRpc(dispatch,member.getMember,viewer,{email:first,
+    receiptIdempotencyKey:unavailable.precondition.idempotencyKey})).body;
+  assert.equal(inactiveMemberProof.confirmedMutation?.originalRequestId,membershipChange.receipt.requestId);
+  const missingOwner=(await fixtureRpc(dispatch,routing.getQueueWorkload,viewer,{queueId})).body.candidates.find(candidate=>candidate.memberEmail===first);
+  assert.equal(missingOwner?.eligible,false);
+  assert.equal(missingOwner?.exclusionReason,RoutingExclusionReason.MEMBER_INACTIVE);
+  const stillAssigned=(await fixtureRpc(dispatch,cases.getCase,viewer,{caseId:manualOverCapacity})).body.case;
+  assert.equal(stillAssigned?.assigneeIdentity,first);
+  assert.equal(stillAssigned?.version,3n);
+  const replacement={caseId:manualOverCapacity,queueId,assigneeIdentity:second,precondition:pre(3n)};
+  assert.equal((await fixtureRpcError(dispatch,cases.assignCase,admin,{...replacement,assigneeIdentity:first})).status,400);
+  const replaced=(await fixtureRpc(dispatch,cases.assignCase,admin,replacement)).body;
+  assert.equal(replaced.case?.assigneeIdentity,second);
+  assert.equal(replaced.case?.version,4n);
+  assert.ok(replaced.receipt?.requestId);
+  assert.equal((await fixtureRpc(dispatch,cases.assignCase,admin,replacement)).body.receipt?.replayed,true);
+  const replacementProof=(await fixtureRpc(dispatch,cases.getCase,viewer,{caseId:manualOverCapacity,
+    receiptIdempotencyKey:replacement.precondition.idempotencyKey})).body;
+  assert.equal(replacementProof.confirmedMutation?.originalRequestId,replaced.receipt.requestId);
+  assert.deepEqual(replacementProof.case,replaced.case);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND request_id=?",
+    tenant,manualOverCapacity,replaced.receipt.requestId),[{n:1}]);
+  const restored=(await fixtureRpc(dispatch,member.updateMember,admin,{email:first,active:true,precondition:pre(2n)})).body.member;
+  assert.equal(restored?.active,true);
+  assert.equal(restored?.version,3n);
+  assert.deepEqual((await fixtureRpc(dispatch,cases.getCase,viewer,{caseId:manualOverCapacity})).body.case,replaced.case,
+    "Restoring staff access must not silently undo an original Case assignment");
+  console.log(JSON.stringify({event:"crm.native.ar13-inactive-member-reassignment",result:"PASS",
+    actual_membership_revocation:true,original_case_reassignment:true,receipt_replay:true,restoration_preserves_assignment:true}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.service-routing.native",result:"PASS",
     deterministic_selection:true,version_pinned_skills:true,profile_capacity:true,

@@ -175,7 +175,10 @@ function OrderExceptions() {
     }
     return {rows,examined:page.orders.length,next:page.pageInfo?.nextPageToken??"",incomplete};
   },[]);
-  return <Page title="Заказы с неизвестным результатом" load={load}><p>Откройте исходный заказ для сверки и восстановления результата, не создавая новый заказ.</p></Page>;
+  return <Page title="Заказы с неизвестным результатом" load={load}>
+    <p>Откройте исходный заказ для сверки и восстановления результата, не создавая новый заказ.</p>
+    <p>Потерянный ответ на создание заказа может не появиться в списке исключений сервера. <a href={ordersHref("")}>Открыть заказы и восстановить квитанцию</a> в исходной вкладке.</p>
+  </Page>;
 }
 function RenewalExceptions({active}:{active:ReadonlySet<string>}) {
   const load=useCallback(async(cursor:string,signal:AbortSignal):Promise<ExceptionPage>=>{

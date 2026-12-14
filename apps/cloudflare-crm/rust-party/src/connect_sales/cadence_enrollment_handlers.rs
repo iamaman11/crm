@@ -140,21 +140,21 @@ fn followup_wire(raw: &str) -> Outcome<wire::CadenceFollowupEvidence> {
         owner::FollowupSource::SupportCase {
             case_id,
             case_version,
-        } => Source::SupportCase(wire::CadenceCaseSource {
+        } => Source::SupportCase(Box::new(wire::CadenceCaseSource {
             case_id,
             case_version,
             ..Default::default()
-        }),
+        })),
         owner::FollowupSource::RiskEvaluation {
             playbook_id,
             playbook_version,
             snapshot_id,
-        } => Source::RiskEvaluation(wire::CadenceRiskSource {
+        } => Source::RiskEvaluation(Box::new(wire::CadenceRiskSource {
             playbook_id,
             playbook_version,
             snapshot_id,
             ..Default::default()
-        }),
+        })),
     };
     Ok(wire::CadenceFollowupEvidence {
         source: Some(wire::CadenceFollowupSource {

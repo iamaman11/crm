@@ -984,6 +984,13 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       assert.equal(await createButton.isDisabled(),true);
       page.once("dialog",dialog=>void dialog.accept());
       await page.reload();
+      await page.getByRole("button",{name:"Проверить результат записи",exact:true}).waitFor();
+      // The persisted marker stays in the original tab while a supervisor
+      // inspects exceptions; the Orders owner alone resolves the receipt.
+      await page.goto(f.base+"/#workday?view=exceptions");
+      await page.getByRole("heading",{name:"Очередь исключений руководителя",exact:true}).waitFor();
+      await page.getByRole("region",{name:"Заказы с неизвестным результатом",exact:true})
+        .getByRole("link",{name:"Открыть заказы и восстановить квитанцию",exact:true}).click();
       await page.getByRole("button",{name:"Проверить результат записи",exact:true}).click();
       const creationConfirmed=page.getByRole("heading",{name:/Сохранено ранее\. Подтверждение найдено\. Версия при записи: 1\./});
       await creationConfirmed.waitFor();
@@ -996,7 +1003,7 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       ),[{request_id:createIds[0],original_request_id:createIds[0],audit_id:createIds[0]}]);
       assert.deepEqual(await f.sql("SELECT order_id,version FROM crm_order_records WHERE tenant=? AND quote_id=? AND quote_revision=1","tenant-a",f.browserQuoteId),[{order_id:orderId,version:1}]);
       await page.unroute(createRoute);
-      console.log(JSON.stringify({event:"crm.browser.ar13-order-create-recovery",result:"PASS",source_sha:f.sourceSha,one_create:true,receipt_only:true,original_order_event_receipt_audit:true}));
+      console.log(JSON.stringify({event:"crm.browser.ar13-order-create-recovery",result:"PASS",source_sha:f.sourceSha,one_create:true,receipt_only:true,supervisor_navigation:true,original_order_event_receipt_audit:true}));
       const openButton=page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true});
       await openButton.waitFor({timeout:30000});
       await assertListMoney(page);
