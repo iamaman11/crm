@@ -2419,6 +2419,14 @@ impl AutomationV2Service {
             task_request_id: row.task_request_id.clone().unwrap_or_default(),
             created_at_unix_millis: row.created_at_unix_millis,
             completed_at_unix_millis: row.completed_at_unix_millis.unwrap_or_default(),
+            completion_duration_millis: row
+                .completed_at_unix_millis
+                .filter(|&completed| {
+                    row.status == "committed"
+                        && row.created_at_unix_millis > 0
+                        && completed >= row.created_at_unix_millis
+                })
+                .map(|completed| completed - row.created_at_unix_millis),
             disposition: disposition.into(),
             attempt_count: row.attempt_count,
             wait_until_unix_millis: row.wait_until_unix_millis,

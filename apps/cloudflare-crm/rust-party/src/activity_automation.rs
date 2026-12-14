@@ -2838,10 +2838,10 @@ pub(super) async fn summarize_runs(
                (SELECT COUNT(*) FROM crm_activity_automation_action_failures f WHERE f.tenant=visible.tenant AND f.run_seq=visible.seq) END),0) AS action_failure_events, \
              COALESCE(SUM((SELECT COUNT(*) FROM crm_activity_automation_admission_evidence d WHERE d.tenant=visible.tenant \
                AND d.run_seq=visible.seq AND d.outcome='unknown')),0) AS unknown_action_admissions, \
-             COUNT(CASE WHEN visible_status='committed' AND completed_at_unix_millis>=created_at_unix_millis THEN 1 END) AS completion_samples, \
-             COALESCE(CAST(AVG(CASE WHEN visible_status='committed' AND completed_at_unix_millis>=created_at_unix_millis \
+             COUNT(CASE WHEN visible_status='committed' AND created_at_unix_millis>0 AND completed_at_unix_millis>=created_at_unix_millis THEN 1 END) AS completion_samples, \
+             COALESCE(CAST(AVG(CASE WHEN visible_status='committed' AND created_at_unix_millis>0 AND completed_at_unix_millis>=created_at_unix_millis \
                  THEN completed_at_unix_millis-created_at_unix_millis END) AS INTEGER),0) AS mean_completion_millis, \
-             COALESCE(MAX(CASE WHEN visible_status='committed' AND completed_at_unix_millis>=created_at_unix_millis \
+             COALESCE(MAX(CASE WHEN visible_status='committed' AND created_at_unix_millis>0 AND completed_at_unix_millis>=created_at_unix_millis \
                  THEN completed_at_unix_millis-created_at_unix_millis END),0) AS max_completion_millis, \
              MIN(CASE WHEN visible_status='pending' THEN created_at_unix_millis END) AS oldest_pending_created_at_unix_millis FROM visible"
         ),

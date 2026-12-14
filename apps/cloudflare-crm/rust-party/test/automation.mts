@@ -2441,7 +2441,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(summary.body.summary?.committed,1n);
    assert.equal(summary.body.summary?.attempts,matched.attemptCount);
    assert.equal(summary.body.summary?.completionSamples,1n);
-   assert.equal(summary.body.summary?.meanCompletionMillis,matched.completedAtUnixMillis-matched.createdAtUnixMillis);
+   assert.equal(matched.completionDurationMillis,matched.completedAtUnixMillis-matched.createdAtUnixMillis);
+   assert.equal(skipped.completionDurationMillis,undefined);
+   assert.equal(summary.body.summary?.meanCompletionMillis,matched.completionDurationMillis);
    assert.equal(summary.body.summary?.maxCompletionMillis,matched.completedAtUnixMillis-matched.createdAtUnixMillis);
    assert.equal(summary.body.summary?.oldestPendingCreatedAtUnixMillis,undefined);
    const pastPage=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{...summaryQuery,page:{pageSize:1,pageToken:"9007199254740991"}});
@@ -3730,6 +3732,15 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(completedSummary.body.summary?.actionAttempts,6n);
    assert.equal(completedSummary.body.summary?.actionFailureEvents,2n);
    assert.equal(completedSummary.body.summary?.attempts,3n);
+   const completedRun=dagRun.body.run!;
+   assert.equal(completedRun.completionDurationMillis,completedRun.completedAtUnixMillis-completedRun.createdAtUnixMillis);
+   assert.equal(joinPartial.completionDurationMillis,undefined);
+   assert.equal(completedSummary.body.summary?.completionSamples,1n);
+   assert.equal(completedSummary.body.summary?.meanCompletionMillis,completedRun.completionDurationMillis);
+   assert.equal(completedSummary.body.summary?.maxCompletionMillis,completedRun.completionDurationMillis);
+   const [usage]=await sql("SELECT (SELECT COUNT(*) FROM crm_activity_automation_action_intents i WHERE i.tenant=a.tenant AND i.run_seq=a.seq) planned,(SELECT COUNT(*) FROM crm_activity_automation_action_confirmations c WHERE c.tenant=a.tenant AND c.run_seq=a.seq) confirmed,(SELECT COUNT(*) FROM crm_activity_automation_action_admissions d WHERE d.tenant=a.tenant AND d.run_seq=a.seq) admissions,(SELECT COUNT(*) FROM crm_activity_automation_action_failures f WHERE f.tenant=a.tenant AND f.run_seq=a.seq) failures,requested_by,run_request_digest,original_request_id,completed_at_unix_millis-created_at_unix_millis duration FROM crm_activity_automation_runs a WHERE a.tenant=? AND a.rule_id=?","tenant-a",dagRuleId);
+   assert.deepEqual(usage,{planned:4,confirmed:4,admissions:6,failures:2,requested_by:completedRun.requestedBy,run_request_digest:completedRun.originalIntentDigest,original_request_id:completedRun.originalRequestId,duration:Number(completedRun.completionDurationMillis)});
+   assert.match(completedRun.originalIntentDigest,/^[a-f0-9]{64}$/);
    const lookupBefore=await simulationCounts();
    for(const lookupId of [dagEffects[3]!.taskId,dagRun.body.run!.actionEvidence[3]!.confirmedRequestId,joinFailure.requestId]){
      assert.ok(lookupId);
@@ -3746,6 +3757,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    }
    assert.deepEqual(await simulationCounts(),lookupBefore);
    console.log(JSON.stringify({event:"crm.native-w10-action-explorer",result:"PASS",effect_lookup:true,admission_lookup:true,receipt_lookup:true,aggregate_parity:true,tenant_isolation:true,read_only:true}));
+   console.log(JSON.stringify({event:"crm.native-w10-run-usage-evidence",result:"PASS",planned:4,confirmed:4,admissions:6,failures:2,measured_wall_time:true,original_identity_digest:true,monetary_cost_measured:false}));
    assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.phase),[5,5,5,5]);
    assert.deepEqual([dagActual[0],dagActual[2]],[dagPartialPhysical[0],dagPartialPhysical[2]]);
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,dagRead)).status,404);

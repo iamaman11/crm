@@ -16,6 +16,9 @@ import {downloadCsv} from "./downloadCsv";
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Время до подтверждения (мс)":["Time to confirmation (ms)","Czas do potwierdzenia (ms)"],
+  "Не измерено":["Not measured","Nie zmierzono"],
+  "Денежные затраты":["Monetary costs","Koszty pieniężne"],
   "Повторно использовать опубликованную группу":["Reuse published group","Użyj ponownie opublikowanej grupy"],
   "ID исходного правила":["Source rule ID","ID reguły źródłowej"],
   "Версия исходного правила":["Source rule revision","Wersja reguły źródłowej"],
@@ -3082,6 +3085,8 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
             <div><dt>{tr("ID события")}</dt><dd>{run.sourceEventId}</dd></div>
             <div><dt>{tr("Создан")}</dt><dd>{run.createdAtUnixMillis>0n?dateMillisText(Number(run.createdAtUnixMillis)):tr("Не сохранено")}</dd></div>
             <div><dt>{tr("Подтверждён")}</dt><dd>{run.completedAtUnixMillis>0n?dateMillisText(Number(run.completedAtUnixMillis)):tr("Нет отметки подтверждения")}</dd></div>
+            <div><dt>{tr("Время до подтверждения (мс)")}</dt><dd>{run.completionDurationMillis?.toString()??tr("Не измерено")}</dd></div>
+            <div><dt>{tr("Денежные затраты")}</dt><dd>{tr("Не измерено")}</dd></div>
             <div><dt>{tr("SHA-256 исходного намерения")}</dt><dd>{run.originalIntentDigest||tr("Историческое доказательство отсутствует")}</dd></div>
           </dl>
           <p>{tr("Хеш фиксирует исходное намерение запуска, а не все значения источника. Содержимое исходного запроса и ключ повторного исполнения не раскрываются.")}</p>

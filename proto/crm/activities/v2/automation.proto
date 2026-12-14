@@ -720,6 +720,8 @@ message AutomationRun {
   // The service identity remains in requested_by. Only present for a
   // service-initiated run with its original pinned membership authority.
   AutomationServiceInitiation service_initiation = 41;
+  // Measured wall time including waits; absent without valid committed timestamps.
+  optional int64 completion_duration_millis = 42;
 }
 message RunInteractionAutomationResponse {
   AutomationRun run = 1;
