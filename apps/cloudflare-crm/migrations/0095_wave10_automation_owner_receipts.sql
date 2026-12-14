@@ -991,7 +991,11 @@ CREATE VIEW crm_sales_cadence_followup_sources AS
  AND p.id=e.playbook_id AND p.version=e.playbook_version AND p.account_id=e.account_id
  JOIN crm_activity_task_receipts t ON t.tenant=e.tenant AND t.key=e.task_id
  AND json_extract(t.state,'$.task_id')=e.task_id AND json_extract(t.state,'$.version')=e.task_version
- AND json_extract(t.state,'$.account_id')=e.account_id
+ AND length(trim(t.original_request_id))>0
+ -- TaskStateV1 stores the Account as a typed related resource, not a root field.
+ AND EXISTS(SELECT 1 FROM json_each(t.state,'$.related_resources') a
+ WHERE json_extract(a.value,'$.resource_type')='crm.customer-accounts'
+ AND json_extract(a.value,'$.resource_id')=e.account_id)
  WHERE e.decision='threshold_crossed' AND e.task_version IS NOT NULL;
 
 CREATE TRIGGER crm_sales_cadence_followup_source_guard

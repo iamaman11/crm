@@ -476,7 +476,7 @@ async fn resolve_followup(
     .first::<SourceReceipt>(None)
     .await
     .map_err(|_| storage())?
-    .ok_or_else(missing)?;
+    .ok_or_else(|| ConnectError::not_found("SALES_CADENCE_FOLLOWUP_SOURCE_NOT_CONFIRMED"))?;
     Ok(Some(FollowupEvidence {
         source: source.clone(),
         original_request_id: evidence.original_request_id,

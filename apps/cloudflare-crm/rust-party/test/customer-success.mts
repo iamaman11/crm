@@ -639,7 +639,20 @@ export async function verifyCustomerSuccess({
     receiptIdempotencyKey:repeatEvaluationInput.precondition.idempotencyKey,
   });
   assert.equal(repeatProof.body.confirmedMutation?.originalRequestId,evaluation.body.receipt?.requestId);
-  // P348: link the actual evaluated playbook and its confirmed original Task.
+  // P348: independently inspect the original typed Task receipt and exact
+  // source view before enrollment, so a failed source join is identifiable.
+  const originalTask=(await fixtureRpc(dispatch,TaskService.method.getTask,viewer,{taskId:riskTaskId,receiptIdempotencyKey:riskTaskId})).body;
+  const originalTaskRequest=originalTask.confirmedMutation?.originalRequestId;
+  assert.ok(originalTaskRequest);
+  assert.deepEqual(await sql(
+    "SELECT original_request_id,task_id,task_version,task_request_id FROM crm_sales_cadence_followup_sources WHERE tenant=? AND account_id=? AND kind='risk_evaluation' AND source_id=? AND source_version=1 AND snapshot_id=?",
+    "tenant-a",customerSuccessAccountId,playbookId,snapshotId
+  ),[{original_request_id:evaluation.body.receipt?.requestId,task_id:riskTaskId,task_version:1,task_request_id:originalTaskRequest}]);
+  assert.equal(await count(sql,"SELECT COUNT(*) n FROM crm_sales_cadence_followup_sources WHERE tenant=? AND account_id<>? AND kind='risk_evaluation' AND source_id=? AND snapshot_id=?",
+    "tenant-a",customerSuccessAccountId,playbookId,snapshotId),0);
+  assert.equal(await count(sql,"SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND request_id=? AND action='activity_tasks.create'",
+    "tenant-a",riskTaskId,originalTaskRequest),1);
+  // Link the actual evaluated playbook and its confirmed original Task.
   const riskCadenceId=randomUUID(),riskPurpose="sales.cadence.risk",riskEnrollmentId=randomUUID();
   await fixtureRpc(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,{cadenceId:riskCadenceId,name:"Risk follow-up",purpose:riskPurpose,steps:[{action:CadenceActionKind.TASK,subject:"Proactive follow-up",condition:CadenceConditionKind.ALWAYS}],precondition:pre("risk-cadence")});
   const riskContactId=randomUUID();
@@ -648,7 +661,9 @@ export async function verifyCustomerSuccess({
   await fixtureRpc(dispatch,ConsentAuthorizationService.method.grantVerifiedEmailConsent,admin,{authorizationId:randomUUID(),partyId:customerSuccessPartyId,contactPointId:riskContactId,purpose:riskPurpose,jurisdiction:"eu",precondition:pre("risk-consent")});
   const riskCadence=CadenceEnrollmentService.method;
   const riskEnroll={enrollmentId:riskEnrollmentId,cadenceId:riskCadenceId,cadenceVersion:1n,partyId:customerSuccessPartyId,accountId:customerSuccessAccountId,contactPointId:riskContactId,assigneeIdentity:"native-a@example.test",timezone:"UTC",followupSource:{source:{case:"riskEvaluation" as const,value:{playbookId,playbookVersion:1n,snapshotId}}},precondition:pre("risk-enroll")};
-  assert.equal((await fixtureRpcError(dispatch,riskCadence.enrollCadence,admin,{...riskEnroll,followupSource:{source:{case:"riskEvaluation",value:{playbookId,playbookVersion:99n,snapshotId}}}})).status,404);
+  const missingRisk=await fixtureRpcError(dispatch,riskCadence.enrollCadence,admin,{...riskEnroll,followupSource:{source:{case:"riskEvaluation",value:{playbookId,playbookVersion:99n,snapshotId}}}});
+  assert.equal(missingRisk.status,404);
+  assert.equal("message" in missingRisk.body?missingRisk.body.message:undefined,"SALES_CADENCE_FOLLOWUP_SOURCE_NOT_CONFIRMED");
   const riskEnrolled=(await fixtureRpc(dispatch,riskCadence.enrollCadence,admin,riskEnroll)).body.receipt;
   assert.ok(riskEnrolled?.requestId);
   assert.equal((await fixtureRpc(dispatch,riskCadence.enrollCadence,admin,riskEnroll)).body.receipt?.replayed,true);
@@ -656,8 +671,7 @@ export async function verifyCustomerSuccess({
   assert.equal(linkedRisk.enrollment?.followupEvidence?.originalRequestId,evaluation.body.receipt?.requestId);
   assert.equal(linkedRisk.enrollment?.followupEvidence?.taskId,riskTaskId);
   assert.equal(linkedRisk.enrollment?.followupEvidence?.taskVersion,1n);
-  const originalTask=(await fixtureRpc(dispatch,TaskService.method.getTask,viewer,{taskId:riskTaskId,receiptIdempotencyKey:riskTaskId})).body;
-  assert.equal(linkedRisk.enrollment?.followupEvidence?.taskRequestId,originalTask.confirmedMutation?.originalRequestId);
+  assert.equal(linkedRisk.enrollment?.followupEvidence?.taskRequestId,originalTaskRequest);
   assert.ok(linkedRisk.enrollment?.followupEvidence?.taskRequestId);
   assert.equal(linkedRisk.confirmedMutation?.originalRequestId,riskEnrolled.requestId);
   await fixtureRpc(dispatch,riskCadence.changeCadenceEnrollment,admin,{enrollmentId:riskEnrollmentId,command:CadenceEnrollmentCommand.CANCEL,precondition:pre("risk-stop",1n)});
