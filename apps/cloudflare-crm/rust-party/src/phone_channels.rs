@@ -382,16 +382,40 @@ pub(super) async fn set_enabled(
     key: &str,
     enabled: bool,
     version: i64,
+    intake_queue: Option<Option<&str>>,
 ) -> Result<Receipt> {
     id(key)?;
     let db = db(env)?;
     human_admin(&db, op.actor).await?;
     let enabled = if enabled { "1" } else { "0" };
-    let hash = digest(&["set_enabled", key, enabled, &version.to_string()]);
+    let version_text = version.to_string();
+    let mut fields = vec!["set_enabled", key, enabled, version_text.as_str()];
+    if let Some(queue) = intake_queue {
+        fields.push("configure_intake");
+        fields.push(queue.unwrap_or_default());
+    }
+    let hash = digest(&fields);
+    if let Some(saved) = receipt(&db, op.actor, op.key).await? {
+        return saved.check(&hash);
+    }
+    if let Some(Some(queue)) = intake_queue {
+        id(queue)?;
+        let ctx = crate::support_cases::Context {
+            db: &db,
+            tenant: &op.actor.tenant,
+            actor: &op.actor.identity,
+            request_id: op.request_id,
+            key: op.key,
+        };
+        crate::support_cases::assignment(&ctx, queue, None)
+            .await
+            .map_err(|_| Error::Storage)?
+            .map_err(|_| Error::Invalid)?;
+    }
     let stmt = statement(
         &db,
-        "UPDATE crm_phone_sources SET enabled=CAST(?1 AS INTEGER),version=version+1,actor_identity=?2,\
-        request_id=?3,idem_key=?4,command_digest=?5 WHERE tenant=?6 AND source_id=?7 AND version=CAST(?8 AS INTEGER) AND enabled<>CAST(?1 AS INTEGER)",
+        "UPDATE crm_phone_sources SET enabled=CAST(?1 AS INTEGER),auto_case_queue_id=CASE WHEN ?9='1' THEN ?10 ELSE auto_case_queue_id END,version=version+1,actor_identity=?2,\
+        request_id=?3,idem_key=?4,command_digest=?5 WHERE tenant=?6 AND source_id=?7 AND version=CAST(?8 AS INTEGER) AND (enabled<>CAST(?1 AS INTEGER) OR (?9='1' AND auto_case_queue_id IS NOT ?10))",
         &[
             j(enabled),
             j(&op.actor.identity),
@@ -401,6 +425,8 @@ pub(super) async fn set_enabled(
             j(&op.actor.tenant),
             j(key),
             number(version),
+            j(if intake_queue.is_some() { "1" } else { "0" }),
+            optional(intake_queue.flatten()),
         ],
     )?;
     commit(&db, op, &hash, stmt).await
@@ -820,7 +846,7 @@ pub(super) async fn intake_case(
          AND l.participant_source_id=e.participant_source_id \
          WHERE e.tenant=?1 AND e.source_id=?2 AND e.record_id=?3 AND e.channel=?5 \
          AND e.direction='inbound' AND e.disposition='advance' AND e.base_revision IS NULL \
-         AND s.enabled=1 AND s.adapter_identity=?4 AND e.actor_identity=?4 AND s.auto_case_queue_id IS NOT NULL",
+         AND s.enabled=1 AND s.version=e.source_version AND s.adapter_identity=?4 AND e.actor_identity=?4 AND s.auto_case_queue_id IS NOT NULL",
         &[
             j(&op.actor.tenant),
             j(source_id),

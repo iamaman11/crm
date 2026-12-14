@@ -63,6 +63,8 @@ message SetPhoneSourceEnabledRequest {
   string source_id = 1;
   bool enabled = 2;
   crm.core.v2.MutationPrecondition precondition = 3;
+  // Absent: preserve intake. Empty: disable intake. Otherwise: original Support queue.
+  optional string auto_case_queue_id = 4;
 }
 message SetPhoneSourceEnabledResponse {
   crm.core.v2.MutationReceipt receipt = 1;

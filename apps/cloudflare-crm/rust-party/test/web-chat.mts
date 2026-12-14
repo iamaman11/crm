@@ -645,7 +645,29 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   const intakeEntry=(await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId:groupId,page:{pageSize:100}})).body.entries.find(e=>e.providerEventId===incoming.providerEventId);
   assert.equal(intakeEntry?.autoCaseId,autoCaseId);
   assert.equal((await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId:groupId})).body.thread?.caseId,undefined);
-  console.log(JSON.stringify({event:"crm.wave10.p378-web-chat-intake",result:"PASS",original_case_owner:true,original_message:true,replay_one_case:true,source_queue:true,physical_provider:false}));
+  const disableIntake={sourceId:groupSource,enabled:true,autoCaseQueueId:"",precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.setWebChatSourceEnabled,viewer,disableIntake)).status,403);
+  const off=await fixtureRpc(dispatch,rpc.setWebChatSourceEnabled,admin,disableIntake);
+  assert.equal(off.body.receipt?.resourceVersion,2n);
+  assert.equal((await fixtureRpc(dispatch,rpc.setWebChatSourceEnabled,admin,disableIntake)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.setWebChatSourceEnabled,admin,{...disableIntake,autoCaseQueueId:intakeQueue})).status,409);
+  const settings=()=>fixtureRpc(dispatch,rpc.listWebChatSources,viewer,{page:{pageSize:100}});
+  assert.equal((await settings()).body.sources.find(s=>s.sourceId===groupSource)?.autoCaseQueueId,undefined);
+  const offVersion=(await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId:groupId})).body.thread!.version;
+  const offEvent={...incoming,sourceVersion:2n,providerEventId:"p378-off-event",providerSequence:5n,
+    event:message("p378-off-message",O.VISITOR,"Intake disabled"),precondition:{idempotencyKey:randomUUID(),expectedVersion:offVersion}};
+  assert.equal((await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,offEvent)).body.autoCaseId,undefined);
+  const configure={sourceId:groupSource,enabled:true,autoCaseQueueId:intakeQueue,precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.setWebChatSourceEnabled,admin,{...configure,autoCaseQueueId:"missing-queue"})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.setWebChatSourceEnabled,admin,{...configure,precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}})).status,409);
+  assert.equal((await fixtureRpc(dispatch,rpc.setWebChatSourceEnabled,admin,configure)).body.receipt?.resourceVersion,3n);
+  assert.equal((await settings()).body.sources.find(s=>s.sourceId===groupSource)?.autoCaseQueueId,intakeQueue);
+  const onVersion=(await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId:groupId})).body.thread!.version;
+  const onEvent={...incoming,sourceVersion:3n,providerEventId:"p378-on-event",providerSequence:6n,
+    event:message("p378-on-message",O.VISITOR,"Intake enabled again"),precondition:{idempotencyKey:randomUUID(),expectedVersion:onVersion}};
+  assert.ok((await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,onEvent)).body.autoCaseId);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant=? AND communication_source_id=?","tenant-a",groupSource),[{n:2}]);
+  console.log(JSON.stringify({event:"crm.wave10.p378-web-chat-intake",result:"PASS",original_case_owner:true,original_message:true,replay_one_case:true,source_queue:true,versioned_configuration:true,physical_provider:false}));
   console.log(JSON.stringify({event:"crm.wave10.p379-web-chat-group",result:"PASS",same_thread:true,distinct_participants:true,immutable_mode:true,scoped_history:true,unaddressed_group_reply_denied:true,addressed_reply:true,physical_provider:false}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.native-web-chat-ingress",result:"PASS",signed_site:true,encrypted_transcript:true,dedup:true,out_of_order:true,handoff:true,assignment:true,read:true,common_inbox:true,search:true,rollback:true,source_revoke:true,physical_provider:false}));

@@ -7,6 +7,7 @@ import {allMembers,humanMember} from "./memberCatalog";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {telegramHref,phoneHref,serviceHref,type PhoneSelection} from "./routes";
 import {allQueues} from "./supportQueueCatalog";
+import {SourceIntakeEditor} from "./SourceIntakeEditor";
 import {navigateTo} from "./navigation";
 import styles from "./TelegramScreen.module.css";
 import {GroupParticipantLink} from "./GroupParticipantLink";
@@ -82,6 +83,13 @@ function SourceControl({source,refresh}:{source:PhoneSource;refresh:Refresh}){
   return <>
     <p>{channel(source.channel)} · {source.enabled?"Приём разрешён":"Приём остановлен"}</p>
     <p>Автоматическое создание обращений: {source.autoCaseQueueId??"отключено"}</p>
+    <SourceIntakeEditor key={source.version.toString()} queueId={source.autoCaseQueueId}
+      locked={mutation.busy||mutation.pending} onChange={()=>mutation.changed()} onSave={queue=>{
+        void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.phoneChannels.setPhoneSourceEnabled>[0])=>api.phoneChannels.setPhoneSourceEnabled(input),{
+          sourceId:source.sourceId,enabled:source.enabled,autoCaseQueueId:queue,
+          precondition:{idempotencyKey:mutation.key,expectedVersion:source.version},
+        },source.sourceId),refresh);
+      }}/>
     <Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>{
       void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.phoneChannels.setPhoneSourceEnabled>[0])=>api.phoneChannels.setPhoneSourceEnabled(input),{
         sourceId:source.sourceId,enabled:!source.enabled,precondition:{idempotencyKey:mutation.key,expectedVersion:source.version},
