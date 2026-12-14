@@ -1527,7 +1527,7 @@ type RuleDraftInput=Parameters<typeof api.automations.putAutomationRule>[0];
 // Publish a status-only revision from the exact readback, not from editor
 // state or reconstructed condition labels. The original owner validates CAS,
 // authority, references and receipts as for any other publication.
-function ruleDefinitionInput(rule:AutomationRule):RuleDraftInput {
+function ruleDefinitionInput(rule:AutomationRule) {
   return {
     ruleId:rule.ruleId,trigger:rule.trigger,enabled:rule.enabled,retired:rule.retired,
     taskSubject:rule.taskSubject,taskPriority:rule.taskPriority,assigneeEmail:rule.assigneeEmail,ownerTeamId:rule.ownerTeamId,dueAfterSeconds:rule.dueAfterSeconds,reminderAfterSeconds:rule.reminderAfterSeconds,
@@ -1542,7 +1542,7 @@ function ruleDefinitionInput(rule:AutomationRule):RuleDraftInput {
     scheduleCalendarFrequency:rule.scheduleCalendarFrequency,scheduleCalendarInterval:rule.scheduleCalendarInterval,
     scheduleCalendarCount:rule.scheduleCalendarCount,scheduleTimezone:rule.scheduleTimezone,
     scheduleLocalStart:rule.scheduleLocalStart,importAccountId:rule.importAccountId
-  };
+  } satisfies RuleDraftInput;
 }
 function lifecycleInput(rule:AutomationRule,key:string,retire=false):RuleDraftInput {
   return {...ruleDefinitionInput(rule),enabled:!retire&&!rule.enabled,retired:retire,
