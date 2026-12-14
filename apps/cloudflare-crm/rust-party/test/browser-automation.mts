@@ -464,7 +464,13 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await expect(page.getByLabel("Название новой задачи",{exact:true})).toHaveValue(autoTitle);
    await expect(page.getByLabel("Приоритет создаваемой задачи",{exact:true})).toHaveValue(String(TaskPriority.URGENT));
    await expect(page.getByLabel("Назначить сотруднику или команде",{exact:true})).toHaveValue(automationOwner);
+   const templateAttempts=page.getByLabel("Число попыток (0 — стандартные 5)",{exact:true});
+   const templateBackoff=page.getByLabel("Начальная задержка повтора (секунды, 0 — стандартные 5)",{exact:true});
+   await expect(templateAttempts).toBeDisabled();
+   await expect(templateBackoff).toBeDisabled();
    await page.getByRole("button",{name:"Отвязать шаблон",exact:true}).click();
+   await expect(templateAttempts).toBeEnabled();
+   await expect(templateBackoff).toBeEnabled();
    await expect(page.getByLabel("Название новой задачи",{exact:true})).toBeEnabled();
    await page.getByLabel("Название новой задачи",{exact:true}).fill(autoTitle+" clone");
    await page.getByText("Повторно использовать опубликованную группу",{exact:true}).click();

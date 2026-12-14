@@ -257,7 +257,8 @@ message AutomationRule {
   int64 reminder_after_seconds = 26;
   // Exactly one owner: employee email or existing Access team.
   string owner_team_id = 27;
-  // Optional exact published action graph template; materialized primary fields and all nodes must match.
+  // Optional exact published action graph template. Primary fields, inherited
+  // retry defaults and all explicit nodes must match the pinned revision.
   string action_source_rule_id = 28;
   int64 action_source_version = 29;
   AutomationProcessMetadata process_metadata = 30;
@@ -321,7 +322,8 @@ message PutAutomationRuleRequest {
   int64 reminder_after_seconds = 26;
   // Exactly one owner: employee email or existing Access team.
   string owner_team_id = 27;
-  // Optional exact published action graph template; materialized primary fields and all nodes must match.
+  // Optional exact published action graph template. Primary fields, inherited
+  // retry defaults and all explicit nodes must match the pinned revision.
   string action_source_rule_id = 28;
   int64 action_source_version = 29;
   AutomationProcessMetadata process_metadata = 30;

@@ -1200,6 +1200,7 @@ function ImportActionTemplate({ruleId,pending,onImport,locale}:{ruleId:string;pe
     {source&&<>
       <p>{source.ruleId} · v{source.version.toString()} · {source.taskSubject} · {source.ownerTeamId||source.assigneeEmail} · {tr(actionPriorityLabel(source.taskPriority))} · {source.dueAfterSeconds.toString()} / {source.reminderAfterSeconds.toString()}</p>
       <p>{tr("Действия шаблона")}: {(source.omitPrimaryTask?0:1)+source.draftActions.length}</p>
+      <p>{tr("Число попыток (0 — стандартные 5)")}: {source.retryAttemptLimit.toString()} · {tr("Начальная задержка повтора (секунды, 0 — стандартные 5)")}: {source.retryDelaySeconds.toString()}</p>
       {source.draftActions.map(node=><p key={node.key}>{node.key} · {node.subject} · {node.dependsOn.join(", ")}</p>)}
       {source.actionSourceRuleId?<p>{tr("Вложенные шаблоны не поддерживаются.")}</p>:
         <Button type="button" variant="secondary" disabled={pending||query.busy} onClick={()=>onImport(source)}>{tr("Использовать действие")}</Button>}
@@ -2581,6 +2582,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
             <ImportActionTemplate key={editing?.ruleId??draftId} ruleId={editing?.ruleId??draftId} pending={pending} locale={locale} onImport={rule=>{
               setActionSource({ruleId:rule.ruleId,version:rule.version});setSubject(rule.taskSubject);setOmitPrimaryTask(rule.omitPrimaryTask);setTaskPriority(rule.taskPriority||TaskPriority.HIGH);
               setAssignee(rule.ownerTeamId?"team:"+rule.ownerTeamId:rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));setReminderDelay(String(rule.reminderAfterSeconds));
+              setAttemptLimit(String(rule.retryAttemptLimit));setRetryDelay(String(rule.retryDelaySeconds));
               setDraftActions(actionGraphDraft(rule));changedRule();
             }}/>}
           <label><input type="checkbox" checked={!omitPrimaryTask} disabled={pending||!!actionSource} onChange={event=>{const omit=!event.target.checked;setOmitPrimaryTask(omit);if(omit)setDraftActions(old=>old.map(node=>({...node,dependencies:dependencyKeys(node.dependencies).filter(key=>key!=="primary").join(", ")})));changedRule();}}/> {tr("Создавать основную задачу")}</label>
@@ -2766,9 +2768,9 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           </>}
           </div>
           <div id="automation-edit-retry" tabIndex={-1}>
-          <TextField label={tr("Число попыток (0 — стандартные 5)")} type="number" value={attemptLimit} required
+          <TextField label={tr("Число попыток (0 — стандартные 5)")} type="number" value={attemptLimit} required disabled={!!actionSource}
             onChange={e=>{setAttemptLimit(e.target.value);changedRule();}}/>
-          <TextField label={tr("Начальная задержка повтора (секунды, 0 — стандартные 5)")} type="number" value={retryDelay} required
+          <TextField label={tr("Начальная задержка повтора (секунды, 0 — стандартные 5)")} type="number" value={retryDelay} required disabled={!!actionSource}
             onChange={e=>{setRetryDelay(e.target.value);changedRule();}}/>
           </div>
           <fieldset id="automation-edit-conditions" tabIndex={-1} style={{minInlineSize:0}}>

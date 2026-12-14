@@ -3083,6 +3083,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      const before=await simulationCounts();
      for(const invalid of [{...candidate,draftActions:[]},
        {...candidate,draftActions:[{...candidate.draftActions[0],subject:"tampered"}]},
+       {...candidate,retryAttemptLimit:1n},{...candidate,retryDelaySeconds:17n},
        {...candidate,actionSourceVersion:2n}]){
        assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:invalid,baseVersion:0n})).status,400);
        assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...invalid,precondition:key("invalid-graph-template")})).status,400);
@@ -3092,13 +3093,17 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal(saved.status,200,formatRpcFailure(saved));
      assert.equal(saved.body.rule?.actionSourceVersion,1n);
      assert.deepEqual(saved.body.rule?.draftActions,serialPublished.body.rule?.draftActions);
+     assert.equal(saved.body.rule?.retryAttemptLimit,serialPublished.body.rule?.retryAttemptLimit);
+     assert.equal(saved.body.rule?.retryDelaySeconds,serialPublished.body.rule?.retryDelaySeconds);
      const plan=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,interactionId:sourceId});
      assert.equal(plan.status,200,formatRpcFailure(plan));
-     assert.deepEqual(plan.body.hypotheticalEffects.map(node=>[node.key,node.subject,node.assigneeEmail,node.dueAfterSeconds,node.reminderAfterSeconds]),serialPlan.body.hypotheticalEffects.map(node=>[node.key,node.subject,node.assigneeEmail,node.dueAfterSeconds,node.reminderAfterSeconds]));
+     const templateEffects=(effects:typeof serialPlan.body.hypotheticalEffects)=>effects.map(node=>[node.key,node.subject,node.assigneeEmail,node.dueAfterSeconds,node.reminderAfterSeconds,node.attemptLimit,node.retryDelaySeconds]);
+     assert.deepEqual(templateEffects(plan.body.hypotheticalEffects),templateEffects(serialPlan.body.hypotheticalEffects));
      const ran=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,{ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("reused-graph-run")});
      assert.equal(ran.status,200,formatRpcFailure(ran));
      assert.equal(ran.body.run?.status,2);
      assert.deepEqual(ran.body.run?.actionEvidence.map(node=>node.taskId),plan.body.hypotheticalEffects.map(node=>node.taskId));
+     assert.deepEqual(ran.body.run?.actionEvidence.map(node=>[node.attemptLimit,node.retryDelaySeconds]),plan.body.hypotheticalEffects.map(node=>[node.attemptLimit,node.retryDelaySeconds]));
      for(const effect of ran.body.run?.actionEvidence??[]){
        assert.ok(effect.confirmedRequestId);
        const [receipt]=await sql("SELECT r.original_request_id,r.digest,c.confirmed_at_unix_millis FROM crm_activity_automation_action_intents i JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key JOIN crm_activity_automation_action_confirmations c ON c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=i.action_number WHERE i.tenant=? AND i.effect_key=?","tenant-a",effect.taskId);

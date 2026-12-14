@@ -1662,6 +1662,8 @@ async fn validate_dependencies(
             || original.owner_team_id != input.owner_team_id
             || original.due_after_seconds != input.due_after_seconds
             || original.reminder_after_seconds != input.reminder_after_seconds
+            || original.retry_attempt_limit != input.retry_attempt_limit
+            || original.retry_delay_seconds != input.retry_delay_seconds
             || draft_actions(&original.draft_actions_json)?
                 != draft_actions(&input.draft_actions_json)?
         {
