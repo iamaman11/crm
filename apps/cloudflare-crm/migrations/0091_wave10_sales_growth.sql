@@ -789,23 +789,30 @@ END;
 CREATE VIEW crm_sales_campaign_lineage AS
  SELECT tenant,campaign_id,campaign_version,party_id,account_id,kind,occurred_at,
   'event:'||source_system||':'||source_record_id AS fact_id,source_system,source_record_id,
-  request_id,NULL AS enrollment_id,NULL AS task_id,NULL AS deal_id,buying_group_id,buying_group_version
+  request_id,NULL AS enrollment_id,NULL AS task_id,NULL AS deal_id,buying_group_id,buying_group_version,
+  NULL AS won_close_version,NULL AS won_close_current,NULL AS won_close_fact
  FROM crm_sales_campaign_events
  UNION ALL
  SELECT e.tenant,e.campaign_id,e.campaign_version,e.party_id,e.account_id,'enrolled',e.started_at,
-  'enrollment:'||e.id,'crm.sales.cadence',e.id,h.request_id,e.id,NULL,e.deal_id,NULL,NULL
+  'enrollment:'||e.id,'crm.sales.cadence',e.id,h.request_id,e.id,NULL,e.deal_id,NULL,NULL,NULL,NULL,NULL
  FROM crm_sales_cadence_enrollments e JOIN crm_sales_cadence_enrollment_events h
  ON h.tenant=e.tenant AND h.enrollment_id=e.id AND h.version=1 WHERE e.campaign_id IS NOT NULL
  UNION ALL
  SELECT e.tenant,e.campaign_id,e.campaign_version,e.party_id,e.account_id,'task_prepared',json_extract(r.state,'$.created_at_unix_nanos'),
-  'task:'||f.task_id,'crm.activities.task',f.task_id,f.task_request_id,e.id,f.task_id,e.deal_id,NULL,NULL
+  'task:'||f.task_id,'crm.activities.task',f.task_id,f.task_request_id,e.id,f.task_id,e.deal_id,NULL,NULL,NULL,NULL,NULL
  FROM crm_sales_cadence_enrollments e JOIN crm_purpose_contact_intents i ON i.tenant=e.tenant AND i.cadence_enrollment_id=e.id
  JOIN crm_purpose_contact_effects f ON f.tenant=i.tenant AND f.intent_id=i.id
  JOIN crm_activity_task_receipts r ON r.tenant=f.tenant AND r.key=f.task_id AND r.original_request_id=f.task_request_id
  WHERE e.campaign_id IS NOT NULL
  UNION ALL
  SELECT e.tenant,e.campaign_id,e.campaign_version,e.party_id,e.account_id,'deal_won',d.occurred_at_unix_nanos,
-  'deal:'||d.deal_id||':'||d.deal_version,'crm.sales.deal',d.deal_id||':'||d.deal_version,d.request_id,e.id,NULL,d.deal_id,NULL,NULL
+  'deal:'||d.deal_id||':'||d.deal_version,'crm.sales.deal',d.deal_id||':'||d.deal_version,d.request_id,e.id,NULL,d.deal_id,NULL,NULL,
+  d.deal_version,
+  NOT EXISTS(SELECT 1 FROM crm_sales_deal_events later WHERE later.tenant=d.tenant
+    AND later.deal_id=d.deal_id AND later.deal_version>d.deal_version
+    AND later.action IN ('closed','reopened')),
+  CASE WHEN json_extract(d.commercial_close_fact,'$.account_id')=e.account_id
+    THEN d.commercial_close_fact END
  FROM crm_sales_deal_events d JOIN crm_sales_cadence_enrollments e ON e.tenant=d.tenant AND e.deal_id=d.deal_id
  WHERE e.campaign_id IS NOT NULL AND d.action='closed' AND d.status='won' AND d.occurred_at_unix_nanos>=e.started_at
  AND e.id=(SELECT x.id FROM crm_sales_cadence_enrollments x WHERE x.tenant=e.tenant AND x.campaign_id=e.campaign_id

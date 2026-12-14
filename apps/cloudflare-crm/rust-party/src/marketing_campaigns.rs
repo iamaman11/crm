@@ -655,6 +655,9 @@ pub(super) struct Lineage {
     pub deal_id: Option<String>,
     pub buying_group_id: Option<String>,
     pub buying_group_version: Option<String>,
+    pub won_close_version: Option<String>,
+    pub won_close_current: Option<i64>,
+    pub won_close_fact: Option<String>,
 }
 impl Lineage {
     pub fn campaign_version(&self) -> Result<i64> {
@@ -662,6 +665,35 @@ impl Lineage {
     }
     pub fn occurred_at(&self) -> Result<i64> {
         self.occurred_at.parse().map_err(|_| storage())
+    }
+    pub fn won_version(&self) -> Result<Option<i64>> {
+        self.won_close_version
+            .as_ref()
+            .map(|value| value.parse().map_err(|_| storage()))
+            .transpose()
+    }
+    pub fn won_amount(&self) -> Result<Option<Budget>> {
+        let Some(raw) = &self.won_close_fact else {
+            return Ok(None);
+        };
+        let fact: crm_sales::CommercialCloseFact =
+            serde_json::from_str(raw).map_err(|_| storage())?;
+        fact.validate().map_err(|_| storage())?;
+        if self.won_version()? != Some(fact.close_version)
+            || fact.outcome != crm_sales::DealStatus::Won
+            || fact.account_id.as_deref() != Some(self.account_id.as_str())
+            || fact.closed_at_unix_nanos != self.occurred_at()?
+        {
+            return Err(storage());
+        }
+        fact.amount
+            .map(|amount| {
+                Ok(Budget {
+                    currency: amount.currency_code,
+                    minor_units: amount.minor_units.parse().map_err(|_| storage())?,
+                })
+            })
+            .transpose()
     }
 }
 pub(super) struct LineageScope<'a> {
@@ -775,6 +807,9 @@ pub(super) struct CohortSummary {
     pub enrolled_accounts: u32,
     pub task_prepared_accounts: u32,
     pub linked_won_accounts: u32,
+    pub current_linked_won_deals: u32,
+    pub current_linked_won_unknown_amount_deals: u32,
+    pub current_linked_won_values_json: String,
 }
 pub(super) async fn cohort_summary(
     db: &D1Database,
@@ -788,13 +823,24 @@ pub(super) async fn cohort_summary(
     bind(db, "WITH groups(cohort) AS (VALUES('control'),('treatment'),('suppressed')),
       members AS (SELECT json_extract(m.value,'$.cohort') cohort,json_extract(m.value,'$.source.account_id') account_id,json_extract(m.value,'$.source.party_id') party_id
        FROM crm_sales_marketing_campaigns c,json_each(c.state,'$.members') m WHERE c.tenant=?1 AND c.campaign_id=?2 AND c.version=CAST(?3 AS INTEGER)),
-      facts AS (SELECT account_id,kind FROM crm_sales_campaign_lineage WHERE tenant=?1 AND campaign_id=?2 AND campaign_version=CAST(?3 AS INTEGER))
+      facts AS (SELECT account_id,kind,deal_id,won_close_version,won_close_current,won_close_fact FROM crm_sales_campaign_lineage WHERE tenant=?1 AND campaign_id=?2 AND campaign_version=CAST(?3 AS INTEGER)),
+      current_wins AS (SELECT DISTINCT m.cohort,f.deal_id,f.won_close_version,
+       json_extract(f.won_close_fact,'$.amount.currency_code') currency,
+       json_extract(f.won_close_fact,'$.amount.minor_units') minor_units
+       FROM members m JOIN facts f ON f.account_id=m.account_id
+       WHERE f.kind='deal_won' AND f.won_close_current=1),
+      money AS (SELECT cohort,currency,SUM(CAST(minor_units AS INTEGER)) amount
+       FROM current_wins WHERE currency IS NOT NULL AND minor_units IS NOT NULL GROUP BY cohort,currency)
       SELECT g.cohort,COUNT(DISTINCT m.account_id) accounts,
        COUNT(DISTINCT CASE WHEN f.kind='registered' THEN m.account_id END) registered_accounts,
        COUNT(DISTINCT CASE WHEN f.kind='attended' THEN m.account_id END) attended_accounts,
        COUNT(DISTINCT CASE WHEN f.kind='enrolled' THEN m.account_id END) enrolled_accounts,
        COUNT(DISTINCT CASE WHEN f.kind='task_prepared' THEN m.account_id END) task_prepared_accounts,
-       COUNT(DISTINCT CASE WHEN f.kind='deal_won' THEN m.account_id END) linked_won_accounts
+       COUNT(DISTINCT CASE WHEN f.kind='deal_won' THEN m.account_id END) linked_won_accounts,
+       (SELECT COUNT(*) FROM current_wins w WHERE w.cohort=g.cohort) current_linked_won_deals,
+       (SELECT COUNT(*) FROM current_wins w WHERE w.cohort=g.cohort AND (w.currency IS NULL OR w.minor_units IS NULL)) current_linked_won_unknown_amount_deals,
+       (SELECT json_group_array(json_object('currency_code',currency,'minor_units',CAST(amount AS TEXT)))
+        FROM (SELECT currency,amount FROM money WHERE cohort=g.cohort ORDER BY currency)) current_linked_won_values_json
       FROM groups g LEFT JOIN members m ON m.cohort=g.cohort LEFT JOIN facts f ON f.account_id=m.account_id
       GROUP BY g.cohort ORDER BY CASE g.cohort WHEN 'control' THEN 0 WHEN 'treatment' THEN 1 ELSE 2 END",
       &[j(tenant),j(campaign),n(version)]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<CohortSummary>().map_err(|_|storage())
@@ -806,7 +852,7 @@ pub(super) struct Attribution {
     pub last: Option<Lineage>,
     pub count: u32,
 }
-const LINEAGE_FIELDS: &str = "fact_id,campaign_id,CAST(campaign_version AS TEXT) campaign_version,party_id,account_id,kind,CAST(occurred_at AS TEXT) occurred_at,source_system,source_record_id,request_id,enrollment_id,task_id,deal_id,buying_group_id,CAST(buying_group_version AS TEXT) buying_group_version";
+const LINEAGE_FIELDS: &str = "fact_id,campaign_id,CAST(campaign_version AS TEXT) campaign_version,party_id,account_id,kind,CAST(occurred_at AS TEXT) occurred_at,source_system,source_record_id,request_id,enrollment_id,task_id,deal_id,buying_group_id,CAST(buying_group_version AS TEXT) buying_group_version,CAST(won_close_version AS TEXT) won_close_version,won_close_current,won_close_fact";
 pub(super) async fn deal_attribution(
     db: &D1Database,
     tenant: &str,

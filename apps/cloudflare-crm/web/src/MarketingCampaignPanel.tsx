@@ -80,6 +80,7 @@ function CohortSummary({id,version}:{id:string;version:bigint}){
     <QueryNotice query={q}/><Button variant="secondary" onClick={()=>void q.reload().catch(()=>{})}>Обновить показатели</Button>
     {q.data?.cohorts.map(c=><Card key={c.cohort} title={cohortNames[c.cohort]??"Неизвестная группа"}>
       <p>Аккаунты: {c.accounts} · зарегистрированы: {c.registeredAccounts} · посетили: {c.attendedAccounts} · зачислены: {c.enrolledAccounts} · задачи подготовлены: {c.taskPreparedAccounts} · связанные выигранные сделки: {c.linkedWonAccounts}</p>
+      <p>Действующие связанные выигрыши: {c.currentLinkedWonDeals} · сумма неизвестна у {c.currentLinkedWonUnknownAmountDeals}. {c.currentLinkedWonValues.map(value=>String(value.minorUnits)+" "+value.currencyCode).join(" · ")||"Нет известных сумм"}. Мин. единицы валют; не выручка и не причинная атрибуция.</p>
       <CohortFacts id={id} version={version} cohort={c.cohort}/>
     </Card>)}
   </section>;

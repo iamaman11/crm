@@ -254,6 +254,12 @@ fn lineage_projection(v: owner::Lineage) -> Outcome<wire::CampaignLineageFact> {
     use wire::CampaignLineageKind as K;
     let campaign_version = v.campaign_version()?;
     let occurred_at_unix_nanos = v.occurred_at()?;
+    let won_deal_version = v.won_version()?;
+    let won_close_amount = v.won_amount()?.map(|amount| core_v2::ExactMoney {
+        currency_code: amount.currency,
+        minor_units: amount.minor_units,
+        ..Default::default()
+    });
     let kind = match v.kind.as_str() {
         "registered" => K::CAMPAIGN_LINEAGE_KIND_REGISTERED,
         "attended" => K::CAMPAIGN_LINEAGE_KIND_ATTENDED,
@@ -276,6 +282,9 @@ fn lineage_projection(v: owner::Lineage) -> Outcome<wire::CampaignLineageFact> {
         enrollment_id: v.enrollment_id,
         task_id: v.task_id,
         deal_id: v.deal_id,
+        won_deal_version,
+        won_close_current: v.won_close_current.map(|value| value == 1),
+        won_close_amount: won_close_amount.into(),
         buying_group_relationship: buying_group_ref(v.buying_group_id, v.buying_group_version)?
             .into(),
         ..Default::default()
@@ -445,6 +454,27 @@ impl wire::MarketingCampaignService for MarketingCampaignV2Service {
                     "suppressed" => C::CAMPAIGN_COHORT_SUPPRESSED,
                     _ => return Err(invalid()),
                 };
+                #[derive(serde::Deserialize)]
+                struct CurrencyTotal {
+                    currency_code: String,
+                    minor_units: String,
+                }
+                let values: Vec<CurrencyTotal> =
+                    serde_json::from_str(&r.current_linked_won_values_json).map_err(|_| {
+                        ConnectError::unavailable("SALES_CAMPAIGN_MONEY_INVALID")
+                    })?;
+                let current_linked_won_values = values
+                    .into_iter()
+                    .map(|value| {
+                        Ok(core_v2::ExactMoney {
+                            currency_code: value.currency_code,
+                            minor_units: value.minor_units.parse().map_err(|_| {
+                                ConnectError::unavailable("SALES_CAMPAIGN_MONEY_INVALID")
+                            })?,
+                            ..Default::default()
+                        })
+                    })
+                    .collect::<Outcome<Vec<_>>>()?;
                 Ok(wire::CampaignCohortSummary {
                     cohort: cohort.into(),
                     accounts: r.accounts,
@@ -453,6 +483,9 @@ impl wire::MarketingCampaignService for MarketingCampaignV2Service {
                     enrolled_accounts: r.enrolled_accounts,
                     task_prepared_accounts: r.task_prepared_accounts,
                     linked_won_accounts: r.linked_won_accounts,
+                    current_linked_won_deals: r.current_linked_won_deals,
+                    current_linked_won_unknown_amount_deals: r.current_linked_won_unknown_amount_deals,
+                    current_linked_won_values,
                     ..Default::default()
                 })
             })

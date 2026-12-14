@@ -241,6 +241,10 @@ message CampaignLineageFact {
   optional string task_id = 12;
   optional string deal_id = 13;
   CampaignEditionRef buying_group_relationship = 14;
+  // Only for the original won event; absent amount means unknown, not zero.
+  optional int64 won_deal_version = 15;
+  optional bool won_close_current = 16;
+  crm.core.v2.ExactMoney won_close_amount = 17;
 }
 message ListCampaignLineageRequest {
   string campaign_id = 1;
@@ -267,6 +271,11 @@ message CampaignCohortSummary {
   uint32 enrolled_accounts = 5;
   uint32 task_prepared_accounts = 6;
   uint32 linked_won_accounts = 7;
+  // Current unreversed linked closes within this exact edition, not revenue
+  // credited to marketing. A later reopen removes the current monetary effect.
+  uint32 current_linked_won_deals = 8;
+  uint32 current_linked_won_unknown_amount_deals = 9;
+  repeated crm.core.v2.ExactMoney current_linked_won_values = 10;
 }
 message GetCampaignCohortSummaryRequest {
   string campaign_id = 1;
