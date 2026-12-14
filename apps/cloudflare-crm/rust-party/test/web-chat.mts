@@ -691,8 +691,21 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
   assert.equal(recoveredReplay.body.autoCaseOriginalRequestId,recoveredReplay.body.receipt?.originalRequestId,"Recovery preserves original ingress correlation");
   assert.equal(recoveredReplay.body.receipt?.replayed,true);
   // A later customer link may not create an intake from a previously unlinked observation.
-  const unlinkedPins=await sql("SELECT COUNT(*) n FROM crm_web_chat_events WHERE tenant=? AND source_id=? AND provider_event_id IN ('group-event-1','group-event-2') AND intake_contact_version IS NOT NULL","tenant-a",groupSource);
+  const unlinkedPins=await sql("SELECT COUNT(*) n FROM crm_web_chat_events WHERE tenant=? AND source_id=? AND provider_event_id IN ('group-event-1','group-event-2','group-handoff') AND intake_contact_version IS NOT NULL","tenant-a",groupSource);
   assert.deepEqual(unlinkedPins,[{n:0}]);
+  const beforeHandoff=(await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId:groupId})).body.thread!.version;
+  const verifiedHandoff={...recoveryEvent,providerEventId:"p378-handoff-verified",providerSequence:8n,
+    event:{case:"handoff" as const,value:{}},precondition:{idempotencyKey:randomUUID(),expectedVersion:beforeHandoff}};
+  const handoffCase=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,verifiedHandoff);
+  assert.ok(handoffCase.body.autoCaseId);
+  assert.equal((await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,verifiedHandoff)).body.autoCaseId,handoffCase.body.autoCaseId);
+  const handedOff=(await fixtureRpc(dispatch,CaseService.method.getCase,viewer,{caseId:handoffCase.body.autoCaseId})).body.case;
+  assert.equal(handedOff?.partyId,partyId);assert.equal(handedOff?.queueId,intakeQueue);
+  const otherHandoff={...verifiedHandoff,participantSourceId:"visitor-1",providerEventId:"p378-handoff-unlinked",providerSequence:9n,
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:handoffCase.body.receipt!.resourceVersion}};
+  assert.equal((await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,otherHandoff)).body.autoCaseId,undefined);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant=? AND communication_source_id=?","tenant-a",groupSource),[{n:4}]);
+  console.log(JSON.stringify({event:"crm.wave10.p378-handoff-intake",result:"PASS",exact_participant:true,original_handoff:true,replay_one_case:true,unlinked_denied:true,physical_provider:false}));
   console.log(JSON.stringify({event:"crm.wave10.p378-web-chat-intake",result:"PASS",original_case_owner:true,original_message:true,replay_one_case:true,source_queue:true,versioned_configuration:true,scheduled_recovery:true,no_retroactive_link:true,physical_provider:false}));
   console.log(JSON.stringify({event:"crm.wave10.p379-web-chat-group",result:"PASS",same_thread:true,distinct_participants:true,immutable_mode:true,scoped_history:true,unaddressed_group_reply_denied:true,addressed_reply:true,physical_provider:false}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);

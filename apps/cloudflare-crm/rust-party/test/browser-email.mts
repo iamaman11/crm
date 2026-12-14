@@ -200,7 +200,13 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   const sourceCount=Number((await sql("SELECT (SELECT count(*) FROM crm_telegram_messages WHERE tenant=?1)+"+
     "(SELECT count(*) FROM crm_telegram_outbox WHERE tenant=?1)+"+
     "(SELECT count(*) FROM crm_email_observations WHERE tenant=?1)+"+
-    "(SELECT count(*) FROM crm_email_drafts WHERE tenant=?1) AS n",tenantA))[0]?.n);
+    "(SELECT count(*) FROM crm_email_current_drafts WHERE tenant=?1)+"+
+    "(SELECT count(*) FROM crm_web_chat_events WHERE tenant=?1 AND body_ciphertext IS NOT NULL)+"+
+    "(SELECT count(*) FROM crm_web_chat_replies WHERE tenant=?1)+"+
+    "(SELECT count(*) FROM crm_phone_records r JOIN crm_phone_record_bodies b ON b.tenant=r.tenant AND b.record_id=r.record_id WHERE r.tenant=?1 AND r.channel='sms')+"+
+    "(SELECT count(*) FROM crm_sms_replies WHERE tenant=?1) AS n",tenantA))[0]?.n);
+  // Upper bound across all eight original candidate kinds, including the
+  // newer Web Chat and phone owners. Authorization and dedup only reduce it.
   assert.ok(sourceCount>25);
   let pages=1;
   await expect(contentLink.or(empty).or(done)).toBeVisible();

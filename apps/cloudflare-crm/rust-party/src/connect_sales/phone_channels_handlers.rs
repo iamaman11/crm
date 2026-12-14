@@ -763,9 +763,10 @@ impl wire::PhoneChannelsService for PhoneChannelsV2Service {
             &input.source_id,
             input.enabled,
             expected.ok_or_else(|| error(owner::Error::Invalid))?,
-            input.auto_case_queue_id.as_deref().map(|queue| {
-                if queue.is_empty() { None } else { Some(queue) }
-            }),
+            input
+                .auto_case_queue_id
+                .as_deref()
+                .map(|queue| if queue.is_empty() { None } else { Some(queue) }),
         )
         .await
         .map_err(error)?;

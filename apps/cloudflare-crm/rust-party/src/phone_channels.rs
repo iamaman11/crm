@@ -299,8 +299,7 @@ impl Source {
         Channel::parse(&self.channel)
     }
 }
-const SOURCE_COLUMNS: &str =
-    "s.source_id,s.label,s.adapter_identity,s.auto_case_queue_id,s.channel,s.enabled,CAST(s.version AS TEXT) version";
+const SOURCE_COLUMNS: &str = "s.source_id,s.label,s.adapter_identity,s.auto_case_queue_id,s.channel,s.enabled,CAST(s.version AS TEXT) version";
 async fn source(db: &D1Database, actor: &Actor, key: &str) -> Result<Source> {
     id(key)?;
     let sql = format!(
@@ -841,11 +840,11 @@ pub(super) async fn recover_intake_case(
         Channel::Sms => CommunicationChannel::Sms,
         Channel::Telephony => CommunicationChannel::Telephony,
     };
-    let (case_id, key) = support_cases::communication_identity(tenant, channel, source_id, record_id);
-    if let Some((_, request_id)) =
-        support_cases::evidence(db, tenant, &key, "case", &case_id)
-            .await
-            .map_err(|_| Error::Storage)?
+    let (case_id, key) =
+        support_cases::communication_identity(tenant, channel, source_id, record_id);
+    if let Some((_, request_id)) = support_cases::evidence(db, tenant, &key, "case", &case_id)
+        .await
+        .map_err(|_| Error::Storage)?
     {
         return Ok(Some((case_id, request_id)));
     }

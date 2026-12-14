@@ -44,10 +44,14 @@ async fn pending(db: &D1Database, after: &Cursor) -> Result<Vec<Pending>> {
 /// The original signed event supplies the service identity and correlation ID.
 /// No synthetic HTTP request or independent Case executor is introduced.
 pub(super) async fn dispatch(db: &D1Database) -> Result<(u32, u32)> {
-    let mut after = bind(db, "SELECT channel,tenant,source_id,record_id FROM crm_communication_intake_cursor WHERE id=1", &[])?
-        .first::<Cursor>(None)
-        .await?
-        .unwrap_or_default();
+    let mut after = bind(
+        db,
+        "SELECT channel,tenant,source_id,record_id FROM crm_communication_intake_cursor WHERE id=1",
+        &[],
+    )?
+    .first::<Cursor>(None)
+    .await?
+    .unwrap_or_default();
     let mut rows = pending(db, &after).await?;
     if rows.is_empty() && !after.channel.is_empty() {
         bind(db, "DELETE FROM crm_communication_intake_cursor WHERE id=1 AND (channel,tenant,source_id,record_id)=(?1,?2,?3,?4)", &after.values())?
