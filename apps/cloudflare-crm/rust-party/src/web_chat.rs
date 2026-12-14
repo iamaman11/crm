@@ -719,7 +719,6 @@ pub(super) async fn intake_case(
         &db,
         &op.actor.tenant,
         &op.actor.identity,
-        op.request_id,
         source_id,
         &entry_id,
     )
@@ -730,7 +729,6 @@ pub(super) async fn recover_intake_case(
     db: &D1Database,
     tenant: &str,
     adapter: &str,
-    request_id: &str,
     source_id: &str,
     entry_id: &str,
 ) -> Result<Option<(String, String)>> {
@@ -750,10 +748,11 @@ pub(super) async fn recover_intake_case(
         party_id: String,
         contact_point_id: String,
         participant_source_id: String,
+        original_request_id: String,
     }
     let candidate = statement(
         db,
-        "SELECT s.auto_case_queue_id queue_id,l.party_id,l.contact_point_id,e.participant_source_id \
+        "SELECT s.auto_case_queue_id queue_id,l.party_id,l.contact_point_id,e.participant_source_id,e.request_id original_request_id \
          FROM crm_web_chat_events e JOIN crm_web_chat_sources s ON s.tenant=e.tenant AND s.source_id=e.source_id \
          JOIN crm_web_chat_participant_links l ON l.tenant=e.tenant AND l.source_id=e.source_id \
          AND l.participant_source_id=e.participant_source_id \
@@ -786,7 +785,7 @@ pub(super) async fn recover_intake_case(
         db,
         tenant,
         actor: adapter,
-        request_id,
+        request_id: &candidate.original_request_id,
         key: &key,
     };
     let saved = crate::support_cases::create_communication_case(

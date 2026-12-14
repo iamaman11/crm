@@ -26,7 +26,6 @@ struct Pending {
     #[serde(flatten)]
     cursor: Cursor,
     actor_identity: String,
-    request_id: String,
 }
 
 async fn pending(db: &D1Database, after: &Cursor) -> Result<Vec<Pending>> {
@@ -34,7 +33,7 @@ async fn pending(db: &D1Database, after: &Cursor) -> Result<Vec<Pending>> {
     values.push(JsValue::from_f64(BATCH));
     bind(
         db,
-        "SELECT channel,tenant,source_id,record_id,actor_identity,request_id FROM crm_communication_intake_pending WHERE (channel,tenant,source_id,record_id)>(?1,?2,?3,?4) ORDER BY channel,tenant,source_id,record_id LIMIT ?5",
+        "SELECT channel,tenant,source_id,record_id,actor_identity FROM crm_communication_intake_pending WHERE (channel,tenant,source_id,record_id)>(?1,?2,?3,?4) ORDER BY channel,tenant,source_id,record_id LIMIT ?5",
         &values,
     )?
     .all()
@@ -66,7 +65,6 @@ pub(super) async fn dispatch(db: &D1Database) -> Result<(u32, u32)> {
                 db,
                 &c.tenant,
                 &row.actor_identity,
-                &row.request_id,
                 &c.source_id,
                 &c.record_id,
             )
@@ -76,7 +74,6 @@ pub(super) async fn dispatch(db: &D1Database) -> Result<(u32, u32)> {
                 db,
                 &c.tenant,
                 &row.actor_identity,
-                &row.request_id,
                 &c.source_id,
                 &c.record_id,
                 if c.channel == "sms" {

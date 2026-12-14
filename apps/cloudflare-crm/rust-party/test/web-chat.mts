@@ -631,6 +631,7 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
     precondition:{idempotencyKey:randomUUID(),expectedVersion:intakeVersion}};
   const auto=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,incoming);
   assert.ok(auto.body.autoCaseId);assert.ok(auto.body.autoCaseOriginalRequestId);
+  assert.equal(auto.body.autoCaseOriginalRequestId,auto.body.receipt?.originalRequestId,"Case correlation is the original signed source request");
   const autoCaseId=auto.body.autoCaseId!;
   const autoCase=(await fixtureRpc(dispatch,CaseService.method.getCase,viewer,{caseId:autoCaseId})).body.case;
   assert.equal(autoCase?.partyId,partyId);assert.equal(autoCase?.queueId,intakeQueue);assert.equal(autoCase?.version,1n);
@@ -687,6 +688,7 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_communication_intake_pending WHERE tenant=? AND source_id=?","tenant-a",groupSource),[{n:0}]);
   const recoveredReplay=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,recoveryEvent);
   assert.equal(recoveredReplay.body.autoCaseId,recovered.autoCaseId);
+  assert.equal(recoveredReplay.body.autoCaseOriginalRequestId,recoveredReplay.body.receipt?.originalRequestId,"Recovery preserves original ingress correlation");
   assert.equal(recoveredReplay.body.receipt?.replayed,true);
   // A later customer link may not create an intake from a previously unlinked observation.
   const unlinkedPins=await sql("SELECT COUNT(*) n FROM crm_web_chat_events WHERE tenant=? AND source_id=? AND provider_event_id IN ('group-event-1','group-event-2') AND intake_contact_version IS NOT NULL","tenant-a",groupSource);

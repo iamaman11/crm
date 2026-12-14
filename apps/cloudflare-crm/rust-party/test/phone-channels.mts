@@ -682,6 +682,7 @@ export async function verifyPhoneChannels({dispatch,sql,runScheduled,admin,viewe
       observation:groupObservation("p378-record-"+groupChannel),precondition:pre()};
     const auto=await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,incoming);
     assert.ok(auto.body.autoCaseId);assert.ok(auto.body.autoCaseOriginalRequestId);
+    assert.equal(auto.body.autoCaseOriginalRequestId,auto.body.receipt?.originalRequestId,"Case correlation is the original signed source request");
     const autoCaseId=auto.body.autoCaseId!;
     const createdCase=(await fixtureRpc(dispatch,CaseService.method.getCase,viewer,{caseId:autoCaseId})).body.case;
     assert.equal(createdCase?.partyId,partyId);assert.equal(createdCase?.queueId,intakeQueue);
@@ -740,6 +741,7 @@ export async function verifyPhoneChannels({dispatch,sql,runScheduled,admin,viewe
     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_communication_intake_pending WHERE tenant=? AND source_id=?","tenant-a",groupSource),[{n:0}]);
     const recoveredReplay=await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,recoveryEvent);
     assert.equal(recoveredReplay.body.autoCaseId,recovered.autoCaseId);
+    assert.equal(recoveredReplay.body.autoCaseOriginalRequestId,recoveredReplay.body.receipt?.originalRequestId,"Recovery preserves original ingress correlation");
     assert.equal(recoveredReplay.body.receipt?.replayed,true);
     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_phone_events WHERE tenant=? AND source_id=? AND provider_event_id IN ('group-first','group-second') AND intake_contact_version IS NOT NULL","tenant-a",groupSource),[{n:0}]);
     console.log(JSON.stringify({event:"crm.wave10.p378-phone-intake",channel:groupChannel,result:"PASS",original_case_owner:true,one_case_per_record:true,status_replay:true,versioned_configuration:true,no_retroactive_case:true,scheduled_recovery:true,physical_provider:false}));
