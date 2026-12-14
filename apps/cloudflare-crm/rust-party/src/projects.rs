@@ -661,8 +661,13 @@ pub(super) async fn automation_target_version(
     if project.account_id != target.account_id {
         return Err(invalid("PROJECTS_AUTOMATION_ACCOUNT_MISMATCH"));
     }
-    let template =
-        get::<WorkTemplate>(db, tenant, &target.template_id, Some(target.template_version)).await?;
+    let template = get::<WorkTemplate>(
+        db,
+        tenant,
+        &target.template_id,
+        Some(target.template_version),
+    )
+    .await?;
     if !template.case_fields.is_empty() {
         return Err(invalid("PROJECTS_AUTOMATION_RECURRING_TEMPLATE_REQUIRED"));
     }

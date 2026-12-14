@@ -649,8 +649,7 @@ impl RunRow {
                                             value.validate_occurrence(
                                                 self.source_version,
                                                 &action.effect_key,
-                                            )
-                                                && value.target.project_id == action.resource_id
+                                            ) && value.target.project_id == action.resource_id
                                         })
                                     })
                             }
@@ -3258,9 +3257,7 @@ async fn validate_existing_targets(
                 .await
                 .map_err(|_| storage())?
                 .filter(|pipeline| !pipeline.archived)
-                .ok_or_else(|| {
-                    invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_TARGET_NOT_FOUND")
-                })?;
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_TARGET_NOT_FOUND"))?;
             if !pipeline
                 .stage(&advance.stage_id)
                 .is_some_and(|stage| !stage.archived)

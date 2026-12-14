@@ -3,8 +3,8 @@ use super::*;
 use crate::diagnostics;
 use crate::projects as owner;
 use crm_projects::{Owner, field_work as f, grant as g, project as p, scheduling as s};
-use proto::crm::projects::v2 as wire;
 use owner::ProjectIntent;
+use proto::crm::projects::v2 as wire;
 
 mod codec;
 use codec::*;
