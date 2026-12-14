@@ -276,6 +276,8 @@ impl member_wire::MemberService for MemberV2Service {
         let account_list_view_changed =
             current.values.account_list_views != candidate.account_list_views;
         let account_fields_changed = current.values.account_fields != candidate.account_fields;
+        let account_form_changed =
+            current.values.account_form_fields != candidate.account_form_fields;
         let process_fields_changed = current.values.process_text_field
             != candidate.process_text_field
             || current.values.process_number_field != candidate.process_number_field
@@ -337,6 +339,7 @@ impl member_wire::MemberService for MemberV2Service {
             account_record_layout_changed,
             account_list_view_changed,
             account_fields_changed,
+            account_form_changed,
             process_fields_changed,
             incompatible_active_rule_count,
             incompatible_active_rules,
@@ -804,6 +807,28 @@ fn workspace_input(
                 })
             })
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?,
+        account_form_fields: input
+            .account_form_fields
+            .iter()
+            .map(|field| {
+                use access_workspace::AccountFormFieldKind as Kind;
+                use member_wire::AccountFormFieldKind as Wire;
+                let kind = match field.kind {
+                    buffa::EnumValue::Known(Wire::ACCOUNT_FORM_FIELD_KIND_NAME) => Kind::Name,
+                    buffa::EnumValue::Known(Wire::ACCOUNT_FORM_FIELD_KIND_PRIMARY_PARTY) => {
+                        Kind::PrimaryParty
+                    }
+                    buffa::EnumValue::Known(Wire::ACCOUNT_FORM_FIELD_KIND_STATUS) => Kind::Status,
+                    _ => {
+                        return Err(ConnectError::invalid_argument("ACCESS_ACCOUNT_FORM_INVALID"));
+                    }
+                };
+                Ok(access_workspace::AccountFormField {
+                    kind,
+                    guidance: field.guidance.clone(),
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?,
         process_text_field: input.process_text_field.clone(),
         process_number_field: input.process_number_field.clone(),
         process_number_min: input.process_number_min,
@@ -881,6 +906,24 @@ fn workspace_values(values: access_workspace::Values) -> member_wire::WorkspaceS
                     text_max_length: field.text_max_length,
                     integer_min: field.integer_min,
                     integer_max: field.integer_max,
+                    ..Default::default()
+                }
+            })
+            .collect(),
+        account_form_fields: values
+            .account_form_fields
+            .into_iter()
+            .map(|field| {
+                use access_workspace::AccountFormFieldKind as Kind;
+                use member_wire::AccountFormFieldKind as Wire;
+                member_wire::AccountFormField {
+                    kind: match field.kind {
+                        Kind::Name => Wire::ACCOUNT_FORM_FIELD_KIND_NAME,
+                        Kind::PrimaryParty => Wire::ACCOUNT_FORM_FIELD_KIND_PRIMARY_PARTY,
+                        Kind::Status => Wire::ACCOUNT_FORM_FIELD_KIND_STATUS,
+                    }
+                    .into(),
+                    guidance: field.guidance,
                     ..Default::default()
                 }
             })

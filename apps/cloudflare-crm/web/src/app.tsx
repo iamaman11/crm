@@ -95,7 +95,7 @@ function App() {
     route.kind==="workday"?<WorkdayScreen key={route.day+"/"+route.mine+"/"+(route.teamId??"")} day={route.day} mine={route.mine} teamId={route.teamId??""}/>:
     route.kind==="accounts"?<AccountScreen workspace={workspace.data} registerBlocker={registerNavigationBlocker} filters={{search:route.search,status:route.status,cursor:route.cursor}}/>:
     route.kind==="account"?<AccountPage workspace={workspace.data} registerBlocker={registerNavigationBlocker} accountId={route.accountId}/>:
-    route.kind==="account-create"?<AccountCreatePage key={route.partyId} registerBlocker={registerNavigationBlocker} partyId={route.partyId}/>:
+    route.kind==="account-create"?<AccountCreatePage workspace={workspace.data} key={route.partyId} registerBlocker={registerNavigationBlocker} partyId={route.partyId}/>:
     route.kind==="deal"?<SalesScreen focusedDealId={route.dealId} focusedQuoteId={route.quoteId??""}/>:
     route.kind==="search"?<SearchScreen query={route.query} source={route.source??"all"} cursor={route.cursor??""}/>:
     route.kind==="not-found"?<><PageHeader title="Страница не найдена"/><a href="#accounts">К списку клиентов</a></>:

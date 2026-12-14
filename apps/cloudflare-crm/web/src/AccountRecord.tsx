@@ -1,6 +1,6 @@
 import {useCallback,useState} from "react";
 import {Button,FormGrid,SelectField,TextField} from "@ultimate-crm/ui";
-import {AccountSectionKind,AccountStatus,TaskStatus} from "@ultimate-crm/client/cloudflare";
+import {AccountFormFieldKind,AccountSectionKind,AccountStatus,TaskStatus} from "@ultimate-crm/client/cloudflare";
 import type {Account,AccountOverview,Deal,Party,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
 import {api,field,dateText,newId} from "./api";
 import {enumValue} from "./enumFields";
@@ -14,7 +14,7 @@ import {AccountBusinessSections} from "./AccountBusinessSections";
 import {telegramHref} from "./routes";
 import {allOwners,ownerLabel} from "./ownerCatalog";
 import {AccountSalesAssignment} from "./SalesCoverage";
-import {accountSections,accountSectionLabel,accountSectionId} from "./accountLayout";
+import {accountSections,accountSectionLabel,accountSectionId,accountFormFields} from "./accountLayout";
 
 export function accountStatusLabel(status:AccountStatus):string {
   switch(status) {
@@ -101,8 +101,8 @@ export function AccountDetails({accountId,workspace}:{accountId:string;workspace
   </>}</div>;
 }
 /** A single typed editor, GetAccount and UpdateAccount implementation for every Account projection. */
-export function AccountEditor({accountId,onSaved,onCancel,onDirtyChange}:{
-  accountId:string;onSaved:()=>Promise<unknown>;onCancel:()=>void;onDirtyChange:(dirty:boolean)=>void;
+export function AccountEditor({accountId,onSaved,onCancel,onDirtyChange,workspace}:{
+  accountId:string;onSaved:()=>Promise<unknown>;onCancel:()=>void;onDirtyChange:(dirty:boolean)=>void;workspace?:WorkspaceSettings|undefined;
 }) {
   const query=useQuery(useCallback((signal:AbortSignal)=>api.accounts.getAccount({accountId},{signal}),[accountId]));
   const mutation=useMutation({
@@ -114,7 +114,7 @@ export function AccountEditor({accountId,onSaved,onCancel,onDirtyChange}:{
   });
   const account:Account|undefined=query.data?.account;
   return <div><QueryNotice query={query}/>
-    {account&&<form key={account.accountId+":"+account.version.toString()}
+    {account&&<form data-account-form="edit" data-account-form-version={workspace?.version.toString()??"0"} key={account.accountId+":"+account.version.toString()}
       onChange={()=>{mutation.changed();onDirtyChange(true);}}
       onSubmit={event=>{
         event.preventDefault();
@@ -134,11 +134,14 @@ export function AccountEditor({accountId,onSaved,onCancel,onDirtyChange}:{
         });
       }}>
       <FormGrid>
-        <TextField label="Название клиента" name="name" defaultValue={account.name} required/>
-        <SelectField label="Статус" name="status" defaultValue={account.status}>
-          <option value={AccountStatus.ACTIVE}>Активен</option>
-          <option value={AccountStatus.INACTIVE}>Неактивен</option>
-        </SelectField>
+        {accountFormFields(workspace?.values?.accountFormFields??[]).filter(f=>f.kind!==AccountFormFieldKind.PRIMARY_PARTY).map(f=><div key={f.kind} data-account-form-field={f.kind}>
+          {f.kind===AccountFormFieldKind.NAME?<TextField label="Название клиента" name="name" defaultValue={account.name} required/>:
+            <SelectField label="Статус" name="status" defaultValue={account.status}>
+              <option value={AccountStatus.ACTIVE}>Активен</option>
+              <option value={AccountStatus.INACTIVE}>Неактивен</option>
+            </SelectField>}
+          {f.guidance&&<p>{f.guidance}</p>}
+        </div>)}
       </FormGrid>
       <Button type="submit" disabled={mutation.busy||mutation.pending}>Сохранить клиента</Button>{" "}
       <Button type="button" variant="secondary" disabled={mutation.busy||mutation.pending} onClick={onCancel}>Отмена</Button>
@@ -148,8 +151,9 @@ export function AccountEditor({accountId,onSaved,onCancel,onDirtyChange}:{
 }
 
 /** The only CreateAccount form and command, shared by list and Party-origin creation. */
-export function AccountCreator({initialParty,onSaved,onCancel,onDirtyChange}:{
+export function AccountCreator({initialParty,onSaved,onCancel,onDirtyChange,workspace}:{
   initialParty?:Pick<Party,"partyId"|"displayName">;
+  workspace?:WorkspaceSettings|undefined;
   onSaved:(accountId:string)=>Promise<unknown>|unknown;
   onCancel:()=>void;
   onDirtyChange?:(dirty:boolean)=>void;
@@ -163,7 +167,7 @@ export function AccountCreator({initialParty,onSaved,onCancel,onDirtyChange}:{
     refresh:async(marker)=>{onDirtyChange?.(false);await onSaved(marker.resourceId);}
   });
   return <>
-    <form key={draftId} onChange={()=>{
+    <form data-account-form="create" data-account-form-version={workspace?.version.toString()??"0"} key={draftId} onChange={()=>{
       mutation.changed();
       onDirtyChange?.(true);
     }} onSubmit={event=>{
@@ -182,8 +186,11 @@ export function AccountCreator({initialParty,onSaved,onCancel,onDirtyChange}:{
       });
     }}>
       <FormGrid>
-        <TextField label="Название клиента" name="name" defaultValue={initialParty?.displayName??""} required/>
-        <PartyPicker label="Основной участник" {...(initialParty?{initialParty}:{})}/>
+        {accountFormFields(workspace?.values?.accountFormFields??[]).filter(f=>f.kind!==AccountFormFieldKind.STATUS).map(f=><div key={f.kind} data-account-form-field={f.kind}>
+          {f.kind===AccountFormFieldKind.NAME?<TextField label="Название клиента" name="name" defaultValue={initialParty?.displayName??""} required/>:
+            <PartyPicker label="Основной участник" {...(initialParty?{initialParty}:{})}/>}
+          {f.guidance&&<p>{f.guidance}</p>}
+        </div>)}
       </FormGrid>
       <Button type="submit" disabled={mutation.busy||mutation.pending}>Сохранить клиента</Button>{" "}
       <Button type="button" variant="secondary" disabled={mutation.busy||mutation.pending} onClick={onCancel}>Отмена</Button>

@@ -89,7 +89,7 @@ export function AccountScreen({filters,registerBlocker,workspace}:{filters:Accou
             if(openAccountFromList(accountHref(a.accountId)))setDirty(false);
           }}>Полная страница</a>
         </>}>
-        {active&&(mode==="edit"?<AccountEditor key={a.accountId} accountId={a.accountId}
+        {active&&(mode==="edit"?<AccountEditor workspace={workspace} key={a.accountId} accountId={a.accountId}
           onDirtyChange={setDirty} onCancel={()=>expand(a.accountId,"view")}
           onSaved={async()=>{await query.reload();setSavedNotice("Сохранено.");setMode("view");}}/>:
           <AccountDetails key={a.accountId} accountId={a.accountId} workspace={workspace}/>)}
@@ -103,14 +103,14 @@ export function AccountScreen({filters,registerBlocker,workspace}:{filters:Accou
     {mode==="edit"&&expanded&&hasPendingRecovery("crm.account.update.pending.v1")&&
       !query.data?.accounts.some(account=>account.accountId===expanded)&&
       <section aria-label="Восстановление изменения клиента">
-        <AccountEditor key={expanded} accountId={expanded} onDirtyChange={setDirty}
+        <AccountEditor workspace={workspace} key={expanded} accountId={expanded} onDirtyChange={setDirty}
           onCancel={()=>{}} onSaved={async()=>{await query.reload();setMode("view");setExpanded("");}}/>
       </section>}
     <RecordPanel open={createOpen} dirty={createDirty} title="Новый клиент" onClose={()=>{
       if(hasPendingRecovery("crm.account.create.pending.v1")||!canDiscard(createDirty))return;
       setCreateDirty(false);setCreateOpen(false);
     }}>
-      <AccountCreator onDirtyChange={setCreateDirty} onCancel={()=>{
+      <AccountCreator workspace={workspace} onDirtyChange={setCreateDirty} onCancel={()=>{
         if(hasPendingRecovery("crm.account.create.pending.v1")||!canDiscard(createDirty))return;
         setCreateDirty(false);setCreateOpen(false);
       }} onSaved={async()=>{
@@ -144,7 +144,7 @@ export function AccountPage({accountId,registerBlocker,workspace}:{accountId:str
       if(mode==="edit"&&!canDiscard(dirty))return;
       setDirty(false);setMode(mode==="edit"?"view":"edit");
     }}>{mode==="edit"?"Просмотр":"Редактировать"}</Button></div>
-    {mode==="edit"?<AccountEditor key={accountId} accountId={accountId}
+    {mode==="edit"?<AccountEditor workspace={workspace} key={accountId} accountId={accountId}
       onDirtyChange={setDirty} onCancel={()=>{if(canDiscard(dirty)){setDirty(false);setMode("view");}}}
       onSaved={async()=>{setSavedNotice("Сохранено.");setRevision(value=>value+1);setMode("view");}}/>:
       <AccountDetails key={accountId+":"+revision} accountId={accountId} workspace={workspace}/>}
@@ -152,8 +152,8 @@ export function AccountPage({accountId,registerBlocker,workspace}:{accountId:str
 }
 
 /** Party-origin creation uses the same AccountCreator as the Account list. */
-export function AccountCreatePage({partyId,registerBlocker}:{
-  partyId:string;registerBlocker:RegisterBlocker;
+export function AccountCreatePage({partyId,registerBlocker,workspace}:{
+  partyId:string;registerBlocker:RegisterBlocker;workspace?:WorkspaceSettings|undefined;
 }) {
   const [dirty,setDirty]=useState(false);
   const query=useQuery(useCallback((signal:AbortSignal)=>api.partyRecords.getParty({partyId},{signal}),[partyId]));
@@ -170,7 +170,7 @@ export function AccountCreatePage({partyId,registerBlocker}:{
       actions={<Button variant="secondary" onClick={cancel}>К участнику</Button>}/>
     <QueryNotice query={query}/>
     {!query.busy&&!query.error&&!query.data?.party&&<p>Участник не найден.</p>}
-    {query.data?.party&&<AccountCreator key={partyId} initialParty={query.data.party}
+    {query.data?.party&&<AccountCreator workspace={workspace} key={partyId} initialParty={query.data.party}
       onDirtyChange={setDirty} onCancel={cancel} onSaved={accountId=>{
         setDirty(false);
         registerBlocker(null);

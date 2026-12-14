@@ -1,4 +1,4 @@
-import {AccountSectionKind} from "@ultimate-crm/client/cloudflare";
+import {AccountFormFieldKind,AccountSectionKind} from "@ultimate-crm/client/cloudflare";
 
 export type SectionLayout={kind:AccountSectionKind;collapseWhenEmpty:boolean};
 const standard:readonly SectionLayout[]=[
@@ -29,3 +29,21 @@ export function accountSectionLabel(kind:AccountSectionKind):string {
 }
 export const describeSections=(configured:readonly SectionLayout[])=>accountSections(configured).map(section=>accountSectionLabel(section.kind)+(section.collapseWhenEmpty?" (свернуть пустой)":"")).join(" → ");
 export const sameSections=(a:readonly SectionLayout[],b:readonly SectionLayout[])=>a.length===b.length&&a.every((section,i)=>section.kind===b[i]?.kind&&section.collapseWhenEmpty===b[i]?.collapseWhenEmpty);
+
+export type FormFieldLayout={kind:AccountFormFieldKind;guidance:string};
+const standardForm:readonly FormFieldLayout[]=[
+  {kind:AccountFormFieldKind.NAME,guidance:""},
+  {kind:AccountFormFieldKind.PRIMARY_PARTY,guidance:""},
+  {kind:AccountFormFieldKind.STATUS,guidance:""}
+];
+export const accountFormFields=(configured:readonly FormFieldLayout[]):FormFieldLayout[]=>[...(configured.length?configured:standardForm)];
+export function accountFormLabel(kind:AccountFormFieldKind):string {
+  switch(kind){
+    case AccountFormFieldKind.NAME:return "Название клиента";
+    case AccountFormFieldKind.PRIMARY_PARTY:return "Основной участник";
+    case AccountFormFieldKind.STATUS:return "Статус";
+    default:return "Неизвестное поле";
+  }
+}
+export const describeForm=(configured:readonly FormFieldLayout[])=>accountFormFields(configured).map(f=>accountFormLabel(f.kind)+(f.guidance?" ("+f.guidance+")":"")).join(" → ");
+export const sameForm=(a:readonly FormFieldLayout[],b:readonly FormFieldLayout[])=>a.length===b.length&&a.every((f,i)=>f.kind===b[i]?.kind&&f.guidance===b[i]?.guidance);

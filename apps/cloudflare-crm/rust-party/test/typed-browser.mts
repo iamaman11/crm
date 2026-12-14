@@ -4335,6 +4335,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByRole("button",{name:"Поднять раздел Коммерческие данные",exact:true}).click();
        await workspaceForm.getByRole("button",{name:"Поднять раздел Сделки и задачи",exact:true}).click();
        await workspaceForm.getByLabel("Свернуть пустой раздел Сделки и задачи",{exact:true}).check();
+       await workspaceForm.getByRole("button",{name:"Опустить поле Название клиента",exact:true}).click();
+       await workspaceForm.getByRole("button",{name:"Опустить поле Название клиента",exact:true}).click();
+       await workspaceForm.getByLabel("Подсказка: Название клиента",{exact:true}).fill("Введите полное название");
        await workspaceForm.getByRole("button",{name:"Добавить общий список",exact:true}).click();
        await workspaceForm.getByLabel("Ключ общего списка 1").fill("active");
        await workspaceForm.getByLabel("Название общего списка клиентов 1").fill("Клиенты Wave 10");
@@ -4406,6 +4409,26 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
          assert.deepEqual(await order(),["commercial","work","relations","timeline"]);
        }finally{await layoutViewer.close();}
        checkpoint("W10 tenant-published Account related-section order and revision in Viewer after reload");
+       const formPage=await page.context().newPage();
+       try{
+         await formPage.goto(base+"/#accounts");
+         await formPage.getByRole("button",{name:"Создать клиента",exact:true}).click();
+         const createForm=formPage.locator('[data-account-form="create"]');
+         await expect(createForm).toHaveAttribute("data-account-form-version",layoutVersion);
+         assert.deepEqual(await createForm.locator("[data-account-form-field]").evaluateAll(items=>items.map(item=>item.getAttribute("data-account-form-field"))),["2","1"]);
+         await expect(createForm.getByText("Введите полное название",{exact:true})).toBeVisible();
+         await expect(createForm.getByLabel("Название клиента",{exact:true})).toHaveAttribute("required","");
+         await createForm.getByRole("button",{name:"Отмена",exact:true}).click();
+         await formPage.goto(base+"/#accounts/"+encodeURIComponent(accountId));
+         await formPage.getByRole("button",{name:"Редактировать",exact:true}).click();
+         const editForm=formPage.locator('[data-account-form="edit"]');
+         await expect(editForm).toHaveAttribute("data-account-form-version",layoutVersion);
+         assert.deepEqual(await editForm.locator("[data-account-form-field]").evaluateAll(items=>items.map(item=>item.getAttribute("data-account-form-field"))),["3","1"]);
+         await expect(editForm.getByText("Введите полное название",{exact:true})).toBeVisible();
+         await expect(editForm.getByLabel("Название клиента",{exact:true})).toHaveAttribute("required","");
+         await editForm.getByRole("button",{name:"Отмена",exact:true}).click();
+       }finally{await formPage.close();}
+       checkpoint("W10 published original Account create/edit forms with required fields and revision");
        const savedViewPage=await emailViewer.newPage();
        const foreignViewPage=await emailForeign.newPage();
        try{
@@ -4622,6 +4645,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Часовой пояс отображения").selectOption("");
        await workspaceForm.getByLabel("Представление журнала процессов").selectOption("");
        await workspaceForm.getByRole("button",{name:"Стандартный порядок карточки",exact:true}).click();
+       await workspaceForm.getByRole("button",{name:"Стандартные формы клиента",exact:true}).click();
        await workspaceForm.getByLabel("Название текстового поля процесса").fill("");
        await workspaceForm.getByLabel("Название числового поля процесса").fill("");
        await workspaceForm.getByLabel("Профиль навигации").selectOption("standard");

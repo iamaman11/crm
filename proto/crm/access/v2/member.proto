@@ -173,6 +173,17 @@ message AccountListView {
   string search = 3;
   crm.accounts.v2.AccountStatus status = 4;
 }
+enum AccountFormFieldKind {
+  ACCOUNT_FORM_FIELD_KIND_UNSPECIFIED = 0;
+  ACCOUNT_FORM_FIELD_KIND_NAME = 1;
+  ACCOUNT_FORM_FIELD_KIND_PRIMARY_PARTY = 2;
+  ACCOUNT_FORM_FIELD_KIND_STATUS = 3;
+}
+message AccountFormField {
+  AccountFormFieldKind kind = 1;
+  // Plain text staff guidance. Does not change owner validation.
+  string guidance = 2;
+}
 message WorkspaceSettingsInput {
   string workspace_name = 1;
   string format_locale = 2;
@@ -201,6 +212,8 @@ message WorkspaceSettingsInput {
   reserved 15, 16;
   // Ordered, unique stable keys, at most 32 definitions.
   repeated AccountFieldDefinition account_fields = 17;
+  // Empty selects standard order. Otherwise all three fields, once each.
+  repeated AccountFormField account_form_fields = 18;
 }
 message WorkspaceSettings {
   int64 version = 1;
@@ -275,6 +288,7 @@ message PreviewWorkspaceSettingsResponse {
   bool account_list_view_changed = 15;
   bool account_fields_changed = 16;
   string candidate_content_digest = 17;
+  bool account_form_changed = 18;
 }
 message PublishWorkspaceSettingsRequest {
   WorkspaceSettingsInput values = 1;

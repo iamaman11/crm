@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {AccountStatus} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
-import {AccountFieldKind,AccountSectionKind,AdministrativeAuditScope,CompiledPermission,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {AccountFieldKind,AccountFormFieldKind,AccountSectionKind,AdministrativeAuditScope,CompiledPermission,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {formatRpcFailure} from "../../scripts/rpc-error-response.mts";
@@ -13,8 +13,8 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   const service=MemberService.method;
   const suffix=randomUUID();
   const defaultValues={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard"};
-  const values={workspaceName:"Workspace "+suffix,formatLocale:"pl-PL",homeSection:"service",navigationProfile:"service",displayTimezone:"Europe/Warsaw",automationHistoryView:"pending",accountSections:[{kind:AccountSectionKind.COMMERCIAL},{kind:AccountSectionKind.WORK,collapseWhenEmpty:true},{kind:AccountSectionKind.RELATIONS},{kind:AccountSectionKind.TIMELINE}],accountListViews:[{key:"active",name:"Active customers",search:"Example",status:AccountStatus.ACTIVE},{key:"inactive",name:"Inactive customers",search:"",status:AccountStatus.INACTIVE}],accountFields:[{key:"segment",label:"Segment",kind:AccountFieldKind.TEXT,required:true,textMaxLength:40},{key:"score",label:"Score",kind:AccountFieldKind.INTEGER,required:false,integerMin:-5,integerMax:100},{key:"priority",label:"Priority",kind:AccountFieldKind.BOOLEAN,required:false}]};
-  const snapshots=()=>sql("SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,account_sections,account_list_views,account_fields,idem_key,request_id FROM crm_access_workspace_versions WHERE tenant=? ORDER BY version","tenant-a");
+  const values={workspaceName:"Workspace "+suffix,formatLocale:"pl-PL",homeSection:"service",navigationProfile:"service",displayTimezone:"Europe/Warsaw",automationHistoryView:"pending",accountSections:[{kind:AccountSectionKind.COMMERCIAL},{kind:AccountSectionKind.WORK,collapseWhenEmpty:true},{kind:AccountSectionKind.RELATIONS},{kind:AccountSectionKind.TIMELINE}],accountFormFields:[{kind:AccountFormFieldKind.STATUS,guidance:"Check status"},{kind:AccountFormFieldKind.PRIMARY_PARTY,guidance:"Choose party"},{kind:AccountFormFieldKind.NAME,guidance:"Use full name"}],accountListViews:[{key:"active",name:"Active customers",search:"Example",status:AccountStatus.ACTIVE},{key:"inactive",name:"Inactive customers",search:"",status:AccountStatus.INACTIVE}],accountFields:[{key:"segment",label:"Segment",kind:AccountFieldKind.TEXT,required:true,textMaxLength:40},{key:"score",label:"Score",kind:AccountFieldKind.INTEGER,required:false,integerMin:-5,integerMax:100},{key:"priority",label:"Priority",kind:AccountFieldKind.BOOLEAN,required:false}]};
+  const snapshots=()=>sql("SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,account_sections,account_list_views,account_fields,account_form_fields,idem_key,request_id FROM crm_access_workspace_versions WHERE tenant=? ORDER BY version","tenant-a");
   const audit=()=>sql("SELECT request_id FROM crm_audit WHERE tenant_id=? AND action='access.workspace.publish' ORDER BY created_at,request_id","tenant-a");
   const original=await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{});
   assert.equal(original.status,200);assert.equal(original.body.settings?.version,0n);
@@ -28,6 +28,8 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.equal(preview.body.accountRecordLayoutChanged,true);
   assert.equal(preview.body.accountListViewChanged,true);
   assert.equal(preview.body.accountFieldsChanged,true);
+  assert.equal(preview.body.accountFormChanged,true);
+  assert.deepEqual(preview.body.candidate?.accountFormFields.map(f=>({kind:f.kind,guidance:f.guidance})),values.accountFormFields);
   assert.deepEqual(preview.body.candidate?.accountFields.map(f=>f.key),["segment","score","priority"]);
   assert.deepEqual(preview.body.candidate?.accountListViews.map(v=>({key:v.key,name:v.name,search:v.search,status:v.status})),values.accountListViews);
   assert.deepEqual(preview.body.candidate?.accountSections.map(v=>v.kind),values.accountSections.map(v=>v.kind));
@@ -72,6 +74,17 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
     [{kind:AccountSectionKind.COMMERCIAL,collapseWhenEmpty:true},...values.accountSections.slice(1)]
   ]){
     const invalid={...values,accountSections:sections};
+    assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:0n,values:invalid})).status,400);
+    assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,admin,{...put,values:invalid})).status,400);
+  }
+  for(const fields of [
+    values.accountFormFields.slice(0,2),
+    [values.accountFormFields[0]!,...values.accountFormFields.slice(0,2)],
+    [{kind:99 as AccountFormFieldKind,guidance:""},...values.accountFormFields.slice(1)],
+    [{...values.accountFormFields[0]!,guidance:"x".repeat(201)},...values.accountFormFields.slice(1)],
+    [{...values.accountFormFields[0]!,guidance:" invalid"},...values.accountFormFields.slice(1)]
+  ]){
+    const invalid={...values,accountFormFields:fields};
     assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:0n,values:invalid})).status,400);
     assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,admin,{...put,values:invalid})).status,400);
   }
@@ -131,6 +144,8 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   const viewerView=(await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{})).body.settings?.values;
   assert.deepEqual(viewerView?.accountListViews.map(v=>({key:v.key,name:v.name,search:v.search,status:v.status})),values.accountListViews);
   assert.equal(viewerView?.accountFields.length,3);
+  assert.deepEqual(viewerView?.accountFormFields.map(f=>({kind:f.kind,guidance:f.guidance})),values.accountFormFields);
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,tenantB,{})).body.settings?.values?.accountFormFields.length,0);
   assert.equal(viewerView?.accountFields[0]?.textMaxLength,40);
   assert.equal(viewerView?.accountFields[1]?.integerMin,-5);
   assert.equal(viewerView?.accountFields[2]?.kind,AccountFieldKind.BOOLEAN);
@@ -172,6 +187,8 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.contentDigest,digest);
   assert.equal(restored.body.settings?.values?.accountListViews.length,0);
   assert.equal(restored.body.settings?.values?.accountFields.length,0);
+  assert.equal(restored.body.settings?.values?.accountFormFields.length,0);
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.accountFormFields[0]?.kind,AccountFormFieldKind.STATUS);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.accountFields.length,3);
   assert.deepEqual((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.accountListViews.map(v=>v.key),["active","inactive"]);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.accountSections[0]?.kind,AccountSectionKind.COMMERCIAL);
