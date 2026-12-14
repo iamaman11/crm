@@ -460,9 +460,8 @@ impl wire::MarketingCampaignService for MarketingCampaignV2Service {
                     minor_units: String,
                 }
                 let values: Vec<CurrencyTotal> =
-                    serde_json::from_str(&r.current_linked_won_values_json).map_err(|_| {
-                        ConnectError::unavailable("SALES_CAMPAIGN_MONEY_INVALID")
-                    })?;
+                    serde_json::from_str(&r.current_linked_won_values_json)
+                        .map_err(|_| ConnectError::unavailable("SALES_CAMPAIGN_MONEY_INVALID"))?;
                 let current_linked_won_values = values
                     .into_iter()
                     .map(|value| {
@@ -484,7 +483,8 @@ impl wire::MarketingCampaignService for MarketingCampaignV2Service {
                     task_prepared_accounts: r.task_prepared_accounts,
                     linked_won_accounts: r.linked_won_accounts,
                     current_linked_won_deals: r.current_linked_won_deals,
-                    current_linked_won_unknown_amount_deals: r.current_linked_won_unknown_amount_deals,
+                    current_linked_won_unknown_amount_deals: r
+                        .current_linked_won_unknown_amount_deals,
                     current_linked_won_values,
                     ..Default::default()
                 })
