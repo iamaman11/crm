@@ -656,7 +656,9 @@ pub(super) async fn automation_target_version(
     tenant: &str,
     target: &crm_activities::automation::ApplyProjectTemplateAction,
 ) -> Result<i64> {
-    target.validate().map_err(|error| invalid(error.code))?;
+    target
+        .validate()
+        .map_err(|error| ConnectError::invalid_argument(error.code))?;
     let project = get::<Project>(db, tenant, &target.project_id, None).await?;
     if project.account_id != target.account_id {
         return Err(invalid("PROJECTS_AUTOMATION_ACCOUNT_MISMATCH"));
