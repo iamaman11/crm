@@ -529,7 +529,9 @@ export async function verifySalesQuotes(f:Fixture) {
   const staleAcceptanceId="quote-stale-accept-"+randomUUID();
   await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:staleAcceptanceId,sourceQuoteId:quoteId,sourceRevision:2n,expiresAt:draft.expiresAt,precondition:key()});
   await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:staleAcceptanceId,precondition:pre(1n)});
-  await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{quoteId:staleAcceptanceId,precondition:pre(2n)});
+  const firstRevisionApproval={quoteId:staleAcceptanceId,precondition:pre(2n)};
+  const firstRevisionApproved=await fixtureRpc(dispatch,rpc.approveQuote,reviewer,firstRevisionApproval);
+  assert.equal(firstRevisionApproved.body.quote?.revision,1n);
   const nextItemVersion="quote-iv-"+randomUUID();
   await fixtureRpc(dispatch,catalog.updateCatalogItem,admin,{...item,versionId:nextItemVersion,name:"Quote fixture changed",costSchedule:{costs:[{...item.costSchedule.costs[0]!,unitAmount:{minorUnits:6n,currencyCode:"USD"},sourceReference:"fixture-cost-v2"}]},precondition:pre(1n)});
   await fixtureRpc(dispatch,catalog.publishCatalogItem,admin,{itemId,versionId:nextItemVersion,precondition:pre(2n)});
@@ -575,6 +577,19 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(costComparison.body.grossMarginDelta?.minorUnits,-2n);
   assert.equal(costComparison.body.lineChanges[0]?.economicsChanged,true);
   await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:staleAcceptanceId,precondition:pre(4n)});
+  // A previously issued review must never authorize the newly submitted revision.
+  assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,reviewer,{quoteId:staleAcceptanceId,precondition:pre(2n)})).status,409);
+  const oldApprovalReplay=await fixtureRpc(dispatch,rpc.approveQuote,reviewer,firstRevisionApproval);
+  assert.equal(oldApprovalReplay.body.receipt?.replayed,true);
+  assert.equal(oldApprovalReplay.body.receipt?.originalRequestId,firstRevisionApproved.body.receipt?.requestId);
+  assert.equal(oldApprovalReplay.body.quote?.revision,1n);
+  assert.equal(oldApprovalReplay.body.quote?.version,3n);
+  const submittedSecondRevision=(await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId:staleAcceptanceId})).body.quote;
+  assert.equal(submittedSecondRevision?.revision,2n);
+  assert.equal(submittedSecondRevision?.version,5n);
+  assert.equal(submittedSecondRevision?.status,QuoteStatus.SUBMITTED);
+  assert.deepEqual(await sql("SELECT revision,version FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? AND action='approve'","tenant-a",staleAcceptanceId),[{revision:1,version:3}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='sales.quote.approve'","tenant-a",staleAcceptanceId),[{n:1}]);
   assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,viewer,{quoteId:staleAcceptanceId,precondition:pre(5n)})).status,403);
   const denied=await fixtureRpc(dispatch,rpc.rejectQuote,reviewer,{quoteId:staleAcceptanceId,reason:"Margin below approved threshold",precondition:pre(5n)});
   assert.equal(denied.body.quote?.status,QuoteStatus.REJECTED);
