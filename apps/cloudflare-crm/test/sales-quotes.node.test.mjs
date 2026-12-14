@@ -100,3 +100,36 @@ test("clone lineage, tenant isolation, rejection and expiry guards", () => {
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
   } finally { db.close(); }
 });
+
+test("0113 preserves historical reviews and fences revoked, foreign and non-admin reviewers at commit", () => {
+  const db=setup(true);
+  try {
+    db.exec(`CREATE TABLE crm_users(email TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL);
+      INSERT INTO crm_users VALUES('reviewer','a','admin',1),('viewer','a','viewer',1),
+        ('foreign','b','admin',1),('author','a','admin',1),('service:robot','a','admin',1);`);
+    append(db,event(1,"create","draft"));
+    append(db,event(2,"submit","submitted"));
+    append(db,event(3,"approve","approved",{actor:"reviewer"}));
+    append(db,event(4,"revise","draft",{revision:2,snapshot:'{"revision":2}'}));
+    append(db,event(5,"submit","submitted",{revision:2,snapshot:'{"revision":2}'}));
+    const priorEvents=db.prepare("SELECT * FROM crm_sales_quote_events ORDER BY version").all();
+    const priorAudit=db.prepare("SELECT * FROM crm_audit ORDER BY id").all();
+    db.exec(readFileSync(new URL("../migrations/0113_wave10_quote_review_authority.sql",import.meta.url),"utf8"));
+    assert.deepEqual(db.prepare("SELECT * FROM crm_sales_quote_events ORDER BY version").all(),priorEvents);
+    assert.deepEqual(db.prepare("SELECT * FROM crm_audit ORDER BY id").all(),priorAudit);
+    db.exec("UPDATE crm_users SET active=0 WHERE email='reviewer'");
+    for (const actor of ["reviewer","viewer","foreign","unknown","author","service:robot"]) {
+      for (const [action,status] of [["approve","approved"],["reject","rejected"]]) {
+        assert.throws(()=>append(db,event(6,action,status,{actor,revision:2,snapshot:'{"revision":2}',
+          rejection_reason:action==="reject"?"Declined":null})),/REVIEWER_AUTHORITY_MISSING/);
+      }
+    }
+    assert.deepEqual(db.prepare("SELECT * FROM crm_sales_quote_events ORDER BY version").all(),priorEvents);
+    assert.deepEqual(db.prepare("SELECT * FROM crm_audit ORDER BY id").all(),priorAudit);
+    db.exec("UPDATE crm_users SET active=1 WHERE email='reviewer'");
+    append(db,event(6,"approve","approved",{actor:"reviewer",revision:2,snapshot:'{"revision":2}'}));
+    assert.equal(db.prepare("SELECT status FROM crm_sales_quote_heads").get().status,"approved");
+    assert.equal(count(db,"crm_audit"),priorAudit.length+1);
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
+  } finally { db.close(); }
+});
