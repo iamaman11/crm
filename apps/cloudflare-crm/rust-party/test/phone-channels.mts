@@ -584,6 +584,19 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
     if(groupChannel===C.SMS){
       assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,viewer,{threadId:groupId,replyId:"w10-phone-group-denied",threadVersion:2n,body:"Not a private recipient",precondition:pre()})).status,403);
     }
+    const groupLink={threadId:groupId,partyId,contactPointId:wrongContact,participantSourceId:groupSecond.participantSourceId,precondition:pre(2n)};
+    assert.equal((await fixtureRpcError(dispatch,rpc.linkPhoneParticipant,viewer,groupLink)).status,403);
+    assert.equal((await fixtureRpcError(dispatch,rpc.linkPhoneParticipant,admin,{...groupLink,threadId:other.body.threadId,precondition:pre(1n)})).status,403);
+    assert.equal((await fixtureRpcError(dispatch,rpc.linkPhoneParticipant,admin,{...groupLink,contactPointId})).status,403);
+    const groupLinked=await fixtureRpc(dispatch,rpc.linkPhoneParticipant,admin,groupLink);
+    assert.equal(groupLinked.body.receipt?.resourceVersion,3n);
+    assert.equal((await fixtureRpc(dispatch,rpc.linkPhoneParticipant,admin,groupLink)).body.receipt?.replayed,true);
+    const linkedRecords=(await fixtureRpc(dispatch,rpc.listPhoneRecords,viewer,{threadId:groupId,page:{pageSize:25}})).body.records;
+    assert.equal(linkedRecords.find(r=>r.recordId===b.body.recordId)?.linkedContactPointId,wrongContact);
+    assert.equal(linkedRecords.find(r=>r.recordId===b.body.recordId)?.linkedPartyId,partyId);
+    assert.equal(linkedRecords.find(r=>r.recordId===a.body.recordId)?.linkedPartyId,undefined);
+    assert.equal((await fixtureRpc(dispatch,rpc.getPhoneThread,viewer,{threadId:groupId})).body.thread?.partyId,undefined);
+    assert.equal((await fixtureRpc(dispatch,rpc.getPhoneThread,viewer,{threadId:other.body.threadId})).body.thread?.version,1n);
     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_phone_events WHERE tenant=? AND thread_id=?","tenant-a",groupId),[{n:2}]);
   }
   console.log(JSON.stringify({event:"crm.wave10.p379-phone-group",result:"PASS",sms:true,call_legs:true,immutable_participant:true,distinct_threads:true,scoped_read:true,individual_effects_denied:true,physical_provider:false}));

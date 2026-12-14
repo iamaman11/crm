@@ -164,6 +164,8 @@ message WebChatTimelineEntry {
   // the source/thread. For bot and handoff it is context, not the author.
   // Absent for CRM-local replies; never inferred from a display name.
   optional string observed_participant_source_id = 10;
+  optional string linked_party_id = 11;
+  optional string linked_contact_point_id = 12;
 }
 message ListWebChatTimelineRequest {
   string thread_id = 1;
@@ -293,6 +295,8 @@ message LinkWebChatParticipantRequest {
   string party_id = 2;
   string contact_point_id = 3;
   crm.core.v2.MutationPrecondition precondition = 4;
+  // Required for group mode: exact participant observed in this conversation.
+  optional string participant_source_id = 5;
 }
 message LinkWebChatParticipantResponse {
   crm.core.v2.MutationReceipt receipt = 1;

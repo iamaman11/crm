@@ -8,6 +8,7 @@ import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} 
 import {telegramHref,phoneHref,type PhoneSelection} from "./routes";
 import {navigateTo} from "./navigation";
 import styles from "./TelegramScreen.module.css";
+import {GroupParticipantLink} from "./GroupParticipantLink";
 import {CallMedia} from "./CallMedia";
 import {SmsGrants,PhoneThreadControls,SmsReplyItem,SmsReplyComposer,PhoneCaseLink,PhoneReadMarker} from "./SmsReplies";
 
@@ -151,6 +152,7 @@ function ThreadDetail({sourceId,threadId,recordId,refresh,identity,admin}:{sourc
       <PhoneThreadControls thread={thread} admin={admin} refresh={reload}/>
       {!thread.groupConversation&&<PhoneCaseLink thread={thread} admin={admin} refresh={reload}/>}
       <PhoneReadMarker thread={thread} refresh={reload}/>
+      {thread.groupConversation&&!query.busy&&!query.error&&!query.stale&&[...new Map([...(query.data?.entries??[]),...(!hit.busy&&!hit.error&&!hit.stale?hit.data?.entries??[]:[])].flatMap(item=>item.value.case==="observation"?[[item.value.value.observedParticipantSourceId,item.value.value] as const]:[])).values()].map(item=><GroupParticipantLink key={item.observedParticipantSourceId} channel="phone" threadId={thread.threadId} version={thread.version} participant={item.observedParticipantSourceId} partyId={item.linkedPartyId} contactPointId={item.linkedContactPointId} admin={admin} refresh={reload}/>)}
       <Button variant="secondary" onClick={()=>{void reload().catch(()=>{});}}>Обновить историю</Button>
       {recordId&&<section aria-label="Найденное сообщение"><h3>Найденное сообщение</h3><QueryNotice query={hit}/>
         {!hit.busy&&!hit.error&&!hit.stale&&hit.data?.entries.map(item=><TimelineItem key={item.entryId} entry={item} identity={identity} admin={admin} refresh={reload}/>)}

@@ -127,6 +127,15 @@ pub(super) async fn verified_contact(
     party: &str,
     contact: &str,
 ) -> Result<i64> {
+    verified_participant_contact(db, tenant, &selected.participant_source_id, party, contact).await
+}
+async fn verified_participant_contact(
+    db: &D1Database,
+    tenant: &str,
+    participant: &str,
+    party: &str,
+    contact: &str,
+) -> Result<i64> {
     let point = crate::contact_points::load(db, tenant, contact)
         .await
         .map_err(|_| Error::Storage)?
@@ -136,8 +145,8 @@ pub(super) async fn verified_contact(
         || point.status() != ContactPointStatus::Active
         || !point.is_valid_at(now_nanos())
         || !point.verification().is_verified()
-        || !verified_number(&selected.participant_source_id)
-        || point.normalized_value() != selected.participant_source_id
+        || !verified_number(participant)
+        || point.normalized_value() != participant
     {
         return Err(Error::Forbidden);
     }
@@ -149,6 +158,7 @@ pub(crate) async fn link_participant(
     thread_id: &str,
     party: &str,
     contact: &str,
+    participant: Option<&str>,
     expected: i64,
 ) -> Result<Receipt> {
     id(thread_id)?;
@@ -156,27 +166,42 @@ pub(crate) async fn link_participant(
     id(contact)?;
     let db = db(env)?;
     human_admin(&db, op.actor).await?;
-    let hash = digest(&[
-        "link_participant",
-        thread_id,
-        party,
-        contact,
-        &expected.to_string(),
-    ]);
+    let version = expected.to_string();
+    let mut fields = vec!["link_participant", thread_id, party, contact, version.as_str()];
+    if let Some(participant) = participant {
+        ProviderParticipantId::try_new(participant).map_err(|_| Error::Invalid)?;
+        fields.push(participant);
+    }
+    let hash = digest(&fields);
     let selected = thread(&db, op.actor, thread_id)
         .await?
         .ok_or(Error::NotFound)?;
     if let Some(saved) = receipt(&db, op.actor, op.key).await? {
         return saved.check(&hash);
     }
-    if selected.group_conversation() {
-        return Err(Error::Forbidden);
-    }
+    let participant = match (selected.group_conversation(), participant) {
+        (true, Some(participant)) => {
+            if statement(&db, "SELECT participant_source_id FROM crm_phone_events WHERE tenant=?1 AND source_id=?2 AND thread_id=?3 AND participant_source_id=?4 AND disposition='advance' LIMIT 1",
+                &[j(&op.actor.tenant), j(&selected.source_id), j(thread_id), j(participant)])?
+                .first::<String>(Some("participant_source_id")).await.map_err(|_| Error::Storage)?.is_none() {
+                return Err(Error::Forbidden);
+            }
+            participant
+        }
+        (false, None) => selected.participant_source_id.as_str(),
+        _ => return Err(Error::Forbidden),
+    };
     if selected.version()? != expected || selected.party_id.is_some() {
         return Err(Error::Conflict);
     }
-    let contact_version =
-        verified_contact(&db, &op.actor.tenant, &selected, party, contact).await?;
+    let contact_version = verified_participant_contact(
+        &db,
+        &op.actor.tenant,
+        participant,
+        party,
+        contact,
+    )
+    .await?;
     let stmt = statement(
         &db,
         "INSERT INTO crm_phone_participant_links(tenant,source_id,participant_source_id,thread_id,party_id,contact_point_id,\
@@ -186,7 +211,7 @@ pub(crate) async fn link_participant(
         &[
             j(&op.actor.tenant),
             j(&selected.source_id),
-            j(&selected.participant_source_id),
+            j(participant),
             j(thread_id),
             j(party),
             j(contact),

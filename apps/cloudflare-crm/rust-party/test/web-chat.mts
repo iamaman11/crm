@@ -524,6 +524,31 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.equal((await fixtureRpcError(dispatch,rpc.queueWebChatReply,viewer,{...createReply("w10-p379-group-denied",4n),threadId:groupId})).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.linkWebChatParticipant,admin,{...link,threadId:groupId,precondition:{idempotencyKey:randomUUID(),expectedVersion:4n}})).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.setWebChatCaseLink,admin,{threadId:groupId,target:{case:"caseId",value:caseId},precondition:{idempotencyKey:randomUUID(),expectedVersion:4n}})).status,403);
+  const groupContact="p379-group-contact-"+randomUUID();
+  const groupHash=createHash("sha256");
+  for(const field of ["tenant-a",groupSource,"visitor-2"]){
+    const value=Buffer.from(field),size=Buffer.alloc(8);
+    size.writeBigUInt64BE(BigInt(value.length));groupHash.update(size);groupHash.update(value);
+  }
+  await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{contactPointId:groupContact,partyId,
+    kind:ContactPointKind.MESSAGING,value:"webchat:participant-"+groupHash.digest("hex"),preferred:false,precondition:{idempotencyKey:randomUUID()}});
+  const groupLink={threadId:groupId,partyId,contactPointId:groupContact,participantSourceId:"visitor-2",
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:4n}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.linkWebChatParticipant,admin,groupLink)).status,403);
+  await sql("UPDATE crm_contact_point_records SET state=json_set(state,'$.verification',json_object('state','verified','evidence_ref','fixture:group-webchat-proof','verified_at_unix_nanos',json_extract(state,'$.updated_at_unix_nanos')),'$.version',2),version=2,idem_key=?,idem_digest=?,request_id=?,last_action='contact_points.verify' WHERE tenant='tenant-a' AND id=?",randomUUID(),randomUUID(),randomUUID(),groupContact);
+  assert.equal((await fixtureRpcError(dispatch,rpc.linkWebChatParticipant,viewer,groupLink)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.linkWebChatParticipant,admin,{...groupLink,threadId:otherGroup.body.threadId,precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.linkWebChatParticipant,admin,{...groupLink,participantSourceId:"visitor-1"})).status,403);
+  const groupLinked=await fixtureRpc(dispatch,rpc.linkWebChatParticipant,admin,groupLink);
+  assert.equal(groupLinked.body.receipt?.resourceVersion,5n);
+  assert.equal((await fixtureRpc(dispatch,rpc.linkWebChatParticipant,admin,groupLink)).body.receipt?.replayed,true);
+  const linkedHistory=(await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId:groupId,page:{pageSize:25}})).body.entries;
+  assert.equal(linkedHistory.find(e=>e.providerEventId==="group-event-2")?.linkedContactPointId,groupContact);
+  assert.equal(linkedHistory.find(e=>e.providerEventId==="group-event-2")?.linkedPartyId,partyId);
+  assert.equal(linkedHistory.find(e=>e.providerEventId==="group-event-1")?.linkedPartyId,undefined);
+  assert.equal(linkedHistory.find(e=>e.providerEventId==="group-handoff")?.linkedPartyId,undefined);
+  assert.equal((await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId:groupId})).body.thread?.partyId,undefined);
+  assert.equal((await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId:otherGroup.body.threadId})).body.thread?.version,1n);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_web_chat_events WHERE tenant=? AND thread_id=?","tenant-a",groupId),[{n:3}]);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_web_chat_replies WHERE tenant=? AND thread_id=?","tenant-a",groupId),[{n:0}]);
   console.log(JSON.stringify({event:"crm.wave10.p379-web-chat-group",result:"PASS",same_thread:true,distinct_participants:true,immutable_mode:true,scoped_history:true,individual_link_reply_denied:true,physical_provider:false}));

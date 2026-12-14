@@ -845,6 +845,8 @@ struct RecordRow {
     record_id: String,
     provider_record_id: String,
     observed_participant_source_id: String,
+    linked_party_id: Option<String>,
+    linked_contact_point_id: Option<String>,
     direction: String,
     channel: String,
     status: String,
@@ -860,6 +862,8 @@ pub(super) struct Record {
     pub thread_id: String,
     pub provider_record_id: String,
     pub observed_participant_source_id: String,
+    pub linked_party_id: Option<String>,
+    pub linked_contact_point_id: Option<String>,
     pub direction: Direction,
     pub status: Status,
     pub revision: i64,
@@ -902,10 +906,11 @@ pub(super) async fn list_records(
     let selected = thread(&db, actor, thread_id)
         .await?
         .ok_or(Error::NotFound)?;
-    let rows=statement(&db,"SELECT r.record_id,r.provider_record_id,r.participant_source_id observed_participant_source_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
+    let rows=statement(&db,"SELECT r.record_id,r.provider_record_id,r.participant_source_id observed_participant_source_id,l.party_id linked_party_id,l.contact_point_id linked_contact_point_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
         CAST(r.occurred_at AS TEXT) occurred_at,CAST(r.has_conflict AS INTEGER) has_conflict,b.body_ciphertext,b.nonce,b.key_version \
         FROM crm_phone_records r JOIN crm_phone_source_readers a ON a.tenant=r.tenant AND a.source_id=r.source_id AND a.identity=?2 \
-        LEFT JOIN crm_phone_record_bodies b ON b.tenant=r.tenant AND b.record_id=r.record_id WHERE r.tenant=?1 AND r.thread_id=?3 \
+        LEFT JOIN crm_phone_record_bodies b ON b.tenant=r.tenant AND b.record_id=r.record_id \
+        LEFT JOIN crm_phone_participant_links l ON r.group_conversation=1 AND l.tenant=r.tenant AND l.source_id=r.source_id AND l.participant_source_id=r.participant_source_id WHERE r.tenant=?1 AND r.thread_id=?3 \
         AND (r.occurred_at>CAST(?4 AS INTEGER) OR (r.occurred_at=CAST(?4 AS INTEGER) AND r.record_id>?5)) \
         AND (?7 IS NULL OR r.record_id=?7) ORDER BY r.occurred_at,r.record_id LIMIT ?6",
         &[j(&actor.tenant),j(&actor.identity),j(thread_id),number(after_time),j(after_id),JsValue::from_f64(f64::from(size+1)),optional(key)])?
@@ -937,6 +942,8 @@ pub(super) async fn list_records(
             thread_id: thread_id.to_owned(),
             provider_record_id: r.provider_record_id,
             observed_participant_source_id: r.observed_participant_source_id,
+            linked_party_id: r.linked_party_id,
+            linked_contact_point_id: r.linked_contact_point_id,
             direction: Direction::parse(&r.direction)?,
             status: Status::parse(Channel::parse(&r.channel)?, &r.status)?,
             revision: parse(&r.revision)?,

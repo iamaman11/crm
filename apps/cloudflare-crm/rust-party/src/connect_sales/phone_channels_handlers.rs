@@ -215,6 +215,8 @@ fn write_record(row: owner::Record) -> wire::PhoneRecord {
         value: Some(value),
         has_conflict: row.has_conflict,
         observed_participant_source_id: row.observed_participant_source_id,
+        linked_party_id: row.linked_party_id,
+        linked_contact_point_id: row.linked_contact_point_id,
         ..Default::default()
     }
 }
@@ -597,6 +599,7 @@ impl wire::PhoneChannelsService for PhoneChannelsV2Service {
             &input.thread_id,
             &input.party_id,
             &input.contact_point_id,
+            input.participant_source_id.as_deref(),
             expected.ok_or_else(|| error(owner::Error::Invalid))?,
         )
         .await

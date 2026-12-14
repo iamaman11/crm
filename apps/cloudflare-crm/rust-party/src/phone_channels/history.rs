@@ -136,6 +136,8 @@ struct Row {
     reply_id: Option<String>,
     provider_record_id: Option<String>,
     observed_participant_source_id: Option<String>,
+    linked_party_id: Option<String>,
+    linked_contact_point_id: Option<String>,
     direction: Option<String>,
     channel: Option<String>,
     status: Option<String>,
@@ -223,6 +225,8 @@ async fn decode_observation(
         thread_id: selected.thread_id.clone(),
         provider_record_id: row.provider_record_id.clone().ok_or(Error::Storage)?,
         observed_participant_source_id: row.observed_participant_source_id.clone().ok_or(Error::Storage)?,
+        linked_party_id: row.linked_party_id.clone(),
+        linked_contact_point_id: row.linked_contact_point_id.clone(),
         direction: Direction::parse(row.direction.as_deref().ok_or(Error::Storage)?)?,
         status: Status::parse(
             Channel::parse(row.channel.as_deref().ok_or(Error::Storage)?)?,
@@ -255,7 +259,7 @@ pub(crate) async fn timeline(
         .await?
         .ok_or(Error::NotFound)?;
     let rows=statement(&db,"SELECT h.entry_id,CAST(h.sort_at AS TEXT) sort_at,h.observation_id,h.reply_id,\
-        r.provider_record_id,r.participant_source_id observed_participant_source_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
+        r.provider_record_id,r.participant_source_id observed_participant_source_id,l.party_id linked_party_id,l.contact_point_id linked_contact_point_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
         CAST(r.occurred_at AS TEXT) observed_at,CAST(r.has_conflict AS INTEGER) has_conflict,\
         b.body_ciphertext observed_ciphertext,b.nonce observed_nonce,b.key_version observed_key_version,\
         q.employee_identity,q.state reply_state,CAST(q.version AS TEXT) reply_version,CAST(q.queued_at AS TEXT) queued_at,\
@@ -263,6 +267,7 @@ pub(crate) async fn timeline(
         FROM crm_phone_timeline h JOIN crm_phone_source_readers a ON a.tenant=h.tenant AND a.source_id=h.source_id AND a.identity=?2 \
         LEFT JOIN crm_phone_records r ON r.tenant=h.tenant AND r.record_id=h.observation_id \
         LEFT JOIN crm_phone_record_bodies b ON b.tenant=h.tenant AND b.record_id=h.observation_id \
+        LEFT JOIN crm_phone_participant_links l ON r.group_conversation=1 AND l.tenant=r.tenant AND l.source_id=r.source_id AND l.participant_source_id=r.participant_source_id \
         LEFT JOIN crm_sms_replies q ON q.tenant=h.tenant AND q.reply_id=h.reply_id \
         WHERE h.tenant=?1 AND h.thread_id=?3 AND (?7 IS NULL OR h.entry_id=?7 OR h.observation_id=?7) \
         AND (h.sort_at>CAST(?4 AS INTEGER) OR (h.sort_at=CAST(?4 AS INTEGER) AND h.entry_id>?5)) \
