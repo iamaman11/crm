@@ -74,5 +74,27 @@ export async function verifyTelegramCaseIntake({dispatch,sql,runScheduled,admin,
   await runScheduled();await runScheduled();
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant='tenant-a' AND communication_source_id=? AND communication_record_id=?",accountId,fresh.id),[{n:1}]);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant='tenant-a' AND communication_source_id=?",accountId),[{n:2}]);
-  console.log(JSON.stringify({event:"crm.wave10.p378-telegram-intake",result:"PASS",original_support_owner:true,one_case:true,source_correlation:true,grant_revocation_zero_effect:true,regrant_no_resurrection:true,receipt_audit:true,no_retroactive_link:true,physical_provider:false}));
+  const beforeEdit=await observe(5);
+  const current=(await fixtureRpc(dispatch,rpc.getAccountConnectionStatus,admin,{accountId})).body.account!;
+  const disable={accountId,precondition:pre(current.version)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.configureAccountIntake,viewer,disable)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.configureAccountIntake,admin,{...disable,autoCaseQueueId:"missing-queue",precondition:pre(current.version)})).status,400);
+  const disabled=await fixtureRpc(dispatch,rpc.configureAccountIntake,admin,disable);
+  assert.equal(disabled.body.account?.autoCaseQueueId,undefined);
+  assert.equal(disabled.body.receipt?.resourceVersion,current.version+1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.configureAccountIntake,admin,disable)).body.receipt?.replayed,true);
+  const proof=await fixtureRpc(dispatch,rpc.getAccountMutationReceipt,admin,{accountId,receiptIdempotencyKey:disable.precondition.idempotencyKey});
+  assert.equal(proof.body.confirmedMutation?.resourceVersion,current.version+1n);
+  const duringDisabled=await observe(6);
+  await runScheduled();await runScheduled();
+  const afterDisable=(await fixtureRpc(dispatch,rpc.getAccountConnectionStatus,admin,{accountId})).body.account!;
+  const enabled=await fixtureRpc(dispatch,rpc.configureAccountIntake,admin,{accountId,autoCaseQueueId:queueId,precondition:pre(afterDisable.version)});
+  assert.equal(enabled.body.account?.autoCaseQueueId,queueId);
+  await runScheduled();await runScheduled();
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant='tenant-a' AND communication_source_id=? AND communication_record_id IN (?,?)",accountId,beforeEdit.id,duringDisabled.id),[{n:0}]);
+  const afterEdit=await observe(7);
+  await runScheduled();await runScheduled();
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant='tenant-a' AND communication_source_id=? AND communication_record_id=?",accountId,afterEdit.id),[{n:1}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a' AND action='communications.telegram.account.configure_intake' AND subject_id=?",accountId),[{n:2}]);
+  console.log(JSON.stringify({event:"crm.wave10.p378-telegram-intake",result:"PASS",original_support_owner:true,one_case:true,source_correlation:true,grant_revocation_zero_effect:true,regrant_no_resurrection:true,receipt_audit:true,editable_intake:true,configuration_fence:true,no_retroactive_link:true,physical_provider:false}));
 }

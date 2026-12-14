@@ -250,6 +250,18 @@ message CreateTelegramAccountResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+message ConfigureAccountIntakeRequest {
+  string account_id = 1;
+  // Absent means disable automatic creation; an ID selects an existing active queue.
+  optional string auto_case_queue_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+
+message ConfigureAccountIntakeResponse {
+  TelegramAccount account = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
 message StartOwnerConnectionRequest {
   string account_id = 1;
   // Stable canonical UUID. Reuse only to reconcile an unknown result.
@@ -553,6 +565,9 @@ message GetMessageResponse {
 
 service TelegramAccountService {
   rpc CreateTelegramAccount(CreateTelegramAccountRequest) returns (CreateTelegramAccountResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ConfigureAccountIntake(ConfigureAccountIntakeRequest) returns (ConfigureAccountIntakeResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc StartOwnerConnection(StartOwnerConnectionRequest) returns (StartOwnerConnectionResponse) {

@@ -313,6 +313,7 @@ enum Mutation {
     Disconnect,
     SetGrant,
     RevokeGrant,
+    ConfigureIntake,
 }
 
 impl Mutation {
@@ -323,6 +324,7 @@ impl Mutation {
             Self::Disconnect => "account.disconnect",
             Self::SetGrant => "account.grant.set",
             Self::RevokeGrant => "account.grant.revoke",
+            Self::ConfigureIntake => "account.configure_intake",
         }
     }
 }
@@ -532,6 +534,135 @@ pub async fn start_account(
         Err(OwnerConnectionError::VersionConflict) => Err(OwnerConnectionError::VersionConflict),
         _ => Err(OwnerConnectionError::CommitUnconfirmed),
     }
+}
+
+/// Change only the original account's intake policy; never restart its session.
+pub async fn configure_intake(
+    env: &Env,
+    actor: &Actor,
+    account_id: &TelegramAccountId,
+    queue: Option<&str>,
+    expected: i64,
+    request_id: &str,
+    key: &str,
+) -> Result<Confirmation> {
+    require_admin(actor)?;
+    if expected <= 0 || !(8..=120).contains(&key.len()) {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    let next = expected
+        .checked_add(1)
+        .ok_or(OwnerConnectionError::VersionConflict)?;
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    let digest = grant_digest(&[
+        &actor.tenant,
+        &actor.identity,
+        account_id.as_str(),
+        &expected.to_string(),
+        if queue.is_some() { "enabled" } else { "disabled" },
+        queue.unwrap_or(""),
+    ]);
+    if let Some(saved) = mutation_receipt(
+        &db,
+        actor,
+        account_id.as_str(),
+        key,
+        &digest,
+        request_id,
+        Mutation::ConfigureIntake,
+    )
+    .await?
+    {
+        return Ok(saved);
+    }
+    let current = account_snapshot(env, actor, account_id.as_str()).await?;
+    if current.version.parse::<i64>().ok() != Some(expected) {
+        return Err(OwnerConnectionError::VersionConflict);
+    }
+    if current.auto_case_queue_id.as_deref() == queue
+        || matches!(
+            current.status.as_str(),
+            "revocation_pending" | "revoked" | "disabled"
+        )
+    {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    if let Some(queue) = queue {
+        let ctx = crate::support_cases::Context {
+            db: &db,
+            tenant: &actor.tenant,
+            actor: &actor.identity,
+            request_id,
+            key,
+        };
+        crate::support_cases::assignment(&ctx, queue, None)
+            .await
+            .map_err(|_| OwnerConnectionError::Storage)?
+            .map_err(|_| OwnerConnectionError::InvalidInput)?;
+    }
+    let update = bind(
+        &db,
+        "UPDATE crm_telegram_accounts SET auto_case_queue_id=?,intake_config_version=intake_config_version+1,\
+         intake_configured_by=?,version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),\
+         updated_by=?,request_id=? WHERE tenant=? AND account_id=? AND version=CAST(? AS INTEGER) \
+         AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=crm_telegram_accounts.tenant \
+         AND u.email=? AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')",
+        &[
+            queue.map_or(JsValue::NULL, JsValue::from_str),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(&now_nanos().to_string()),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(request_id),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(account_id.as_str()),
+            JsValue::from_str(&expected.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let digest_bytes = js_sys::Uint8Array::from(hex_digest_bytes(&digest)?.as_slice());
+    let receipt = bind(
+        &db,
+        "INSERT INTO crm_telegram_mutation_receipts \
+         (tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id,\
+          resource_version,original_request_id,created_at) \
+         SELECT tenant,'account.configure_intake',?,?,'account',account_id,version,request_id,updated_at \
+         FROM crm_telegram_accounts WHERE tenant=? AND account_id=? AND request_id=? AND version=CAST(? AS INTEGER) \
+         AND changes()=1",
+        &[
+            JsValue::from_str(key),
+            digest_bytes.buffer().into(),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(account_id.as_str()),
+            JsValue::from_str(request_id),
+            JsValue::from_str(&next.to_string()),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let _write = db.batch(vec![update, receipt]).await;
+    if let Some(saved) = mutation_receipt(
+        &db,
+        actor,
+        account_id.as_str(),
+        key,
+        &digest,
+        request_id,
+        Mutation::ConfigureIntake,
+    )
+    .await?
+    {
+        return Ok(saved);
+    }
+    if account_snapshot(env, actor, account_id.as_str())
+        .await?
+        .version
+        .parse::<i64>()
+        .ok()
+        != Some(expected)
+    {
+        return Err(OwnerConnectionError::VersionConflict);
+    }
+    Err(OwnerConnectionError::CommitUnconfirmed)
 }
 
 /// Effective rights are a projection of live Workforce and account grants.
@@ -1401,7 +1532,7 @@ pub async fn recover_account_mutation(
            (r.operation='account.confirm_connection' AND r.resource_kind='account' \
               AND r.resource_id=a.account_id AND a.owner_identity=u.email) \
            OR (u.role='admin' AND ((r.resource_kind='account' AND r.resource_id=a.account_id \
-                 AND r.operation IN ('account.start_connection','account.disconnect')) \
+                 AND r.operation IN ('account.start_connection','account.disconnect','account.configure_intake')) \
               OR (r.resource_kind='grant' AND r.operation IN ('account.grant.set','account.grant.revoke') \
                  AND EXISTS (SELECT 1 FROM crm_telegram_account_grants g WHERE g.tenant=r.tenant \
                    AND g.grant_id=r.resource_id AND g.account_id=a.account_id))) \

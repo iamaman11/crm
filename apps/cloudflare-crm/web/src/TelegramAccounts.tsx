@@ -106,6 +106,32 @@ function CreateAccount({refresh}:{refresh:Refresh}){
     </form><MutationNotice state={mutation}/>
   </Card>;
 }
+function ConfigureIntake({account,unavailable,refresh}:{account:TelegramAccount;unavailable:boolean;refresh:Refresh}){
+  const [selection,setSelection]=useState<string>();
+  const queues=useQuery(useCallback(allQueues,[]));
+  const mutation=useMutation({storageKey:"crm.telegram.account.intake.v1:"+account.accountId,readOnlyRecovery:true,lookup:lookupReceipt,refresh});
+  const current=account.autoCaseQueueId??"",queue=selection??current;
+  const valid=!queue||(!queues.busy&&!queues.stale&&!queues.error&&queues.data?.some(item=>item.active&&item.queueId===queue));
+  const blocked=unavailable||mutation.busy||mutation.pending;
+  return <form className={styles.settingsForm} onSubmit={event=>{
+    event.preventDefault();if(blocked||!valid||queue===current)return;
+    void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.telegramAccounts.configureAccountIntake>[0])=>api.telegramAccounts.configureAccountIntake(input),{
+      accountId:account.accountId,...(queue?{autoCaseQueueId:queue}:{}),
+      precondition:{idempotencyKey:mutation.key,expectedVersion:account.version}
+    },account.accountId),async()=>{await refresh();setSelection(undefined);});
+  }}>
+    <QueryNotice query={queues}/>
+    <label>Автоматическое создание обращений<select value={queue} disabled={blocked}
+      onChange={event=>{setSelection(event.target.value);mutation.changed();}}>
+      <option value="">Не создавать автоматически</option>
+      {current&&!queues.data?.some(item=>item.active&&item.queueId===current)&&<option value={current} disabled>{current} (текущая очередь)</option>}
+      {queues.data?.filter(item=>item.active).map(item=><option key={item.queueId} value={item.queueId}>{item.name}</option>)}
+    </select></label>
+    <p>Изменение применяется только к новым сообщениям и не перезапускает Telegram.</p>
+    <Button type="submit" disabled={blocked||!valid||queue===current}>Сохранить настройки обращений</Button>
+    <MutationNotice state={mutation}/>
+  </form>;
+}
 type ControlProjection={connectionPhase:TelegramConnectionPhase;failureCode:string;loginUri?:string|undefined;loginUriExpiresAt?:{seconds:bigint;nanos:number}|undefined};
 function AccountDetail({accountId,isAdmin,identity,refresh}:{accountId:string;isAdmin:boolean;identity:string;refresh:Refresh}){
   const [projection,setProjection]=useState<ControlProjection>();
@@ -185,6 +211,8 @@ function AccountDetail({accountId,isAdmin,identity,refresh}:{accountId:string;is
             accountId,precondition:{idempotencyKey:mutation.key,expectedVersion:account.version}
           },accountId),async()=>{setProjection(undefined);await reload();})}>Подтвердить подключение</Button>}
       </div>}
+      {isAdmin&&account&&!retired&&account.status!==TelegramAccountStatus.REVOCATION_PENDING&&
+        <ConfigureIntake key={accountId} account={account} unavailable={unavailable} refresh={reload}/>}
       {connected&&<p>Сессия действует до отзыва или прекращения действия со стороны Telegram.</p>}
       {!mine&&connecting&&<p>Подключение подтверждает владелец рабочего аккаунта.</p>}
       {isAdmin&&account&&!retired&&account.status!==TelegramAccountStatus.REVOCATION_PENDING&&<Button variant="secondary" disabled={unavailable}

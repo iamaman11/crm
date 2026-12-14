@@ -3876,6 +3876,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.communications.v2.TelegramAccountService/ConfigureAccountIntake",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.communications.v2.TelegramAccountService/StartOwnerConnection",
         RpcPolicy {
             permission: RpcPermission::SelfWrite,

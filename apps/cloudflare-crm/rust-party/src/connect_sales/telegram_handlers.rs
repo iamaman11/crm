@@ -436,6 +436,36 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
     }
 
     #[worker::send]
+    async fn configure_account_intake(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::ConfigureAccountIntakeRequest>,
+    ) -> ServiceResult<telegram_wire::ConfigureAccountIntakeResponse> {
+        let input = req.to_owned_message();
+        let id = account_id(&input.account_id)?;
+        let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        let saved = telegram_accounts::configure_intake(
+            &self.env,
+            &self.actor,
+            &id,
+            input.auto_case_queue_id.as_deref(),
+            version.unwrap_or_default(),
+            &self.request_id,
+            &key,
+        )
+        .await
+        .map_err(owner_error)?;
+        let snapshot = telegram_accounts::account_snapshot(&self.env, &self.actor, id.as_str())
+            .await
+            .map_err(owner_error)?;
+        RpcResponse::ok(telegram_wire::ConfigureAccountIntakeResponse {
+            account: Some(account(&snapshot)?).into(),
+            receipt: Some(receipt(&saved, &self.request_id)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn start_owner_connection(
         &self,
         _ctx: RequestContext,
