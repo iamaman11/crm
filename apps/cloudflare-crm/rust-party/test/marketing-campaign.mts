@@ -549,6 +549,69 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   assert.deepEqual(comparison.map(c=>[c.cohort,c.accounts,c.enrolledAccounts,c.taskPreparedAccounts]),[[H.CONTROL,1,1,1],[H.TREATMENT,1,1,1],[H.SUPPRESSED,0,0,0]]);
   assert.equal((await fixtureRpcError(dispatch,rpc.getCampaignCohortSummary,tenantB,{campaignId:experimentId,campaignVersion:1n})).status,404);
   console.log(JSON.stringify({event:"crm.native.cadence-ab-experiment",result:"PASS",source_sha:sourceSha,immutable_arms:true,wrong_arm_denied:true,stable_assignment:true,original_tasks:true,cohort_summary:true,pause_resume:true,replay:true,role_tenant:true}));
+  // Reconcile independent original close facts in one edition/cohort.
+  // A zero booked value is a known value; an absent amount is not zero.
+  const moneyCases=[
+    {label:"eur",amount:{currencyCode:"EUR",minorUnits:9007199254740993n}},
+    {label:"usd",amount:{currencyCode:"USD",minorUnits:12500n}},
+    {label:"zero",amount:{currencyCode:"GBP",minorUnits:0n}},
+    {label:"unknown",amount:undefined},
+  ] as const;
+  const moneyMembers=[];
+  for(const sample of moneyCases){
+    const partyId=prefix+"-money-party-"+sample.label,accountId=prefix+"-money-account-"+sample.label;
+    const contactPointId=prefix+"-money-contact-"+sample.label;
+    await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId,kind:2,displayName:partyId,precondition:key()});
+    await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId,primaryPartyId:partyId,name:accountId,precondition:key()});
+    await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{partyId,contactPointId,kind:1,value:"native-a@example.test",preferred:false,precondition:key()});
+    await fixtureRpc(dispatch,ContactPointService.method.verifyOwnEmailContactPoint,admin,{contactPointId,precondition:{...key(),expectedVersion:1n}});
+    await fixtureRpc(dispatch,ConsentAuthorizationService.method.grantVerifiedEmailConsent,admin,{authorizationId:prefix+"-money-consent-"+sample.label,partyId,contactPointId,purpose,jurisdiction:"eu",precondition:key()});
+    moneyMembers.push({...sample,partyId,accountId,contactPointId});
+  }
+  const moneySegmentId=prefix+"-money-segment",moneyCampaignId=prefix+"-money-campaign";
+  await fixtureRpc(dispatch,MarketingSegmentService.method.captureMarketingSegment,admin,{segmentId:moneySegmentId,name:"Monetary reconciliation audience",selection:{selection:{case:"staticAccounts",value:{accountIds:moneyMembers.map(m=>m.accountId)}}},precondition:key()});
+  await fixtureRpc(dispatch,rpc.publishMarketingCampaign,admin,{definition:{...child.definition,campaignId:moneyCampaignId,parentId:undefined,name:"Monetary reconciliation",segment:{id:moneySegmentId,version:1n},suppressedPartyIds:[]},precondition:key()});
+  const originalCloses=[];
+  for(const member of moneyMembers){
+    const dealId="campaign-money-deal-"+randomUUID();
+    await fixtureRpc(dispatch,deals.createDeal,admin,{...dealCreationInput(dealId,member.accountId,member.contactPointId),amount:member.amount,stage:{pipelineId:"pipeline.enterprise",stageId:stage.stageId,ordinal:stage.ordinal},precondition:key()});
+    await fixtureRpc(dispatch,enrollment.enrollCadence,admin,{...input(member,moneyCampaignId,1n),dealId,segmentId:moneySegmentId,segmentVersion:1n});
+    const closeInput={dealId,outcome:DealStatus.WON,reasonCode:"contract-signed",precondition:{...key(),expectedVersion:1n}};
+    const closed=await fixtureRpc(dispatch,deals.closeDeal,admin,closeInput);
+    assert.equal(closed.body.deal?.status,DealStatus.WON);
+    assert.equal((await fixtureRpc(dispatch,deals.closeDeal,admin,closeInput)).body.receipt?.replayed,true);
+    originalCloses.push({dealId,requestId:closed.body.receipt?.requestId,amount:member.amount});
+  }
+  for(let i=1;i<=5;i++)await runScheduled(i*300001);
+  const monetaryAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  const monetary=(await summary(moneyCampaignId,1n)).find(c=>c.cohort===H.TREATMENT);
+  assert.equal(monetary?.accounts,4);
+  assert.equal(monetary?.linkedWonAccounts,4);
+  assert.equal(monetary?.currentLinkedWonDeals,4);
+  assert.equal(monetary?.currentLinkedWonUnknownAmountDeals,1);
+  assert.deepEqual(monetary?.currentLinkedWonValues.map(v=>[v.currencyCode,v.minorUnits]),[["EUR",9007199254740993n],["GBP",0n],["USD",12500n]]);
+  const monetaryRows=[];
+  let monetaryCursor="";
+  do{
+    const page=(await fixtureRpc(dispatch,rpc.listCampaignLineage,viewer,{campaignId:moneyCampaignId,campaignVersion:1n,cohort:H.TREATMENT,kind:L.DEAL_WON,page:{pageSize:1,pageToken:monetaryCursor}})).body;
+    monetaryRows.push(...page.facts);
+    monetaryCursor=page.pageInfo?.nextPageToken??"";
+  }while(monetaryCursor);
+  assert.equal(monetaryRows.length,4);
+  assert.equal(new Set(monetaryRows.map(f=>f.dealId)).size,4);
+  for(const original of originalCloses){
+    const fact=monetaryRows.find(f=>f.dealId===original.dealId);
+    assert.ok(fact);
+    assert.equal(fact.wonCloseCurrent,true);
+    assert.equal(fact.wonDealVersion,2n);
+    assert.equal(fact.originalRequestId,original.requestId);
+    assert.equal(fact.wonCloseAmount?.currencyCode,original.amount?.currencyCode);
+    assert.equal(fact.wonCloseAmount?.minorUnits,original.amount?.minorUnits);
+  }
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getCampaignCohortSummary,admin,{campaignId:moneyCampaignId,campaignVersion:1n})).body.cohorts,await summary(moneyCampaignId,1n));
+  assert.equal((await fixtureRpcError(dispatch,rpc.getCampaignCohortSummary,tenantB,{campaignId:moneyCampaignId,campaignVersion:1n})).status,404);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),monetaryAudit);
+  console.log(JSON.stringify({event:"crm.native.w10-campaign-multicurrency-close",result:"PASS",source_sha:sourceSha,originalClose:true,exactBeyondJsSafeInteger:true,separateCurrencies:true,knownZero:true,unknownAmount:true,pagedSourceParity:true,replay:true,viewerParity:true,tenantIsolation:true,readOnly:true}));
   console.log(JSON.stringify({event:"crm.native.referral-repeat-goal",result:"PASS",source_sha:sourceSha,first_won_retained:true,second_won_no_duplicate:true}));
   console.log(JSON.stringify({event:"crm.native.marketing-campaign",result:"PASS",source_sha:sourceSha,immutable:true,cohort:true,suppression:true,exact_money:true,hierarchy:true,unknown_cost:true,source_replay:true,separate_currency:true,campaign_execution:true,registration_attendance:true,source_lineage:true,linked_deal_task:true,won_deal_fact:true,role_tenant:true}));
 }
