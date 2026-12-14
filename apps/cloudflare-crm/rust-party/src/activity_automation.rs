@@ -551,7 +551,9 @@ impl ActionEvidenceRow {
             apply_project_template: Option<crm_activities::automation::PlannedProjectTemplate>,
         }
         let intent: Intent = serde_json::from_str(&self.intent_json).map_err(|_| storage())?;
-        if intent.apply_project_template.is_some() != (self.action_kind == ActionKind::ApplyProjectTemplate) {
+        if intent.apply_project_template.is_some()
+            != (self.action_kind == ActionKind::ApplyProjectTemplate)
+        {
             return Err(storage());
         }
         Ok(intent.apply_project_template)
@@ -644,7 +646,10 @@ impl RunRow {
                                     && action.reminder_after_seconds == 0
                                     && action.apply_project_template().is_ok_and(|value| {
                                         value.is_some_and(|value| {
-                                            value.validate_occurrence(self.source_version, &action.effect_key)
+                                            value.validate_occurrence(
+                                                self.source_version,
+                                                &action.effect_key,
+                                            )
                                                 && value.target.project_id == action.resource_id
                                         })
                                     })
@@ -3202,7 +3207,9 @@ async fn validate_existing_targets(
     for node in draft_actions(&input.draft_actions_json)? {
         if let Some(target) = &node.apply_project_template {
             if input.trigger != "schedule_due" || input.schedule_account_id != target.account_id {
-                return Err(invalid("ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED"));
+                return Err(invalid(
+                    "ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED",
+                ));
             }
             if input.enabled {
                 super::projects::automation_target_version(db, tenant, target).await?;
@@ -4578,7 +4585,9 @@ async fn execute_graph_action(
         .map(|saved| (saved.value.id, Some(saved.original_request_id)))
         .map_err(|error| {
             activity_tasks::MutationFailure::domain(
-                error.message.unwrap_or_else(|| "AUTOMATION_PROJECT_OWNER_FAILED".into()),
+                error
+                    .message
+                    .unwrap_or_else(|| "AUTOMATION_PROJECT_OWNER_FAILED".into()),
                 error.code,
             )
         }))

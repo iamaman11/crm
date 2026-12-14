@@ -491,7 +491,7 @@ async fn resolve_project_intent(
 pub(super) struct Mutation<'a> {
     pub db: &'a D1Database,
     pub tenant: &'a str,
-    pub identity: &'a str;
+    pub identity: &'a str,
     pub key: &'a str,
     pub request_id: &'a str,
     pub expected: i64,
@@ -709,7 +709,9 @@ pub(super) async fn apply_template_automation(
         || effect.target.account_id != pinned.account_id
         || pinned.expected_resource_version < 1
     {
-        return Err(ConnectError::permission_denied("PROJECTS_AUTOMATION_EFFECT_FENCE"));
+        return Err(ConnectError::permission_denied(
+            "PROJECTS_AUTOMATION_EFFECT_FENCE",
+        ));
     }
     let intent = ProjectIntent::Template {
         id: effect.target.template_id.clone(),

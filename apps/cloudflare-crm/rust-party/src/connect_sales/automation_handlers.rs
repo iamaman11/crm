@@ -1462,14 +1462,15 @@ impl AutomationV2Service {
                         .as_option()
                         .map(Self::parse_escalate_sla)
                         .transpose()?,
-                    apply_project_template: node.apply_project_template.as_option().map(|value| {
-                        crm_activities::automation::ApplyProjectTemplateAction {
+                    apply_project_template: node
+                        .apply_project_template
+                        .as_option()
+                        .map(|value| crm_activities::automation::ApplyProjectTemplateAction {
                             account_id: value.account_id.clone(),
                             project_id: value.project_id.clone(),
                             template_id: value.template_id.clone(),
                             template_version: value.template_version,
-                        }
-                    }),
+                        }),
                     description_patch: node.description_patch.clone(),
                     clear_due: node.clear_due,
                     priority,

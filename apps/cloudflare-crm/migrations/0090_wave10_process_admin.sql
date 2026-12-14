@@ -4069,13 +4069,14 @@ END;
 
 CREATE TRIGGER crm_activity_automation_project_template_rule_insert
 BEFORE INSERT ON crm_activity_automation_rules
-WHEN json_array_length(NEW.draft_actions_json)>0
+WHEN NEW.draft_actions_json<>''
 BEGIN
  SELECT RAISE(ABORT,'AUTOMATION_PROJECT_TEMPLATE_INVALID') WHERE EXISTS(
  SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
  (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'apply_project_template' AND json_type(n.value,'$.apply_project_template') IS NOT NULL)
  OR (json_extract(n.value,'$.kind')='apply_project_template' AND (
- NEW.trigger_kind<>'schedule_due' OR json_type(n.value,'$.apply_project_template') IS NOT 'object'
+ NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0
+ OR json_type(n.value,'$.apply_project_template') IS NOT 'object'
  OR json_extract(n.value,'$.apply_project_template.account_id') IS NOT NEW.schedule_account_id
  OR json_type(n.value,'$.apply_project_template.project_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.apply_project_template.project_id')))=0
@@ -4099,13 +4100,14 @@ END;
 
 CREATE TRIGGER crm_activity_automation_project_template_rule_update
 BEFORE UPDATE ON crm_activity_automation_rules
-WHEN json_array_length(NEW.draft_actions_json)>0
+WHEN NEW.draft_actions_json<>''
 BEGIN
  SELECT RAISE(ABORT,'AUTOMATION_PROJECT_TEMPLATE_INVALID') WHERE EXISTS(
  SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
  (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'apply_project_template' AND json_type(n.value,'$.apply_project_template') IS NOT NULL)
  OR (json_extract(n.value,'$.kind')='apply_project_template' AND (
- NEW.trigger_kind<>'schedule_due' OR json_type(n.value,'$.apply_project_template') IS NOT 'object'
+ NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0
+ OR json_type(n.value,'$.apply_project_template') IS NOT 'object'
  OR json_extract(n.value,'$.apply_project_template.account_id') IS NOT NEW.schedule_account_id
  OR json_type(n.value,'$.apply_project_template.project_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.apply_project_template.project_id')))=0
