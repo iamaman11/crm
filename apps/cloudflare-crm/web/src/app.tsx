@@ -75,14 +75,15 @@ function App() {
   const values=workspace.data?.values;
   const locale=values?.formatLocale??"ru-RU";
   const displayTimezone=values?.displayTimezone??"";
-  const [appliedLocale,setAppliedLocale]=useState("ru-RU");
-  const [appliedTimezone,setAppliedTimezone]=useState("");
+  const workspaceVersion=workspace.data?.version??0n;
+  const [appliedDateSettings,setAppliedDateSettings]=useState({locale:"ru-RU",timezone:"",version:0n});
   useLayoutEffect(()=>{
-    setWorkspaceFormatLocale(locale, (workspace.data?.version??0n)>0n);
+    setWorkspaceFormatLocale(locale,workspaceVersion>0n);
     setWorkspaceDisplayTimezone(displayTimezone);
-    setAppliedLocale(locale);
-    setAppliedTimezone(displayTimezone);
-  },[locale,displayTimezone,workspace.data?.version]);
+    // Version zero and a published ru-RU default have the same locale label
+    // but different formatting policy. Re-render on the actual applied version.
+    setAppliedDateSettings({locale,timezone:displayTimezone,version:workspaceVersion});
+  },[locale,displayTimezone,workspaceVersion]);
   const home=values?.homeSection??"accounts";
   const route=!hash&&startSections.includes(home)?parseRoute("#"+home,accountFilterStatuses):urlRoute;
   const orderedScreens=navigationOrder(values?.navigationProfile??"standard");
@@ -139,7 +140,7 @@ function App() {
     route.screen==="customer-success"?<CustomerSuccessScreen key={route.accountId+"/"+(route.renewalId??"")} initialAccountId={route.accountId} initialRenewalId={route.renewalId??""}/>:unreachable(route.screen);
   return <AppShell productName={values?.workspaceName??"CRM"} accountSlot={<><WorkspaceNavigation route={route}/><ThemePicker/></>}
     navigation={orderedScreens.map(s=>({id:s.id,label:s.label,href:"#"+s.id,current:s.id===current}))}>
-    <div data-workspace-locale={appliedLocale} data-workspace-timezone={appliedTimezone} data-crm-route-kind={route.kind} data-crm-account-status={route.kind==="accounts"?(route.status??""):undefined}>
+    <div data-workspace-locale={appliedDateSettings.locale} data-workspace-timezone={appliedDateSettings.timezone} data-workspace-date-version={appliedDateSettings.version.toString()} data-crm-route-kind={route.kind} data-crm-account-status={route.kind==="accounts"?(route.status??""):undefined}>
       {content}
     </div>
   </AppShell>;

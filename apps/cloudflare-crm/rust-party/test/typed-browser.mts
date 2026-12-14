@@ -102,6 +102,18 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
  watch(context);
  const page=await context.newPage();
  await installUiDiagnostics(page);
+ // Read the original signed workspace policy, not the browser locale or an
+ // assumed default. A published version can intentionally override a browser.
+ const datePolicy=async(target:Page)=>{
+   const method=MemberService.method.getWorkspaceSettings;
+   const reply=await target.request.post(base+fixtureRpcPath(method),{headers:{"content-type":"application/proto","connect-protocol-version":"1"},
+     data:Buffer.from(encodeFixtureRpcInput(method,{}))});
+   assert.equal(reply.status(),200);
+   const settings=decodeFixtureRpcOutput(method,new Uint8Array(await reply.body())).settings;
+   assert.ok(settings?.values);
+   await expect(target.locator("[data-workspace-date-version]")).toHaveAttribute("data-workspace-date-version",settings.version.toString());
+   return {locale:settings.version>0n?settings.values.formatLocale:undefined,timezone:settings.values.displayTimezone||"UTC"};
+ };
  // Only browser document/assets, never authenticated response bodies or headers.
  // After a protected D1 migration, Workers.dev can briefly serve its own HTML
  // 404 before the static asset route has propagated to every edge.
@@ -1172,9 +1184,11 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      assert.ok(response.task&&response.task.taskId===taskId);
      return {...response.task,lastCompletedReminderAt:response.lastCompletedReminderAt};
    };
-   const lifecycleDateText=(seconds:bigint,nanos:number)=>page.evaluate(
-     value=>new Date(Number(value.seconds)*1000+Math.floor(value.nanos/1000000)).toLocaleString(),
-     {seconds:seconds.toString(),nanos});
+   const lifecycleDateText=async(seconds:bigint,nanos:number)=>{
+     const policy=await datePolicy(page);
+     return page.evaluate(value=>new Date(Number(value.seconds)*1000+Math.floor(value.nanos/1000000))
+       .toLocaleString(value.locale,{timeZone:value.timezone}),{seconds:seconds.toString(),nanos,...policy});
+   };
    const beforeDone=await lifecycleRead();
    assert.equal(beforeDone.status,1);
    assert.equal(beforeDone.version,3n);
@@ -1494,15 +1508,23 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        const localizedHistory=localized.getByRole("region",{name:"История взаимодействий "+dealId});
        const row=localizedHistory.getByRole("listitem").filter({hasText:laterCall});
        const date=Date.parse("2026-05-19T12:30:00Z");
-       await expect(row).toContainText(new Date(date).toLocaleString("pl-PL",{timeZone:"UTC"}));
+       const closeDate=new Date("2030-05-21T00:00:00Z");
+       const policy=await datePolicy(localized);
+       const originalPolicy=await datePolicy(page);
+       assert.deepEqual(policy,originalPolicy);
+       const polishDate=new Date(date).toLocaleString(policy.locale??"pl-PL",{timeZone:policy.timezone});
+       const originalDate=new Date(date).toLocaleString(policy.locale??"en-US",{timeZone:policy.timezone});
+       await expect(row).toContainText(polishDate);
        await localized.reload();
+       assert.deepEqual(await datePolicy(localized),policy);
        await localized.getByText("Сумма: 90071992547409,93 USD · вероятность: 37,45%",{exact:true}).waitFor();
-       await expect(row).toContainText(new Date(date).toLocaleString("pl-PL",{timeZone:"UTC"}));
+       await expect(row).toContainText(polishDate);
        const originalRow=dealAfterAccountNote.getByRole("listitem").filter({hasText:laterCall});
-       await expect(originalRow).toContainText(new Date(date).toLocaleString("en-US",{timeZone:"UTC"}));
+       await expect(originalRow).toContainText(originalDate);
        await page.getByText("Сумма: 90071992547409.93 USD · вероятность: 37.45%",{exact:true}).waitFor();
-       await localized.getByText("Ожидаемое закрытие: 21.05.2030",{exact:true}).waitFor();
-       await page.getByText("Ожидаемое закрытие: 5/21/2030",{exact:true}).waitFor();
+       const closingText=(browserLocale:string)=>"Ожидаемое закрытие: "+closeDate.toLocaleDateString(policy.locale??browserLocale,{timeZone:"UTC",calendar:"gregory"});
+       await localized.getByText(closingText("pl-PL"),{exact:true}).waitFor();
+       await page.getByText(closingText("en-US"),{exact:true}).waitFor();
        assert.deepEqual(await sql("SELECT state,version FROM crm_sales_deal_records WHERE tenant=? AND id=?",tenantA,dealId),beforeLocale);
        assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),beforeLocaleAudit);
      }finally{await localeContext.close();}
@@ -1800,8 +1822,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    checkpoint("R7.3 saved view create, reload/apply, update, archive and D1 audit");
    const dealCard=page.locator("section").filter({has:page.getByRole("heading",{name:"Browser Deal "+runId,exact:true})}).last();
    await dealCard.getByRole("button",{name:"Раскрыть карточку",exact:true}).click();
+   const closePolicy=await datePolicy(page);
+   const expectedCloseText=new Date("2030-05-21T00:00:00Z").toLocaleDateString(closePolicy.locale??"en-US",{timeZone:"UTC",calendar:"gregory"});
    await page.getByRole("region",{name:"Подробности сделки "+dealId}).getByText(
-     "Ожидаемое закрытие: 5/21/2030",{exact:true}).waitFor();
+     "Ожидаемое закрытие: "+expectedCloseText,{exact:true}).waitFor();
    await page.getByRole("button",{name:"Свернуть",exact:true}).last().click();
    // Force the exact LIVE race: GetDeal has loaded but ContactPoint choices
    // have not. A pending read must never turn an unchanged association
@@ -4467,7 +4491,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        assert.equal(task.dueAt?.nanos,0);
        const today=personalPage.getByRole("region",{name:"На выбранную дату",exact:true});
        const ownRow=today.getByRole("listitem").filter({has:personalPage.getByRole("link",{name:delegatedTitle,exact:true})});
-       const formattedDue=await personalPage.evaluate(value=>new Date(value).toLocaleString(),newPersonalDue+"Z");
+       const personalPolicy=await datePolicy(personalPage);
+       const formattedDue=await personalPage.evaluate(value=>new Date(value.due).toLocaleString(value.locale,{timeZone:value.timezone}),{due:newPersonalDue+"Z",...personalPolicy});
        const findOwnRow=async()=>{
          const next=today.getByRole("button",{name:"Следующие задачи: На выбранную дату",exact:true});
          for(let index=0;index<20;index++){

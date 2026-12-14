@@ -1,7 +1,7 @@
 import {inputDate,type Calendar} from "./calendarInput";
 
-// Presentation only. Published organization settings override browser defaults;
-// explicit formatting parameters remain available for report-specific views.
+// Presentation only. Published date settings override browser date defaults;
+// numeric presentation follows the browser. Explicit parameters override both.
 export const workspaceDisplayTimezones=["","UTC","Europe/Warsaw","Europe/Minsk","Europe/London","America/New_York","America/Los_Angeles","Asia/Dubai","Asia/Singapore"] as const;
 let workspaceFormatLocale="ru-RU";
 let workspaceDisplayTimezone="";
@@ -13,21 +13,24 @@ export function setWorkspaceFormatLocale(locale:string,published=true) {
   workspaceLocalePublished=published;
   workspaceFormatLocale=["ru-RU","en-GB","pl-PL"].includes(locale)?locale:"ru-RU";
 }
+function dateLocale(locale?:string):string|undefined {
+  return locale??(workspaceLocalePublished?workspaceFormatLocale:undefined);
+}
 export function dateMillisText(value:number,timeZone?:string):string {
   const zone=timeZone??workspaceDisplayTimezone;
-  return new Date(value).toLocaleString(workspaceFormatLocale,zone?{timeZone:zone}:undefined);
+  return new Date(value).toLocaleString(dateLocale(),zone?{timeZone:zone}:undefined);
 }
 export function dateText(value:{seconds:bigint;nanos:number}|undefined,locale?:string,timeZone?:string):string {
   if(!value)return "—";
   return new Date(Number(value.seconds)*1000+Math.floor(value.nanos/1000000))
-    .toLocaleString(locale??(workspaceLocalePublished?workspaceFormatLocale:undefined),
+    .toLocaleString(dateLocale(locale),
       (timeZone??workspaceDisplayTimezone)?{timeZone:timeZone??workspaceDisplayTimezone}:undefined);
 }
 
 // Civil dates are not instants: use UTC only to format the calendar fields,
 // regardless of the browser's time zone. The original owner validates dates.
 export function calendarDateText(value:Calendar,locale?:string):string {
-  return new Date(inputDate(value)+"T00:00:00Z").toLocaleDateString(locale,{timeZone:"UTC",calendar:"gregory"});
+  return new Date(inputDate(value)+"T00:00:00Z").toLocaleDateString(dateLocale(locale),{timeZone:"UTC",calendar:"gregory"});
 }
 
 export function numberText(value:bigint|number,locale?:string):string {
