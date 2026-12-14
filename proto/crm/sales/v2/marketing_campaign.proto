@@ -146,6 +146,9 @@ message GetCampaignCostResponse {
 message ListCampaignCostsRequest {
   string campaign_id = 1;
   crm.core.v2.PageRequest page = 2;
+  // Same current hierarchy and original source revisions as hierarchy totals.
+  bool include_descendants = 3;
+  optional string currency_code = 4;
 }
 message ListCampaignCostsResponse {
   repeated CampaignCostFact facts = 1;

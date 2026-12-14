@@ -371,14 +371,39 @@ pub(super) async fn record_cost(
         Err(ConnectError::unavailable("SALES_CAMPAIGN_COST_UNCONFIRMED"))
     }
 }
+// Both monetary projections use the same current hierarchy of distinct IDs.
+const CAMPAIGN_TREE: &str = "WITH RECURSIVE tree(id) AS (SELECT campaign_id FROM crm_sales_marketing_campaign_current WHERE tenant=?1 AND campaign_id=?2 UNION SELECT c.campaign_id FROM crm_sales_marketing_campaign_current c JOIN tree t ON c.parent_id=t.id WHERE c.tenant=?1)";
+
+pub(super) struct CostScope<'a> {
+    pub campaign: &'a str,
+    pub include_descendants: bool,
+    pub currency: Option<&'a str>,
+}
+
 pub(super) async fn list_costs(
     db: &D1Database,
     tenant: &str,
-    campaign: &str,
+    scope: CostScope<'_>,
     cursor: &str,
     size: u32,
 ) -> Result<(Vec<Cost>, String)> {
+    let CostScope {
+        campaign,
+        include_descendants,
+        currency,
+    } = scope;
     id(campaign)?;
+    if let Some(currency) = currency {
+        Budget {
+            currency: currency.to_owned(),
+            minor_units: 0,
+        }
+        .validate()
+        .map_err(|error| ConnectError::invalid_argument(error.code))?;
+    }
+    if include_descendants {
+        get(db, tenant, campaign, None).await?.ok_or_else(missing)?;
+    }
     if !(1..=100).contains(&size) || cursor.len() > 370 {
         return Err(invalid());
     }
@@ -391,7 +416,32 @@ pub(super) async fn list_costs(
         id(source)?;
         id(record)?;
     }
-    let mut values=bind(db,&format!("SELECT {COST} FROM crm_sales_campaign_current_costs WHERE tenant=?1 AND campaign_id=?2 AND (source_system>?3 OR (source_system=?3 AND source_record_id>?4)) ORDER BY source_system,source_record_id LIMIT ?5"),&[j(tenant),j(campaign),j(source),j(record),JsValue::from_f64(f64::from(size+1))]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Cost>().map_err(|_|storage())?;
+    let query = format!(
+        "{CAMPAIGN_TREE} SELECT {COST} FROM crm_sales_campaign_current_costs
+         WHERE tenant=?1 AND (campaign_id=?2 OR (?3=1 AND campaign_id IN (SELECT id FROM tree)))
+         AND (?4 IS NULL OR currency=?4)
+         AND (source_system>?5 OR (source_system=?5 AND source_record_id>?6))
+         ORDER BY source_system,source_record_id LIMIT ?7"
+    );
+    let mut values = bind(
+        db,
+        &query,
+        &[
+            j(tenant),
+            j(campaign),
+            JsValue::from_f64(if include_descendants { 1.0 } else { 0.0 }),
+            opt(currency),
+            j(source),
+            j(record),
+            JsValue::from_f64(f64::from(size + 1)),
+        ],
+    )
+    .map_err(|_| storage())?
+    .all()
+    .await
+    .map_err(|_| storage())?
+    .results::<Cost>()
+    .map_err(|_| storage())?;
     let more = values.len() > size as usize;
     values.truncate(size as usize);
     let next = if more {
@@ -417,7 +467,7 @@ pub(super) async fn totals(db: &D1Database, tenant: &str, campaign: &str) -> Res
     id(campaign)?;
     // Aggregate distinct descendant IDs and current budgets before joining
     // cost facts: never multiply a budget by its number of recorded costs.
-    let values=bind(db,"WITH RECURSIVE tree(id) AS (SELECT campaign_id FROM crm_sales_marketing_campaign_current WHERE tenant=?1 AND campaign_id=?2 UNION SELECT c.campaign_id FROM crm_sales_marketing_campaign_current c JOIN tree t ON c.parent_id=t.id WHERE c.tenant=?1), plans AS (SELECT c.budget_currency currency,SUM(c.budget_minor) amount,COUNT(*) n FROM crm_sales_marketing_campaign_current c JOIN tree t ON t.id=c.campaign_id WHERE c.tenant=?1 GROUP BY c.budget_currency), actuals AS (SELECT c.currency,SUM(c.minor_units) amount,COUNT(DISTINCT c.campaign_id) n FROM crm_sales_campaign_current_costs c JOIN tree t ON t.id=c.campaign_id WHERE c.tenant=?1 GROUP BY c.currency), currencies AS (SELECT currency FROM plans UNION SELECT currency FROM actuals) SELECT k.currency currency_code,CAST(COALESCE(p.amount,0) AS TEXT) planned_minor_units,CAST(a.amount AS TEXT) observed_minor_units,COALESCE(p.n,0) campaigns_with_budget,COALESCE(a.n,0) campaigns_with_observation,(SELECT COUNT(*) FROM tree) campaign_count FROM currencies k LEFT JOIN plans p ON p.currency=k.currency LEFT JOIN actuals a ON a.currency=k.currency ORDER BY k.currency",&[j(tenant),j(campaign)]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Total>().map_err(|_|storage())?;
+    let values=bind(db,&format!("{CAMPAIGN_TREE}, plans AS (SELECT c.budget_currency currency,SUM(c.budget_minor) amount,COUNT(*) n FROM crm_sales_marketing_campaign_current c JOIN tree t ON t.id=c.campaign_id WHERE c.tenant=?1 GROUP BY c.budget_currency), actuals AS (SELECT c.currency,SUM(c.minor_units) amount,COUNT(DISTINCT c.campaign_id) n FROM crm_sales_campaign_current_costs c JOIN tree t ON t.id=c.campaign_id WHERE c.tenant=?1 GROUP BY c.currency), currencies AS (SELECT currency FROM plans UNION SELECT currency FROM actuals) SELECT k.currency currency_code,CAST(COALESCE(p.amount,0) AS TEXT) planned_minor_units,CAST(a.amount AS TEXT) observed_minor_units,COALESCE(p.n,0) campaigns_with_budget,COALESCE(a.n,0) campaigns_with_observation,(SELECT COUNT(*) FROM tree) campaign_count FROM currencies k LEFT JOIN plans p ON p.currency=k.currency LEFT JOIN actuals a ON a.currency=k.currency ORDER BY k.currency"),&[j(tenant),j(campaign)]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Total>().map_err(|_|storage())?;
     if values.is_empty() {
         return Err(missing());
     }

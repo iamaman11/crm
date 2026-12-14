@@ -224,6 +224,39 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   assert.equal((await fixtureRpc(dispatch,rpc.getCampaignHierarchyTotals,viewer,{campaignId})).body.totals[0]?.observedMinorUnits,99n);
   assert.equal((await fixtureRpc(dispatch,rpc.listCampaignCosts,viewer,{campaignId:childId,page:{pageSize:10}})).body.facts.length,2);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_sales_campaign_costs WHERE tenant=? AND source_record_id=?","tenant-a",cost.sourceRecordId),[{n:2}]);
+  // Hierarchy totals and their drill-down use the same latest source facts.
+  const rootCost={...cost,campaignId,sourceRecordId:prefix+"-root-cost",amount:{currencyCode:"EUR",minorUnits:7n},precondition:key()};
+  await fixtureRpc(dispatch,rpc.recordCampaignCost,admin,rootCost);
+  const zeroCost={...cost,sourceRecordId:prefix+"-zero-cost",amount:{currencyCode:"GBP",minorUnits:0n},precondition:key()};
+  await fixtureRpc(dispatch,rpc.recordCampaignCost,admin,zeroCost);
+  const drillAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  const totals=(await fixtureRpc(dispatch,rpc.getCampaignHierarchyTotals,viewer,{campaignId})).body;
+  assert.deepEqual(totals.totals.map(t=>[t.currencyCode,t.observedMinorUnits]),[["EUR",106n],["GBP",0n],["USD",55n]]);
+  for(const total of totals.totals){
+    const selection={campaignId,includeDescendants:true,currencyCode:total.currencyCode};
+    const read=async(token:string)=>{
+      const rows=[];
+      let cursor="";
+      do{
+        const page=(await fixtureRpc(dispatch,rpc.listCampaignCosts,token,{...selection,page:{pageSize:1,pageToken:cursor}})).body;
+        rows.push(...page.facts);
+        cursor=page.pageInfo?.nextPageToken??"";
+      }while(cursor);
+      return rows;
+    };
+    const rows=await read(viewer);
+    assert.deepEqual(await read(admin),rows);
+    assert.equal(new Set(rows.map(f=>f.sourceSystem+":"+f.sourceRecordId)).size,rows.length);
+    assert.ok(rows.every(f=>f.amount?.currencyCode===total.currencyCode));
+    assert.equal(rows.reduce((sum,f)=>sum+(f.amount?.minorUnits??0n),0n),total.observedMinorUnits);
+    assert.equal(new Set(rows.map(f=>f.campaignId)).size,total.campaignsWithObservation);
+    if(total.currencyCode==="EUR")assert.equal(rows.find(f=>f.sourceRecordId===cost.sourceRecordId)?.revision,2n);
+  }
+  assert.equal((await fixtureRpc(dispatch,rpc.listCampaignCosts,viewer,{campaignId})).body.facts.length,1);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCampaignCosts,tenantB,{campaignId,includeDescendants:true})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCampaignCosts,viewer,{campaignId,includeDescendants:true,currencyCode:"invalid"})).status,400);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),drillAudit);
+  console.log(JSON.stringify({event:"crm.native.w10-campaign-cost-drilldown",result:"PASS",currencyParity:true,correctedSource:true,zeroObservation:true,uniqueSources:true,tenantIsolation:true,readOnly:true}));
   console.log(JSON.stringify({event:"crm.native.campaign-cost-correction",result:"PASS",source_sha:sourceSha,source_history:true,no_double_count:true,replay:true,cas:true,role:true}));
   const registration={campaignId:childId,eventId:prefix+"-event",partyId:b.partyId,accountId:b.accountId,kind:E.REGISTERED,sourceSystem:"registration",sourceRecordId:prefix+"-registration",occurredAtUnixNanos:BigInt(Date.now())*1000000n,precondition:key()};
   const attendance={...registration,kind:E.ATTENDED,sourceRecordId:prefix+"-attendance",precondition:key()};

@@ -723,7 +723,11 @@ impl wire::MarketingCampaignService for MarketingCampaignV2Service {
         let (v, next) = owner::list_costs(
             &self.db()?,
             &self.actor.tenant,
-            &input.campaign_id,
+            owner::CostScope {
+                campaign: &input.campaign_id,
+                include_descendants: input.include_descendants,
+                currency: input.currency_code.as_deref(),
+            },
             cursor,
             size,
         )
