@@ -1864,6 +1864,16 @@ impl InteractionV2Service {
                     ..Default::default()
                 })
                 .into(),
+            documents: item
+                .documents
+                .iter()
+                .map(|value| interaction_wire::InteractionDocumentAttachment {
+                    document_id: value.document_id.clone(),
+                    version: value.version,
+                    sha256: value.sha256.clone(),
+                    ..Default::default()
+                })
+                .collect(),
             text: item.text.clone(),
             author: item.author.clone(),
             occurred_at: Some(ContactPointV2Service::timestamp(item.occurred_at_nanos)).into(),

@@ -9,6 +9,8 @@ import {IdentityResolutionService,UnmergeLinkKind} from "../../../../packages/cl
 import {AccountService,AccountPartyRole} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import {InteractionKind,InteractionService} from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
+import type {MessageInitShape} from "@bufbuild/protobuf";
 import {ContractService} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {QuoteService,QuoteStatus} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {OrderService,OrderStatus} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
@@ -116,6 +118,51 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     "Internal notes are neither issued content nor buyer-searchable content");
   assert.ok(html.includes("&lt;script&gt;untrusted text&lt;/script&gt;")&&!html.includes("<script>"));
   assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,tenantB,{documentId:winner.documentId,version:issued.version})).status,404);
+  // C61: the immutable Interaction holds a reference and the original
+  // artifact hash, never a second copy of the issued document.
+  const interactions=InteractionService.method;
+  const attachedId="document-interaction-"+randomUUID();
+  const attachmentSelection={documentId:winner.documentId,version:issued.version};
+  const attach:MessageInitShape<typeof interactions.createInteraction.input>={interactionId:attachedId,accountId,dealId:buyerSource.dealId,
+    kind:InteractionKind.NOTE,text:"Issued document reference "+attachedId,occurredAt:{seconds:BigInt(Math.floor(Date.now()/1000)),nanos:0},
+    documents:[attachmentSelection],precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,viewer,attach)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,tenantB,attach)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,{...attach,documents:[{...attachmentSelection,version:1n}]})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,{...attach,documents:[attachmentSelection,attachmentSelection]})).status,400);
+  const otherAccount=(await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id<>? ORDER BY id LIMIT 1","tenant-a",accountId))[0]?.id;
+  assert.ok(typeof otherAccount==="string");
+  assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,{...attach,accountId:otherAccount,dealId:""})).status,404);
+  const otherDeal=(await sql("SELECT id FROM crm_sales_deal_records WHERE tenant=? AND account_id=? AND id<>? ORDER BY id LIMIT 1","tenant-a",accountId,buyerSource.dealId))[0]?.id;
+  if(typeof otherDeal==="string"){
+    assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,{...attach,dealId:otherDeal})).status,404);
+  }
+  await sql("CREATE TRIGGER fixture_interaction_document_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.subject_id='"+attachedId+"' AND NEW.action='activities.interaction.recorded' BEGIN SELECT RAISE(ABORT,'FIXTURE_INTERACTION_DOCUMENT_AUDIT_ABORT'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,attach)).status,503);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_interactions WHERE tenant=? AND id=?","tenant-a",attachedId),[{n:0}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_interaction_receipts WHERE tenant=? AND key=?","tenant-a",attach.precondition!.idempotencyKey!),[{n:0}]);
+  }finally{await sql("DROP TRIGGER fixture_interaction_document_audit_abort");}
+  const attachmentMade=(await fixtureRpc(dispatch,interactions.createInteraction,admin,attach)).body;
+  assert.ok(attachmentMade.receipt?.requestId);
+  assert.equal(attachmentMade.receipt.resourceVersion,1n);
+  assert.deepEqual(attachmentMade.interaction?.documents.map(v=>[v.documentId,v.version,v.sha256]),[[winner.documentId,issued.version,initialFile.sha256]]);
+  const attachmentReplay=(await fixtureRpc(dispatch,interactions.createInteraction,admin,attach)).body;
+  assert.equal(attachmentReplay.receipt?.replayed,true);
+  assert.equal(attachmentReplay.receipt?.originalRequestId,attachmentMade.receipt.requestId);
+  assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,{...attach,documents:[]})).status,409);
+  const attachmentRead=(await fixtureRpc(dispatch,interactions.getInteraction,viewer,{interactionId:attachedId,receiptIdempotencyKey:attach.precondition!.idempotencyKey})).body;
+  assert.deepEqual(attachmentRead.interaction,attachmentMade.interaction);
+  assert.equal(attachmentRead.confirmedMutation?.originalRequestId,attachmentMade.receipt.requestId);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='activities.interaction.recorded'","tenant-a",attachedId),[{n:1}]);
+  const linkedDownload={...attachmentSelection,interactionId:attachedId};
+  const linkedFile=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,linkedDownload)).body;
+  assert.deepEqual(linkedFile.content,initialFile.content);
+  assert.equal(hash(linkedFile.content),initialFile.sha256);
+  assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,tenantB,linkedDownload)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{...linkedDownload,version:1n})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{...linkedDownload,interactionId:randomUUID()})).status,404);
+  const freshAttachment=()=>({...attach,interactionId:"document-interaction-"+randomUUID(),precondition:key()});
   // A delivery binds the actual issued bytes, signed identity and exact version.
   const deliveryId="delivery-"+randomUUID();
   const requestDelivery={deliveryId,documentId:winner.documentId,documentVersion:issued.version,
@@ -218,6 +265,8 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     assert.ok(policy?.quarantined&&policy.legalHold);
     assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).status,404,
       "Quarantine blocks staff artifact reads as well as buyer reads");
+    assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,linkedDownload)).status,404);
+    assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,freshAttachment())).status,404);
     assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
       discoveryQuery:contentMarker,page:{pageSize:10}
     })).body.documents.map(document=>document.documentId),[],
@@ -258,6 +307,8 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     });
     assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).status,404,
       "Retention expiry blocks staff artifact reads as well as buyer reads");
+    assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,linkedDownload)).status,404);
+    assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,freshAttachment())).status,404);
     assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
       discoveryQuery:contentMarker,page:{pageSize:10}
     })).body.documents.map(document=>document.documentId),[],
@@ -310,6 +361,8 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const historical=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body;
   assert.equal(historical.sha256,initialFile.sha256);
   assert.equal(historical.currentStatus,DocumentStatus.VOID);
+  assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,linkedDownload)).body.sha256,initialFile.sha256);
+  console.log(JSON.stringify({event:"crm.wave10.c61-interaction-document",result:"PASS",source_sha:f.sourceSha,exact_hash:true,original_receipt:true,atomic_rollback:true,role_tenant:true,quarantine:true,retention:true,historical_version:true}));
   const loser=candidates.find(c=>c.documentId!==winner.documentId);assert.ok(loser);
   assert.equal((await fixtureRpcError(dispatch,rpc.issueDocument,admin,loser)).status,409,"voided invoice requires a linked correction");
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getDocument,admin,{documentId:winner.documentId})).body.document,voided);

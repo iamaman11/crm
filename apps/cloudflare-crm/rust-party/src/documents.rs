@@ -935,6 +935,41 @@ pub(super) async fn download(
     file_from_document(decode(&row.state)?, row.current_status)
 }
 
+/// Resolve only issued immutable artifacts belonging to the exact original
+/// Account and, when selected, Deal. The same relation fences Interaction
+/// creation at commit; download retains the original artifact policy owner.
+pub(super) async fn interaction_attachment(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+    deal_id: Option<&str>,
+    document_id: &str,
+    revision: i64,
+) -> Result<Download> {
+    id(document_id)?;
+    version(revision)?;
+    let found = bind(
+        db,
+        "SELECT document_id FROM crm_activity_document_sources WHERE tenant=? AND account_id=? AND document_id=? AND version=CAST(? AS INTEGER) AND (? IS NULL OR deal_id=?)",
+        &[
+            text(tenant),
+            text(account_id),
+            text(document_id),
+            number(revision),
+            optional(deal_id),
+            optional(deal_id),
+        ],
+    )
+    .map_err(|_| storage())?
+    .first::<String>(Some("document_id"))
+    .await
+    .map_err(|_| storage())?;
+    if found.is_none() {
+        return Err(missing());
+    }
+    download(db, tenant, document_id, revision).await
+}
+
 fn file_from_document(doc: Document, current_status: Status) -> Result<Download> {
     if doc.status == Status::Cancelled {
         return Err(invalid("DOCUMENT_CANCELLED_NO_EXPORT"));

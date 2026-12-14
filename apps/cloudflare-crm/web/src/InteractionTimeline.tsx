@@ -1,6 +1,6 @@
 import {useCallback,useState} from "react";
 import {Button,PageHeader,SelectField} from "@ultimate-crm/ui";
-import {InteractionKind,MemberRole} from "@ultimate-crm/client/cloudflare";
+import {DocumentStatus,InteractionKind,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {Interaction} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
@@ -21,6 +21,33 @@ function label(kind:InteractionKind):string {
   return kind===InteractionKind.TELEGRAM?"Telegram":kinds.find(([value])=>kind===value)?.[1]??"Неизвестный вид";
 }
 
+function InteractionDocuments({item}:{item:Interaction}){
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  if(!item.documents.length)return null;
+  return <section aria-label="Документы взаимодействия">
+    <ul>{item.documents.map(value=><li key={value.documentId+"/"+value.version.toString()}>
+      <span>{value.documentId} · v{value.version.toString()} · SHA-256 {value.sha256}</span>{" "}
+      <Button type="button" variant="secondary" disabled={busy} onClick={async()=>{
+        setBusy(true);setError("");
+        try{
+          const file=await api.documents.downloadDocument({documentId:value.documentId,version:value.version,interactionId:item.interactionId});
+          if(file.sha256!==value.sha256)throw Error("Контрольная сумма документа не совпала.");
+          const url=URL.createObjectURL(new Blob([Uint8Array.from(file.content)],{type:file.mediaType}));
+          try{
+            const link=document.createElement("a");
+            link.href=url;link.download=file.filename;
+            document.body.append(link);
+            try{link.click();}finally{link.remove();}
+          }finally{URL.revokeObjectURL(url);}
+        }catch(e){setError(e instanceof Error?e.message:"Документ недоступен.");}
+        finally{setBusy(false);}
+      }}>Скачать документ</Button>
+    </li>)}</ul>
+    {error&&<p role="alert">{error}</p>}
+  </section>;
+}
+
 /** Read and write the same immutable Activities Interaction owner from Account/Deal. */
 export function InteractionTimeline({accountId,dealId="",threadRootId=""}:{accountId:string;dealId?:string;threadRootId?:string}) {
   const [cursor,setCursor]=useState("");
@@ -30,10 +57,17 @@ export function InteractionTimeline({accountId,dealId="",threadRootId=""}:{accou
   const [kind,setKind]=useState<InteractionKind>(InteractionKind.NOTE);
   const [mention,setMention]=useState("");
   const [mentionOpen,setMentionOpen]=useState(false);
+  const [documentOpen,setDocumentOpen]=useState(false);
+  const [documentCursor,setDocumentCursor]=useState("");
+  const [documents,setDocuments]=useState<{documentId:string;version:bigint}[]>([]);
   const membership=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
   const admin=!membership.busy&&!membership.error&&!membership.stale&&membership.data?.active===true&&membership.data.role===MemberRole.ADMIN&&humanMember(membership.data.email);
   const members=useQuery(useCallback((signal:AbortSignal)=>admin&&mentionOpen?allMembers(signal):Promise.resolve([]),[admin,mentionOpen]));
   const eligible=!members.busy&&!members.error&&!members.stale?members.data?.filter(member=>member.active&&humanMember(member.email))??[]:[];
+  const documentChoices=useQuery(useCallback((signal:AbortSignal)=>admin&&documentOpen?
+    api.documents.listDocuments({accountId,status:DocumentStatus.ISSUED,page:{pageSize:25,pageToken:documentCursor}},{signal}):Promise.resolve(undefined),
+    [admin,documentOpen,accountId,documentCursor]));
+  const choices=!documentChoices.busy&&!documentChoices.error&&!documentChoices.stale?documentChoices.data:undefined;
   const history=useQuery(useCallback(
     (signal:AbortSignal)=>api.interactions.listInteractions({
       accountId,dealId,threadRootId,page:{pageSize:25,pageToken:cursor}
@@ -56,6 +90,7 @@ export function InteractionTimeline({accountId,dealId="",threadRootId=""}:{accou
     <ol>{items.map(item=><li key={item.interactionId}>
       <strong>{label(item.kind)}</strong>{" · "}{dateText(item.occurredAt)}
       {item.telegramSource?<p>{item.telegramSource.inbound?"Входящее сообщение":"Ответ принят Telegram"} · <a href={telegramHref({conversationId:item.telegramSource.conversationId})}>Открыть переписку</a></p>:<p>{item.text}</p>}
+      <InteractionDocuments item={item}/>
       {item.collaboration?.mentionedMember&&<p>Упомянут: {item.collaboration.mentionedMember}</p>}
       <p>Автор: {item.author} · записано: {dateText(item.recordedAt)}
         {!dealId&&item.dealId?<> · <a href={dealHref(item.dealId)}>Связанная сделка</a></>:null}
@@ -75,6 +110,7 @@ export function InteractionTimeline({accountId,dealId="",threadRootId=""}:{accou
         interactionId,accountId,dealId,
         kind:threadRootId?InteractionKind.NOTE:kind,
         ...((threadRootId||kind===InteractionKind.NOTE&&mention)&&admin?{collaboration:{replyToId:threadRootId,mentionedMember:mention}}:{}),
+        documents:admin?documents:[],
         text:field(data,"text"),
         occurredAt:timestamp(field(data,"occurredAt")),
         precondition:{idempotencyKey:mutation.key},
@@ -84,6 +120,7 @@ export function InteractionTimeline({accountId,dealId="",threadRootId=""}:{accou
         setInteractionId(newId());
         setText("");
         setMention("");
+        setDocuments([]);setDocumentOpen(false);setDocumentCursor("");
         setWhen(localTime());
       });
     }}>
@@ -105,7 +142,27 @@ export function InteractionTimeline({accountId,dealId="",threadRootId=""}:{accou
           setMention(event.target.value);mutation.changed();
         }}><option value="">Без упоминания</option>{eligible.map(member=><option key={member.email} value={member.email}>{member.email}</option>)}</SelectField></>}
       </>}
-      <Button type="submit" disabled={mutation.busy||mutation.pending||!!mention&&(!admin||!eligible.some(member=>member.email===mention))}>{threadRootId?"Добавить ответ":"Добавить в историю"}</Button>
+      {admin&&<>
+        <Button type="button" variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>setDocumentOpen(!documentOpen)}>
+          {documentOpen?"Закрыть список документов":"Прикрепить документ"}
+        </Button>
+        {documents.length>0&&<ul aria-label="Выбранные документы">{documents.map(value=><li key={value.documentId+"/"+value.version.toString()}>
+          {value.documentId} · v{value.version.toString()}{" "}<Button type="button" variant="secondary" disabled={mutation.busy||mutation.pending}
+            onClick={()=>{setDocuments(previous=>previous.filter(v=>v.documentId!==value.documentId||v.version!==value.version));mutation.changed();}}>Удалить из выбора</Button>
+        </li>)}</ul>}
+        {documentOpen&&<section aria-label="Выбор выпущенного документа">
+          <QueryNotice query={documentChoices}/>
+          {dealId&&<p>Доступны документы клиента; соответствие конкретной сделке проверяет сервер.</p>}
+          {choices?.documents.map(value=><p key={value.documentId}>
+            {value.number??value.documentId} · v{value.version.toString()}{" "}
+            <Button type="button" variant="secondary" disabled={mutation.busy||mutation.pending||documents.length>=8||documents.some(v=>v.documentId===value.documentId&&v.version===value.version)}
+              onClick={()=>{setDocuments(previous=>[...previous,{documentId:value.documentId,version:value.version}]);mutation.changed();}}>Выбрать документ</Button>
+          </p>)}
+          {choices?.pageInfo?.nextPageToken&&<Button type="button" variant="secondary" onClick={()=>setDocumentCursor(choices.pageInfo!.nextPageToken)}>Следующие документы</Button>}
+          {documentCursor&&<Button type="button" variant="secondary" onClick={()=>setDocumentCursor("")}>Первые документы</Button>}
+        </section>}
+      </>}
+      <Button type="submit" disabled={mutation.busy||mutation.pending||!!documents.length&&!admin||!!mention&&(!admin||!eligible.some(member=>member.email===mention))}>{threadRootId?"Добавить ответ":"Добавить в историю"}</Button>
     </form>}
     {threadRootId&&<QueryNotice query={membership}/>}
     {threadRootId&&!membership.busy&&!membership.error&&!admin&&<p>Просмотр обсуждения: добавлять ответы может администратор.</p>}
@@ -132,10 +189,12 @@ export function InteractionThread({accountId,interactionId}:{accountId:string;in
       <p>ID: {other.interactionId}</p>
       <p>Время события: {dateText(other.occurredAt)}</p>
       {other.telegramSource?<p>{other.telegramSource.inbound?"Входящее сообщение":"Ответ принят Telegram"} · <a href={telegramHref({conversationId:other.telegramSource.conversationId})}>Открыть переписку</a></p>:<p>{other.text}</p>}
+      <InteractionDocuments item={other}/>
       <p>Автор: {other.author} · записано: {dateText(other.recordedAt)}</p>
       {other.dealId&&<p><a href={dealHref(other.dealId)}>Связанная сделка</a></p>}
     </section>}
     {note&&<><section aria-label="Выбранная заметка"><h3>Выбранная заметка</h3><p>{note.text}</p>
+      <InteractionDocuments item={note}/>
       <p>ID: {note.interactionId}</p>
       <p>Время события: {dateText(note.occurredAt)}</p>
       <p>Автор: {note.author} · {dateText(note.recordedAt)}</p>

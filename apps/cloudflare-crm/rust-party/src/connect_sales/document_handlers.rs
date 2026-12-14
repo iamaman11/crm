@@ -898,13 +898,35 @@ impl wire::DocumentService for DocumentsV2Service {
         req: ServiceRequest<'_, wire::DownloadDocumentRequest>,
     ) -> ServiceResult<wire::DownloadDocumentResponse> {
         let input = req.to_owned_message();
-        let file = owner::download(
-            &self.db()?,
-            &self.actor.tenant,
-            &input.document_id,
-            input.version,
-        )
-        .await?;
+        let db = self.db()?;
+        let file = if let Some(interaction_id) = input.interaction_id.as_deref() {
+            let item = crate::activity_interactions::get_visible(&db, &self.actor, interaction_id)
+                .await
+                .map_err(|_| ConnectError::unavailable("INTERACTION_READ_FAILED"))?
+                .ok_or_else(|| ConnectError::not_found("INTERACTION_DOCUMENT_NOT_FOUND"))?;
+            let attachment = item
+                .documents
+                .iter()
+                .find(|value| {
+                    value.document_id == input.document_id && value.version == input.version
+                })
+                .ok_or_else(|| ConnectError::not_found("INTERACTION_DOCUMENT_NOT_FOUND"))?;
+            let file = owner::interaction_attachment(
+                &db,
+                &self.actor.tenant,
+                &item.account_id,
+                item.deal_id.as_deref(),
+                &input.document_id,
+                input.version,
+            )
+            .await?;
+            if file.digest != attachment.sha256 {
+                return Err(ConnectError::unavailable("INTERACTION_DOCUMENT_DIGEST_MISMATCH"));
+            }
+            file
+        } else {
+            owner::download(&db, &self.actor.tenant, &input.document_id, input.version).await?
+        };
         RpcResponse::ok(wire::DownloadDocumentResponse {
             filename: file.filename,
             media_type: "text/html; charset=utf-8".into(),

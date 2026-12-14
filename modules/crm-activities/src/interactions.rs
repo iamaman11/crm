@@ -30,6 +30,39 @@ pub struct NoteCollaboration {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct InteractionDocument {
+    pub document_id: String,
+    pub version: i64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentSelection {
+    pub document_id: String,
+    pub version: i64,
+}
+
+pub const MAX_DOCUMENTS: usize = 8;
+
+impl DocumentSelection {
+    pub fn validate_all(values: &[Self]) -> Result<(), SdkError> {
+        if values.len() > MAX_DOCUMENTS {
+            return Err(invalid("ACTIVITIES_INTERACTION_DOCUMENT_LIMIT"));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for value in values {
+            validate_identifier(&value.document_id)?;
+            if value.version <= 0 || !seen.insert((&value.document_id, value.version)) {
+                return Err(invalid("ACTIVITIES_INTERACTION_DOCUMENT_INVALID"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Interaction {
     pub interaction_id: String,
     pub account_id: String,
@@ -44,6 +77,8 @@ pub struct Interaction {
     pub telegram_source: Option<TelegramInteractionSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collaboration: Option<NoteCollaboration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub documents: Vec<InteractionDocument>,
 }
 
 pub struct CreateInteraction {
@@ -110,6 +145,7 @@ impl Interaction {
             version: 1,
             telegram_source: None,
             collaboration: None,
+            documents: Vec::new(),
         })
     }
 
@@ -144,6 +180,33 @@ impl Interaction {
             }
         }
         self.collaboration = collaboration;
+        Ok(self)
+    }
+
+    pub fn with_documents(
+        mut self,
+        documents: Vec<InteractionDocument>,
+    ) -> Result<Self, SdkError> {
+        let selections = documents
+            .iter()
+            .map(|value| DocumentSelection {
+                document_id: value.document_id.clone(),
+                version: value.version,
+            })
+            .collect::<Vec<_>>();
+        DocumentSelection::validate_all(&selections)?;
+        if (!documents.is_empty() && self.kind == InteractionKind::Telegram)
+            || documents.iter().any(|value| {
+                value.sha256.len() != 64
+                    || !value
+                        .sha256
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+        {
+            return Err(invalid("ACTIVITIES_INTERACTION_DOCUMENT_INVALID"));
+        }
+        self.documents = documents;
         Ok(self)
     }
 
@@ -222,6 +285,7 @@ impl Interaction {
         if *self
             != Self::create(input, &self.author, self.recorded_at_nanos)?
                 .with_collaboration(self.collaboration.clone())?
+                .with_documents(self.documents.clone())?
             || self.version != 1
         {
             return Err(invalid("ACTIVITIES_INTERACTION_STATE_INVALID"));

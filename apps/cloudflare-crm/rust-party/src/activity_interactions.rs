@@ -5,7 +5,8 @@ use super::{access, bind, now_nanos};
 use crate::d1_write::{self, Confirmation, Receipt, WriteResult, rejected};
 use crate::diagnostics::{MutationFailure, ReceiptUncertainty};
 use crm_activities::interactions::{
-    CreateInteraction, Interaction, InteractionKind, NoteCollaboration,
+    CreateInteraction, DocumentSelection, Interaction, InteractionDocument, InteractionKind,
+    NoteCollaboration,
 };
 use crm_module_sdk::ErrorCategory;
 use serde::Deserialize;
@@ -79,6 +80,7 @@ fn replay(row: Receipt, digest: &str, id: &str) -> WriteResult<Saved> {
 pub(super) async fn create(
     input: CreateInteraction,
     collaboration: Option<NoteCollaboration>,
+    document_selections: Vec<DocumentSelection>,
     key: &str,
     db: &D1Database,
     actor: &access::Actor,
@@ -89,6 +91,18 @@ pub(super) async fn create(
         return Err(rejected(
             "IDEMPOTENCY_KEY_REQUIRED",
             ErrorCategory::InvalidArgument,
+        ));
+    }
+    DocumentSelection::validate_all(&document_selections)
+        .map_err(|error| rejected(error.code, ErrorCategory::InvalidArgument))?;
+    if !document_selections.is_empty()
+        && (actor.role != "admin"
+            || actor.identity.starts_with("service:")
+            || actor.scope_grant_id.is_some())
+    {
+        return Err(rejected(
+            "ACTIVITIES_INTERACTION_DOCUMENT_ADMIN_REQUIRED",
+            ErrorCategory::Authorization,
         ));
     }
     let mut intent = json!([
@@ -111,6 +125,16 @@ pub(super) async fn create(
                 ))
             })?
             .push(json!(value));
+    }
+    if !document_selections.is_empty() {
+        intent
+            .as_array_mut()
+            .ok_or_else(|| {
+                uncertain(worker::Error::RustError(
+                    "Invalid Interaction intent".into(),
+                ))
+            })?
+            .push(json!(("document_selection", &document_selections)));
     }
     let digest = format!(
         "{:x}",
@@ -215,6 +239,39 @@ pub(super) async fn create(
         }
     }
 
+    let mut documents = Vec::with_capacity(document_selections.len());
+    for selection in document_selections {
+        let file = super::documents::interaction_attachment(
+            db,
+            tenant,
+            &item.account_id,
+            item.deal_id.as_deref(),
+            &selection.document_id,
+            selection.version,
+        )
+        .await
+        .map_err(|error| match error.code {
+            connectrpc::ErrorCode::NotFound => rejected(
+                "ACTIVITIES_INTERACTION_DOCUMENT_NOT_AVAILABLE",
+                ErrorCategory::NotFound,
+            ),
+            connectrpc::ErrorCode::InvalidArgument => rejected(
+                "ACTIVITIES_INTERACTION_DOCUMENT_INVALID",
+                ErrorCategory::InvalidArgument,
+            ),
+            _ => uncertain(worker::Error::RustError(
+                "Interaction document read unavailable".into(),
+            )),
+        })?;
+        documents.push(InteractionDocument {
+            document_id: selection.document_id,
+            version: selection.version,
+            sha256: file.digest,
+        });
+    }
+    let item = item
+        .with_documents(documents)
+        .map_err(|error| rejected(error.code, ErrorCategory::InvalidArgument))?;
     let state = serde_json::to_string(&item)
         .map_err(|e| uncertain(worker::Error::RustError(e.to_string())))?;
     let stamp = format!("{:020}", item.occurred_at_nanos);

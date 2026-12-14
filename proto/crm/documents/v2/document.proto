@@ -218,6 +218,8 @@ message ListDocumentHistoryResponse {
 message DownloadDocumentRequest {
   string document_id = 1;
   int64 version = 2;
+  // When opened from Activities, prove the exact original attachment as well.
+  optional string interaction_id = 3;
 }
 message DownloadDocumentResponse {
   string filename = 1;
