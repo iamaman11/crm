@@ -3921,7 +3921,10 @@ BEGIN
  OR json_extract(i.value,'$.enroll_cadence.contact_point_id') IS NOT json_extract(n.value,'$.enroll_cadence.contact_point_id')
  OR json_extract(i.value,'$.enroll_cadence.assignee_identity') IS NOT json_extract(n.value,'$.enroll_cadence.assignee_identity')
  OR json_extract(i.value,'$.enroll_cadence.timezone') IS NOT json_extract(n.value,'$.enroll_cadence.timezone')
- OR json_extract(i.value,'$.enroll_cadence.cadence_version') IS NOT json_extract(n.value,'$.enroll_cadence.cadence_version')));
+ OR json_extract(i.value,'$.enroll_cadence.cadence_version') IS NOT json_extract(n.value,'$.enroll_cadence.cadence_version')
+ OR json_extract(i.value,'$.enroll_cadence.risk_playbook.playbook_id') IS NOT json_extract(n.value,'$.enroll_cadence.risk_playbook.playbook_id')
+ OR json_extract(i.value,'$.enroll_cadence.risk_playbook.playbook_version') IS NOT json_extract(n.value,'$.enroll_cadence.risk_playbook.playbook_version')
+ OR ((NEW.source_health_id<>'')<>(COALESCE(json_type(n.value,'$.enroll_cadence.risk_playbook'),'')='object'))));
 END;
 
 

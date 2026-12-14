@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID,createHash} from "node:crypto";
 import {dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
-import {AutomationActionKind,AutomationRunStatus,AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import {AutomationActionKind,AutomationConditionField,AutomationConditionOperator,AutomationRunStatus,AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {CasePriority,CaseService,CaseStatus} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
@@ -595,5 +595,31 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id IN (?,?,?)","tenant-a",wfDone.taskId,effect.taskId,wfDenied.taskId),[]);
   assert.equal((await fixtureRpcError(dispatch,rpc.getCadenceEnrollment,tenantB,{enrollmentId:effect.resourceId})).status,404);
   for(const rule of [allowedRule,revokedRule])await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:{...key(),expectedVersion:1n}});
+  // P348: an actual original Case assignment event, not an invented source.
+  const wfService=await create("Workflow Service source");
+  const wfCaseId=randomUUID(),wfCaseQueue=randomUUID();
+  await fixtureRpc(dispatch,cases.createQueue,admin,{queueId:wfCaseQueue,name:"Workflow service destination",teamId:urgentTeam,precondition:key()});
+  await fixtureRpc(dispatch,cases.createCase,admin,{caseId:wfCaseId,accountId:wfService.input.accountId,partyId:wfService.input.partyId,queueId:urgentQueue,priority:CasePriority.NORMAL,subject:"Workflow original service case",description:"",precondition:key()});
+  const baseCaseRule=ruleFor(wfService);
+  const wfCaseRule={ruleId:baseCaseRule.ruleId,trigger:AutomationTrigger.CASE_ASSIGNMENT_CHANGED,enabled:true,
+    omitPrimaryTask:true,taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",
+    conditions:{anyOf:[{allOf:[{field:AutomationConditionField.ACCOUNT_ID,operator:AutomationConditionOperator.EQUAL,textOperand:wfService.input.accountId}]}]},
+    draftActions:baseCaseRule.draftActions};
+  await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...wfCaseRule,precondition:key()});
+  const assigned=(await fixtureRpc(dispatch,cases.assignCase,admin,{caseId:wfCaseId,queueId:wfCaseQueue,assigneeIdentity:wfService.input.assigneeIdentity,precondition:{...key(),expectedVersion:1n}})).body;
+  assert.equal(assigned.case?.version,2n);
+  await runScheduled(180001);await runScheduled(180001);
+  const serviceRun=await readRun(wfCaseRule.ruleId);
+  assert.equal(serviceRun?.status,AutomationRunStatus.COMMITTED);
+  const serviceEffect=serviceRun?.actionEvidence[0];
+  assert.ok(serviceEffect?.confirmedRequestId);
+  const linkedService=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:serviceEffect.resourceId,receiptIdempotencyKey:serviceEffect.taskId})).body;
+  assert.equal(linkedService.enrollment?.followupEvidence?.source?.source.case,"supportCase");
+  assert.equal(linkedService.enrollment?.followupEvidence?.originalRequestId,assigned.receipt?.requestId);
+  assert.equal(linkedService.confirmedMutation?.originalRequestId,serviceEffect.confirmedRequestId);
+  assert.equal((await fixtureRpc(dispatch,cases.getCase,viewer,{caseId:wfCaseId})).body.case?.version,2n);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_sales_cadence_enrollment_events WHERE tenant=? AND enrollment_id=? AND version=1","tenant-a",serviceEffect.resourceId),[{n:1}]);
+  await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...wfCaseRule,enabled:false,precondition:{...key(),expectedVersion:1n}});
+  console.log(JSON.stringify({event:"crm.wave10.p348-workflow-service",result:"PASS",source_sha:sourceSha,original_assignment_receipt:true,original_enrollment_receipt:true,one_enrollment:true}));
   console.log(JSON.stringify({event:"crm.wave10.p337-workflow-enrollment",result:"PASS",source_sha:sourceSha,original_cadence_owner:true,pinned_edition:true,original_publisher:true,service_audit:true,revoked_consent_denied:true,one_receipt:true,tenant_scope:true,no_implicit_task:true}));
 }

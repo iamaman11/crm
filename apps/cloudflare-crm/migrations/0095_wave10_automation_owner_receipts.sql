@@ -939,8 +939,7 @@ CREATE TRIGGER crm_sales_cadence_followup_source_guard
 BEFORE INSERT ON crm_sales_cadence_enrollments
 WHEN NEW.followup_evidence IS NOT NULL
 BEGIN
- SELECT RAISE(ABORT,'SALES_CADENCE_SOURCE_FENCE') WHERE NEW.actor_identity='service:crm-automation'
- OR NOT EXISTS(SELECT 1 FROM crm_sales_cadence_followup_sources s
+ SELECT RAISE(ABORT,'SALES_CADENCE_SOURCE_FENCE') WHERE NOT EXISTS(SELECT 1 FROM crm_sales_cadence_followup_sources s
  WHERE s.tenant=NEW.tenant AND s.account_id=NEW.account_id
  AND (s.party_id IS NULL OR s.party_id=NEW.party_id)
  AND s.kind=json_extract(NEW.followup_evidence,'$.source.kind')
@@ -953,4 +952,29 @@ BEGIN
  AND s.task_id IS json_extract(NEW.followup_evidence,'$.task_id')
  AND s.task_version IS json_extract(NEW.followup_evidence,'$.task_version')
  AND s.task_request_id IS json_extract(NEW.followup_evidence,'$.task_request_id'));
+END;
+
+-- An automated follow-up cannot substitute an unrelated Case or risk evaluation,
+-- nor omit the source. Its existing immutable run and action pin the identity.
+CREATE TRIGGER crm_sales_cadence_automation_followup_guard
+BEFORE INSERT ON crm_sales_cadence_enrollments
+WHEN NEW.actor_identity='service:crm-automation'
+BEGIN
+ SELECT RAISE(ABORT,'SALES_CADENCE_SOURCE_FENCE') WHERE NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='enroll_cadence'
+ AND (
+  (a.source_case_id<>'' AND a.source_health_id=''
+   AND json_extract(NEW.followup_evidence,'$.source.kind')='support_case'
+   AND json_extract(NEW.followup_evidence,'$.source.case_id')=a.source_case_id
+   AND json_extract(NEW.followup_evidence,'$.source.case_version')=a.source_version)
+  OR (a.source_health_id<>'' AND a.source_case_id=''
+   AND json_extract(NEW.followup_evidence,'$.source.kind')='risk_evaluation'
+   AND json_extract(NEW.followup_evidence,'$.source.snapshot_id')=a.source_health_id
+   AND json_extract(NEW.followup_evidence,'$.source.playbook_id')=json_extract(i.intent_json,'$.enroll_cadence.risk_playbook.playbook_id')
+   AND json_extract(NEW.followup_evidence,'$.source.playbook_version')=json_extract(i.intent_json,'$.enroll_cadence.risk_playbook.playbook_version'))
+  OR (a.source_case_id='' AND a.source_health_id='' AND NEW.followup_evidence IS NULL
+   AND json_type(i.intent_json,'$.enroll_cadence.risk_playbook') IS NULL)
+ ));
 END;

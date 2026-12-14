@@ -549,6 +549,18 @@ pub(super) async fn validate_automation_target(
     sales_cadences::get(db, tenant, &target.cadence_id, Some(target.cadence_version))
         .await?
         .ok_or_else(missing)?;
+    if let Some(playbook) = &target.risk_playbook {
+        super::customer_success::get_risk_playbook(
+            db,
+            tenant,
+            &target.account_id,
+            &playbook.playbook_id,
+            playbook.playbook_version,
+        )
+        .await
+        .map_err(|_| storage())?
+        .ok_or_else(missing)?;
+    }
     // Publication does not authorize contact: the original enrollment owner
     // evaluates current account membership and consent at actual execution.
     Ok(())
@@ -567,6 +579,9 @@ pub(super) async fn enroll_automation(
         intent_json: String,
         publisher: String,
         publisher_version: i64,
+        source_case_id: String,
+        source_health_id: String,
+        source_version: i64,
     }
     #[derive(Deserialize)]
     struct Intent {
@@ -579,7 +594,8 @@ pub(super) async fn enroll_automation(
     let pinned = bind(
         db,
         concat!(
-            "SELECT i.intent_json,v.actor AS publisher,v.publisher_member_version AS publisher_version",
+            "SELECT i.intent_json,v.actor AS publisher,v.publisher_member_version AS publisher_version,",
+            " a.source_case_id,a.source_health_id,a.source_version",
             " FROM crm_activity_automation_action_intents i",
             " JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq",
             " JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version",
@@ -601,6 +617,23 @@ pub(super) async fn enroll_automation(
         return Err(forbidden());
     }
     let target = intent.enroll_cadence;
+    let followup_source = match (
+        pinned.source_case_id.is_empty(),
+        pinned.source_health_id.is_empty(),
+        target.risk_playbook.as_ref(),
+    ) {
+        (false, true, None) => Some(FollowupSource::SupportCase {
+            case_id: pinned.source_case_id,
+            case_version: pinned.source_version,
+        }),
+        (true, false, Some(playbook)) => Some(FollowupSource::RiskEvaluation {
+            playbook_id: playbook.playbook_id.clone(),
+            playbook_version: playbook.playbook_version,
+            snapshot_id: pinned.source_health_id,
+        }),
+        (true, true, None) => None,
+        _ => return Err(forbidden()),
+    };
     target
         .validate()
         .map_err(|e| ConnectError::invalid_argument(e.code))?;
@@ -628,7 +661,7 @@ pub(super) async fn enroll_automation(
             segment_version: None,
             assignee_identity: target.assignee_identity,
             timezone: target.timezone,
-            followup_source: None,
+            followup_source,
         },
     )
     .await

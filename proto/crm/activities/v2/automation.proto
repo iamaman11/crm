@@ -952,6 +952,10 @@ message AutomationAdvanceStage {
 }
 // Exact published Cadence edition and contact. The source event identifies
 // the enrollment operation and must have the same account.
+message AutomationCadenceRiskPlaybook {
+  string playbook_id = 1;
+  int64 playbook_version = 2;
+}
 message AutomationEnrollCadence {
   string cadence_id = 1;
   int64 cadence_version = 2;
@@ -960,6 +964,7 @@ message AutomationEnrollCadence {
   string contact_point_id = 5;
   string assignee_identity = 6;
   string timezone = 7;
+  AutomationCadenceRiskPlaybook risk_playbook = 8;
 }
 enum AutomationSlaClock {
   AUTOMATION_SLA_CLOCK_UNSPECIFIED = 0;

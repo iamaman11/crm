@@ -1252,6 +1252,11 @@ impl AutomationV2Service {
             contact_point_id: value.contact_point_id.clone(),
             assignee_identity: value.assignee_identity.clone(),
             timezone: value.timezone.clone(),
+            risk_playbook: value.risk_playbook.as_ref().map(|p| auto_wire::AutomationCadenceRiskPlaybook {
+                playbook_id: p.playbook_id.clone(),
+                playbook_version: p.playbook_version,
+                ..Default::default()
+            }).into(),
             ..Default::default()
         }
     }
@@ -1492,6 +1497,10 @@ impl AutomationV2Service {
                             contact_point_id: value.contact_point_id.clone(),
                             assignee_identity: value.assignee_identity.clone(),
                             timezone: value.timezone.clone(),
+                            risk_playbook: value.risk_playbook.as_option().map(|p| crm_activities::automation::CadenceRiskPlaybook {
+                                playbook_id: p.playbook_id.clone(),
+                                playbook_version: p.playbook_version,
+                            }),
                         }
                     }),
                     escalate_sla: node

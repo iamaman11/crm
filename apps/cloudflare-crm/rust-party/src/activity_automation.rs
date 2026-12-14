@@ -3238,6 +3238,9 @@ async fn validate_existing_targets(
             }
         }
         if let Some(enroll) = &node.enroll_cadence {
+            if (input.trigger == "health_threshold_crossed") != enroll.risk_playbook.is_some() {
+                return Err(invalid("ACTIVITIES_AUTOMATION_CADENCE_RISK_PLAYBOOK_REQUIRED"));
+            }
             let scoped = match input.trigger.as_str() {
                 "schedule_due" => input.schedule_account_id == enroll.account_id,
                 "import_finished" => input.import_account_id == enroll.account_id,

@@ -983,6 +983,13 @@ impl AdvanceStageAction {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CadenceRiskPlaybook {
+    pub playbook_id: String,
+    pub playbook_version: i64,
+}
+
 /// Enrollment target pinned in the published rule. The source event supplies
 /// the operation identity and must belong to this exact account.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -995,11 +1002,16 @@ pub struct EnrollCadenceAction {
     pub contact_point_id: String,
     pub assignee_identity: String,
     pub timezone: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_playbook: Option<CadenceRiskPlaybook>,
 }
 
 impl EnrollCadenceAction {
     pub fn validate(&self) -> Result<(), SdkError> {
         if self.cadence_version < 1
+            || self.risk_playbook.as_ref().is_some_and(|p| {
+                p.playbook_version < 1 || RecordId::try_new(p.playbook_id.as_str()).is_err()
+            })
             || [
                 &self.cadence_id,
                 &self.account_id,
@@ -1743,6 +1755,8 @@ impl PlannedAutomationTask {
             if let Some(enroll_cadence) = &node.enroll_cadence {
                 if self.source_trigger == AutomationTrigger::InteractionCreated
                     || enroll_cadence.account_id != self.account_id
+                    || (self.source_trigger == AutomationTrigger::HealthThresholdCrossed)
+                        != enroll_cadence.risk_playbook.is_some()
                 {
                     return Err(invalid(
                         "ACTIVITIES_AUTOMATION_ENROLL_CADENCE_SOURCE_REQUIRED",
