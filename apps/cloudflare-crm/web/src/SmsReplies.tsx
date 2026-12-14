@@ -73,7 +73,7 @@ export function PhoneThreadControls({thread,admin,refresh}:{thread:PhoneThread;a
   const link=useMutation({storageKey:"crm.phone.link.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
   const assign=useMutation({storageKey:"crm.phone.assign.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
   return <section aria-label="Клиент и ответственный">
-    {thread.groupConversation?<p>Участники указаны в истории; для персональной связи и отправки нужен отдельный адресат.</p>:thread.partyId&&thread.contactPointId?<p>Клиент: <PartyName partyId={thread.partyId}/> · <a href={contactHref(thread.contactPointId,thread.partyId)}>Подтверждённый контакт</a></p>:<>
+    {thread.groupConversation?<p>Связи участников с клиентами указаны отдельно. Для отправки требуется адресная маршрутизация.</p>:thread.partyId&&thread.contactPointId?<p>Клиент: <PartyName partyId={thread.partyId}/> · <a href={contactHref(thread.contactPointId,thread.partyId)}>Подтверждённый контакт</a></p>:<>
       <p>Участник не связан с подтверждённым контактом CRM.</p>
       {admin&&<details><summary>Связать с клиентом</summary>
         <p>Нужен подтверждённый номер, точно совпадающий с номером участника авторизованного источника.</p>

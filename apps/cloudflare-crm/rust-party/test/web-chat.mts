@@ -549,6 +549,21 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.equal(linkedHistory.find(e=>e.providerEventId==="group-handoff")?.linkedPartyId,undefined);
   assert.equal((await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId:groupId})).body.thread?.partyId,undefined);
   assert.equal((await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId:otherGroup.body.threadId})).body.thread?.version,1n);
+  const groupInbox=(await fixtureRpc(dispatch,inbox,viewer,{partyId,search:"P379 group fixture",page:{pageSize:25}})).body.entries;
+  assert.equal(groupInbox.length,1);
+  assert.equal(groupInbox[0]?.target.value,groupId);
+  assert.equal(groupInbox[0]?.partyId,undefined,"Group membership is not a single conversation Party");
+  const groupHits=[];
+  let groupCursor="";
+  do{
+    const found=await fixtureRpc(dispatch,inbox,viewer,{partyId,contentQuery:"Same group display text",page:{pageSize:100,pageToken:groupCursor}});
+    groupHits.push(...found.body.entries.filter(e=>e.target.case==="webChatThreadId"&&e.target.value===groupId));
+    groupCursor=found.body.pageInfo?.nextPageToken??"";
+  }while(groupCursor);
+  assert.equal(groupHits.length,1,"Only the linked participant's own message matches the Party filter");
+  assert.equal(groupHits[0]?.webChatEntryId,linkedHistory.find(e=>e.providerEventId==="group-event-2")?.entryId);
+  assert.equal(groupHits[0]?.partyId,partyId);
+  assert.equal((await fixtureRpc(dispatch,inbox,tenantB,{partyId,search:"P379 group fixture",page:{pageSize:25}})).body.entries.length,0);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_web_chat_events WHERE tenant=? AND thread_id=?","tenant-a",groupId),[{n:3}]);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_web_chat_replies WHERE tenant=? AND thread_id=?","tenant-a",groupId),[{n:0}]);
   console.log(JSON.stringify({event:"crm.wave10.p379-web-chat-group",result:"PASS",same_thread:true,distinct_participants:true,immutable_mode:true,scoped_history:true,individual_link_reply_denied:true,physical_provider:false}));

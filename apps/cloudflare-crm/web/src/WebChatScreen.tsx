@@ -142,7 +142,7 @@ function ThreadDetail({sourceId,threadId,entryId,admin,identity,refresh}:{source
       <p>Ответственный: {thread.assignedIdentity??"не назначен"}</p>
       <p>{thread.unread?"Есть непрочитанные сообщения":"Нет непрочитанных сообщений"}</p>
       {!thread.sourceEnabled&&<p>Приём сообщений остановлен. История сохранена.</p>}
-      {thread.groupConversation?<p>Групповой диалог. Участники указаны в истории сообщений; персональная привязка и отправка требуют отдельного адресата.</p>:<>
+      {thread.groupConversation?<p>Групповой диалог. Связи участников с клиентами показаны отдельно. Отправка ответа требует отдельной адресной маршрутизации.</p>:<>
         <WebChatParticipantLink thread={thread} admin={admin} refresh={reload}/>
         <WebChatCaseLink thread={thread} admin={admin} refresh={reload}/>
       </>}

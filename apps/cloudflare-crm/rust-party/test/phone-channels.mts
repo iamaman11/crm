@@ -597,6 +597,23 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
     assert.equal(linkedRecords.find(r=>r.recordId===a.body.recordId)?.linkedPartyId,undefined);
     assert.equal((await fixtureRpc(dispatch,rpc.getPhoneThread,viewer,{threadId:groupId})).body.thread?.partyId,undefined);
     assert.equal((await fixtureRpc(dispatch,rpc.getPhoneThread,viewer,{threadId:other.body.threadId})).body.thread?.version,1n);
+    const groupInbox=(await fixtureRpc(dispatch,inbox,viewer,{partyId,search:"P379 phone group "+groupChannel,page:{pageSize:25}})).body.entries;
+    assert.equal(groupInbox.length,1);
+    assert.equal(groupInbox[0]?.target.value,groupId);
+    assert.equal(groupInbox[0]?.partyId,undefined);
+    assert.equal((await fixtureRpc(dispatch,inbox,tenantB,{partyId,search:"P379 phone group "+groupChannel,page:{pageSize:25}})).body.entries.length,0);
+    if(groupChannel===C.SMS){
+      const groupHits=[];
+      let groupCursor="";
+      do{
+        const found=await fixtureRpc(dispatch,inbox,viewer,{partyId,contentQuery:"Same group text",page:{pageSize:100,pageToken:groupCursor}});
+        groupHits.push(...found.body.entries.filter(e=>e.target.case==="smsThreadId"&&e.target.value===groupId));
+        groupCursor=found.body.pageInfo?.nextPageToken??"";
+      }while(groupCursor);
+      assert.equal(groupHits.length,1);
+      assert.equal(groupHits[0]?.phoneRecordId,b.body.recordId);
+      assert.equal(groupHits[0]?.partyId,partyId);
+    }
     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_phone_events WHERE tenant=? AND thread_id=?","tenant-a",groupId),[{n:2}]);
   }
   console.log(JSON.stringify({event:"crm.wave10.p379-phone-group",result:"PASS",sms:true,call_legs:true,immutable_participant:true,distinct_threads:true,scoped_read:true,individual_effects_denied:true,physical_provider:false}));

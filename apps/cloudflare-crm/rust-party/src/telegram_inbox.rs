@@ -318,7 +318,11 @@ pub async fn list_channel_inbox(
          FROM crm_web_chat_threads t JOIN crm_web_chat_sources s ON s.tenant=t.tenant AND s.source_id=t.source_id \
          JOIN crm_web_chat_source_readers a ON a.tenant=t.tenant AND a.source_id=t.source_id AND a.identity=?2 \
          LEFT JOIN crm_web_chat_participant_links l ON t.group_conversation=0 AND l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
-         WHERE t.tenant=?1 AND (?3 IS NULL OR l.party_id=?3) AND (?4='' OR instr(lower(s.label),lower(?4))>0 \
+         WHERE t.tenant=?1 AND (?3 IS NULL OR l.party_id=?3 OR (t.group_conversation=1 AND EXISTS(\
+           SELECT 1 FROM crm_web_chat_events e JOIN crm_web_chat_participant_links participant \
+           ON participant.tenant=e.tenant AND participant.source_id=e.source_id AND participant.participant_source_id=e.participant_source_id \
+           WHERE e.tenant=t.tenant AND e.source_id=t.source_id AND e.thread_id=t.thread_id \
+           AND e.kind='visitor' AND participant.party_id=?3))) AND (?4='' OR instr(lower(s.label),lower(?4))>0 \
            OR instr(lower(s.site_origin),lower(?4))>0 OR instr(lower(t.provider_thread_id),lower(?4))>0 \
            OR instr(lower(t.thread_id),lower(?4))>0) \
          UNION ALL \
@@ -326,7 +330,11 @@ pub async fn list_channel_inbox(
          FROM crm_phone_threads t JOIN crm_phone_sources s ON s.tenant=t.tenant AND s.source_id=t.source_id \
          JOIN crm_phone_source_readers a ON a.tenant=t.tenant AND a.source_id=t.source_id AND a.identity=?2 \
          LEFT JOIN crm_phone_participant_links l ON t.group_conversation=0 AND l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
-         WHERE t.tenant=?1 AND (?3 IS NULL OR l.party_id=?3) AND (?4='' OR instr(lower(s.label),lower(?4))>0 \
+         WHERE t.tenant=?1 AND (?3 IS NULL OR l.party_id=?3 OR (t.group_conversation=1 AND EXISTS(\
+           SELECT 1 FROM crm_phone_events e JOIN crm_phone_participant_links participant \
+           ON participant.tenant=e.tenant AND participant.source_id=e.source_id AND participant.participant_source_id=e.participant_source_id \
+           WHERE e.tenant=t.tenant AND e.source_id=t.source_id AND e.thread_id=t.thread_id \
+           AND e.disposition='advance' AND participant.party_id=?3))) AND (?4='' OR instr(lower(s.label),lower(?4))>0 \
            OR instr(lower(t.provider_thread_id),lower(?4))>0 OR instr(lower(t.thread_id),lower(?4))>0) \
          ) SELECT kind,record_id,account_id,label,party_id,CAST(sort_at AS TEXT) AS sort_at,NULL AS telegram_entry_key,NULL AS web_chat_entry_id,NULL AS phone_record_id \
            FROM candidates WHERE (?5 IS NULL OR candidates.sort_at<CAST(?5 AS INTEGER) \
