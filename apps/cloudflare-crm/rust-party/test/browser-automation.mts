@@ -693,7 +693,6 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await page.goto(returnUrl.toString());
    await page.getByRole("heading",{name:"Автоматизация",exact:true}).waitFor();
    const sourceLabel="Источник: Задача просрочена · ID: "+sourceTaskId+" · версия: 1";
-   await page.getByText(sourceLabel,{exact:true}).waitFor();
    const overdueRun=(await sql(
      "SELECT task_id,status,source_version FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_type='task_overdue' AND source_id=?",
      tenantA,overdueRuleId,sourceTaskId))[0];
@@ -701,6 +700,15 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    assert.equal(overdueRun.status,"committed");
    assert.equal(overdueRun.source_version,1);
    const generatedTaskId=string(overdueRun.task_id);
+   // Combined fixtures may have newer runs on the first history page. Locate
+   // the exact original generated Task through the existing typed search.
+   const findRunByTask=async(taskId:string)=>{
+     const search=page.getByRole("form",{name:"Поиск запуска",exact:true});
+     await search.getByLabel("ID записи, события, задачи или запроса",{exact:true}).fill(taskId);
+     await search.getByRole("button",{name:"Найти запуск",exact:true}).click();
+   };
+   await findRunByTask(generatedTaskId);
+   await page.getByText(sourceLabel,{exact:true}).waitFor();
    assert.equal((await sql(
      "SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",
      tenantA,generatedTaskId))[0]?.n,1);
@@ -709,6 +717,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      tenantA,generatedTaskId))[0]?.n,1);
    await reloadDocument();
    await page.getByRole("heading",{name:"Автоматизация",exact:true}).waitFor();
+   await findRunByTask(generatedTaskId);
    await page.getByText(sourceLabel,{exact:true}).waitFor();
    await expect(overdueCard.getByText("Порог просрочки (секунды после срока): 15",{exact:true})).toBeVisible();
    checkpoint("SK-08A.3 real Cron after CRM UI unload, pinned overdue threshold, D1 receipt and history reload");
@@ -738,8 +747,14 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await page.goto("about:blank");
    try { await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()}); }
    finally { await sql("DROP TRIGGER fixture_browser_fail_automation_task"); }
+   const pendingCancellation=(await sql(
+     "SELECT task_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_type='task_overdue' AND source_id=?",
+     tenantA,overdueRuleId,cancelSourceId))[0];
+   assert.ok(pendingCancellation,"Original pending overdue run must exist before UI lookup");
+   const pendingTaskId=string(pendingCancellation.task_id);
    await page.goto(cancelReturnUrl.toString());
    await page.getByRole("heading",{name:"Автоматизация",exact:true}).waitFor();
+   await findRunByTask(pendingTaskId);
    await page.getByText("Источник: Задача просрочена · ID: "+cancelSourceId+" · версия: 1",
      {exact:true}).waitFor();
    await page.getByText(/Причина последней попытки:/).waitFor();
@@ -760,9 +775,11 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    // remains visible after a fresh document load.
    await page.goto(cancelReturnUrl.toString());
    await page.getByRole("heading",{name:"Автоматизация",exact:true}).waitFor();
+   await findRunByTask(pendingTaskId);
    await page.getByText("Источник: Задача просрочена · ID: "+cancelSourceId+" · версия: 1",
      {exact:true}).waitFor();
    await page.getByText("Запуск отменён",{exact:true}).waitFor();
+   await page.getByRole("button",{name:"Сбросить поиск запуска",exact:true}).click();
    checkpoint("SK-08A.3 operator cancellation fences an autonomous pending Task after browser unload");
 
    if(nativeCi&&!adminIdentity.startsWith("service:")){
