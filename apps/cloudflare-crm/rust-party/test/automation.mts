@@ -7,7 +7,7 @@ import type { ImportJob } from "../../../../packages/client/gen/crm/customer_dat
 import { AutomationActionAdmissionOutcome, AutomationApprovalGateStatus, AutomationRunDisposition, AutomationConditionField, AutomationConditionOperator, AutomationConditionOutcome, AutomationRunStatus, AutomationService, AutomationTrigger, AutomationRuleLifecycle, AutomationDraftBaseState, AutomationMigrationProfileSchema } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService, TaskPriority, TaskStatus } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
-import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import { DealEventKind, DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import { CasePriority, CaseService, SlaService } from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
@@ -4190,8 +4190,20 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    })).status,400);
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...put,assigneeEmail:person,precondition:key("mixed-owner")})).status,400);
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...put,ownerTeamId:"missing-"+suffix,precondition:key("missing-team")})).status,400);
+   for(const action of ["deleted","restored"]){
+     assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+       ...put,conditions:{anyOf:[{allOf:[{field:4,operator:1,textOperand:action}]}]},precondition:key("unsupported-"+action)
+     })).status,400);
+   }
    const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
    assert.equal(published.status,200,formatRpcFailure(published));assert.equal(published.body.rule?.trigger,4);
+   const updateRuleId="w10-deal-update-"+suffix;
+   const updateRule={...put,ruleId:updateRuleId,conditions:{anyOf:[{allOf:[
+     {field:AutomationConditionField.DEAL_ID,operator:AutomationConditionOperator.EQUAL,textOperand:dealId},
+     {field:AutomationConditionField.DEAL_EVENT_ACTION,operator:AutomationConditionOperator.EQUAL,textOperand:"updated"}
+   ]}]},precondition:key("update-rule")};
+   const updatePublished=await fixtureRpc(dispatch,automation.putAutomationRule,admin,updateRule);
+   assert.equal(updatePublished.status,200,formatRpcFailure(updatePublished));
    const changeGraphId="w10-deal-change-graph-"+suffix;
    // Draft candidates carry no nested write precondition: the outer
    // SaveAutomationDraft request owns its independent idempotency key.
@@ -4260,6 +4272,27 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(teamTask?.owner?.owner,{case:"teamId",value:teamId});
    assert.equal((await sql("SELECT json_extract(state,'$.owner.team_id') owner FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",first.taskId))[0]?.owner,teamId);
    assert.equal(edit.disposition,13);assert.equal(edit.attemptCount,0n);
+   assert.equal(edit.sourceRecordId,dealId);assert.equal(edit.sourceDealAction,"updated");
+   const originalEvents=await fixtureRpc(dispatch,sales.listDealEvents,viewer,{dealId,page:{pageSize:25}});
+   assert.equal(originalEvents.status,200,formatRpcFailure(originalEvents));
+   assert.deepEqual(originalEvents.body.events.map(event=>[event.dealVersion,event.kind] as const).sort((a,b)=>Number(a[0])-Number(b[0])),[
+     [1n,DealEventKind.CREATED],[2n,DealEventKind.MOVED],[3n,DealEventKind.UPDATED],
+     [4n,DealEventKind.CLOSED],[5n,DealEventKind.REOPENED]
+   ]);
+   const updateRuns=async()=>(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:updateRuleId,page:{pageSize:25}})).body.runs;
+   const updateHistory=await updateRuns();
+   assert.equal(updateHistory.length,4);
+   const updateMatches=updateHistory.filter(run=>run.status===AutomationRunStatus.COMMITTED);
+   assert.equal(updateMatches.length,1);
+   const updated=updateMatches[0]!;
+   assert.equal(updated.sourceRecordId,dealId);assert.equal(updated.sourceVersion,3n);
+   assert.equal(updated.sourceDealAction,"updated");assert.equal(updated.sourceId,edit.sourceId);
+   assert.equal(updated.attemptCount,1n);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",updated.taskId))[0]?.n,1);
+   for(const run of updateHistory.filter(run=>run.taskId!==updated.taskId)){
+     assert.equal(run.attemptCount,0n);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",run.taskId))[0]?.n,0);
+   }
    assert.notEqual(first.sourceEventId,edit.sourceEventId);assert.notEqual(first.sourceId,edit.sourceId);
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
      ruleId,sourceType:4,sourceId:first.sourceId,expectedRuleVersion:1n
@@ -4297,6 +4330,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...changeGraph,enabled:false,precondition:key("change-graph-disable",1n)
    })).status,200);
+   assert.deepEqual(await updateRuns(),updateHistory);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...updateRule,enabled:false,precondition:key("update-rule-disable",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w10-record-lifecycle",result:"PASS",original_sales_events:true,update_effect_once:true,nonmatching_zero_effects:true,unsupported_delete_restore_denied:true,reload:true}));
    console.log(JSON.stringify({event:"crm.native-w10-deal-change-graph",result:"PASS",immutable_source_versions:true,preview_parity:true,team_owner:true,original_receipts:true,no_unmatched_effect:true,reload:true}));
    console.log(JSON.stringify({event:"crm.native-w8-deal-lifecycle",result:"PASS",original_events:true,
      old_new_fields:true,closed_reopened_status:true,distinct_event_revisions:true,duplicate_event_once:true,foreign_event_denied:true}));
