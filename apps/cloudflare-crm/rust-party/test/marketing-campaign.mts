@@ -6,6 +6,7 @@ import {fromBinary} from "@bufbuild/protobuf";
 import {dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
 import {DealService,DealStatus,PartnerContribution,PartnerDecision} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {MarketingCampaignService,CampaignStatus as S,CampaignCohort as H,CampaignEventKind as E,CampaignLineageKind as L,CampaignAdDesiredStatus as Ad,CampaignAdEffectiveStatus as Effective} from "../../../../packages/client/gen/crm/sales/v2/marketing_campaign_pb.js";
+import type {CampaignLineageFact} from "../../../../packages/client/gen/crm/sales/v2/marketing_campaign_pb.js";
 import {SalesCadenceService,CadenceActionKind as A,CadenceConditionKind as C} from "../../../../packages/client/gen/crm/sales/v2/cadence_pb.js";
 import {CadenceEnrollmentService,CadenceEnrollmentStatus} from "../../../../packages/client/gen/crm/sales/v2/cadence_enrollment_pb.js";
 import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
@@ -593,7 +594,7 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   assert.equal(monetary?.currentLinkedWonDeals,4);
   assert.equal(monetary?.currentLinkedWonUnknownAmountDeals,1);
   assert.deepEqual(monetary?.currentLinkedWonValues.map(v=>[v.currencyCode,v.minorUnits]),[["EUR",9007199254740993n],["GBP",0n],["USD",12500n]]);
-  const monetaryRows=[];
+  const monetaryRows:CampaignLineageFact[]=[];
   let monetaryCursor="";
   do{
     const page=(await fixtureRpc(dispatch,rpc.listCampaignLineage,viewer,{campaignId:moneyCampaignId,campaignVersion:1n,cohort:H.TREATMENT,kind:L.DEAL_WON,page:{pageSize:1,pageToken:monetaryCursor}})).body;
@@ -619,9 +620,9 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
     assert.equal(facts.reduce((sum,f)=>sum+f.wonCloseAmount!.minorUnits,0n),value.minorUnits);
     assert.deepEqual((await fixtureRpc(dispatch,rpc.listCampaignLineage,admin,selection)).body.facts,facts);
   }
-  const unknown=(await fixtureRpc(dispatch,rpc.listCampaignLineage,viewer,{...monetarySelection,currentWon:{unknownAmountOnly:true}})).body.facts;
-  assert.equal(unknown.length,monetary!.currentLinkedWonUnknownAmountDeals);
-  assert.deepEqual(unknown,monetaryRows.filter(f=>!f.wonCloseAmount));
+  const unknownAmountRows=(await fixtureRpc(dispatch,rpc.listCampaignLineage,viewer,{...monetarySelection,currentWon:{unknownAmountOnly:true}})).body.facts;
+  assert.equal(unknownAmountRows.length,monetary!.currentLinkedWonUnknownAmountDeals);
+  assert.deepEqual(unknownAmountRows,monetaryRows.filter(f=>!f.wonCloseAmount));
   assert.equal((await fixtureRpcError(dispatch,rpc.listCampaignLineage,viewer,{...monetarySelection,currentWon:{currencyCode:"EUR",unknownAmountOnly:true}})).status,400);
   assert.equal((await fixtureRpcError(dispatch,rpc.listCampaignLineage,viewer,{...monetarySelection,currentWon:{currencyCode:"invalid"}})).status,400);
   assert.equal((await fixtureRpcError(dispatch,rpc.listCampaignLineage,viewer,{...monetarySelection,cohort:undefined,currentWon:{}})).status,400);

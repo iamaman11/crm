@@ -945,9 +945,15 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      assert.ok(timerRun);assert.equal(timerRun.status,"committed");assert.equal(timerRun.condition_outcome,"matched");
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenantA,string(timerRun.task_id)))[0]?.n,1);
      await page.goto(dealReturnUrl.toString());
-     await page.getByText("Такт UTC: "+stamp,{exact:true}).waitFor();
+     // Combined history is paged by ascending sequence. The newly committed
+     // run is not guaranteed to be on the first 25 rows.
+     const timerTaskId=string(timerRun.task_id);
+     await findRunByTask(timerTaskId);
+     const timerDefinition=page.getByRole("region",{name:"История автоматизации"}).getByText("Правило: "+timerRuleId+" · Версия: 1",{exact:true}).locator("..");
+     await timerDefinition.getByText("Такт UTC: "+stamp,{exact:true}).waitFor();
      await reloadDocument();
-     const timerDefinition=page.getByText("Правило: "+timerRuleId+" · Версия: 1",{exact:true}).locator("..");
+     await findRunByTask(timerTaskId);
+     await timerDefinition.getByText("Такт UTC: "+stamp,{exact:true}).waitFor();
      await timerDefinition.getByRole("button",{name:"Показать версию правила",exact:true}).click();
      await timerDefinition.getByRole("region",{name:"Закреплённая версия правила"}).getByText(description,{exact:true}).waitFor();
      await timerDefinition.getByText("Результаты проверки условий",{exact:true}).click();
@@ -1065,7 +1071,8 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      assert.ok(selectedStates[2].reminder_at_unix_nanos>selectedStates[2].updated_at_unix_nanos);
      assert.equal(selectedStates[3].reminder_at_unix_nanos??null,null);
      await page.goto(dealReturnUrl.toString());
-     await page.getByText("Правило: "+selectedRuleId+" · Версия: 1",{exact:true}).waitFor();
+     await findRunByTask(string(selectedRun.task_id));
+     await page.getByRole("region",{name:"История автоматизации"}).getByText("Правило: "+selectedRuleId+" · Версия: 1",{exact:true}).waitFor();
      checkpoint("W10 existing Task picker, exact shared revision, draft reload, Rust preview, mobile, closed UI edit, reminder and completion with original receipts");
      // The backup is enrolled through the existing signed Access UI, not
      // a synthetic permission row. The same Automation editor is used.
@@ -1112,10 +1119,12 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      assert.equal(transferred.length,1);assert.equal(transferred[0]?.approver,backup);
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenantA,escalationTaskId))[0]?.n,0);
      await page.goto(dealReturnUrl.toString());
-     const escalationDefinition=page.getByText("Правило: "+escalationRuleId+" · Версия: 1",{exact:true}).locator("..");
+     await findRunByTask(escalationTaskId);
+     const escalationDefinition=page.getByRole("region",{name:"История автоматизации"}).getByText("Правило: "+escalationRuleId+" · Версия: 1",{exact:true}).locator("..");
      await escalationDefinition.getByText(/Эскалация: шаг 1 → .*передано/).waitFor();
      await expect(escalationDefinition.getByRole("button",{name:"Одобрить запуск",exact:true})).toHaveCount(0);
      await reloadDocument();
+     await findRunByTask(escalationTaskId);
      await escalationDefinition.getByText(/Эскалация: шаг 1 → .*передано/).waitFor();
      await escalationDefinition.getByRole("button",{name:"Показать версию правила",exact:true}).click();
      await escalationDefinition.getByRole("region",{name:"Закреплённая версия правила"}).getByText(escalationDescription,{exact:true}).waitFor();
