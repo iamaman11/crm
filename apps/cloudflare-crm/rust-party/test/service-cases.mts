@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {expect} from "playwright/test";
 import type {Locator,Page,Response} from "playwright";
+import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import {dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
 import {ConsentAuthorizationService} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import {IdentityResolutionService,UnmergeLinkKind} from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
@@ -558,8 +560,18 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
     authorizationId,partyId:party,contactPointId:consentContactId,purpose:consentScope.purpose,jurisdiction:"eu",precondition:pre()});
   assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,consentScope)).body.allowed,true);
   const oldAccount=(await fixtureRpc(dispatch,AccountService.method.getAccount,viewer,{accountId:account})).body.account;
+  const deals=DealService.method;
+  const createLinkedDeal=async(name:string)=>{
+    const payload={...dealCreationInput(randomUUID(),account,consentContactId),name,precondition:pre()};
+    const result=(await fixtureRpc(dispatch,deals.createDeal,admin,payload)).body;
+    assert.ok(result.deal&&result.receipt?.requestId);
+    return {payload,deal:result.deal,requestId:result.receipt.requestId};
+  };
+  const oldDeal=await createLinkedDeal("AR02 original commercial reference");
   await fixtureRpc(dispatch,ir.mergeParty,admin,{operationId,sourcePartyId:party,survivorPartyId:otherParty,
     sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"manual_identity_review",precondition:pre()});
+  const originalSnapshot=(await fixtureRpc(dispatch,ir.getMergeOperation,viewer,{operationId})).body.originalReferenceSnapshot;
+  assert.ok(originalSnapshot);
   const withdrawn=(await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,knownService,{
     authorizationId,precondition:pre(1n)})).body.authorization;
   assert.equal(withdrawn?.status,2);
@@ -592,13 +604,35 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.ok(current?.complete&&current.links.length===3);
   assert.deepEqual([...firstPage.links,...rest.links],current.links);
   assert.equal((await fixtureRpcError(dispatch,ir.unmergeParty,admin,{...undo,reviewedLinks:firstPage.links})).status,409);
-  const reviewedUndo={...undo,reviewedLinks:current.links};
+  // A new commercial owner write invalidates the previously complete Case review.
+  const newDeal=await createLinkedDeal("AR02 new commercial reference");
+  assert.equal((await fixtureRpcError(dispatch,ir.unmergeParty,admin,{...undo,reviewedLinks:current.links})).status,409);
+  const combined=(await fixtureRpc(dispatch,ir.getMergeOperation,viewer,{operationId})).body.linkReview;
+  assert.ok(combined?.complete&&combined.links.length===4);
+  const commercialLink=combined.links.find(row=>row.resourceId===newDeal.deal.dealId);
+  assert.ok(commercialLink);
+  assert.equal(commercialLink.kind,UnmergeLinkKind.ACCOUNT_DEAL);
+  assert.equal(commercialLink.partyId,party);
+  assert.equal(commercialLink.accountId,account);
+  assert.equal(commercialLink.resourceVersion,1n);
+  assert.ok(!combined.links.some(row=>row.resourceId===oldDeal.deal.dealId));
+  assert.deepEqual(combined.links.filter(row=>row.resourceId!==newDeal.deal.dealId),current.links);
+  const reviewedUndo={...undo,reviewedLinks:combined.links};
   const undone=(await fixtureRpc(dispatch,ir.unmergeParty,admin,reviewedUndo)).body;
   assert.equal(undone.operation?.active,false);
   assert.equal((await fixtureRpc(dispatch,ir.unmergeParty,admin,reviewedUndo)).body.receipt?.replayed,true);
   const saved=(await fixtureRpc(dispatch,ir.getMergeOperation,viewer,{operationId})).body.linkReview;
   assert.equal(saved?.committed,true);
-  assert.deepEqual(saved?.links,current.links);
+  assert.deepEqual(saved?.links,combined.links);
+  assert.deepEqual((await fixtureRpc(dispatch,ir.getMergeOperation,viewer,{operationId})).body.originalReferenceSnapshot,originalSnapshot);
+  for(const entry of [oldDeal,newDeal]){
+    const recovered=(await fixtureRpc(dispatch,deals.getDeal,viewer,{dealId:entry.deal.dealId,
+      receiptIdempotencyKey:entry.payload.precondition.idempotencyKey})).body;
+    assert.deepEqual(recovered.deal,entry.deal);
+    assert.equal(recovered.confirmedMutation?.originalRequestId,entry.requestId);
+    assert.equal(recovered.confirmedMutation?.resourceVersion,1n);
+    assert.equal((await fixtureRpcError(dispatch,deals.getDeal,tenantB,{dealId:entry.deal.dealId})).status,404);
+  }
   for(const [id,owner,client] of [[newCaseId,party,account],[secondCaseId,otherParty,undefined],[indirectCaseId,undefined,account]] as const){
     const value=(await fixtureRpc(dispatch,c.getCase,viewer,{caseId:id})).body.case;
     assert.equal(value?.partyId,owner);assert.equal(value?.accountId,client);assert.equal(value?.version,1n);
@@ -610,7 +644,8 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.deepEqual((await fixtureRpc(dispatch,consent.getConsentAuthorization,viewer,{authorizationId})).body.authorization,withdrawn);
   console.log(JSON.stringify({event:"crm.native-w10c-unmerge-case-review",result:"PASS",new_cases:true,
     stale_review_denied:true,d1_guard:true,explicit_original_mapping:true,tenant_isolation:true,
-    immutable_readback:true,original_account_preserved:true,withdrawn_consent_still_denied:true,replay:true}));
+    immutable_readback:true,original_account_preserved:true,withdrawn_consent_still_denied:true,replay:true,
+    original_and_new_deals_preserved:true,commercial_change_invalidates_review:true,original_deal_receipts:true}));
   return {foreignAccount:{id:foreignAccount,name:"Support account "+foreignAccount},webChatCaseFixture:{partyId:party,caseId,accountCaseId:accountCase}};
 }
 
