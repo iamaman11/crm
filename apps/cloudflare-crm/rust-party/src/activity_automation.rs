@@ -543,6 +543,20 @@ impl ActionEvidenceRow {
         Ok(intent.escalate_sla)
     }
 
+    pub(super) fn apply_project_template(
+        &self,
+    ) -> Result<Option<crm_activities::automation::PlannedProjectTemplate>, ConnectError> {
+        #[derive(Deserialize)]
+        struct Intent {
+            apply_project_template: Option<crm_activities::automation::PlannedProjectTemplate>,
+        }
+        let intent: Intent = serde_json::from_str(&self.intent_json).map_err(|_| storage())?;
+        if intent.apply_project_template.is_some() != (self.action_kind == ActionKind::ApplyProjectTemplate) {
+            return Err(storage());
+        }
+        Ok(intent.apply_project_template)
+    }
+
     pub(super) fn task_intent(&self) -> Result<ActionTaskIntent, ConnectError> {
         serde_json::from_str(&self.intent_json).map_err(|_| storage())
     }
@@ -618,6 +632,21 @@ impl RunRow {
                                     && action.reminder_after_seconds == 0
                                     && action.enroll_cadence().is_ok_and(|value| {
                                         value.is_some_and(|value| value.validate().is_ok())
+                                    })
+                            }
+                            ActionKind::ApplyProjectTemplate => {
+                                action.action_number > 1
+                                    && self.source_type == "schedule_due"
+                                    && self.manual_initiator_version == 0
+                                    && action.effect_key != action.resource_id
+                                    && action.expected_resource_version > 0
+                                    && action.due_delay_seconds == 0
+                                    && action.reminder_after_seconds == 0
+                                    && action.apply_project_template().is_ok_and(|value| {
+                                        value.is_some_and(|value| {
+                                            value.validate_occurrence(self.source_version, &action.effect_key)
+                                                && value.target.project_id == action.resource_id
+                                        })
                                     })
                             }
                             ActionKind::EscalateSla => {
@@ -1579,6 +1608,11 @@ pub(super) fn normalize_task_nodes(
         {
             return Err(invalid(
                 "ACTIVITIES_AUTOMATION_ADVANCE_STAGE_SOURCE_REQUIRED",
+            ));
+        }
+        if node.kind == ActionKind::ApplyProjectTemplate && input.trigger != "schedule_due" {
+            return Err(invalid(
+                "ACTIVITIES_AUTOMATION_PROJECT_TEMPLATE_SOURCE_REQUIRED",
             ));
         }
         if node.kind == ActionKind::EscalateSla && input.trigger != "schedule_due" {
@@ -2642,7 +2676,7 @@ const RUN_SELECT: &str = concat!(
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].due_after_seconds')",
     " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant",
     " AND v.rule_id=a.rule_id AND v.version=a.rule_version),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END) END,",
-    "'reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','escalate_sla') THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
+    "'reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','escalate_sla','apply_project_template') THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].reminder_after_seconds') END,",
     " json_extract(v.state,'$.reminder_after_seconds')) FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) END,",
@@ -2685,7 +2719,7 @@ const RUN_SELECT: &str = concat!(
     "'pinned_due_after_seconds',COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].due_after_seconds'),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END),",
     "'pinned_task_priority',json_extract(e.intent_json,'$.priority'),",
-    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','escalate_sla') THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
+    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','escalate_sla','apply_project_template') THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0) END)",
     " FROM crm_activity_automation_approval_state g JOIN crm_activity_automation_rule_versions v",
     " ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version",
@@ -3166,6 +3200,14 @@ async fn validate_existing_targets(
     let conditions =
         RuleConditions::decode(&input.conditions_json).map_err(|error| invalid_code(error.code))?;
     for node in draft_actions(&input.draft_actions_json)? {
+        if let Some(target) = &node.apply_project_template {
+            if input.trigger != "schedule_due" || input.schedule_account_id != target.account_id {
+                return Err(invalid("ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED"));
+            }
+            if input.enabled {
+                super::projects::automation_target_version(db, tenant, target).await?;
+            }
+        }
         if let Some(escalate) = &node.escalate_sla {
             if input.trigger != "schedule_due" || input.schedule_account_id != escalate.account_id {
                 return Err(invalid(
@@ -3278,6 +3320,22 @@ async fn bind_existing_tasks(
         }
         let task = activity_tasks::decode(&snapshot.state).map_err(|_| storage())?;
         plan.existing_tasks.insert(target.task_id.clone(), task);
+    }
+    Ok(())
+}
+
+/// Resolve a Project revision at planning time, not rule publication.
+/// The identical read is used by simulation and the actual scheduled claim.
+pub(super) async fn bind_project_template_effects(
+    db: &D1Database,
+    tenant: &str,
+    effects: &mut [PlannedTaskEffect],
+) -> Result<(), ConnectError> {
+    for effect in effects {
+        if let Some(template) = &effect.apply_project_template {
+            effect.expected_resource_version =
+                super::projects::automation_target_version(db, tenant, &template.target).await?;
+        }
     }
     Ok(())
 }
@@ -4504,7 +4562,27 @@ async fn execute_graph_action(
     } else {
         action
     };
-    let result = if action.action_kind == ActionKind::EscalateSla {
+    let result = if action.action_kind == ActionKind::ApplyProjectTemplate {
+        if !context.system_actor {
+            return Err(ConnectError::permission_denied(
+                "AUTOMATION_PROJECT_TEMPLATE_SYSTEM_ADMISSION_REQUIRED",
+            ));
+        }
+        Ok(super::projects::apply_template_automation(
+            db,
+            context.tenant,
+            &action.effect_key,
+            context.request_id,
+        )
+        .await
+        .map(|saved| (saved.value.id, Some(saved.original_request_id)))
+        .map_err(|error| {
+            activity_tasks::MutationFailure::domain(
+                error.message.unwrap_or_else(|| "AUTOMATION_PROJECT_OWNER_FAILED".into()),
+                error.code,
+            )
+        }))
+    } else if action.action_kind == ActionKind::EscalateSla {
         if !context.system_actor {
             return Err(ConnectError::permission_denied(
                 "AUTOMATION_ESCALATE_SLA_SYSTEM_ADMISSION_REQUIRED",
@@ -4678,6 +4756,7 @@ async fn execute_graph_action(
                             "AUTOMATION_SALES_OWNER_UNAVAILABLE"
                         }
                         ActionKind::EscalateSla => "AUTOMATION_SUPPORT_OWNER_UNAVAILABLE",
+                        ActionKind::ApplyProjectTemplate => "AUTOMATION_PROJECT_OWNER_UNAVAILABLE",
                         _ => "AUTOMATION_TASK_OWNER_UNAVAILABLE",
                     },
                     "unknown",
@@ -5112,7 +5191,13 @@ fn graph_intents(
             let mut value = serde_json::to_value(primary).map_err(|_| storage())?;
             value["id"] = json!(effect.task_id.as_str());
             value["subject"] = json!(effect.subject);
-            if let Some(escalate_sla) = &effect.escalate_sla {
+            if let Some(template) = &effect.apply_project_template {
+                value["apply_project_template"] =
+                    serde_json::to_value(template).map_err(|_| storage())?;
+                value["resource_id"] = json!(effect.resource_id.as_str());
+                value["expected_resource_version"] = json!(effect.expected_resource_version);
+                value["description"] = json!(null);
+            } else if let Some(escalate_sla) = &effect.escalate_sla {
                 value["escalate_sla"] =
                     serde_json::to_value(escalate_sla).map_err(|_| storage())?;
                 value["resource_id"] = json!(effect.resource_id.as_str());
@@ -5688,9 +5773,10 @@ async fn dispatch_tenant(
         };
         let nodes = draft_actions(&rule.draft_actions_json)?;
         bind_existing_tasks(db, tenant, &mut plan, &nodes).await?;
-        let effects = plan
+        let mut effects = plan
             .plan_effects(rule.omit_primary_task == 0, &nodes)
             .map_err(|error| invalid_code(error.code))?;
+        bind_project_template_effects(db, tenant, &mut effects).await?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
             subject: plan.subject,

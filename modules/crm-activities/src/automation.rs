@@ -900,6 +900,7 @@ pub enum TaskActionKind {
     AdvanceStage,
     EnrollCadence,
     EscalateSla,
+    ApplyProjectTemplate,
 }
 
 impl TaskActionKind {
@@ -931,6 +932,7 @@ impl TaskActionKind {
             Self::AdvanceStage => "crm.sales.v2.DealService/AdvanceStage",
             Self::EnrollCadence => "crm.sales.v2.CadenceEnrollmentService/EnrollCadence",
             Self::EscalateSla => "crm.support.v2.SlaService/EscalateCase",
+            Self::ApplyProjectTemplate => "crm.projects.v2.ProjectService/ChangeProject",
         }
     }
 }
@@ -1096,6 +1098,49 @@ impl EscalateSlaAction {
     }
 }
 
+/// A recurring application uses the original Project owner and exact template edition.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyProjectTemplateAction {
+    pub account_id: String,
+    pub project_id: String,
+    pub template_id: String,
+    pub template_version: i64,
+}
+
+impl ApplyProjectTemplateAction {
+    pub fn validate(&self) -> Result<(), SdkError> {
+        if self.template_version < 1
+            || [&self.account_id, &self.project_id, &self.template_id]
+                .into_iter()
+                .any(|id| RecordId::try_new(id.as_str()).is_err())
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_PROJECT_TEMPLATE_INVALID"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedProjectTemplate {
+    pub target: ApplyProjectTemplateAction,
+    pub period_key: String,
+    pub application_id: String,
+}
+
+impl PlannedProjectTemplate {
+    pub fn validate_occurrence(&self, occurrence: i64, effect_key: &str) -> bool {
+        self.target.validate().is_ok()
+            && occurrence > 0
+            && self.period_key == format!("schedule-{occurrence}")
+            && effect_key
+                .strip_prefix("automation-")
+                .and_then(|digest| digest.get(..32))
+                .is_some_and(|digest| self.application_id == format!("auto-{digest}"))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TaskActionNode {
     #[serde(default, skip_serializing_if = "TaskActionKind::is_create_task")]
@@ -1115,6 +1160,8 @@ pub struct TaskActionNode {
     pub enroll_cadence: Option<EnrollCadenceAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub escalate_sla: Option<EscalateSlaAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply_project_template: Option<ApplyProjectTemplateAction>,
     // UpdateTask: absent = Keep, empty = Clear, nonempty = Set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description_patch: Option<String>,
@@ -1170,6 +1217,7 @@ pub struct PlannedTaskEffect {
     pub advance_stage: Option<AdvanceStageAction>,
     pub enroll_cadence: Option<EnrollCadenceAction>,
     pub escalate_sla: Option<EscalateSlaAction>,
+    pub apply_project_template: Option<PlannedProjectTemplate>,
     pub kind: TaskActionKind,
     pub key: String,
     /// Unique effect identity, not necessarily a new Task resource.
@@ -1274,6 +1322,14 @@ pub fn ordered_task_nodes(
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"));
         }
+        if node.kind == TaskActionKind::ApplyProjectTemplate {
+            node.apply_project_template
+                .as_ref()
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_PROJECT_TEMPLATE_INVALID"))?
+                .validate()?;
+        } else if node.apply_project_template.is_some() {
+            return Err(invalid("ACTIVITIES_AUTOMATION_PROJECT_TEMPLATE_INVALID"));
+        }
         if node.kind == TaskActionKind::EscalateSla {
             node.escalate_sla
                 .as_ref()
@@ -1303,6 +1359,7 @@ pub fn ordered_task_nodes(
             TaskActionKind::AdvanceStage
                 | TaskActionKind::EnrollCadence
                 | TaskActionKind::EscalateSla
+                | TaskActionKind::ApplyProjectTemplate
         ) {
             if !node.subject.is_empty()
                 || node.target_action_key.is_some()
@@ -1437,6 +1494,7 @@ pub fn ordered_task_nodes(
             TaskActionKind::AdvanceStage
                 | TaskActionKind::EnrollCadence
                 | TaskActionKind::EscalateSla
+                | TaskActionKind::ApplyProjectTemplate
         ) {
             continue;
         }
@@ -1521,7 +1579,7 @@ impl PlannedAutomationTask {
             source_task: None,
             advance_stage: None,
             enroll_cadence: None,
-            escalate_sla: None,
+            escalate_sla: None,            apply_project_template: None,
             kind: TaskActionKind::CreateTask,
             key: PRIMARY.to_owned(),
             task_id: self.task_id.clone(),
@@ -1585,7 +1643,7 @@ impl PlannedAutomationTask {
                     source_task: None,
                     advance_stage: Some(advance_stage.clone()),
                     enroll_cadence: None,
-                    escalate_sla: None,
+                    escalate_sla: None,                    apply_project_template: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -1622,7 +1680,7 @@ impl PlannedAutomationTask {
                     source_task: None,
                     advance_stage: None,
                     enroll_cadence: Some(enroll_cadence.clone()),
-                    escalate_sla: None,
+                    escalate_sla: None,                    apply_project_template: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     resource_id: task_id.clone(),
@@ -1661,7 +1719,7 @@ impl PlannedAutomationTask {
                     source_task: None,
                     advance_stage: None,
                     enroll_cadence: None,
-                    escalate_sla: Some(escalate_sla.clone()),
+                    escalate_sla: Some(escalate_sla.clone()),                    apply_project_template: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -1671,6 +1729,55 @@ impl PlannedAutomationTask {
                     account_id: self.account_id.clone(),
                     deal_id: None,
                     subject: "EscalateSla".to_owned(),
+                    description_patch: None,
+                    clear_due: false,
+                    target: self.target.clone(),
+                    priority: self.priority,
+                    due_after_seconds: None,
+                    retry_delay_seconds: node.retry_delay_seconds,
+                    retry_attempt_limit: node.retry_attempt_limit,
+                    approval_policy: node.approval_policy.clone(),
+                    reminder_after_seconds: None,
+                    wait_for_completion: false,
+                    completion_join_any: false,
+                    start_after_seconds: node.start_after_seconds,
+                });
+                continue;
+            }
+            if let Some(target) = &node.apply_project_template {
+                if self.source_trigger != AutomationTrigger::ScheduleDue
+                    || target.account_id != self.account_id
+                {
+                    return Err(invalid(
+                        "ACTIVITIES_AUTOMATION_PROJECT_TEMPLATE_SOURCE_REQUIRED",
+                    ));
+                }
+                let resource_id = RecordId::try_new(target.project_id.as_str())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_PROJECT_TEMPLATE_INVALID"))?;
+                let digest = task_id
+                    .as_str()
+                    .strip_prefix("automation-")
+                    .and_then(|value| value.get(..32))
+                    .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
+                let project_template = PlannedProjectTemplate {
+                    target: target.clone(),
+                    period_key: format!("schedule-{}", self.source_version),
+                    application_id: format!("auto-{digest}"),
+                };
+                effects.push(PlannedTaskEffect {
+                    source_task: None,
+                    advance_stage: None,
+                    enroll_cadence: None,
+                    escalate_sla: Some(escalate_sla.clone()),                    apply_project_template: None,
+                    kind: node.kind,
+                    key: node.key.clone(),
+                    task_id,
+                    resource_id,
+                    expected_resource_version: 0,
+                    depends_on,
+                    account_id: self.account_id.clone(),
+                    deal_id: None,
+                    subject: "ApplyProjectTemplate".to_owned(),
                     description_patch: None,
                     clear_due: false,
                     target: self.target.clone(),
@@ -1766,7 +1873,7 @@ impl PlannedAutomationTask {
                 source_task: source_task.cloned(),
                 advance_stage: None,
                 enroll_cadence: None,
-                escalate_sla: None,
+                escalate_sla: None,                apply_project_template: None,
                 kind: node.kind,
                 key: node.key.clone(),
                 resource_id,
@@ -2509,7 +2616,7 @@ mod tests {
             existing_task: None,
             advance_stage: None,
             enroll_cadence: None,
-            escalate_sla: None,
+            escalate_sla: None,            apply_project_template: None,
             description_patch: None,
             clear_due: false,
             priority: None,
@@ -2644,7 +2751,7 @@ mod tests {
             existing_task: None,
             advance_stage: None,
             enroll_cadence: None,
-            escalate_sla: None,
+            escalate_sla: None,            apply_project_template: None,
             description_patch: None,
             clear_due: false,
             priority: None,

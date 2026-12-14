@@ -12,7 +12,7 @@ import {PartyService,PartyKind} from "../../../../packages/client/gen/crm/partie
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {AccountTimelineSource,Customer360Service} from "../../../../packages/client/gen/crm/customer_360/v2/customer_360_pb.js";
 import {TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
-import {AutomationService,AutomationTrigger,AutomationRunStatus} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import {AutomationService,AutomationTrigger,AutomationRunStatus,AutomationActionKind} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {MemberService,MemberRole} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {CatalogService,CatalogItemKind,CatalogLifecycle} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace,fixtureRpcPath,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -157,6 +157,41 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    const task=(await fixtureRpc(dispatch,TaskService.method.getTask,viewer,{taskId:run.taskId})).body.task;
    assert.equal(task?.accountId,accountId);assert.equal(task?.subject,recurringSubject);
  }
+ // Combined C207/P434: ordinary Project owner, two real scheduled periods.
+ const automaticProject=randomUUID(),automaticRule=randomUUID(),automaticStart=startMillis+120_000;
+ await fixtureRpc(dispatch,p.createProject,admin,{...create,projectId:automaticProject,details:{...details,title:"Automatic recurring project"},precondition:pre()});
+ const projectRule={ruleId:automaticRule,trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,
+   taskSubject:"Unused primary",omitPrimaryTask:true,assigneeEmail:identity,scheduleAccountId:accountId,
+   scheduleStartMillis:BigInt(automaticStart),scheduleIntervalSeconds:60n,
+   draftActions:[{kind:AutomationActionKind.APPLY_PROJECT_TEMPLATE,key:"template",subject:"",dependsOn:[],
+     applyProjectTemplate:{accountId,projectId:automaticProject,templateId,templateVersion:1n}}]};
+ assert.equal((await fixtureRpcError(dispatch,schedule.putAutomationRule,viewer,{...projectRule,precondition:pre()})).status,403);
+ await fixtureRpc(dispatch,schedule.putAutomationRule,admin,{...projectRule,precondition:pre()});
+ const preview=(await fixtureRpc(dispatch,schedule.simulateAutomationRule,viewer,{ruleId:automaticRule,version:1n,scheduleOccurrenceMillis:BigInt(automaticStart)})).body;
+ assert.equal(preview.hypotheticalEffects[0]?.expectedResourceVersion,1n);
+ assert.equal(preview.hypotheticalEffects[0]?.applyProjectTemplate?.periodKey,"schedule-"+automaticStart);
+ assert.equal((await fixtureRpc(dispatch,p.getProject,viewer,{projectId:automaticProject})).body.project?.version,1n);
+ await tick(automaticStart);await tick(automaticStart);await tick(automaticStart+60_000);await tick(automaticStart+60_000);
+ const automatic=(await fixtureRpc(dispatch,p.getProject,viewer,{projectId:automaticProject})).body.project;
+ assert.equal(automatic?.version,3n);
+ assert.equal(automatic?.applications.length,2);
+ assert.deepEqual(automatic?.applications.map(a=>[a.templateId,a.templateVersion,a.periodKey]),[
+   [templateId,1n,"schedule-"+automaticStart],[templateId,1n,"schedule-"+(automaticStart+60_000)]]);
+ assert.equal(automatic?.milestones.length,2);
+ const automaticRuns=(await fixtureRpc(dispatch,schedule.listAutomationRuns,viewer,{ruleId:automaticRule,page:{pageSize:10}})).body.runs;
+ assert.equal(automaticRuns.length,2);
+ for(const run of automaticRuns){
+   assert.equal(run.status,AutomationRunStatus.COMMITTED);
+   const effect=run.actionEvidence[0];assert.ok(effect?.confirmedRequestId);
+   assert.equal(effect.resourceId,automaticProject);
+   const evidence=(await fixtureRpc(dispatch,p.getProject,admin,{projectId:automaticProject,receiptIdempotencyKey:effect.taskId})).body.confirmedMutation;
+   assert.equal(evidence?.originalRequestId,effect.confirmedRequestId);
+ }
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_projects_project_versions WHERE id=? AND action='apply_template' AND actor='service:crm-automation'",automaticProject),[{n:2}]);
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE subject_id=? AND action='projects.project.apply_template'",automaticProject),[{n:2}]);
+ assert.equal((await fixtureRpcError(dispatch,p.getProject,tenantB,{projectId:automaticProject})).status,404);
+ await fixtureRpc(dispatch,schedule.putAutomationRule,admin,{...projectRule,enabled:false,precondition:pre(1n)});
+ console.log(JSON.stringify({event:"crm.wave10.c207-p434-project-owner",result:"PASS",source_sha:sourceSha,actual_scheduler:true,two_periods:true,original_receipts:true,simulation_no_write:true}));
  const firstRecurring=recurringRuns[0];assert.ok(firstRecurring);
  const recurringProject=await change({case:"linkTask",value:{milestoneId:application.applicationId+".m",taskId:firstRecurring.taskId,expectedTaskVersion:1n}});
  assert.equal(recurringProject.tasks.find(t=>t.taskId===firstRecurring.taskId)?.originalTaskRequestId,firstRecurring.taskRequestId);

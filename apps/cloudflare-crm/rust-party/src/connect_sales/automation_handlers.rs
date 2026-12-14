@@ -440,9 +440,15 @@ impl auto_wire::AutomationService for AutomationV2Service {
         };
         if let Some(plan) = preview.plan {
             if !hypothetical_actions.is_empty() {
-                let effects = plan
+                let mut effects = plan
                     .plan_effects(!preview.rule.omit_primary_task, &hypothetical_actions)
                     .map_err(|error| ConnectError::invalid_argument(error.code))?;
+                automation::bind_project_template_effects(
+                    &self.d1()?,
+                    &self.actor.tenant,
+                    &mut effects,
+                )
+                .await?;
                 response.hypothetical_effects = effects
                     .into_iter()
                     .map(|effect| {
@@ -471,6 +477,11 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .escalate_sla
                                 .as_ref()
                                 .map(Self::escalate_sla_wire)
+                                .into(),
+                            apply_project_template: effect
+                                .apply_project_template
+                                .as_ref()
+                                .map(Self::planned_project_template_wire)
                                 .into(),
                             description_patch: effect.description_patch,
                             clear_due: effect.clear_due,
@@ -507,6 +518,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                     | automation::ActionKind::AdvanceStage
                                     | automation::ActionKind::EnrollCadence
                                     | automation::ActionKind::EscalateSla
+                                    | automation::ActionKind::ApplyProjectTemplate
                             ) {
                                 0
                             } else {
@@ -1198,6 +1210,9 @@ impl AutomationV2Service {
             automation::ActionKind::EnrollCadence => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ENROLL_CADENCE
             }
+            automation::ActionKind::ApplyProjectTemplate => {
+                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_APPLY_PROJECT_TEMPLATE
+            }
             automation::ActionKind::EscalateSla => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ESCALATE_SLA
             }
@@ -1228,6 +1243,29 @@ impl AutomationV2Service {
             contact_point_id: value.contact_point_id.clone(),
             assignee_identity: value.assignee_identity.clone(),
             timezone: value.timezone.clone(),
+            ..Default::default()
+        }
+    }
+
+    fn project_template_wire(
+        value: &crm_activities::automation::ApplyProjectTemplateAction,
+    ) -> auto_wire::AutomationApplyProjectTemplate {
+        auto_wire::AutomationApplyProjectTemplate {
+            account_id: value.account_id.clone(),
+            project_id: value.project_id.clone(),
+            template_id: value.template_id.clone(),
+            template_version: value.template_version,
+            ..Default::default()
+        }
+    }
+
+    fn planned_project_template_wire(
+        value: &crm_activities::automation::PlannedProjectTemplate,
+    ) -> auto_wire::AutomationPlannedProjectTemplate {
+        auto_wire::AutomationPlannedProjectTemplate {
+            target: Some(Self::project_template_wire(&value.target)).into(),
+            period_key: value.period_key.clone(),
+            application_id: value.application_id.clone(),
             ..Default::default()
         }
     }
@@ -1374,6 +1412,9 @@ impl AutomationV2Service {
                     Known(
                         auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ENROLL_CADENCE,
                     ) => automation::ActionKind::EnrollCadence,
+                    Known(
+                        auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_APPLY_PROJECT_TEMPLATE,
+                    ) => automation::ActionKind::ApplyProjectTemplate,
                     Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ESCALATE_SLA) => {
                         automation::ActionKind::EscalateSla
                     }
@@ -1421,6 +1462,14 @@ impl AutomationV2Service {
                         .as_option()
                         .map(Self::parse_escalate_sla)
                         .transpose()?,
+                    apply_project_template: node.apply_project_template.as_option().map(|value| {
+                        crm_activities::automation::ApplyProjectTemplateAction {
+                            account_id: value.account_id.clone(),
+                            project_id: value.project_id.clone(),
+                            template_id: value.template_id.clone(),
+                            template_version: value.template_version,
+                        }
+                    }),
                     description_patch: node.description_patch.clone(),
                     clear_due: node.clear_due,
                     priority,
@@ -2242,6 +2291,11 @@ impl AutomationV2Service {
                         advance_stage: node.advance_stage.as_ref().map(Self::advance_stage_wire).into(),
                         enroll_cadence: node.enroll_cadence.as_ref().map(Self::enroll_cadence_wire).into(),
                         escalate_sla: node.escalate_sla.as_ref().map(Self::escalate_sla_wire).into(),
+                        apply_project_template: node
+                            .apply_project_template
+                            .as_ref()
+                            .map(Self::project_template_wire)
+                            .into(),
                         description_patch: node.description_patch,
                         clear_due: node.clear_due,
                         priority: match node.priority {
@@ -2757,6 +2811,11 @@ impl AutomationV2Service {
                             .escalate_sla()?
                             .as_ref()
                             .map(Self::escalate_sla_wire)
+                            .into(),
+                        apply_project_template: action
+                            .apply_project_template()?
+                            .as_ref()
+                            .map(Self::planned_project_template_wire)
                             .into(),
                         action_number: action.action_number,
                         kind: Self::action_kind_wire(action.action_kind).into(),

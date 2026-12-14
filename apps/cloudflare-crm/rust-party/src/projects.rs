@@ -490,7 +490,8 @@ async fn resolve_project_intent(
 
 pub(super) struct Mutation<'a> {
     pub db: &'a D1Database,
-    pub actor: &'a access::Actor,
+    pub tenant: &'a str,
+    pub identity: &'a str;
     pub key: &'a str,
     pub request_id: &'a str,
     pub expected: i64,
@@ -510,8 +511,8 @@ impl Mutation<'_> {
             return Ok(saved);
         }
         let project = self.current::<Project>().await?;
-        let action = resolve_project_intent(intent, self.db, &self.actor.tenant, &project).await?;
-        let completed = completed_tasks(self.db, &self.actor.tenant, &project).await?;
+        let action = resolve_project_intent(intent, self.db, self.tenant, &project).await?;
+        let completed = completed_tasks(self.db, self.tenant, &project).await?;
         let next = project.apply(action, self.at, &completed).map_err(domain)?;
         self.append(next, intent).await
     }
@@ -526,8 +527,8 @@ impl Mutation<'_> {
         let bytes = serde_json::to_vec(&(
             T::KIND,
             self.action,
-            &self.actor.tenant,
-            &self.actor.identity,
+            self.tenant,
+            self.identity,
             self.id,
             self.expected,
             intent,
@@ -568,7 +569,7 @@ impl Mutation<'_> {
         intent: &impl Serialize,
     ) -> Result<Option<Saved<T>>> {
         let digest = self.fingerprint::<T>(intent)?;
-        receipt(self.db, &self.actor.tenant, self.key)
+        receipt(self.db, self.tenant, self.key)
             .await
             .map_err(|_| storage())?
             .map(|row| self.saved_from_receipt(row, &digest, true))
@@ -576,7 +577,7 @@ impl Mutation<'_> {
     }
 
     pub(super) async fn current<T: Versioned>(&self) -> Result<T> {
-        let value: T = get(self.db, &self.actor.tenant, self.id, None).await?;
+        let value: T = get(self.db, self.tenant, self.id, None).await?;
         if value.version() != self.expected {
             return Err(conflict("PROJECTS_VERSION_CONFLICT"));
         }
@@ -602,12 +603,12 @@ impl Mutation<'_> {
             self.db,
             &sql,
             &[
-                s(&self.actor.tenant),
+                s(self.tenant),
                 s(self.id),
                 n(value.version()),
                 s(&state),
                 s(self.action),
-                s(&self.actor.identity),
+                s(self.identity),
                 n(self.at),
                 s(self.key),
                 s(&digest),
@@ -619,7 +620,7 @@ impl Mutation<'_> {
         .await;
         let result = d1_write::confirm(
             write,
-            receipt(self.db, &self.actor.tenant, self.key),
+            receipt(self.db, self.tenant, self.key),
             "PROJECTS_VERSION_OR_SOURCE_CONFLICT",
             "PROJECTS_COMMIT_UNCONFIRMED",
         )
@@ -628,7 +629,7 @@ impl Mutation<'_> {
         match result {
             d1_write::Confirmation::Applied => {
                 let row = d1_write::require_receipt(
-                    receipt(self.db, &self.actor.tenant, self.key),
+                    receipt(self.db, self.tenant, self.key),
                     "PROJECTS_COMMIT_UNCONFIRMED",
                 )
                 .await
@@ -646,6 +647,95 @@ impl Mutation<'_> {
             d1_write::Confirmation::Replayed(row) => self.saved_from_receipt(row, &digest, true),
         }
     }
+}
+
+/// Read the original Project and exact historical template. A recurring work
+/// template must not be a one-time operational case type.
+pub(super) async fn automation_target_version(
+    db: &D1Database,
+    tenant: &str,
+    target: &crm_activities::automation::ApplyProjectTemplateAction,
+) -> Result<i64> {
+    target.validate().map_err(|error| invalid(error.code))?;
+    let project = get::<Project>(db, tenant, &target.project_id, None).await?;
+    if project.account_id != target.account_id {
+        return Err(invalid("PROJECTS_AUTOMATION_ACCOUNT_MISMATCH"));
+    }
+    let template =
+        get::<WorkTemplate>(db, tenant, &target.template_id, Some(target.template_version)).await?;
+    if !template.case_fields.is_empty() {
+        return Err(invalid("PROJECTS_AUTOMATION_RECURRING_TEMPLATE_REQUIRED"));
+    }
+    Ok(project.version)
+}
+
+/// Only a persisted scheduled graph intent can reach this original owner.
+/// The D1 Project write guard rechecks its live lease and exact pinned input.
+pub(super) async fn apply_template_automation(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    request_id: &str,
+) -> Result<Saved<Project>> {
+    #[derive(Deserialize)]
+    struct PinnedRow {
+        intent_json: String,
+        source_schedule_millis: i64,
+    }
+    #[derive(Deserialize)]
+    struct PinnedIntent {
+        resource_id: String,
+        expected_resource_version: i64,
+        account_id: String,
+        apply_project_template: crm_activities::automation::PlannedProjectTemplate,
+    }
+    let row = bind(
+        db,
+        "SELECT i.intent_json,a.source_schedule_millis FROM crm_activity_automation_action_intents i
+         JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+         WHERE i.tenant=? AND i.effect_key=? AND i.action_kind='apply_project_template'
+         AND i.capability_version=2 AND a.manual_initiator_version=0 AND a.source_schedule_millis>0",
+        &[s(tenant), s(key)],
+    )
+    .map_err(|_| storage())?
+    .first::<PinnedRow>(None)
+    .await
+    .map_err(|_| storage())?
+    .ok_or_else(|| ConnectError::permission_denied("PROJECTS_AUTOMATION_EFFECT_FENCE"))?;
+    let pinned: PinnedIntent = decode(&row.intent_json)?;
+    let effect = pinned.apply_project_template;
+    if !effect.validate_occurrence(row.source_schedule_millis, key)
+        || effect.target.project_id != pinned.resource_id
+        || effect.target.account_id != pinned.account_id
+        || pinned.expected_resource_version < 1
+    {
+        return Err(ConnectError::permission_denied("PROJECTS_AUTOMATION_EFFECT_FENCE"));
+    }
+    let intent = ProjectIntent::Template {
+        id: effect.target.template_id.clone(),
+        version: effect.target.template_version,
+        period: effect.period_key,
+        application: effect.application_id,
+        case_values: Vec::new(),
+    };
+    let mutation = Mutation {
+        db,
+        tenant,
+        identity: super::activity_automation::AUTOMATION_ACTOR,
+        key,
+        request_id,
+        expected: pinned.expected_resource_version,
+        id: &pinned.resource_id,
+        action: "apply_template",
+        at: now(),
+    };
+    if let Some(saved) = mutation.prior::<Project>(&intent).await? {
+        return Ok(saved);
+    }
+    if automation_target_version(db, tenant, &effect.target).await? != mutation.expected {
+        return Err(conflict("PROJECTS_VERSION_CONFLICT"));
+    }
+    mutation.change_project(&intent).await
 }
 
 pub(super) async fn evidence<T: Versioned>(

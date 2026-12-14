@@ -65,7 +65,24 @@ CREATE VIEW crm_activity_automation_owner_receipts AS
  AND p.policy_version=json_extract(i.intent_json,'$.escalate_sla.policy_version')
  AND p.calendar_id=json_extract(i.intent_json,'$.escalate_sla.calendar_id')
  AND p.calendar_version=json_extract(i.intent_json,'$.escalate_sla.calendar_version')
- AND e.reason=json_extract(i.intent_json,'$.escalate_sla.reason');
+ AND e.reason=json_extract(i.intent_json,'$.escalate_sla.reason')
+ UNION ALL
+ SELECT i.tenant,i.effect_key AS key,r.digest,r.state,r.original_request_id,
+ r.resource_id,r.version AS resource_version
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_projects_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key AND r.resource_kind='project'
+ JOIN crm_projects_project_versions p ON p.tenant=r.tenant AND p.id=r.resource_id AND p.version=r.version
+ AND p.request_id=r.original_request_id AND p.idem_key=r.key AND p.idem_digest=r.digest
+ WHERE i.capability_version=2 AND i.action_kind='apply_project_template'
+ AND p.actor='service:crm-automation' AND p.action='apply_template'
+ AND r.resource_id=json_extract(i.intent_json,'$.resource_id')
+ AND r.version=1+json_extract(i.intent_json,'$.expected_resource_version')
+ AND json_extract(p.state,'$.account_id')=json_extract(i.intent_json,'$.account_id')
+ AND EXISTS(SELECT 1 FROM json_each(p.state,'$.applications') a
+ WHERE json_extract(a.value,'$.template_id')=json_extract(i.intent_json,'$.apply_project_template.target.template_id')
+ AND json_extract(a.value,'$.template_version')=json_extract(i.intent_json,'$.apply_project_template.target.template_version')
+ AND json_extract(a.value,'$.period_key')=json_extract(i.intent_json,'$.apply_project_template.period_key')
+ AND json_extract(a.value,'$.application_id')=json_extract(i.intent_json,'$.apply_project_template.application_id'));
 
 DROP TRIGGER crm_activity_automation_run_commit_guard;
 CREATE TRIGGER crm_activity_automation_run_commit_guard
@@ -99,7 +116,7 @@ BEGIN
    JOIN crm_activity_automation_owner_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key AND r.original_request_id=c.receipt_request_id
    WHERE i.tenant=NEW.tenant AND i.run_seq=NEW.seq AND i.action_number=1+NEW.omit_primary_task
    AND c.receipt_request_id=NEW.task_request_id
-   AND (i.action_kind IN ('advance_stage','enroll_cadence','escalate_sla') OR EXISTS(SELECT 1 FROM crm_activity_task_records t
+   AND (i.action_kind IN ('advance_stage','enroll_cadence','escalate_sla','apply_project_template') OR EXISTS(SELECT 1 FROM crm_activity_task_records t
     WHERE t.tenant=i.tenant AND t.id=COALESCE(json_extract(i.intent_json,'$.resource_id'),i.effect_key)))))
  THEN RAISE(ABORT,'AUTOMATION_TASK_RECEIPT_REQUIRED') END;
 END;
@@ -768,3 +785,130 @@ WHEN ((length(NEW.key)=75 AND substr(NEW.key,1,11)='automation-' AND substr(NEW.
  AND e.actor='service:crm-automation' AND e.kind='escalate' AND e.request_id=NEW.original_request_id
  AND e.request_id=i.request_id AND e.idem_key=NEW.key AND e.idem_digest=NEW.digest)
 BEGIN SELECT RAISE(ABORT,'SUPPORT_SLA_AUTOMATION_EFFECT_FENCE'); END;
+
+-- Project retains the original append-only write, receipt and audit. Only an
+-- admitted recurring template append may use the Automation identity/key.
+DROP TRIGGER crm_projects_project_versions_guard;
+CREATE TRIGGER crm_projects_project_versions_guard BEFORE INSERT ON crm_projects_project_versions BEGIN
+ SELECT CASE WHEN NEW.version<>COALESCE((SELECT MAX(version)+1 FROM crm_projects_project_versions
+   WHERE tenant=NEW.tenant AND id=NEW.id),1)
+   OR EXISTS(SELECT 1 FROM crm_projects_receipts WHERE tenant=NEW.tenant AND key=NEW.idem_key)
+ THEN RAISE(IGNORE) END;
+ SELECT CASE WHEN
+ (NEW.actor='service:crm-automation' OR (length(NEW.idem_key)=75 AND substr(NEW.idem_key,1,11)='automation-' AND substr(NEW.idem_key,12) NOT GLOB '*[^0-9a-f]*'))
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_live_owner_admission i
+ JOIN crm_projects_project_current p ON p.tenant=i.tenant AND p.id=NEW.id
+ JOIN crm_projects_template_versions t ON t.tenant=i.tenant
+ AND t.id=json_extract(i.intent_json,'$.apply_project_template.target.template_id')
+ AND t.version=json_extract(i.intent_json,'$.apply_project_template.target.template_version')
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='apply_project_template'
+ AND i.source_schedule_millis>0 AND i.actor=NEW.actor AND NEW.actor='service:crm-automation'
+ AND i.request_id=NEW.request_id AND NEW.action='apply_template'
+ AND NEW.id=json_extract(i.intent_json,'$.resource_id')
+ AND p.version=json_extract(i.intent_json,'$.expected_resource_version') AND NEW.version=p.version+1
+ AND json_extract(p.state,'$.account_id')=json_extract(i.intent_json,'$.account_id')
+ AND COALESCE(json_array_length(t.state,'$.case_fields'),0)=0
+ AND json_remove(NEW.state,'$.version','$.updated_at','$.applications','$.workstreams','$.milestones')=
+     json_remove(p.state,'$.version','$.updated_at','$.applications','$.workstreams','$.milestones')
+ AND json_extract(NEW.state,'$.updated_at')=NEW.occurred_at
+ AND json_array_length(NEW.state,'$.applications')=1+json_array_length(p.state,'$.applications')
+ AND json_array_length(NEW.state,'$.workstreams')=json_array_length(p.state,'$.workstreams')+json_array_length(t.state,'$.workstreams')
+ AND json_array_length(NEW.state,'$.milestones')=json_array_length(p.state,'$.milestones')+json_array_length(t.state,'$.milestones')
+ AND NOT EXISTS(SELECT 1 FROM json_each(p.state,'$.applications') a
+ WHERE a.value IS NOT json_extract(NEW.state,'$.applications['||a.key||']')
+ OR (json_extract(a.value,'$.template_id')=t.id AND json_extract(a.value,'$.period_key')=json_extract(i.intent_json,'$.apply_project_template.period_key')))
+ AND NOT EXISTS(SELECT 1 FROM json_each(p.state,'$.workstreams') a WHERE a.value IS NOT json_extract(NEW.state,'$.workstreams['||a.key||']'))
+ AND NOT EXISTS(SELECT 1 FROM json_each(p.state,'$.milestones') a WHERE a.value IS NOT json_extract(NEW.state,'$.milestones['||a.key||']'))
+ AND EXISTS(SELECT 1 FROM json_each(NEW.state,'$.applications') a WHERE a.key=json_array_length(p.state,'$.applications')
+ AND json_extract(a.value,'$.template_id')=t.id AND json_extract(a.value,'$.template_version')=t.version
+ AND json_extract(a.value,'$.period_key')=json_extract(i.intent_json,'$.apply_project_template.period_key')
+ AND json_extract(a.value,'$.application_id')=json_extract(i.intent_json,'$.apply_project_template.application_id'))
+ AND NOT EXISTS(SELECT 1 FROM json_each(t.state,'$.workstreams') a
+ JOIN json_each(NEW.state,'$.workstreams') b ON b.key=a.key+json_array_length(p.state,'$.workstreams')
+ WHERE json_extract(b.value,'$.id') IS NOT (json_extract(i.intent_json,'$.apply_project_template.application_id')||'.'||json_extract(a.value,'$.id'))
+ OR json_extract(b.value,'$.title') IS NOT json_extract(a.value,'$.title'))
+ AND NOT EXISTS(SELECT 1 FROM json_each(t.state,'$.milestones') a
+ JOIN json_each(NEW.state,'$.milestones') b ON b.key=a.key+json_array_length(p.state,'$.milestones')
+ WHERE json_extract(b.value,'$.id') IS NOT (json_extract(i.intent_json,'$.apply_project_template.application_id')||'.'||json_extract(a.value,'$.id'))
+ OR json_extract(b.value,'$.workstream_id') IS NOT (json_extract(i.intent_json,'$.apply_project_template.application_id')||'.'||json_extract(a.value,'$.workstream_id'))
+ OR json_extract(b.value,'$.title') IS NOT json_extract(a.value,'$.title')
+ OR json_extract(b.value,'$.owner') IS NOT json_extract(p.state,'$.details.owner')
+ OR json_extract(b.value,'$.deadline') IS NOT NULL OR json_extract(b.value,'$.completed_at') IS NOT NULL
+ OR json_extract(b.value,'$.customer_visible') IS NOT 0
+ OR json_extract(b.value,'$.checklist') IS NOT json_extract(a.value,'$.checklist')
+ OR json_array_length(b.value,'$.dependencies') IS NOT json_array_length(a.value,'$.dependencies')
+ OR EXISTS(SELECT 1 FROM json_each(a.value,'$.dependencies') d
+ WHERE json_extract(b.value,'$.dependencies['||d.key||']') IS NOT
+ (json_extract(i.intent_json,'$.apply_project_template.application_id')||'.'||d.value))))
+ THEN RAISE(ABORT,'PROJECTS_AUTOMATION_EFFECT_FENCE') END;
+ SELECT CASE WHEN NEW.actor<>'service:crm-automation' AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+   AND u.email=NEW.actor AND u.active=1 AND (u.role='admin'))
+ THEN RAISE(IGNORE) END;
+
+ -- Original Account and original Activity Task rows are authoritative.
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_account_records a
+  WHERE a.tenant=NEW.tenant AND a.id=json_extract(NEW.state,'$.account_id'))
+  OR (NEW.version=1 AND NEW.action<>'create')
+  OR (NEW.version>1 AND NEW.action='create')
+  OR (NEW.version>1 AND NOT EXISTS(SELECT 1 FROM crm_projects_project_current p WHERE p.tenant=NEW.tenant AND p.id=NEW.id
+   AND json_extract(p.state,'$.account_id')=json_extract(NEW.state,'$.account_id')
+   AND json_extract(p.state,'$.kind')=json_extract(NEW.state,'$.kind')
+   AND json_extract(p.state,'$.status') NOT IN ('completed','cancelled')))
+  OR (json_extract(NEW.state,'$.kind')='internal_operations'
+      AND json_extract(NEW.state,'$.details.customer_visible')=1)
+ THEN RAISE(IGNORE) END;
+ -- Check each owner when newly assigned or changed. Existing inactive staff
+ -- references remain historical evidence, not an instruction to rewrite them.
+ SELECT CASE WHEN EXISTS(
+  SELECT 1 FROM (
+    SELECT 'project' AS owner_scope, NEW.id AS scope_id, json_extract(NEW.state,'$.details.owner') AS owner
+    UNION ALL SELECT 'milestone',json_extract(value,'$.id'),json_extract(value,'$.owner') FROM json_each(NEW.state,'$.milestones')
+    UNION ALL SELECT 'record',json_extract(value,'$.id'),json_extract(value,'$.owner') FROM json_each(NEW.state,'$.records')
+  ) o WHERE NOT (
+    (json_extract(o.owner,'$.kind')='member' AND EXISTS(SELECT 1 FROM crm_users u
+      WHERE u.tenant_id=NEW.tenant AND u.email=json_extract(o.owner,'$.id')
+      AND u.active=1 AND u.email NOT LIKE 'service:%'))
+    OR (json_extract(o.owner,'$.kind')='team' AND EXISTS(SELECT 1 FROM crm_access_teams t
+      WHERE t.tenant=NEW.tenant AND t.id=json_extract(o.owner,'$.id') AND json_extract(t.state,'$.active')=1))
+    OR EXISTS(SELECT 1 FROM crm_projects_project_current old
+       WHERE old.tenant=NEW.tenant AND old.id=NEW.id AND (
+       (o.owner_scope='project' AND json_extract(old.state,'$.details.owner')=o.owner)
+       OR (o.owner_scope='milestone' AND EXISTS(SELECT 1 FROM json_each(old.state,'$.milestones') m
+         WHERE json_extract(m.value,'$.id')=o.scope_id AND json_extract(m.value,'$.owner')=o.owner))
+       OR (o.owner_scope='record' AND EXISTS(SELECT 1 FROM json_each(old.state,'$.records') r
+         WHERE json_extract(r.value,'$.id')=o.scope_id AND json_extract(r.value,'$.owner')=o.owner))))
+  )
+ ) THEN RAISE(IGNORE) END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.state,'$.tasks') link
+  WHERE NOT EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=NEW.tenant
+     AND t.id=json_extract(link.value,'$.task_id')
+     AND t.account_id=json_extract(NEW.state,'$.account_id')
+     AND t.version>=json_extract(link.value,'$.linked_version')
+     AND (t.version=json_extract(link.value,'$.linked_version') OR EXISTS(
+       SELECT 1 FROM crm_projects_project_current old,json_each(old.state,'$.tasks') existing
+       WHERE old.tenant=NEW.tenant AND old.id=NEW.id AND existing.value=link.value)))
+  OR NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=NEW.tenant
+     AND r.original_request_id=json_extract(link.value,'$.original_request_id')
+     AND json_extract(r.state,'$.task_id')=json_extract(link.value,'$.task_id')
+     AND json_extract(r.state,'$.version')=json_extract(link.value,'$.linked_version'))
+ ) THEN RAISE(IGNORE) END;
+ -- Completion must use the live original Task state at the atomic commit.
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.state,'$.milestones') m
+  JOIN json_each(NEW.state,'$.tasks') link ON json_extract(m.value,'$.id')=json_extract(link.value,'$.milestone_id')
+  JOIN crm_activity_task_records t ON t.tenant=NEW.tenant AND t.id=json_extract(link.value,'$.task_id')
+  WHERE json_extract(m.value,'$.completed_at') IS NOT NULL AND json_extract(t.state,'$.status')<>'completed')
+ THEN RAISE(IGNORE) END;
+END;
+
+CREATE TRIGGER crm_projects_automation_receipt_guard
+BEFORE INSERT ON crm_projects_receipts
+WHEN length(NEW.key)=75 AND substr(NEW.key,1,11)='automation-' AND substr(NEW.key,12) NOT GLOB '*[^0-9a-f]*'
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_live_owner_admission i
+ JOIN crm_projects_project_versions p ON p.tenant=i.tenant AND p.id=NEW.resource_id AND p.version=NEW.version
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key AND i.action_kind='apply_project_template'
+ AND i.request_id=NEW.original_request_id AND NEW.resource_kind='project'
+ AND NEW.resource_id=json_extract(i.intent_json,'$.resource_id')
+ AND NEW.version=1+json_extract(i.intent_json,'$.expected_resource_version')
+ AND p.actor='service:crm-automation' AND p.action='apply_template'
+ AND p.idem_key=NEW.key AND p.idem_digest=NEW.digest AND p.request_id=NEW.original_request_id AND p.state=NEW.state)
+BEGIN SELECT RAISE(ABORT,'PROJECTS_AUTOMATION_EFFECT_FENCE'); END;

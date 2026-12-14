@@ -34,7 +34,8 @@ impl ProjectsV2Service {
     ) -> owner::Mutation<'a> {
         owner::Mutation {
             db,
-            actor: &self.actor,
+            tenant: &self.actor.tenant,
+            identity: &self.actor.identity,
             key,
             request_id: &self.request_id,
             expected,

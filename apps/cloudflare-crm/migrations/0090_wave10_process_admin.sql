@@ -1743,12 +1743,12 @@ BEGIN
  WHEN (json_type(n.value,'$.start_after_seconds') IS NOT NULL AND (
  json_type(n.value,'$.start_after_seconds')<>'integer'
  OR json_extract(n.value,'$.start_after_seconds') NOT BETWEEN 1 AND 31536000)) THEN 1
- WHEN COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','escalate_sla') THEN 1
+ WHEN COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','escalate_sla','apply_project_template') THEN 1
  ELSE 0 END=1);
  SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED') WHERE EXISTS(
  SELECT 1 FROM json_each(NEW.draft_actions_json) n
  WHERE CASE
- WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','escalate_sla') THEN 0
+ WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','escalate_sla','apply_project_template') THEN 0
  WHEN (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'create_task' AND (
  (json_extract(n.value,'$.target_action_key')='source-task' AND (
  (NEW.trigger_kind<>'task_overdue' AND NEW.is_task_assignment_changed<>1)
@@ -1918,12 +1918,12 @@ BEGIN
  WHEN (json_type(n.value,'$.start_after_seconds') IS NOT NULL AND (
  json_type(n.value,'$.start_after_seconds')<>'integer'
  OR json_extract(n.value,'$.start_after_seconds') NOT BETWEEN 1 AND 31536000)) THEN 1
- WHEN COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','escalate_sla') THEN 1
+ WHEN COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','escalate_sla','apply_project_template') THEN 1
  ELSE 0 END=1);
  SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED') WHERE EXISTS(
  SELECT 1 FROM json_each(NEW.draft_actions_json) n
  WHERE CASE
- WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','escalate_sla') THEN 0
+ WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','escalate_sla','apply_project_template') THEN 0
  WHEN (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'create_task' AND (
  (json_extract(n.value,'$.target_action_key')='source-task' AND (
  (NEW.trigger_kind<>'task_overdue' AND NEW.is_task_assignment_changed<>1)
@@ -2194,7 +2194,7 @@ BEGIN
 
  WHERE CASE
  WHEN json_type(i.value,'$.id') IS NOT 'text' THEN 1
- WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','escalate_sla') THEN 0
+ WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','escalate_sla','apply_project_template') THEN 0
  WHEN (json_type(n.value,'$.existing_task') IS NOT NULL AND (
  selected_receipt.rowid IS NULL OR json_extract(i.value,'$.resource_id') IS NOT selected_record.id
  OR json_extract(i.value,'$.expected_resource_version') IS NOT json_extract(n.value,'$.existing_task.version')+(SELECT COUNT(*) FROM json_each(json_extract(v.state,'$.draft_actions_json')) q
@@ -2262,7 +2262,7 @@ BEGIN
  AND json_extract(selected_receipt.state,'$.version')=json_extract(n.value,'$.existing_task.version')
 
  WHERE CASE
- WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','escalate_sla') THEN 0
+ WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','escalate_sla','apply_project_template') THEN 0
  WHEN json_extract(i.value,'$.subject') IS NOT CASE
  WHEN COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'create_task' AND json_extract(n.value,'$.subject')=''
  THEN json_extract(CASE WHEN p.value IS NOT NULL THEN p.value
@@ -2321,7 +2321,7 @@ BEGIN
  AND json_extract(selected_receipt.state,'$.version')=json_extract(n.value,'$.existing_task.version')
 
  WHERE CASE
- WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','escalate_sla') THEN 0
+ WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','escalate_sla','apply_project_template') THEN 0
  WHEN json_extract(i.value,'$.assignee_email') IS NOT CASE
  WHEN json_extract(n.value,'$.owner_team_id') IS NOT NULL THEN NULL
  ELSE COALESCE(json_extract(n.value,'$.assignee_email'),json_extract(CASE WHEN p.value IS NOT NULL THEN p.value
@@ -2383,7 +2383,7 @@ CREATE TABLE crm_activity_automation_action_intents (
  tenant TEXT NOT NULL,
  run_seq INTEGER NOT NULL,
  action_number INTEGER NOT NULL CHECK(action_number BETWEEN 1 AND 16),
- action_kind TEXT NOT NULL CHECK(action_kind IN ('create_task','update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','escalate_sla')),
+ action_kind TEXT NOT NULL CHECK(action_kind IN ('create_task','update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','escalate_sla','apply_project_template')),
  -- create_task is permanently bound to the existing TaskService.CreateTask v2.
  -- A future incompatible capability must have a distinct binding, not reinterpret this one.
  capability_version INTEGER NOT NULL DEFAULT 2 CHECK(capability_version=2),
@@ -2781,7 +2781,7 @@ END;
 CREATE TRIGGER crm_activity_automation_task_update_key_guard
 BEFORE INSERT ON crm_activity_task_records
 WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
- WHERE i.tenant=NEW.tenant AND i.action_kind IN ('update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','escalate_sla') AND i.effect_key=NEW.idem_key)
+ WHERE i.tenant=NEW.tenant AND i.action_kind IN ('update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','escalate_sla','apply_project_template') AND i.effect_key=NEW.idem_key)
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_UPDATE_EFFECT_FENCE'); END;
 -- Keep each independent owner-write predicate shallow under the D1 expression
 -- limit. Every statement belongs to the same atomic BEFORE UPDATE trigger.
@@ -4065,4 +4065,99 @@ BEGIN
  OR json_extract(i.value,'$.escalate_sla.calendar_version') IS NOT json_extract(n.value,'$.escalate_sla.calendar_version')
  OR json_extract(i.value,'$.escalate_sla.clock') IS NOT json_extract(n.value,'$.escalate_sla.clock')
  OR json_extract(i.value,'$.escalate_sla.target') IS NOT json_extract(n.value,'$.escalate_sla.target')));
+END;
+
+CREATE TRIGGER crm_activity_automation_project_template_rule_insert
+BEFORE INSERT ON crm_activity_automation_rules
+WHEN json_array_length(NEW.draft_actions_json)>0
+BEGIN
+ SELECT RAISE(ABORT,'AUTOMATION_PROJECT_TEMPLATE_INVALID') WHERE EXISTS(
+ SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
+ (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'apply_project_template' AND json_type(n.value,'$.apply_project_template') IS NOT NULL)
+ OR (json_extract(n.value,'$.kind')='apply_project_template' AND (
+ NEW.trigger_kind<>'schedule_due' OR json_type(n.value,'$.apply_project_template') IS NOT 'object'
+ OR json_extract(n.value,'$.apply_project_template.account_id') IS NOT NEW.schedule_account_id
+ OR json_type(n.value,'$.apply_project_template.project_id') IS NOT 'text'
+ OR length(trim(json_extract(n.value,'$.apply_project_template.project_id')))=0
+ OR json_type(n.value,'$.apply_project_template.template_id') IS NOT 'text'
+ OR length(trim(json_extract(n.value,'$.apply_project_template.template_id')))=0
+ OR json_type(n.value,'$.apply_project_template.template_version') IS NOT 'integer'
+ OR json_extract(n.value,'$.apply_project_template.template_version')<1
+ OR COALESCE(json_extract(n.value,'$.subject'),'')<>''
+ OR COALESCE(json_extract(n.value,'$.target_action_key'),'')<>''
+ OR json_type(n.value,'$.existing_task') IS NOT NULL
+ OR json_type(n.value,'$.description_patch') IS NOT NULL
+ OR COALESCE(json_extract(n.value,'$.clear_due'),0)<>0
+ OR json_type(n.value,'$.priority') IS NOT NULL
+ OR json_type(n.value,'$.due_after_seconds') IS NOT NULL
+ OR json_type(n.value,'$.reminder_after_seconds') IS NOT NULL
+ OR json_type(n.value,'$.assignee_email') IS NOT NULL
+ OR json_type(n.value,'$.owner_team_id') IS NOT NULL
+ OR COALESCE(json_extract(n.value,'$.wait_for_completion'),0)<>0
+ OR COALESCE(json_extract(n.value,'$.completion_join_any'),0)<>0)));
+END;
+
+CREATE TRIGGER crm_activity_automation_project_template_rule_update
+BEFORE UPDATE ON crm_activity_automation_rules
+WHEN json_array_length(NEW.draft_actions_json)>0
+BEGIN
+ SELECT RAISE(ABORT,'AUTOMATION_PROJECT_TEMPLATE_INVALID') WHERE EXISTS(
+ SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
+ (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'apply_project_template' AND json_type(n.value,'$.apply_project_template') IS NOT NULL)
+ OR (json_extract(n.value,'$.kind')='apply_project_template' AND (
+ NEW.trigger_kind<>'schedule_due' OR json_type(n.value,'$.apply_project_template') IS NOT 'object'
+ OR json_extract(n.value,'$.apply_project_template.account_id') IS NOT NEW.schedule_account_id
+ OR json_type(n.value,'$.apply_project_template.project_id') IS NOT 'text'
+ OR length(trim(json_extract(n.value,'$.apply_project_template.project_id')))=0
+ OR json_type(n.value,'$.apply_project_template.template_id') IS NOT 'text'
+ OR length(trim(json_extract(n.value,'$.apply_project_template.template_id')))=0
+ OR json_type(n.value,'$.apply_project_template.template_version') IS NOT 'integer'
+ OR json_extract(n.value,'$.apply_project_template.template_version')<1
+ OR COALESCE(json_extract(n.value,'$.subject'),'')<>''
+ OR COALESCE(json_extract(n.value,'$.target_action_key'),'')<>''
+ OR json_type(n.value,'$.existing_task') IS NOT NULL
+ OR json_type(n.value,'$.description_patch') IS NOT NULL
+ OR COALESCE(json_extract(n.value,'$.clear_due'),0)<>0
+ OR json_type(n.value,'$.priority') IS NOT NULL
+ OR json_type(n.value,'$.due_after_seconds') IS NOT NULL
+ OR json_type(n.value,'$.reminder_after_seconds') IS NOT NULL
+ OR json_type(n.value,'$.assignee_email') IS NOT NULL
+ OR json_type(n.value,'$.owner_team_id') IS NOT NULL
+ OR COALESCE(json_extract(n.value,'$.wait_for_completion'),0)<>0
+ OR COALESCE(json_extract(n.value,'$.completion_join_any'),0)<>0)));
+END;
+
+CREATE TRIGGER crm_activity_automation_project_template_claim_guard
+BEFORE INSERT ON crm_activity_automation_runs
+WHEN json_array_length(NEW.graph_task_intents_json)>0
+BEGIN
+ SELECT RAISE(ABORT,'AUTOMATION_PROJECT_TEMPLATE_CLAIM_INVALID') WHERE EXISTS(
+ SELECT 1 FROM crm_activity_automation_rule_versions v
+ JOIN json_each(json_extract(v.state,'$.draft_actions_json')) n
+ JOIN json_each(NEW.graph_task_intents_json) i ON i.key=n.key
+ WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
+ AND json_extract(n.value,'$.kind')='apply_project_template' AND (
+ NEW.source_schedule_millis<=0 OR NEW.manual_initiator_version<>0
+ OR json_extract(v.state,'$.trigger') IS NOT 'schedule_due'
+ OR json_type(i.value,'$.id') IS NOT 'text' OR json_extract(i.value,'$.id') IN ('',NEW.task_id)
+ OR (SELECT COUNT(*) FROM json_each(NEW.graph_task_intents_json) j WHERE json_extract(j.value,'$.id')=json_extract(i.value,'$.id'))<>1
+ OR json_extract(i.value,'$.apply_project_template.target') IS NOT json_extract(n.value,'$.apply_project_template')
+ OR json_extract(i.value,'$.resource_id') IS NOT json_extract(n.value,'$.apply_project_template.project_id')
+ OR json_extract(i.value,'$.account_id') IS NOT json_extract(n.value,'$.apply_project_template.account_id')
+ OR json_extract(i.value,'$.account_id') IS NOT json_extract(NEW.task_intent,'$.account_id')
+ OR json_extract(i.value,'$.apply_project_template.period_key') IS NOT ('schedule-'||NEW.source_schedule_millis)
+ OR json_extract(i.value,'$.apply_project_template.application_id') IS NOT ('auto-'||substr(json_extract(i.value,'$.id'),12,32))
+ OR json_extract(i.value,'$.deal_id') IS NOT NULL OR json_extract(i.value,'$.subject') IS NOT 'ApplyProjectTemplate'
+ OR json_extract(i.value,'$.priority') IS NOT json_extract(NEW.task_intent,'$.priority')
+ OR json_extract(i.value,'$.assignee_email') IS NOT json_extract(NEW.task_intent,'$.assignee_email')
+ OR json_extract(i.value,'$.owner_team_id') IS NOT json_extract(NEW.task_intent,'$.owner_team_id')
+ OR json_extract(i.value,'$.description') IS NOT NULL
+ OR NOT EXISTS(SELECT 1 FROM crm_projects_project_current p
+ WHERE p.tenant=NEW.tenant AND p.id=json_extract(i.value,'$.resource_id')
+ AND p.version=json_extract(i.value,'$.expected_resource_version')
+ AND json_extract(p.state,'$.account_id')=json_extract(i.value,'$.account_id'))
+ OR NOT EXISTS(SELECT 1 FROM crm_projects_template_versions t
+ WHERE t.tenant=NEW.tenant AND t.id=json_extract(i.value,'$.apply_project_template.target.template_id')
+ AND t.version=json_extract(i.value,'$.apply_project_template.target.template_version')
+ AND COALESCE(json_array_length(t.state,'$.case_fields'),0)=0)));
 END;
