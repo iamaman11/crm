@@ -21,7 +21,11 @@ export async function verifyTelegramCaseIntake({dispatch,sql,runScheduled,admin,
   const created=await fixtureRpc(dispatch,rpc.createTelegramAccount,admin,registration);
   assert.equal(created.body.account?.autoCaseQueueId,queueId);
   assert.equal((await fixtureRpc(dispatch,rpc.createTelegramAccount,admin,registration)).body.receipt?.replayed,true);
-  assert.equal((await fixtureRpcError(dispatch,rpc.createTelegramAccount,admin,{...registration,autoCaseQueueId:undefined})).status,409);
+  // The existing Telegram RPC maps VersionConflict to invalid_argument (400).
+  assert.equal((await fixtureRpcError(dispatch,rpc.createTelegramAccount,admin,{...registration,autoCaseQueueId:undefined})).status,400);
+  const unchanged=await fixtureRpc(dispatch,rpc.getAccountConnectionStatus,admin,{accountId});
+  assert.equal(unchanged.body.account?.version,created.body.account?.version);
+  assert.equal(unchanged.body.account?.autoCaseQueueId,queueId);
   // Same provider-free, encrypted observation seam as the existing MTProto native fixture.
   const runtimeName="crm-telegram-v1-"+createHash("sha256").update("crm-telegram-runtime-v1\0tenant-a\0"+accountId).digest("hex");
   await sql("UPDATE crm_telegram_accounts SET status='active',telegram_user_id=890124,session_ref=?,session_key_version=1,version=version+1,updated_at=updated_at+1,updated_by=?,request_id=? WHERE tenant='tenant-a' AND account_id=?",runtimeName+":1",runtime,randomUUID(),accountId);

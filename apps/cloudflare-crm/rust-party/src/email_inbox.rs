@@ -163,7 +163,15 @@ pub async fn create_account(
         return Err(Error::Invalid);
     }
     let hash = if let Some(queue) = queue {
-        digest(&["account.create", id, owner, address, mode, adapter.unwrap_or(""), queue])
+        digest(&[
+            "account.create",
+            id,
+            owner,
+            address,
+            mode,
+            adapter.unwrap_or(""),
+            queue,
+        ])
     } else if let Some(adapter) = adapter {
         digest(&["account.create", id, owner, address, mode, adapter])
     } else {
@@ -1369,7 +1377,10 @@ pub async fn ingest_observation(
         || payload.recipients.is_empty()
         || payload.recipients.len() > 100
         || payload.references.len() + payload.in_reply_to.len() > 100
-        || payload.attachments.as_ref().is_some_and(|items| items.len() > 100)
+        || payload
+            .attachments
+            .as_ref()
+            .is_some_and(|items| items.len() > 100)
     {
         return Err(Error::Invalid);
     }
@@ -1400,8 +1411,8 @@ pub async fn ingest_observation(
             return Err(Error::Invalid);
         }
     }
-    let (identity, _) = observation_headers(op.actor, account, &payload)
-        .map_err(|_| Error::Invalid)?;
+    let (identity, _) =
+        observation_headers(op.actor, account, &payload).map_err(|_| Error::Invalid)?;
     let source = EmailSourceId::try_new(&payload.source_id).map_err(|_| Error::Invalid)?;
     let message_identity = crm_communications::ChannelMessageIdentity::Email(identity);
     if let Some(items) = &payload.attachments {
@@ -1428,19 +1439,13 @@ pub async fn ingest_observation(
     }
     let tenant = &op.actor.tenant;
     let account = account.as_str();
-    let message_key = email_observation_fingerprint(
-        env,
-        tenant,
-        account,
-        "message",
-        &payload.message_id,
-    )
-    .await
-    .map_err(|_| Error::Storage)?;
-    let source_key =
-        email_observation_fingerprint(env, tenant, account, "source", source.as_str())
+    let message_key =
+        email_observation_fingerprint(env, tenant, account, "message", &payload.message_id)
             .await
             .map_err(|_| Error::Storage)?;
+    let source_key = email_observation_fingerprint(env, tenant, account, "source", source.as_str())
+        .await
+        .map_err(|_| Error::Storage)?;
     let mut references = Vec::new();
     for reference in payload.references.iter().chain(&payload.in_reply_to) {
         let key = email_observation_fingerprint(env, tenant, account, "message", reference)

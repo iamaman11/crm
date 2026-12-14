@@ -2096,14 +2096,10 @@ impl wire::CaseService for SupportV2Service {
                 &input.case_id,
             )
             .await?;
-        let source = owner::communication_source(
-            &db,
-            &self.0.tenant,
-            &self.0.actor,
-            &input.case_id,
-        )
-        .await
-        .map_err(|e| self.read_error(e))?;
+        let source =
+            owner::communication_source(&db, &self.0.tenant, &self.0.actor, &input.case_id)
+                .await
+                .map_err(|e| self.read_error(e))?;
         let source = source.map(|source| {
             use owner::CommunicationChannel as C;
             use wire::CaseCommunicationChannel as W;

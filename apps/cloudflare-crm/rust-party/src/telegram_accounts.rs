@@ -559,7 +559,11 @@ pub async fn configure_intake(
         &actor.identity,
         account_id.as_str(),
         &expected.to_string(),
-        if queue.is_some() { "enabled" } else { "disabled" },
+        if queue.is_some() {
+            "enabled"
+        } else {
+            "disabled"
+        },
         queue.unwrap_or(""),
     ]);
     if let Some(saved) = mutation_receipt(

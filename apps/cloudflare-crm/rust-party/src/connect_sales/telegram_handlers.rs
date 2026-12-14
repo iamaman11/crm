@@ -1601,7 +1601,10 @@ fn email_account(
         can_reply: row.can_reply == 1,
         ingress_adapter_identity: row.ingress_adapter_identity,
         auto_case_queue_id: row.auto_case_queue_id,
-        version: row.version.parse().map_err(|_| email_error(crate::email_inbox::Error::Storage))?,
+        version: row
+            .version
+            .parse()
+            .map_err(|_| email_error(crate::email_inbox::Error::Storage))?,
         ..Default::default()
     })
 }
@@ -1777,7 +1780,9 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, telegram_wire::IngestEmailObservationRequest>,
     ) -> ServiceResult<telegram_wire::IngestEmailObservationResponse> {
-        use crate::email_inbox::{ObservationAttachmentPayload, ObservationPayload, SenderEvidence};
+        use crate::email_inbox::{
+            ObservationAttachmentPayload, ObservationPayload, SenderEvidence,
+        };
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
         if !input.attachment_metadata_observed && !input.attachments.is_empty() {
