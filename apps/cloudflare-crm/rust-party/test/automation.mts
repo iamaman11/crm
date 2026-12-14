@@ -4,14 +4,18 @@ import {create,fromJsonString,toJsonString} from "@bufbuild/protobuf";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import {CustomerDataOperationsSourceService,CustomerDataOperationsService,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,ImportJobStatus} from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import type { ImportJob } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
-import { AutomationActionAdmissionOutcome, AutomationActionStopReason, AutomationApprovalGateStatus, AutomationRunDisposition, AutomationConditionField, AutomationConditionOperator, AutomationConditionOutcome, AutomationRunStatus, AutomationService, AutomationTrigger, AutomationRuleLifecycle, AutomationDraftBaseState, AutomationMigrationProfileSchema } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import { AutomationActionKind, AutomationActionAdmissionOutcome, AutomationActionStopReason, AutomationApprovalGateStatus, AutomationRunDisposition, AutomationConditionField, AutomationConditionOperator, AutomationConditionOutcome, AutomationRunStatus, AutomationService, AutomationTrigger, AutomationRuleLifecycle, AutomationDraftBaseState, AutomationMigrationProfileSchema } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService, TaskPriority, TaskStatus } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealEventKind, DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import { CasePriority, CaseService, SlaService } from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
-import { CustomerSuccessService, HealthSnapshotStatus } from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
+import { CustomerSuccessService, HealthSnapshotStatus, RiskDecision } from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
+import {SalesCadenceService,CadenceActionKind,CadenceConditionKind} from "../../../../packages/client/gen/crm/sales/v2/cadence_pb.js";
+import {CadenceEnrollmentService,CadenceEnrollmentCommand} from "../../../../packages/client/gen/crm/sales/v2/cadence_enrollment_pb.js";
+import {ContactPointService,ContactPointKind} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import {ConsentAuthorizationService} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import { dealCreationInput } from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
 import { AdministrativeAuditScope, MemberRole, MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import { fixtureRpc, fixtureRpcError, fixtureRpcRace, collectFixturePages } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -546,6 +550,18 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const sameBand=await refresh("same-band");
    assert.equal(sameBand.snapshot.score,65);
    await tick();assert.equal((await healthRows()).length,0);
+   // P348: a real health event selects the explicitly published RiskPlaybook,
+   // then reuses its confirmed original evaluation and Task receipt.
+   const riskPlaybookId=randomUUID(),riskCadenceId=randomUUID(),riskContactId=randomUUID(),riskPurpose="sales.cadence.health";
+   await fixtureRpc(dispatch,cs.saveRiskPlaybook,admin,{
+     playbook:{playbookId:riskPlaybookId,accountId:caseAccountId,accountVersion:1n,version:1n,title:"Health risk follow-up",scoreAtOrBelow:60,actionSubject:"Recover customer health",actionDescription:"Original approved risk operation"},precondition:key("risk-playbook")
+   });
+   await fixtureRpc(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,{cadenceId:riskCadenceId,name:"Health follow-up",purpose:riskPurpose,steps:[{action:CadenceActionKind.WAIT,condition:CadenceConditionKind.ALWAYS,delaySeconds:172800}],precondition:key("risk-cadence")});
+   const riskRule={ruleId:"health-cadence-"+suffix,trigger:AutomationTrigger.HEALTH_THRESHOLD_CROSSED,enabled:true,
+     omitPrimaryTask:true,taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",
+     conditions:{anyOf:[{allOf:[{field:AutomationConditionField.ACCOUNT_ID,operator:AutomationConditionOperator.EQUAL,textOperand:caseAccountId},{field:AutomationConditionField.CURRENT_HEALTH_BAND,operator:AutomationConditionOperator.EQUAL,textOperand:"at_risk"}]}]},
+     draftActions:[{kind:AutomationActionKind.ENROLL_CADENCE,key:"enroll",subject:"",dependsOn:[],enrollCadence:{cadenceId:riskCadenceId,cadenceVersion:1n,accountId:caseAccountId,partyId,contactPointId:riskContactId,assigneeIdentity:"native-a@example.test",timezone:"UTC",riskPlaybook:{playbookId:riskPlaybookId,playbookVersion:1n}}}]};
+   await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...riskRule,precondition:key("risk-rule")});
    const urgentCase="w8-health-case-"+suffix;
    assert.equal((await fixtureRpc(dispatch,c.createCase,admin,{
      caseId:urgentCase,accountId:caseAccountId,subject:"Health crossing fixture",description:"",
@@ -562,7 +578,30 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    })).status,200);
    const up=await refresh("up");
    assert.equal(up.snapshot.score,65);
+   // Create contact evidence after scoring to keep the original score fixture unchanged.
+   await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{contactPointId:riskContactId,partyId,kind:ContactPointKind.EMAIL,value:"native-a@example.test",preferred:false,precondition:key("risk-contact")});
+   await fixtureRpc(dispatch,ContactPointService.method.verifyOwnEmailContactPoint,admin,{contactPointId:riskContactId,precondition:key("risk-verify",1n)});
+   await fixtureRpc(dispatch,ConsentAuthorizationService.method.grantVerifiedEmailConsent,admin,{authorizationId:randomUUID(),partyId,contactPointId:riskContactId,purpose:riskPurpose,jurisdiction:"eu",precondition:key("risk-consent")});
+   const riskEvaluation=(await fixtureRpc(dispatch,cs.evaluateRiskPlaybook,admin,{accountId:caseAccountId,playbookId:riskPlaybookId,playbookVersion:1n,snapshotId:down.input.snapshotId,precondition:key("risk-evaluate")})).body;
+   assert.equal(riskEvaluation.evaluation?.decision,RiskDecision.THRESHOLD_CROSSED);
+   const originalRiskTask=riskEvaluation.evaluation?.taskId;
+   assert.ok(originalRiskTask);
    await tick();await tick();
+   const riskRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:riskRule.ruleId,sourceType:AutomationTrigger.HEALTH_THRESHOLD_CROSSED,sourceId:down.input.snapshotId,expectedRuleVersion:1n})).body.run;
+   assert.equal(riskRun?.status,AutomationRunStatus.COMMITTED);
+   const riskAction=riskRun?.actionEvidence[0];
+   assert.ok(riskAction?.confirmedRequestId);
+   const participation=(await fixtureRpc(dispatch,CadenceEnrollmentService.method.getCadenceEnrollment,viewer,{enrollmentId:riskAction.resourceId,receiptIdempotencyKey:riskAction.taskId})).body;
+   assert.equal(participation.enrollment?.followupEvidence?.source?.source.case,"riskEvaluation");
+   assert.equal(participation.enrollment?.followupEvidence?.originalRequestId,riskEvaluation.receipt?.requestId);
+   assert.equal(participation.enrollment?.followupEvidence?.taskId,originalRiskTask);
+   assert.equal(participation.enrollment?.followupEvidence?.taskVersion,1n);
+   assert.equal(participation.confirmedMutation?.originalRequestId,riskAction.confirmedRequestId);
+   await tick();
+   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_sales_cadence_enrollment_events WHERE tenant=? AND enrollment_id=? AND version=1","tenant-a",riskAction.resourceId),[{n:1}]);
+   await fixtureRpc(dispatch,CadenceEnrollmentService.method.changeCadenceEnrollment,admin,{enrollmentId:riskAction.resourceId,command:CadenceEnrollmentCommand.CANCEL,precondition:key("risk-enrollment-stop",participation.enrollment?.version)});
+   await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...riskRule,enabled:false,precondition:key("risk-rule-stop",1n)});
+   console.log(JSON.stringify({event:"crm.wave10.p348-workflow-risk",result:"PASS",original_health_event:true,original_playbook_task:true,original_cadence_receipt:true,one_enrollment:true}));
    const actualHealthPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
      ruleId:healthRule,version:1n,health:{snapshotId:down.input.snapshotId,accountId:caseAccountId,
        previousBand:"watch",currentBand:"at_risk",previousScore:65n,currentScore:53n}
