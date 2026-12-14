@@ -738,7 +738,9 @@ fn workspace_input(
                 use access_workspace::AccountSectionKind as Kind;
                 use member_wire::AccountSectionKind as Wire;
                 let kind = match section.kind {
-                    buffa::EnumValue::Known(Wire::ACCOUNT_SECTION_KIND_RELATIONS) => Kind::Relations,
+                    buffa::EnumValue::Known(Wire::ACCOUNT_SECTION_KIND_RELATIONS) => {
+                        Kind::Relations
+                    }
                     buffa::EnumValue::Known(Wire::ACCOUNT_SECTION_KIND_WORK) => Kind::Work,
                     buffa::EnumValue::Known(Wire::ACCOUNT_SECTION_KIND_COMMERCIAL) => {
                         Kind::Commercial
@@ -820,7 +822,9 @@ fn workspace_input(
                     }
                     buffa::EnumValue::Known(Wire::ACCOUNT_FORM_FIELD_KIND_STATUS) => Kind::Status,
                     _ => {
-                        return Err(ConnectError::invalid_argument("ACCESS_ACCOUNT_FORM_INVALID"));
+                        return Err(ConnectError::invalid_argument(
+                            "ACCESS_ACCOUNT_FORM_INVALID",
+                        ));
                     }
                 };
                 Ok(access_workspace::AccountFormField {

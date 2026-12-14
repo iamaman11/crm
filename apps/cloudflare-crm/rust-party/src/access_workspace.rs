@@ -186,7 +186,8 @@ fn validate_account_fields(fields: &[AccountField]) -> std::result::Result<(), &
             }
             AccountFieldKind::Integer => {
                 field.text_max_length.is_none()
-                    && field.integer_min.unwrap_or(i32::MIN) <= field.integer_max.unwrap_or(i32::MAX)
+                    && field.integer_min.unwrap_or(i32::MIN)
+                        <= field.integer_max.unwrap_or(i32::MAX)
             }
             AccountFieldKind::Boolean => {
                 field.text_max_length.is_none()

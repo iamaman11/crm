@@ -4040,12 +4040,18 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
        const {body}=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:yes,page:{pageSize:1,pageToken}});
        return {items:body.runs,nextPageToken:body.pageInfo?.nextPageToken};
      });
-     // The scheduled DAG fixture also creates a real Deal under this Account,
-     // so the earlier matching rule legitimately has one more source event.
-     // Assert the exact source set, not just the increased row count.
-     assert.equal(paged.length,4);
-     assert.equal(new Set(paged.map(run=>run.sourceEventId)).size,4);
-     assert.deepEqual(paged.map(run=>run.sourceId).sort(),[dealId,scheduledDeal,sparseDeal,scaledDeal].sort());
+     // Both the related-owner and scheduled DAG fixtures create real Deals
+     // under this Account while the matching rule is enabled.
+     const expectedSources=[dealId,relatedDealId,scheduledDeal,sparseDeal,scaledDeal].sort();
+     assert.deepEqual(paged.map(run=>run.sourceId).sort(),expectedSources);
+     assert.equal(new Set(paged.map(run=>run.sourceEventId)).size,expectedSources.length);
+     for(const run of paged){
+       assert.equal(run.status,2,run.sourceId);
+       assert.equal(run.attemptCount,1n,run.sourceId);
+       const receipts=await sql("SELECT original_request_id FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",run.taskId);
+       assert.equal(receipts.length,1,run.sourceId);
+       assert.ok(receipts[0]?.original_request_id,run.sourceId);
+     }
      assert.deepEqual(await sparseRows(),[sparse]);
      assert.ok(paged.some(run=>run.taskId===persisted.task_id));
      assert.equal((await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,{ruleId:yes,page:{pageSize:1}})).body.runs.length,0);
