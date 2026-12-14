@@ -1,9 +1,10 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import {AccountFieldKind,AccountStatus,AdministrativeAuditScope,CompiledPermission,MemberRole} from "@ultimate-crm/client/cloudflare";
+import {exportWorkspaceProfile,parseWorkspaceProfile,AccountFieldKind,AccountStatus,AdministrativeAuditScope,CompiledPermission,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
 import {api,dateMillisText,workspaceDisplayTimezones} from "./api";
 import {automationRuleHref} from "./routes";
+import {downloadCsv} from "./downloadCsv";
 import {accountSections,accountSectionLabel,canCollapseSection,describeSections,sameSections} from "./accountLayout";
 import type {SectionLayout} from "./accountLayout";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
@@ -19,7 +20,7 @@ type Values={workspaceName:string;formatLocale:string;homeSection:string;navigat
 const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:"",automationHistoryView:"",automationPaused:false,accountSections:[],accountListViews:[],accountFields:[],processTextField:"",processNumberField:"",processNumberMin:undefined,processNumberMax:undefined,processTextMaxLength:undefined};
 const homeLabels:Record<string,string>={accounts:"Клиенты",workday:"Рабочий день",sales:"Сделки",tasks:"Задачи",service:"Обращения",projects:"Проекты","customer-success":"Успех клиентов",insights:"Аналитика бизнеса"};
 const navigationLabels:Record<string,string>={standard:"Стандартный",sales:"Продажи",service:"Сервис",operations:"Операции"};
-const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard",displayTimezone:settings.values.displayTimezone??"",automationHistoryView:settings.values.automationHistoryView??"",automationPaused:settings.values.automationPaused??false,accountSections:settings.values.accountSections,accountFields:settings.values.accountFields.map(f=>({key:f.key,label:f.label,kind:f.kind,required:f.required,textMaxLength:f.textMaxLength,integerMin:f.integerMin,integerMax:f.integerMax})),processTextField:settings.values.processTextField??"",processNumberField:settings.values.processNumberField??"",processNumberMin:settings.values.processNumberMin,processNumberMax:settings.values.processNumberMax,processTextMaxLength:settings.values.processTextMaxLength}:defaults;
+const readValues=(settings:Pick<WorkspaceSettings,"values">):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard",displayTimezone:settings.values.displayTimezone??"",automationHistoryView:settings.values.automationHistoryView??"",automationPaused:settings.values.automationPaused??false,accountSections:settings.values.accountSections,accountFields:settings.values.accountFields.map(f=>({key:f.key,label:f.label,kind:f.kind,required:f.required,textMaxLength:f.textMaxLength,integerMin:f.integerMin,integerMax:f.integerMax})),processTextField:settings.values.processTextField??"",processNumberField:settings.values.processNumberField??"",processNumberMin:settings.values.processNumberMin,processNumberMax:settings.values.processNumberMax,processTextMaxLength:settings.values.processTextMaxLength}:defaults;
 const historyViewLabels:Record<string,string>={"":"Все запуски",pending:"Незавершённые",errors:"С ошибками в истории",cancelled:"Отменённые",
   committed:"Подтверждённые",no_action:"Без действия",unknown_admissions:"С неизвестными исходами допусков",
   reconcile:"Требуется сверка квитанции",stopped:"Отказ или исчерпанный лимит"};
@@ -208,6 +209,9 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
   const [history,setHistory]=useState<WorkspaceSettings>();
   const [historyError,setHistoryError]=useState("");
   const [historyBusy,setHistoryBusy]=useState(false);
+  const [profileDigest,setProfileDigest]=useState("");
+  const [profileError,setProfileError]=useState("");
+  const profileGeneration=useRef(0);
   const [beforeVersion,setBeforeVersion]=useState<bigint>();
   const previewGeneration=useRef(0);
   const historyGeneration=useRef(0);
@@ -221,22 +225,41 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
   });
   const pending=mutation.busy||mutation.pending;
   useEffect(()=>{
-    previewGeneration.current++;historyGeneration.current++;
+    previewGeneration.current++;historyGeneration.current++;profileGeneration.current++;
+    setProfileDigest("");setProfileError("");
     setPreviewBusy(false);setHistoryBusy(false);
     setValues(readValues(current));setPreview(undefined);setPreviewError("");setImpactAfter("");
     setHistoryVersion(current.version>0n?(current.version-1n).toString():"0");
     setHistory(undefined);setHistoryError("");setBeforeVersion(undefined);
   },[current]);
   const change=(patch:Partial<Values>)=>{
+    profileGeneration.current++;setProfileDigest("");setProfileError("");
     previewGeneration.current++;setPreviewBusy(false);
     setValues(old=>({...old,...patch}));setPreview(undefined);setPreviewError("");setImpactAfter("");mutation.changed();
+  };
+  const exportProfile=(settings:WorkspaceSettings)=>{
+    try{
+      downloadCsv(new TextEncoder().encode(exportWorkspaceProfile(settings)),"crm-workspace-"+settings.version.toString()+".json","application/json;charset=utf-8");
+      setProfileError("");
+    }catch(error){setProfileError(api.describeError(error));}
+  };
+  const importProfile=async(file:File)=>{
+    const generation=++profileGeneration.current;
+    try{
+      if(file.size>128*1024)throw Error("Файл настроек превышает 128 КиБ.");
+      const profile=parseWorkspaceProfile(await file.text());
+      if(generation!==profileGeneration.current)return;
+      if(!profile.values)throw Error("Нет настроек в пакете.");
+      change(readValues({values:profile.values}));
+      setProfileDigest(profile.contentDigest);
+    }catch(error){if(generation===profileGeneration.current)setProfileError(api.describeError(error));}
   };
   const validate=async(afterRuleId="")=>{
     const generation=++previewGeneration.current;
     setPreviewBusy(true);setPreviewError("");
     if(!afterRuleId)setPreview(undefined);
     try{
-      const result=await api.members.previewWorkspaceSettings({baseVersion:current.version,values,impactAfterRuleId:afterRuleId});
+      const result=await api.members.previewWorkspaceSettings({baseVersion:current.version,values,impactAfterRuleId:afterRuleId,expectedContentDigest:profileDigest});
       if(generation===previewGeneration.current){setPreview(result);setImpactAfter(afterRuleId);}
     }
     catch(error){if(generation===previewGeneration.current)setPreviewError(api.describeError(error));}
@@ -255,6 +278,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
   };
   return <section aria-label="Настройки рабочей области" style={{minWidth:0,overflowWrap:"anywhere"}}>
     <p>Текущая версия: {current.version.toString()} · {original.workspaceName} · {original.formatLocale} · {homeLabels[original.homeSection]??original.homeSection} · {navigationLabels[original.navigationProfile]??original.navigationProfile}</p>
+    <p data-workspace-content-digest={current.contentDigest}>SHA-256 настроек: {current.contentDigest}</p>
     <p>Часовой пояс отображения: {timezoneLabel(original.displayTimezone)}</p>
     <p>Представление журнала процессов: {historyViewLabel(original.automationHistoryView)}</p>
     <p>Представление карточки клиента: {describeSections(original.accountSections)}</p>
@@ -266,6 +290,15 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
     {current.publishedBy&&<p>Автор: {current.publishedBy} · ID публикации: {current.publicationRequestId}</p>}
     <p>Локаль определяет формат дат, язык схемы автоматизации, основных полей редактора, симуляции, управления версиями и активностью, фильтров и состояний запусков. Другие части интерфейса пока на русском. Стартовый раздел применяется при открытии CRM без явной ссылки.</p>
     <Button variant="secondary" disabled={pending||previewBusy||historyBusy} onClick={()=>void reload().catch(()=>{})}>Обновить настройки</Button>
+    {isAdmin&&<fieldset style={{minInlineSize:0}}>
+      <legend>Перенос опубликованных настроек</legend>
+      <p>Пакет содержит только настройки, включая общие поисковые критерии. Не передавайте его в неразрешённую среду. Импорт загружает черновик; публикация возможна после сверки SHA-256 и проверки влияния в целевой организации.</p>
+      <Button type="button" variant="secondary" disabled={pending||previewBusy||!current.contentDigest} onClick={()=>exportProfile(current)}>Скачать текущие настройки</Button>
+      <label>Пакет настроек <input type="file" accept=".json,application/json" disabled={pending||previewBusy}
+        onChange={event=>{const file=event.target.files?.[0];event.target.value="";if(file)void importProfile(file);}}/></label>
+      {profileDigest&&<p data-workspace-profile-digest={profileDigest}>SHA-256 импортированного пакета: {profileDigest}. Изменение черновика отменяет привязку к пакету.</p>}
+      {profileError&&<p role="alert">{profileError}</p>}
+    </fieldset>}
     <fieldset style={{minInlineSize:0}}>
       <legend>История публикаций</legend>
       <QueryNotice query={publications}/>
@@ -294,15 +327,18 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
       {historyError&&<p role="alert">{historyError}</p>}
       {history&&<><p>Версия {history.version.toString()}: {readValues(history).workspaceName} · {readValues(history).formatLocale} · {homeLabels[readValues(history).homeSection]??readValues(history).homeSection} · {navigationLabels[readValues(history).navigationProfile]??readValues(history).navigationProfile}</p>
         {history.publicationRequestId&&<p>ID публикации: {history.publicationRequestId}</p>}
+        <p>SHA-256 настроек: {history.contentDigest}</p>
+        {isAdmin&&<Button type="button" variant="secondary" disabled={pending||previewBusy||!history.contentDigest} onClick={()=>exportProfile(history)}>Скачать выбранную версию</Button>}
         <WorkspaceDiff previous={history} current={current}/>
         {isAdmin&&<Button variant="secondary" disabled={pending||previewBusy} onClick={()=>change(readValues(history))}>Восстановить в черновике</Button>}
       </>}
     </fieldset>
     {isAdmin&&<form aria-label="Черновик настроек" onSubmit={event=>{
       event.preventDefault();
-      if(!preview?.candidate||preview.current?.version!==current.version)return;
+      if(!preview?.candidate||!preview.candidateContentDigest||preview.current?.version!==current.version)return;
       void mutation.runIntent(()=>prepareMutation(api.members.publishWorkspaceSettings,{
         values:preview.candidate,
+        expectedContentDigest:preview.candidateContentDigest,
         precondition:{idempotencyKey:mutation.key,...(current.version>0n?{expectedVersion:current.version}:{})}
       },"workspace"),async()=>{setPreview(undefined);await reload();});
     }}>
@@ -423,6 +459,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         onClick={()=>void validate()}>Проверить влияние</Button>
       {previewError&&<p role="alert">{previewError}</p>}
       {preview?.candidate&&<div role="status">
+        <p data-workspace-preview-digest={preview.candidateContentDigest}>SHA-256 проверенных настроек: {preview.candidateContentDigest}</p>
         <p>Проверено без записи. Будущая версия: {(current.version+1n).toString()}.</p>
         <p>Название: {preview.brandingChanged?original.workspaceName+" → "+preview.candidate.workspaceName:"без изменений"}</p>
         <p>Формат дат: {preview.dateFormatChanged?original.formatLocale+" → "+preview.candidate.formatLocale:"без изменений"}</p>
@@ -456,7 +493,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         <p>Профиль навигации: {preview.navigationChanged?(navigationLabels[original.navigationProfile]??original.navigationProfile)+" → "+(navigationLabels[preview.candidate.navigationProfile]??preview.candidate.navigationProfile):"без изменений"}</p>
         <p>Роли, записи и версии правил не изменяются. Выбранная политика исполнения применяется после публикации.</p>
       </div>}
-      <Button type="submit" disabled={pending||previewBusy||!!previewError||!preview?.candidate||preview.current?.version!==current.version}>Опубликовать настройки</Button>
+      <Button type="submit" disabled={pending||previewBusy||!!previewError||!preview?.candidate||!preview.candidateContentDigest||preview.current?.version!==current.version}>Опубликовать настройки</Button>
       <p>Восстановление прежней конфигурации создаёт новую версию. Предыдущие версии и квитанции сохраняются.</p>
     </form>}
     <MutationNotice state={mutation}/>

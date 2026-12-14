@@ -207,6 +207,14 @@ message WorkspaceSettings {
   WorkspaceSettingsInput values = 2;
   string published_by = 3;
   string publication_request_id = 4;
+  // Versioned SHA-256 of canonical typed settings, independent of tenant, actor and publication ID.
+  string content_digest = 5;
+}
+// Portable settings only, never actor, tenant, receipts, or executable instructions.
+message WorkspaceMigrationProfile {
+  uint32 profile_version = 1;
+  WorkspaceSettingsInput values = 2;
+  string content_digest = 3;
 }
 message GetWorkspaceSettingsRequest {
   // Omitted: current version; 0: the immutable built-in defaults.
@@ -234,6 +242,8 @@ message PreviewWorkspaceSettingsRequest {
   uint32 impact_page_size = 3;
   // Exclusive rule ID cursor returned by a previous preview of this candidate.
   string impact_after_rule_id = 4;
+  // When importing a published profile, require exact canonical content in the target.
+  string expected_content_digest = 5;
 }
 // Advisory read-only impact on an active immutable rule revision. Existing
 // execution is unchanged; the reported differences affect future publication.
@@ -264,10 +274,13 @@ message PreviewWorkspaceSettingsResponse {
   bool account_record_layout_changed = 14;
   bool account_list_view_changed = 15;
   bool account_fields_changed = 16;
+  string candidate_content_digest = 17;
 }
 message PublishWorkspaceSettingsRequest {
   WorkspaceSettingsInput values = 1;
   crm.core.v2.MutationPrecondition precondition = 2;
+  // Recheck the exact preview/profile content in addition to the target version CAS.
+  string expected_content_digest = 3;
 }
 message PublishWorkspaceSettingsResponse {
   WorkspaceSettings settings = 1;

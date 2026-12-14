@@ -214,6 +214,11 @@ fn is_zero(value: &i32) -> bool {
 }
 
 impl Values {
+    pub(super) fn content_digest(&self) -> std::result::Result<String, serde_json::Error> {
+        let bytes = serde_json::to_vec(&("crm.workspace.settings/v1", self))?;
+        Ok(format!("{:x}", Sha256::digest(bytes)))
+    }
+
     pub(super) fn validate(&self) -> std::result::Result<(), &'static str> {
         if !matches!(self.automation_paused, 0 | 1)
             || self.workspace_name.is_empty()

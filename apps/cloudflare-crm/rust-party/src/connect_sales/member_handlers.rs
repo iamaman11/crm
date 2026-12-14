@@ -197,7 +197,7 @@ impl member_wire::MemberService for MemberV2Service {
                 }),
         };
         RpcResponse::ok(member_wire::GetWorkspaceSettingsResponse {
-            settings: Some(workspace_wire(settings)).into(),
+            settings: Some(workspace_wire(settings)?).into(),
             confirmed_mutation: evidence.into(),
             ..Default::default()
         })
@@ -235,7 +235,10 @@ impl member_wire::MemberService for MemberV2Service {
         .await
         .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
         RpcResponse::ok(member_wire::ListWorkspaceSettingsResponse {
-            settings: settings.into_iter().map(workspace_wire).collect(),
+            settings: settings
+                .into_iter()
+                .map(workspace_wire)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
             next_before_version: next,
             ..Default::default()
         })
@@ -249,6 +252,8 @@ impl member_wire::MemberService for MemberV2Service {
     ) -> ServiceResult<member_wire::PreviewWorkspaceSettingsResponse> {
         let input = req.to_owned_message();
         let candidate = workspace_input(input.values.as_option())?;
+        let candidate_content_digest =
+            workspace_content_digest(&candidate, &input.expected_content_digest)?;
         let current = access_workspace::read(&self.d1()?, &self.actor.tenant, None)
             .await
             .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
@@ -319,7 +324,8 @@ impl member_wire::MemberService for MemberV2Service {
             })
             .collect();
         RpcResponse::ok(member_wire::PreviewWorkspaceSettingsResponse {
-            current: Some(workspace_wire(current)).into(),
+            current: Some(workspace_wire(current)?).into(),
+            candidate_content_digest,
             candidate: Some(workspace_values(candidate)).into(),
             branding_changed,
             date_format_changed,
@@ -353,6 +359,7 @@ impl member_wire::MemberService for MemberV2Service {
             .is_none();
         let (key, expected) = wire_precondition(input.precondition.as_option(), create)?;
         let values = workspace_input(input.values.as_option())?;
+        workspace_content_digest(&values, &input.expected_content_digest)?;
         let db = self.d1()?;
         let ctx = access_members::MemberContext {
             db: &db,
@@ -371,7 +378,7 @@ impl member_wire::MemberService for MemberV2Service {
             ..Default::default()
         };
         RpcResponse::ok(member_wire::PublishWorkspaceSettingsResponse {
-            settings: Some(workspace_wire(saved)).into(),
+            settings: Some(workspace_wire(saved)?).into(),
             receipt: Some(receipt).into(),
             ..Default::default()
         })
@@ -887,14 +894,33 @@ fn workspace_values(values: access_workspace::Values) -> member_wire::WorkspaceS
     }
 }
 
-fn workspace_wire(row: access_workspace::Publication) -> member_wire::WorkspaceSettings {
-    member_wire::WorkspaceSettings {
+fn workspace_content_digest(
+    values: &access_workspace::Values,
+    expected: &str,
+) -> std::result::Result<String, ConnectError> {
+    let digest = values
+        .content_digest()
+        .map_err(|_| ConnectError::internal("ACCESS_WORKSPACE_DIGEST_FAILED"))?;
+    if !expected.is_empty() && expected != digest {
+        return Err(ConnectError::invalid_argument(
+            "ACCESS_WORKSPACE_CONTENT_DIGEST_MISMATCH",
+        ));
+    }
+    Ok(digest)
+}
+
+fn workspace_wire(
+    row: access_workspace::Publication,
+) -> std::result::Result<member_wire::WorkspaceSettings, ConnectError> {
+    let content_digest = workspace_content_digest(&row.values, "")?;
+    Ok(member_wire::WorkspaceSettings {
         version: row.version,
         values: Some(workspace_values(row.values)).into(),
         published_by: row.actor,
         publication_request_id: row.request_id,
+        content_digest,
         ..Default::default()
-    }
+    })
 }
 
 pub(super) fn distribution_wire(

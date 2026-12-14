@@ -9,7 +9,8 @@ import { AccountService } from "../gen/crm/accounts/v2/account_pb.js";
 import { ContactPointService } from "../gen/crm/contact_points/v2/contact_point_pb.js";
 import { PartyRelationshipService } from "../gen/crm/party_relationships/v2/relationship_pb.js";
 import { TaskService } from "../gen/crm/activities/v2/task_pb.js";
-import { MemberService } from "../gen/crm/access/v2/member_pb.js";
+import { MemberService, WorkspaceMigrationProfileSchema } from "../gen/crm/access/v2/member_pb.js";
+import type { WorkspaceSettings as PublishedWorkspace, WorkspaceMigrationProfile } from "../gen/crm/access/v2/member_pb.js";
 import { InteractionService } from "../gen/crm/activities/v2/interaction_pb.js";
 import { AutomationService } from "../gen/crm/activities/v2/automation_pb.js";
 import { DataQualityService } from "../gen/crm/data_quality/v2/quality_pb.js";
@@ -124,6 +125,26 @@ export {
 export { PrivacyCaseKind, PrivacyCaseStatus, PrivacyScopeAdvisoryAction, PrivacyRestrictionScope } from "../gen/crm/customer_privacy/v2/case_pb.js";
 export { RawPayloadPolicy, EnrichmentDraftStatusFilter, EnrichmentAuthorizationStatus, EnrichmentResponseClass, EnrichmentReviewKind } from "../gen/crm/customer_enrichment/v2/config_pb.js";
 export { CatalogItemKind, CatalogLifecycle } from "../gen/crm/catalog/v2/catalog_pb.js";
+export function exportWorkspaceProfile(settings: PublishedWorkspace): string {
+  if (!settings.values || !/^[0-9a-f]{64}$/.test(settings.contentDigest)) {
+    throw new Error("Missing published workspace content digest");
+  }
+  return toJsonString(WorkspaceMigrationProfileSchema, create(WorkspaceMigrationProfileSchema, {
+    profileVersion: 1, values: settings.values, contentDigest: settings.contentDigest,
+  }), { prettySpaces: 2 });
+}
+
+export function parseWorkspaceProfile(source: string): WorkspaceMigrationProfile {
+  if (new TextEncoder().encode(source).length > 128 * 1024) {
+    throw new Error("Workspace profile exceeds size limit");
+  }
+  const profile = fromJsonString(WorkspaceMigrationProfileSchema, source);
+  if (profile.profileVersion !== 1 || !profile.values || !/^[0-9a-f]{64}$/.test(profile.contentDigest)) {
+    throw new Error("Invalid workspace migration profile");
+  }
+  return profile;
+}
+
 export function exportCatalogItemProfile(items: CatalogItem[]): string {
   return toJsonString(CatalogItemMigrationProfileSchema,
     create(CatalogItemMigrationProfileSchema, { profileVersion: 1, items }), { prettySpaces: 2 });

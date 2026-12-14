@@ -4374,6 +4374,20 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(workspaceForm.getByLabel("Свернуть пустой раздел Сделки и задачи",{exact:true})).toBeChecked();
        await expect(workspaceForm.getByLabel("Ключ атрибута 1")).toHaveValue("customer_score");
        await expect(workspaceForm.getByLabel("Максимум атрибута 1")).toHaveValue("100");
+       const sourceDigest=await page.locator("[data-workspace-content-digest]").getAttribute("data-workspace-content-digest");
+       assert.match(sourceDigest??"",/^[0-9a-f]{64}$/);
+       const profileDownload=page.waitForEvent("download");
+       await page.getByRole("button",{name:"Скачать текущие настройки",exact:true}).click();
+       const downloadedProfile=await profileDownload;
+       assert.equal(await downloadedProfile.failure(),null);
+       const profileBytes=await readFile(await downloadedProfile.path());
+       const beforeProfile=await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA);
+       await page.getByLabel("Пакет настроек",{exact:true}).setInputFiles({name:"workspace.json",mimeType:"application/json",buffer:profileBytes});
+       await expect(page.locator("[data-workspace-profile-digest]")).toHaveAttribute("data-workspace-profile-digest",sourceDigest!);
+       await workspaceForm.getByRole("button",{name:"Проверить влияние",exact:true}).click();
+       await expect(workspaceForm.locator("[data-workspace-preview-digest]")).toHaveAttribute("data-workspace-preview-digest",sourceDigest!);
+       assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA),beforeProfile);
+       checkpoint("W10 typed published workspace profile export/import exact digest, no preview writes");
        const layoutVersion=String((await sql("SELECT MAX(version) AS version FROM crm_access_workspace_versions WHERE tenant=?",tenantA))[0]?.version);
        const layoutViewer=await emailViewer.newPage();
        try{

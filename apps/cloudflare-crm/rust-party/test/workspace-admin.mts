@@ -22,6 +22,8 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   const before=await snapshots(),beforeAudit=await audit();
   const preview=await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:0n,values});
   assert.equal(preview.status,200,formatRpcFailure(preview));
+  assert.match(preview.body.candidateContentDigest,/^[0-9a-f]{64}$/);
+  assert.equal(preview.body.current?.contentDigest,original.body.settings?.contentDigest);
   assert.equal(preview.body.brandingChanged,true);assert.equal(preview.body.dateFormatChanged,true);assert.equal(preview.body.homeChanged,true);assert.equal(preview.body.navigationChanged,true);assert.equal(preview.body.displayTimezoneChanged,true);assert.equal(preview.body.automationHistoryViewChanged,true);
   assert.equal(preview.body.accountRecordLayoutChanged,true);
   assert.equal(preview.body.accountListViewChanged,true);
@@ -33,6 +35,14 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.deepEqual(await snapshots(),before);assert.deepEqual(await audit(),beforeAudit);
   assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,viewer,{baseVersion:0n,values})).status,403);
   const put={values,precondition:{idempotencyKey:"workspace-v1-"+suffix}};
+  const digest=preview.body.candidateContentDigest;
+  const verified=await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:0n,values,expectedContentDigest:digest});
+  assert.equal(verified.status,200,formatRpcFailure(verified));
+  assert.equal(verified.body.candidateContentDigest,digest);
+  const tampered={...values,workspaceName:"Tampered "+suffix};
+  assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:0n,values:tampered,expectedContentDigest:digest})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,admin,{...put,values:tampered,expectedContentDigest:digest})).status,400);
+  assert.deepEqual(await snapshots(),before);assert.deepEqual(await audit(),beforeAudit);
   assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,viewer,put)).status,403);
   assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,admin,{
     ...put,values:{...values,formatLocale:"invalid"},precondition:{idempotencyKey:"workspace-invalid-"+suffix}
@@ -110,9 +120,11 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
     assert.equal(checked.body.automationHistoryViewChanged,true);
   }
   assert.deepEqual(await snapshots(),before);assert.deepEqual(await audit(),beforeAudit);
-  const saved=await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,put);
+  const saved=await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,{...put,expectedContentDigest:digest});
   assert.equal(saved.status,200,formatRpcFailure(saved));
   assert.equal(saved.body.settings?.version,1n);
+  assert.equal(saved.body.settings?.contentDigest,digest);
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{})).body.settings?.contentDigest,digest);
   assert.equal(saved.body.settings?.values?.displayTimezone,"Europe/Warsaw");
   assert.equal(saved.body.settings?.values?.automationHistoryView,"pending");
   assert.deepEqual(saved.body.settings?.values?.accountSections.map(v=>v.kind),values.accountSections.map(v=>v.kind));
@@ -156,6 +168,8 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.equal(restored.body.settings?.values?.displayTimezone,"");
   assert.equal(restored.body.settings?.values?.automationHistoryView,"");
   assert.equal(restored.body.settings?.values?.accountSections.length,0);
+  assert.equal(restored.body.settings?.contentDigest,original.body.settings?.contentDigest);
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.contentDigest,digest);
   assert.equal(restored.body.settings?.values?.accountListViews.length,0);
   assert.equal(restored.body.settings?.values?.accountFields.length,0);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.accountFields.length,3);
