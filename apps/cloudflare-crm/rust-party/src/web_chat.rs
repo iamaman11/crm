@@ -561,8 +561,8 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, input: Observation) ->
     }
     let payload =
         telegram_messages::web_chat_digest(env, &op.actor.tenant, &input.source_id, &fields)
-    .await
-    .map_err(|_| Error::Storage)?;
+            .await
+            .map_err(|_| Error::Storage)?;
     let command = digest(&[
         "observe",
         &payload,
