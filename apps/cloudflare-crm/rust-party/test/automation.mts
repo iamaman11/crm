@@ -23,11 +23,12 @@ type AutomationFixture = {
  dispatch: RpcDispatch;
  sql: (statement: string, ...bindings: (string | number)[]) => Promise<ReadonlyArray<Record<string, unknown>>>;
  accountId: string; contactId: string; existingDealId: string; admin: string; viewer: string; tenantB: string; knownService: string;
+ jwt: (email:string)=>string;
  serviceJwt: (name:string)=>string;
  runScheduled: (input:{cron:string;scheduledTime:Date})=>Promise<{outcome:string;noRetry:boolean}>;
  reloadAutomationWorker: ()=>Promise<void>;
 };
-export async function verifyAutomation({dispatch,sql,accountId,contactId,existingDealId,admin,viewer,tenantB,knownService,serviceJwt,runScheduled,reloadAutomationWorker}: AutomationFixture) {
+export async function verifyAutomation({dispatch,sql,accountId,contactId,existingDealId,admin,viewer,tenantB,knownService,jwt,serviceJwt,runScheduled,reloadAutomationWorker}: AutomationFixture) {
  const automation=AutomationService.method;
  const interaction=InteractionService.method;
  const tasks=TaskService.method;
@@ -1492,6 +1493,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",blockedRun.taskId))[0]?.n,1);
      assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,input)).body.receipt?.replayed,true);
    }
+   console.log(JSON.stringify({event:"crm.native-w10-automation-quota-boundaries",result:"PASS",rule_active_limit:4,tenant_active_limit:16,rule_recent_limit:120,tenant_recent_limit:480,typed_dispositions:true,zero_blocked_attempts_and_receipts:true,exact_recovery:true,tenant_denial:true,replay_under_quota:true}));
    for(const [i,id] of tenantQuotaRules.entries()){
      assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
        ...put,ruleId:id,enabled:false,precondition:rkey("disable-tenant-capacity-rule-"+i,1n)
@@ -2599,6 +2601,35 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const relatedRun=(interactionId:string,label:string)=>fixtureRpc(dispatch,automation.runInteractionAutomation,admin,{
      ruleId:relatedRuleId,interactionId,expectedRuleVersion:1n,precondition:key("related-run-"+label)
    });
+   // Tenant membership is the current visibility contract, not a second
+   // record ACL. Revocation must deny both original and derived reads.
+   const relatedReaderEmail="w10-related-reader-"+suffix+"@example.test";
+   const relatedReader=jwt(relatedReaderEmail);
+   const relatedQuery={ruleId:relatedRuleId,version:1n,interactionId:openSource};
+   const dealQuery={dealId:relatedDealId};
+   const readerProvision=await fixtureRpc(dispatch,member.provisionMember,admin,{
+     email:relatedReaderEmail,role:MemberRole.VIEWER,precondition:key("related-reader")
+   });
+   assert.equal(readerProvision.status,200,formatRpcFailure(readerProvision));
+   const readerBefore=await simulationCounts();
+   const readerDeal=await fixtureRpc(dispatch,DealService.method.getDeal,relatedReader,dealQuery);
+   assert.equal(readerDeal.status,200,formatRpcFailure(readerDeal));
+   assert.equal(readerDeal.body.deal?.dealId,relatedDealId);
+   const readerPreview=await relatedPreview(openSource,relatedReader);
+   assert.equal(readerPreview.status,200,formatRpcFailure(readerPreview));
+   assert.equal(readerPreview.body.conditionOutcome,AutomationConditionOutcome.MATCHED);
+   assert.deepEqual(await simulationCounts(),readerBefore);
+   const readerRevoked=await fixtureRpc(dispatch,member.updateMember,admin,{
+     email:relatedReaderEmail,active:false,precondition:{...key("related-reader-revoke"),expectedVersion:1n}
+   });
+   assert.equal(readerRevoked.status,200,formatRpcFailure(readerRevoked));
+   const revokedBefore=await simulationCounts();
+   assert.equal((await fixtureRpcError(dispatch,DealService.method.getDeal,relatedReader,dealQuery)).status,401);
+   assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,relatedReader,relatedQuery)).status,401);
+   const unaffectedReader=await relatedPreview(openSource);
+   assert.equal(unaffectedReader.status,200,formatRpcFailure(unaffectedReader));
+   assert.deepEqual(unaffectedReader.body.conditionEvidence,readerPreview.body.conditionEvidence);
+   assert.deepEqual(await simulationCounts(),revokedBefore);
    const relatedBefore=await simulationCounts();
    const openPreview=await relatedPreview(openSource);
    assert.equal(openPreview.body.conditionOutcome,1);
@@ -2637,7 +2668,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const originalReplay=await relatedRun(openSource,"open");
    assert.equal(originalReplay.body.receipt?.replayed,true);
    assert.deepEqual(originalReplay.body.run?.conditionEvidence,openPreview.body.conditionEvidence);
-   console.log(JSON.stringify({event:"crm.native-w10-related-deal-condition",result:"PASS",original_sales_read:true,live_status_change:true,preview_parity:true,unknown_not_true:true,tenant_denial:true,zero_preview_effects:true,original_receipt_replay:true}));
+   console.log(JSON.stringify({event:"crm.native-w10-related-deal-condition",result:"PASS",original_sales_read:true,live_status_change:true,preview_parity:true,unknown_not_true:true,tenant_denial:true,signed_membership_revocation:true,unaffected_active_viewer:true,zero_preview_effects:true,original_receipt_replay:true}));
 
    // First-match decision table must select the exact original Task effect in
    // preview and execution, with stable replay and no effect from later matches.
