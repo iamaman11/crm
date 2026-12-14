@@ -3,14 +3,9 @@
 -- another owner's receipt table is not proof of this action. Sales stage
 -- moves require the exact original resource/version and immutable move event.
 -- The existing graph admission includes typed Sales and Support actions.
-CREATE VIEW crm_activity_automation_owner_receipts AS
- SELECT i.tenant,i.effect_key AS key,r.digest,r.state,r.original_request_id,
- json_extract(r.state,'$.task_id') AS resource_id,
- json_extract(r.state,'$.version') AS resource_version
- FROM crm_activity_automation_action_intents i
- JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key
- WHERE i.capability_version=2 AND i.action_kind IN ('create_task','update_task','schedule_reminder','complete_task')
- UNION ALL
+-- Sales binds its original Deal, Cadence and Quote events in one owner projection.
+-- D1 permits at most five SELECT terms per compound statement; compose by owner.
+CREATE VIEW crm_sales_automation_owner_receipts AS
  SELECT i.tenant,i.effect_key AS key,r.digest,r.state,r.original_request_id,
  e.deal_id AS resource_id,e.deal_version AS resource_version
  FROM crm_activity_automation_action_intents i
@@ -45,6 +40,33 @@ CREATE VIEW crm_activity_automation_owner_receipts AS
  AND c.timezone=json_extract(i.intent_json,'$.enroll_cadence.timezone')
  AND c.deal_id IS json_extract(i.intent_json,'$.deal_id')
  AND c.campaign_id IS NULL AND c.segment_id IS NULL
+ UNION ALL
+ SELECT i.tenant,i.effect_key AS key,e.idem_digest AS digest,e.snapshot AS state,
+ e.request_id AS original_request_id,e.quote_id AS resource_id,e.version AS resource_version
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_sales_quote_events e ON e.tenant=i.tenant AND e.idem_key=i.effect_key
+ WHERE i.capability_version=2 AND i.action_kind='approve_quote'
+ AND e.action='approve' AND e.status='approved'
+ AND e.quote_id=json_extract(i.intent_json,'$.resource_id')
+ AND e.revision=json_extract(i.intent_json,'$.approve_quote.quote_revision')
+ AND e.version=1+json_extract(i.intent_json,'$.expected_resource_version')
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions d
+ WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number
+ AND d.request_id=e.request_id AND d.actor='service:crm-automation')
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_approval_decisions d
+ WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number
+ AND d.actor=e.actor AND d.decision='approve');
+
+CREATE VIEW crm_activity_automation_owner_receipts AS
+ SELECT i.tenant,i.effect_key AS key,r.digest,r.state,r.original_request_id,
+ json_extract(r.state,'$.task_id') AS resource_id,
+ json_extract(r.state,'$.version') AS resource_version
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key
+ WHERE i.capability_version=2 AND i.action_kind IN ('create_task','update_task','schedule_reminder','complete_task')
+ UNION ALL
+ SELECT tenant,key,digest,state,original_request_id,resource_id,resource_version
+ FROM crm_sales_automation_owner_receipts
  UNION ALL
  SELECT i.tenant,i.effect_key AS key,r.digest,r.state,r.original_request_id,
  r.resource_id,e.case_version AS resource_version
@@ -82,23 +104,7 @@ CREATE VIEW crm_activity_automation_owner_receipts AS
  WHERE json_extract(a.value,'$.template_id')=json_extract(i.intent_json,'$.apply_project_template.target.template_id')
  AND json_extract(a.value,'$.template_version')=json_extract(i.intent_json,'$.apply_project_template.target.template_version')
  AND json_extract(a.value,'$.period_key')=json_extract(i.intent_json,'$.apply_project_template.period_key')
- AND json_extract(a.value,'$.application_id')=json_extract(i.intent_json,'$.apply_project_template.application_id'))
- UNION ALL
- SELECT i.tenant,i.effect_key AS key,e.idem_digest AS digest,e.snapshot AS state,
- e.request_id AS original_request_id,e.quote_id AS resource_id,e.version AS resource_version
- FROM crm_activity_automation_action_intents i
- JOIN crm_sales_quote_events e ON e.tenant=i.tenant AND e.idem_key=i.effect_key
- WHERE i.capability_version=2 AND i.action_kind='approve_quote'
- AND e.action='approve' AND e.status='approved'
- AND e.quote_id=json_extract(i.intent_json,'$.resource_id')
- AND e.revision=json_extract(i.intent_json,'$.approve_quote.quote_revision')
- AND e.version=1+json_extract(i.intent_json,'$.expected_resource_version')
- AND EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions d
- WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number
- AND d.request_id=e.request_id AND d.actor='service:crm-automation')
- AND EXISTS(SELECT 1 FROM crm_activity_automation_approval_decisions d
- WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number
- AND d.actor=e.actor AND d.decision='approve');
+ AND json_extract(a.value,'$.application_id')=json_extract(i.intent_json,'$.apply_project_template.application_id'));
 
 DROP TRIGGER crm_activity_automation_run_commit_guard;
 CREATE TRIGGER crm_activity_automation_run_commit_guard

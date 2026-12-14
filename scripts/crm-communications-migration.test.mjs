@@ -320,3 +320,27 @@ test("common Inbox uses the exact bounded source page and authorization fence SQ
     database.close();
   }
 });
+
+
+test("combined Automation receipt projections respect the D1 five-term compound SELECT limit", () => {
+  const database = new DatabaseSync(":memory:");
+  try {
+    database.exec("PRAGMA foreign_keys=ON");
+    apply(database, migrationNames);
+    for (const [name, expectedTerms] of [
+      ["crm_sales_automation_owner_receipts", 3],
+      ["crm_activity_automation_owner_receipts", 4],
+    ]) {
+      const row = database.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name=?").get(name);
+      assert.ok(row, name);
+      // These owner views have flat top-level UNION ALL branches. Node SQLite
+      // permits 500 terms; D1 permits five, so assert the deployed shape too.
+      const terms = 1 + [...row.sql.matchAll(/^[ \t]*UNION ALL[ \t]*$/gim)].length;
+      assert.equal(terms, expectedTerms, name);
+      assert.ok(terms <= 5, name + " exceeds D1 compound SELECT limit");
+      assert.deepEqual(database.prepare("SELECT tenant,key,digest,state,original_request_id,resource_id,resource_version FROM " + name).all(), []);
+    }
+  } finally {
+    database.close();
+  }
+});
