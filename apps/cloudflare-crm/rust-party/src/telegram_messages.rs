@@ -1538,9 +1538,9 @@ async fn upsert_runtime_message(
                 "INSERT INTO crm_telegram_messages \
                  (tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,\
                   actor_identity,actor_membership_version,reply_permit_id,state,occurred_at,edited_at,deleted_at,\
-                  body_ciphertext,body_nonce,encryption_key_version,version,recorded_at,recorded_by,request_id,media_kind,media_source_id,media_type,media_size_bytes,intake_contact_version,intake_session_generation) \
+                  body_ciphertext,body_nonce,encryption_key_version,version,recorded_at,recorded_by,request_id,media_kind,media_source_id,media_type,media_size_bytes,intake_contact_version,intake_session_generation,intake_grant_pin) \
                  SELECT ?,?,?, ?,CAST(? AS INTEGER),?,?,?,?,?, ?,CAST(? AS INTEGER),CAST(? AS INTEGER),CAST(? AS INTEGER),\
-                  ?,?,CAST(? AS INTEGER),1,CAST(? AS INTEGER),?,?,?,?,?,CAST(? AS INTEGER),(SELECT contact_version FROM crm_telegram_intake_authority WHERE tenant=? AND account_id=? AND conversation_id=? AND ?=1), (SELECT session_generation FROM crm_telegram_intake_authority WHERE tenant=? AND account_id=? AND conversation_id=? AND ?=1) \
+                  ?,?,CAST(? AS INTEGER),1,CAST(? AS INTEGER),?,?,?,?,?,CAST(? AS INTEGER),(SELECT contact_version FROM crm_telegram_intake_grant_authority WHERE tenant=? AND account_id=? AND conversation_id=? AND peer_user_id=CAST(? AS INTEGER) AND ?=1 ORDER BY grant_pin LIMIT 1), (SELECT session_generation FROM crm_telegram_intake_grant_authority WHERE tenant=? AND account_id=? AND conversation_id=? AND peer_user_id=CAST(? AS INTEGER) AND ?=1 ORDER BY grant_pin LIMIT 1), (SELECT grant_pin FROM crm_telegram_intake_grant_authority WHERE tenant=? AND account_id=? AND conversation_id=? AND peer_user_id=CAST(? AS INTEGER) AND ?=1 ORDER BY grant_pin LIMIT 1) \
                  WHERE EXISTS (SELECT 1 FROM crm_telegram_accounts a \
                    WHERE a.tenant=? AND a.account_id=? AND a.session_generation=CAST(? AS INTEGER) \
                    AND a.status IN ('active','sync_gap'))",
@@ -1572,10 +1572,17 @@ async fn upsert_runtime_message(
                     JsValue::from_str(tenant),
                     JsValue::from_str(&account.account_id),
                     JsValue::from_str(&conversation_id),
+                    JsValue::from_str(sender),
                     JsValue::from_f64(if !message.outgoing && !message.deleted { 1.0 } else { 0.0 }),
                     JsValue::from_str(tenant),
                     JsValue::from_str(&account.account_id),
                     JsValue::from_str(&conversation_id),
+                    JsValue::from_str(sender),
+                    JsValue::from_f64(if !message.outgoing && !message.deleted { 1.0 } else { 0.0 }),
+                    JsValue::from_str(tenant),
+                    JsValue::from_str(&account.account_id),
+                    JsValue::from_str(&conversation_id),
+                    JsValue::from_str(sender),
                     JsValue::from_f64(if !message.outgoing && !message.deleted { 1.0 } else { 0.0 }),
                     JsValue::from_str(tenant),
                     JsValue::from_str(&account.account_id),

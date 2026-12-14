@@ -41,9 +41,9 @@ export async function verifyTelegramCaseIntake({dispatch,sql,runScheduled,admin,
     const nonce=randomBytes(12),cipher=createCipheriv("aes-256-gcm",key,nonce);
     cipher.setAAD(Buffer.from([domain,"tenant-a",accountId,conversationId].join("\0")));
     const encrypted=Buffer.concat([cipher.update("Synthetic P378 Telegram message","utf8"),cipher.final(),cipher.getAuthTag()]);
-    await sql("INSERT INTO crm_telegram_messages(tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,state,body_ciphertext,body_nonce,encryption_key_version,occurred_at,recorded_at,version,recorded_by,request_id,intake_contact_version,intake_session_generation) "+
+    await sql("INSERT INTO crm_telegram_messages(tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,state,body_ciphertext,body_nonce,encryption_key_version,occurred_at,recorded_at,version,recorded_by,request_id,intake_contact_version,intake_session_generation,intake_grant_pin) "+
       "VALUES('tenant-a',?,?,CAST(? AS INTEGER),CAST(? AS INTEGER),'inbound','telegram','received',X'"+encrypted.toString("hex")+"',X'"+nonce.toString("hex")+"',1,CAST(? AS INTEGER),CAST(? AS INTEGER),1,?,?,"+
-      "(SELECT contact_version FROM crm_telegram_intake_authority WHERE tenant='tenant-a' AND conversation_id=?),(SELECT session_generation FROM crm_telegram_intake_authority WHERE tenant='tenant-a' AND conversation_id=?))",id,conversationId,String(providerId),peer,at,at,runtime,request,conversationId,conversationId);
+      "(SELECT contact_version FROM crm_telegram_intake_grant_authority WHERE tenant='tenant-a' AND conversation_id=? ORDER BY grant_pin LIMIT 1),(SELECT session_generation FROM crm_telegram_intake_grant_authority WHERE tenant='tenant-a' AND conversation_id=? ORDER BY grant_pin LIMIT 1),(SELECT grant_pin FROM crm_telegram_intake_grant_authority WHERE tenant='tenant-a' AND conversation_id=? ORDER BY grant_pin LIMIT 1))",id,conversationId,String(providerId),peer,at,at,runtime,request,conversationId,conversationId,conversationId);
     return {id,request};
   }
   const unlinked=await observe(1);
@@ -55,6 +55,8 @@ export async function verifyTelegramCaseIntake({dispatch,sql,runScheduled,admin,
   const result=(await sql("SELECT id,actor,party_id,queue_id,request_id FROM crm_support_cases WHERE tenant='tenant-a' AND communication_channel='telegram' AND communication_source_id=? AND communication_record_id=?",accountId,incoming.id))[0];
   assert.ok(result?.id);assert.equal(result.actor,runtime);assert.equal(result.party_id,partyId);assert.equal(result.queue_id,queueId);assert.equal(result.request_id,incoming.request);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_case_events WHERE tenant='tenant-a' AND case_id=?",String(result.id)),[{n:1}]);
+  assert.deepEqual(await sql("SELECT version,original_request_id FROM crm_support_receipts WHERE tenant='tenant-a' AND resource_kind='case' AND resource_id=?",String(result.id)),[{version:1,original_request_id:incoming.request}]);
+  assert.deepEqual(await sql("SELECT actor,request_id FROM crm_audit WHERE tenant_id='tenant-a' AND action='support.case.create' AND subject_id=?",String(result.id)),[{actor:runtime,request_id:incoming.request}]);
   const list=await fixtureRpc(dispatch,inbox.listMessages,viewer,{conversationId,page:{pageSize:20}});
   const found=list.body.entries.find(e=>e.entry.case==="message"&&e.entry.value.messageId===incoming.id);
   assert.ok(found?.entry.case==="message");assert.equal(found.entry.value.autoCaseId,result.id);
@@ -64,5 +66,13 @@ export async function verifyTelegramCaseIntake({dispatch,sql,runScheduled,admin,
   await runScheduled();await runScheduled();
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant='tenant-a' AND communication_source_id=? AND communication_record_id IN (?,?)",accountId,unlinked.id,revoked.id),[{n:0}]);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant='tenant-a' AND communication_source_id=?",accountId),[{n:1}]);
-  console.log(JSON.stringify({event:"crm.wave10.p378-telegram-intake",result:"PASS",original_support_owner:true,one_case:true,source_correlation:true,grant_revocation_zero_effect:true,no_retroactive_link:true,physical_provider:false}));
+  // A fresh grant must never resurrect the observation made under the revoked grant.
+  await grant(adminIdentity);
+  await runScheduled();await runScheduled();
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant='tenant-a' AND communication_source_id=? AND communication_record_id=?",accountId,revoked.id),[{n:0}]);
+  const fresh=await observe(4);
+  await runScheduled();await runScheduled();
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant='tenant-a' AND communication_source_id=? AND communication_record_id=?",accountId,fresh.id),[{n:1}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant='tenant-a' AND communication_source_id=?",accountId),[{n:2}]);
+  console.log(JSON.stringify({event:"crm.wave10.p378-telegram-intake",result:"PASS",original_support_owner:true,one_case:true,source_correlation:true,grant_revocation_zero_effect:true,regrant_no_resurrection:true,receipt_audit:true,no_retroactive_link:true,physical_provider:false}));
 }
