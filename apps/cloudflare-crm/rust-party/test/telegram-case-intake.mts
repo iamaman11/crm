@@ -34,7 +34,8 @@ export async function verifyTelegramCaseIntake({dispatch,sql,runScheduled,admin,
   const ownerGrant=(await grant(adminIdentity)).body.grant!;
   await grant("native-viewer@example.test");
   const conversationId="telegram-conversation-"+randomUUID();
-  await sql("INSERT INTO crm_telegram_conversations(tenant,conversation_id,account_id,peer_user_id,status,unread_count,version,created_at,updated_at,created_by,updated_by,created_request_id,updated_request_id,last_action) VALUES('tenant-a',?,?,?,'open',0,1,100,100,?,?,?,?,'create')",conversationId,accountId,peer,runtime,runtime,randomUUID(),randomUUID());
+  const conversationRequestId=randomUUID();
+  await sql("INSERT INTO crm_telegram_conversations(tenant,conversation_id,account_id,peer_user_id,status,unread_count,version,created_at,updated_at,created_by,updated_by,created_request_id,updated_request_id,last_action) VALUES('tenant-a',?,?,?,'open',0,1,100,100,?,?,?,?,'create')",conversationId,accountId,peer,runtime,runtime,conversationRequestId,conversationRequestId);
   const contactId="p378-tg-contact-"+randomUUID();
   await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{contactPointId:contactId,partyId,kind:ContactPointKind.MESSAGING,value:"telegram:"+peer,preferred:false,precondition:pre()});
   await sql("UPDATE crm_contact_point_records SET state=json_set(state,'$.verification',json_object('state','verified','evidence_ref','fixture:telegram-intake','verified_at_unix_nanos',json_extract(state,'$.updated_at_unix_nanos')),'$.version',2),version=2,idem_key=?,idem_digest=?,request_id=?,last_action='contact_points.verify' WHERE tenant='tenant-a' AND id=?",randomUUID(),randomUUID(),randomUUID(),contactId);
