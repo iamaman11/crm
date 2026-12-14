@@ -224,7 +224,10 @@ async fn decode_observation(
         record_id: record_id.to_owned(),
         thread_id: selected.thread_id.clone(),
         provider_record_id: row.provider_record_id.clone().ok_or(Error::Storage)?,
-        observed_participant_source_id: row.observed_participant_source_id.clone().ok_or(Error::Storage)?,
+        observed_participant_source_id: row
+            .observed_participant_source_id
+            .clone()
+            .ok_or(Error::Storage)?,
         linked_party_id: row.linked_party_id.clone(),
         linked_contact_point_id: row.linked_contact_point_id.clone(),
         direction: Direction::parse(row.direction.as_deref().ok_or(Error::Storage)?)?,

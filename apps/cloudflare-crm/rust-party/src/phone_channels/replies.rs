@@ -167,7 +167,13 @@ pub(crate) async fn link_participant(
     let db = db(env)?;
     human_admin(&db, op.actor).await?;
     let version = expected.to_string();
-    let mut fields = vec!["link_participant", thread_id, party, contact, version.as_str()];
+    let mut fields = vec![
+        "link_participant",
+        thread_id,
+        party,
+        contact,
+        version.as_str(),
+    ];
     if let Some(participant) = participant {
         ProviderParticipantId::try_new(participant).map_err(|_| Error::Invalid)?;
         fields.push(participant);
@@ -194,14 +200,8 @@ pub(crate) async fn link_participant(
     if selected.version()? != expected || selected.party_id.is_some() {
         return Err(Error::Conflict);
     }
-    let contact_version = verified_participant_contact(
-        &db,
-        &op.actor.tenant,
-        participant,
-        party,
-        contact,
-    )
-    .await?;
+    let contact_version =
+        verified_participant_contact(&db, &op.actor.tenant, participant, party, contact).await?;
     let stmt = statement(
         &db,
         "INSERT INTO crm_phone_participant_links(tenant,source_id,participant_source_id,thread_id,party_id,contact_point_id,\
@@ -357,7 +357,10 @@ async fn authority(
         &[j(tenant),j(employee),j(thread_id)])?.first::<Authority>(None).await.map_err(|_|Error::Storage)?.ok_or(Error::Forbidden)
 }
 pub(crate) async fn can_queue(env: &Env, actor: &Actor, selected: &Thread) -> Result<bool> {
-    if actor.identity.starts_with("service:") || selected.channel()? != Channel::Sms || selected.group_conversation() {
+    if actor.identity.starts_with("service:")
+        || selected.channel()? != Channel::Sms
+        || selected.group_conversation()
+    {
         return Ok(false);
     }
     let db = db(env)?;

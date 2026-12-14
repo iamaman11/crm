@@ -114,10 +114,7 @@ fn endpoint(tenant: &str, source: &str, participant: &str) -> String {
     // normalized contact address. The original owner must verify it first.
     format!(
         "webchat:{}",
-        telegram_messages::stable_id(
-            "participant",
-            &[tenant, source, participant]
-        )
+        telegram_messages::stable_id("participant", &[tenant, source, participant])
     )
 }
 pub(super) async fn verified_contact(
@@ -127,7 +124,15 @@ pub(super) async fn verified_contact(
     party: &str,
     contact: &str,
 ) -> Result<i64> {
-    verified_participant_contact(db, tenant, &thread.source_id, &thread.participant_source_id, party, contact).await
+    verified_participant_contact(
+        db,
+        tenant,
+        &thread.source_id,
+        &thread.participant_source_id,
+        party,
+        contact,
+    )
+    .await
 }
 async fn verified_participant_contact(
     db: &D1Database,
@@ -167,7 +172,13 @@ pub(crate) async fn link_participant(
     let db = db(env)?;
     human_admin(&db, op.actor).await?;
     let version = expected.to_string();
-    let mut fields = vec!["link_participant", thread_id, party, contact, version.as_str()];
+    let mut fields = vec![
+        "link_participant",
+        thread_id,
+        party,
+        contact,
+        version.as_str(),
+    ];
     if let Some(participant) = participant {
         ProviderParticipantId::try_new(participant).map_err(|_| Error::Invalid)?;
         fields.push(participant);

@@ -628,13 +628,10 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, input: Observation) ->
     if let Some(saved) = replay(&db, op, &input, &payload, &command).await? {
         return Ok(saved);
     }
-    if thread(&db, op.actor, &thread_id)
-        .await?
-        .is_some_and(|t| {
-            t.group_conversation() != input.group_conversation
-                || (!input.group_conversation && t.participant_source_id != input.participant_source_id)
-        })
-    {
+    if thread(&db, op.actor, &thread_id).await?.is_some_and(|t| {
+        t.group_conversation() != input.group_conversation
+            || (!input.group_conversation && t.participant_source_id != input.participant_source_id)
+    }) {
         return Err(Error::Conflict);
     }
     let previous = current(&db, op.actor, &record_id).await?;
