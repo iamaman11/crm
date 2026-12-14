@@ -99,6 +99,8 @@ message ObservePhoneEventRequest {
   }
   // Expected previous accepted provider revision for THIS message or call.
   crm.core.v2.MutationPrecondition precondition = 11;
+  // Fixed by the first signed observation of the conversation.
+  bool group_conversation = 12;
 }
 message ObservePhoneEventResponse {
   string thread_id = 1;
@@ -121,6 +123,8 @@ message PhoneThread {
   bool can_queue_sms_reply = 12;
   optional string case_id = 13;
   bool unread = 14;
+  // In group mode participant_source_id is initial context, not a recipient.
+  bool group_conversation = 15;
 }
 message GetPhoneThreadRequest {
   string thread_id = 1;
@@ -148,6 +152,8 @@ message PhoneRecord {
   }
   // Retained conflicts require reconciliation, not inferred delivery.
   bool has_conflict = 8;
+  // Counterparty of this original message or call leg, not a display name.
+  string observed_participant_source_id = 9;
 }
 message ListPhoneRecordsRequest {
   string thread_id = 1;

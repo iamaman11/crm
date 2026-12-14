@@ -545,6 +545,48 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
   console.log(JSON.stringify({event:"crm.native-call-media-reference",result:"PASS",explicit_reader:true,revocation:true,policy_version_fence:true,opaque_metadata_only:true,physical_file:false}));
   console.log(JSON.stringify({event:"crm.native-phone-timeline",result:"PASS",correlated_provider_id:true,exact_alias:true,search_original_and_provider:true,individual_read:true,case_owner_unchanged:true,physical_provider:false}));
   console.log(JSON.stringify({event:"crm.native-sms-reply",result:"PASS",verified_contact_fixture:true,grant_revoke_zero_begin:true,consent_after_queue_zero_begin:true,one_shot_payload:true,disabled_source_recovery:true,physical_provider:false}));
+  // P379: multiple original message/call records in the same explicitly
+  // grouped provider thread. A later status must not change its participant.
+  for(const groupChannel of [C.SMS,C.TELEPHONY] as const){
+    const groupSource="w10-p379-phone-"+groupChannel;
+    await fixtureRpc(dispatch,rpc.registerPhoneSource,admin,{...register,sourceId:groupSource,channel:groupChannel,label:"P379 phone group "+groupChannel,precondition:pre()});
+    const groupObservation=(id:string)=>groupChannel===C.SMS
+      ?{case:"sms" as const,value:{providerMessageId:id,status:S.DELIVERED,body:"Same group text"}}
+      :{case:"call" as const,value:{providerCallId:id,status:K.ENDED}};
+    const groupFirst={...first,sourceId:groupSource,groupConversation:true,providerThreadId:"group-1",
+      participantSourceId:"+12025550123",providerEventId:"group-first",direction:D.INBOUND,observation:groupObservation("leg-1"),precondition:pre()};
+    const a=await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,groupFirst);
+    const groupSecond={...groupFirst,participantSourceId:"+12025550124",providerEventId:"group-second",observation:groupObservation("leg-2"),precondition:pre()};
+    const b=await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,groupSecond);
+    const groupId=a.body.threadId;
+    assert.equal(b.body.threadId,groupId);assert.notEqual(b.body.recordId,a.body.recordId);
+    assert.equal((await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,groupSecond)).body.receipt?.replayed,true);
+    assert.equal((await fixtureRpcError(dispatch,rpc.observePhoneEvent,knownService,{...groupFirst,participantSourceId:groupSecond.participantSourceId,
+      providerEventId:"bad-participant-revision",providerRevision:2n,precondition:pre(1n)})).status,409);
+    assert.equal((await fixtureRpcError(dispatch,rpc.observePhoneEvent,knownService,{...groupFirst,groupConversation:false,
+      providerEventId:"bad-mode",observation:groupObservation("leg-3"),precondition:pre()})).status,409);
+    const other=await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,{...groupFirst,providerThreadId:"group-2",providerEventId:"other-group",precondition:pre()});
+    assert.notEqual(other.body.threadId,groupId);
+    const groupPage=(await fixtureRpc(dispatch,rpc.listPhoneRecords,viewer,{threadId:groupId,page:{pageSize:1}})).body;
+    assert.ok(groupPage.pageInfo?.nextPageToken);
+    const groupTail=(await fixtureRpc(dispatch,rpc.listPhoneRecords,viewer,{threadId:groupId,page:{pageSize:1,pageToken:groupPage.pageInfo.nextPageToken}})).body;
+    const records=[...groupPage.records,...groupTail.records];
+    assert.deepEqual(new Set(records.map(r=>r.observedParticipantSourceId)),new Set([groupFirst.participantSourceId,groupSecond.participantSourceId]));
+    assert.equal(records.find(r=>r.recordId===a.body.recordId)?.observedParticipantSourceId,groupFirst.participantSourceId);
+    assert.equal(records.find(r=>r.recordId===b.body.recordId)?.observedParticipantSourceId,groupSecond.participantSourceId);
+    assert.deepEqual((await fixtureRpc(dispatch,rpc.listPhoneRecords,admin,{threadId:groupId,page:{pageSize:2}})).body.records,records);
+    assert.equal((await fixtureRpcError(dispatch,rpc.listPhoneRecords,tenantB,{threadId:groupId})).status,404);
+    assert.deepEqual((await fixtureRpc(dispatch,rpc.listPhoneRecords,viewer,{threadId:other.body.threadId,recordId:a.body.recordId})).body.records,[]);
+    const projected=(await fixtureRpc(dispatch,rpc.getPhoneThread,viewer,{threadId:groupId})).body.thread;
+    assert.equal(projected?.groupConversation,true);assert.equal(projected?.partyId,undefined);assert.equal(projected?.canQueueSmsReply,false);
+    assert.equal((await fixtureRpcError(dispatch,rpc.linkPhoneParticipant,admin,{threadId:groupId,partyId,contactPointId,precondition:pre(2n)})).status,403);
+    assert.equal((await fixtureRpcError(dispatch,rpc.setPhoneCaseLink,admin,{threadId:groupId,target:{case:"caseId",value:caseId},precondition:pre(2n)})).status,403);
+    if(groupChannel===C.SMS){
+      assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,viewer,{threadId:groupId,replyId:"w10-phone-group-denied",threadVersion:2n,body:"Not a private recipient",precondition:pre()})).status,403);
+    }
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_phone_events WHERE tenant=? AND thread_id=?","tenant-a",groupId),[{n:2}]);
+  }
+  console.log(JSON.stringify({event:"crm.wave10.p379-phone-group",result:"PASS",sms:true,call_legs:true,immutable_participant:true,distinct_threads:true,scoped_read:true,individual_effects_denied:true,physical_provider:false}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.native-phone-channel-observations",result:"PASS",signed_source:true,sms_status:true,call_lifecycle:true,out_of_order:true,replay_receipt:true,encrypted_sms:true,atomic_rollback:true,common_inbox:true,physical_provider:false}));
 }

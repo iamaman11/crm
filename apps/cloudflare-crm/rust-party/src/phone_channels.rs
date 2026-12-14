@@ -387,6 +387,7 @@ pub(super) struct Thread {
     pub source_id: String,
     pub provider_thread_id: String,
     pub participant_source_id: String,
+    group_conversation: i64,
     channel: String,
     version: String,
     last_activity: String,
@@ -413,11 +414,14 @@ impl Thread {
     pub fn unread(&self) -> bool {
         self.unread == 1
     }
+    pub fn group_conversation(&self) -> bool {
+        self.group_conversation == 1
+    }
 }
-const THREAD_COLUMNS: &str = "t.thread_id,t.source_id,t.provider_thread_id,t.participant_source_id,s.channel,CAST(t.version AS TEXT) version,CAST(t.last_activity AS TEXT) last_activity,s.enabled source_enabled,l.party_id,l.contact_point_id,t.assigned_identity,c.case_id,CAST(t.inbound_count>COALESCE(p.inbound_count,0) AND a.identity NOT LIKE 'service:%' AS INTEGER) unread";
+const THREAD_COLUMNS: &str = "t.thread_id,t.source_id,t.provider_thread_id,t.participant_source_id,t.group_conversation,s.channel,CAST(t.version AS TEXT) version,CAST(t.last_activity AS TEXT) last_activity,s.enabled source_enabled,l.party_id,l.contact_point_id,t.assigned_identity,c.case_id,CAST(t.inbound_count>COALESCE(p.inbound_count,0) AND a.identity NOT LIKE 'service:%' AS INTEGER) unread";
 const THREAD_FROM: &str = "FROM crm_phone_threads t JOIN crm_phone_sources s ON s.tenant=t.tenant AND s.source_id=t.source_id \
     JOIN crm_phone_source_readers a ON a.tenant=t.tenant AND a.source_id=t.source_id AND a.identity=?2 \
-    LEFT JOIN crm_phone_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
+    LEFT JOIN crm_phone_participant_links l ON t.group_conversation=0 AND l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
     LEFT JOIN crm_phone_current_case_links c ON c.tenant=t.tenant AND c.thread_id=t.thread_id AND c.party_id=l.party_id \
     AND EXISTS(SELECT 1 FROM crm_support_cases sc WHERE sc.tenant=c.tenant AND sc.id=c.case_id AND sc.party_id=c.party_id) \
     LEFT JOIN crm_phone_read_positions p ON p.tenant=t.tenant AND p.thread_id=t.thread_id AND p.identity=?2";
@@ -437,6 +441,7 @@ pub(super) struct Observation {
     pub source_version: i64,
     pub provider_thread_id: String,
     pub participant_source_id: String,
+    pub group_conversation: bool,
     pub provider_event_id: String,
     pub provider_record_id: String,
     pub revision: i64,
@@ -450,6 +455,7 @@ pub(super) struct Observation {
 struct Current {
     thread_id: String,
     provider_record_id: String,
+    participant_source_id: String,
     channel: String,
     direction: String,
     status: String,
@@ -457,7 +463,7 @@ struct Current {
     body_digest: Option<String>,
 }
 async fn current(db: &D1Database, actor: &Actor, record_id: &str) -> Result<Option<Current>> {
-    statement(db,"SELECT r.thread_id,r.provider_record_id,r.channel,r.direction,r.status,CAST(r.provider_revision AS TEXT) revision,b.body_digest \
+    statement(db,"SELECT r.thread_id,r.provider_record_id,r.participant_source_id,r.channel,r.direction,r.status,CAST(r.provider_revision AS TEXT) revision,b.body_digest \
        FROM crm_phone_records r JOIN crm_phone_source_readers a ON a.tenant=r.tenant AND a.source_id=r.source_id AND a.identity=?2 \
        LEFT JOIN crm_phone_record_bodies b ON b.tenant=r.tenant AND b.record_id=r.record_id WHERE r.tenant=?1 AND r.record_id=?3",
         &[j(&actor.tenant),j(&actor.identity),j(record_id)])?.first::<Current>(None).await.map_err(|_|Error::Storage)
@@ -591,19 +597,25 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, input: Observation) ->
     } else {
         None
     };
-    let payload = digest(&[
+    let revision = input.revision.to_string();
+    let occurred_at = input.occurred_at.to_string();
+    let mut fields = vec![
         "observation",
-        &input.source_id,
-        &thread_id,
-        &record_id,
-        &input.participant_source_id,
-        &input.provider_event_id,
-        &input.revision.to_string(),
+        input.source_id.as_str(),
+        thread_id.as_str(),
+        record_id.as_str(),
+        input.participant_source_id.as_str(),
+        input.provider_event_id.as_str(),
+        revision.as_str(),
         input.direction.name(),
         input.status.name(),
-        &input.occurred_at.to_string(),
+        occurred_at.as_str(),
         body_digest.as_deref().unwrap_or_default(),
-    ]);
+    ];
+    if input.group_conversation {
+        fields.push("group-conversation");
+    }
+    let payload = digest(&fields);
     let command = digest(&[
         "observe",
         &payload,
@@ -618,7 +630,10 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, input: Observation) ->
     }
     if thread(&db, op.actor, &thread_id)
         .await?
-        .is_some_and(|t| t.participant_source_id != input.participant_source_id)
+        .is_some_and(|t| {
+            t.group_conversation() != input.group_conversation
+                || (!input.group_conversation && t.participant_source_id != input.participant_source_id)
+        })
     {
         return Err(Error::Conflict);
     }
@@ -629,6 +644,7 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, input: Observation) ->
     let disposition = if let Some(prior) = previous {
         if prior.thread_id != thread_id
             || prior.provider_record_id != input.provider_record_id
+            || prior.participant_source_id != input.participant_source_id
             || Direction::parse(&prior.direction)? != input.direction
             || Channel::parse(&prior.channel)? != channel
         {
@@ -677,8 +693,8 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, input: Observation) ->
         &db,
         "INSERT INTO crm_phone_events(tenant,source_id,thread_id,provider_thread_id,participant_source_id,record_id,provider_record_id,\
        provider_event_id,provider_revision,base_revision,source_version,channel,direction,status,occurred_at,disposition,body_ciphertext,nonce,key_version,body_digest,\
-       payload_digest,actor_identity,request_id,idem_key,command_digest) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,CAST(?9 AS INTEGER),CAST(?10 AS INTEGER),\
-       CAST(?11 AS INTEGER),?12,?13,?14,CAST(?15 AS INTEGER),?16,?17,?18,?19,?20,?21,?22,?23,?24,?25) ON CONFLICT DO NOTHING",
+       payload_digest,actor_identity,request_id,idem_key,command_digest,group_conversation) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,CAST(?9 AS INTEGER),CAST(?10 AS INTEGER),\
+       CAST(?11 AS INTEGER),?12,?13,?14,CAST(?15 AS INTEGER),?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,CAST(?26 AS INTEGER)) ON CONFLICT DO NOTHING",
         &[
             j(&op.actor.tenant),
             j(&input.source_id),
@@ -705,6 +721,7 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, input: Observation) ->
             j(op.request_id),
             j(op.key),
             j(&command),
+            number(i64::from(input.group_conversation)),
         ],
     )?;
     match commit(&db, op, &command, stmt).await {
@@ -827,6 +844,7 @@ pub(super) async fn list_threads(
 struct RecordRow {
     record_id: String,
     provider_record_id: String,
+    observed_participant_source_id: String,
     direction: String,
     channel: String,
     status: String,
@@ -841,6 +859,7 @@ pub(super) struct Record {
     pub record_id: String,
     pub thread_id: String,
     pub provider_record_id: String,
+    pub observed_participant_source_id: String,
     pub direction: Direction,
     pub status: Status,
     pub revision: i64,
@@ -883,7 +902,7 @@ pub(super) async fn list_records(
     let selected = thread(&db, actor, thread_id)
         .await?
         .ok_or(Error::NotFound)?;
-    let rows=statement(&db,"SELECT r.record_id,r.provider_record_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
+    let rows=statement(&db,"SELECT r.record_id,r.provider_record_id,r.participant_source_id observed_participant_source_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
         CAST(r.occurred_at AS TEXT) occurred_at,CAST(r.has_conflict AS INTEGER) has_conflict,b.body_ciphertext,b.nonce,b.key_version \
         FROM crm_phone_records r JOIN crm_phone_source_readers a ON a.tenant=r.tenant AND a.source_id=r.source_id AND a.identity=?2 \
         LEFT JOIN crm_phone_record_bodies b ON b.tenant=r.tenant AND b.record_id=r.record_id WHERE r.tenant=?1 AND r.thread_id=?3 \
@@ -917,6 +936,7 @@ pub(super) async fn list_records(
             record_id: r.record_id,
             thread_id: thread_id.to_owned(),
             provider_record_id: r.provider_record_id,
+            observed_participant_source_id: r.observed_participant_source_id,
             direction: Direction::parse(&r.direction)?,
             status: Status::parse(Channel::parse(&r.channel)?, &r.status)?,
             revision: parse(&r.revision)?,

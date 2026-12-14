@@ -103,6 +103,7 @@ function RecordItem({record,admin}:{record:PhoneRecord;admin:boolean}){
     {value.case==="sms"&&<p>{value.value.body??"Текст не получен от источника."}</p>}
     {value.case==="call"&&<p>Отображается наблюдаемый статус звонка, а не его содержание.</p>}
     <small>Последнее принятое событие: {time(record.occurredAtUnixNanos)}</small>
+    <p>Участник по данным источника: {record.observedParticipantSourceId}</p>
     {record.hasConflict&&<p role="status">Есть противоречивые события источника — требуется сверка.</p>}
     <Button variant="secondary" onClick={()=>setOpen(v=>!v)}>{open?"Скрыть события":"История статусов"}</Button>
     {open&&<Evidence threadId={record.threadId} recordId={record.recordId}/>}
@@ -145,10 +146,10 @@ function ThreadDetail({sourceId,threadId,recordId,refresh,identity,admin}:{sourc
   return <Card title="История SMS и звонков">
     <QueryNotice query={detail}/>
     {thread&&<>
-      <p>{channel(thread.channel)} · Участник источника: {thread.participantSourceId}</p>
+      <p>{channel(thread.channel)} · {thread.groupConversation?"Групповой диалог":"Участник источника: "+thread.participantSourceId}</p>
       {!thread.sourceEnabled&&<p>Приём событий остановлен. История сохранена.</p>}
       <PhoneThreadControls thread={thread} admin={admin} refresh={reload}/>
-      <PhoneCaseLink thread={thread} admin={admin} refresh={reload}/>
+      {!thread.groupConversation&&<PhoneCaseLink thread={thread} admin={admin} refresh={reload}/>}
       <PhoneReadMarker thread={thread} refresh={reload}/>
       <Button variant="secondary" onClick={()=>{void reload().catch(()=>{});}}>Обновить историю</Button>
       {recordId&&<section aria-label="Найденное сообщение"><h3>Найденное сообщение</h3><QueryNotice query={hit}/>
@@ -164,7 +165,7 @@ function ThreadDetail({sourceId,threadId,recordId,refresh,identity,admin}:{sourc
         <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy||!!recordId&&hit.busy} onFirst={()=>setCursor("")}
           onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
       </section>
-      {thread.channel===C.SMS&&<SmsReplyComposer thread={thread} refresh={reload}/>}
+      {thread.channel===C.SMS&&!thread.groupConversation&&<SmsReplyComposer thread={thread} refresh={reload}/>}
     </>}
     {!detail.busy&&!thread&&<p>Диалог недоступен по текущим правам.</p>}
   </Card>;
@@ -178,7 +179,7 @@ function ThreadList({selection,admin,identity}:{selection:PhoneSelection;admin:b
       <QueryNotice query={query}/>
       <ul className={styles.dialogs}>{!query.busy&&!query.error&&!query.stale&&query.data?.threads.map(item=><li key={item.threadId}>
         <a href={phoneHref({sourceId,threadId:item.threadId})} aria-current={threadId===item.threadId?"page":undefined}>
-          <strong>Участник {item.participantSourceId}</strong><small>{channel(item.channel)} · {time(item.lastActivityUnixNanos)}{item.unread?" · Новые входящие":""}</small>
+          <strong>{item.groupConversation?"Групповой диалог "+item.providerThreadId:"Участник "+item.participantSourceId}</strong><small>{channel(item.channel)} · {time(item.lastActivityUnixNanos)}{item.unread?" · Новые входящие":""}</small>
         </a>
       </li>)}</ul>
       {!query.busy&&!query.error&&query.data?.threads.length===0&&<p>Нет наблюдаемых диалогов.</p>}

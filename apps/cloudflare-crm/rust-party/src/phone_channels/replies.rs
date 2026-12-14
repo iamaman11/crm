@@ -169,6 +169,9 @@ pub(crate) async fn link_participant(
     if let Some(saved) = receipt(&db, op.actor, op.key).await? {
         return saved.check(&hash);
     }
+    if selected.group_conversation() {
+        return Err(Error::Forbidden);
+    }
     if selected.version()? != expected || selected.party_id.is_some() {
         return Err(Error::Conflict);
     }
@@ -329,7 +332,7 @@ async fn authority(
         &[j(tenant),j(employee),j(thread_id)])?.first::<Authority>(None).await.map_err(|_|Error::Storage)?.ok_or(Error::Forbidden)
 }
 pub(crate) async fn can_queue(env: &Env, actor: &Actor, selected: &Thread) -> Result<bool> {
-    if actor.identity.starts_with("service:") || selected.channel()? != Channel::Sms {
+    if actor.identity.starts_with("service:") || selected.channel()? != Channel::Sms || selected.group_conversation() {
         return Ok(false);
     }
     let db = db(env)?;
@@ -384,6 +387,9 @@ pub(crate) async fn queue_reply(
     .map_err(|_| Error::Storage)?;
     if let Some(saved) = receipt(&db, op.actor, op.key).await? {
         return saved.check(&hash);
+    }
+    if selected.group_conversation() {
+        return Err(Error::Forbidden);
     }
     if selected.version()? != thread_version {
         return Err(Error::Conflict);

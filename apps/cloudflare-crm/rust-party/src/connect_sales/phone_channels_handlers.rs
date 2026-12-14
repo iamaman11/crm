@@ -165,6 +165,7 @@ fn write_thread(
     let last_activity_unix_nanos = row.last_activity().map_err(error)?;
     let source_enabled = row.source_enabled();
     let unread = row.unread();
+    let group_conversation = row.group_conversation();
     Ok(wire::PhoneThread {
         thread_id: row.thread_id,
         source_id: row.source_id,
@@ -180,6 +181,7 @@ fn write_thread(
         can_queue_sms_reply,
         case_id: row.case_id,
         unread,
+        group_conversation,
         ..Default::default()
     })
 }
@@ -212,6 +214,7 @@ fn write_record(row: owner::Record) -> wire::PhoneRecord {
         occurred_at_unix_nanos: row.occurred_at,
         value: Some(value),
         has_conflict: row.has_conflict,
+        observed_participant_source_id: row.observed_participant_source_id,
         ..Default::default()
     }
 }
@@ -816,6 +819,7 @@ impl wire::PhoneChannelsService for PhoneChannelsV2Service {
                 source_version: input.source_version,
                 provider_thread_id: input.provider_thread_id,
                 participant_source_id: input.participant_source_id,
+                group_conversation: input.group_conversation,
                 provider_event_id: input.provider_event_id,
                 provider_record_id,
                 revision: input.provider_revision,

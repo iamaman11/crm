@@ -26,6 +26,9 @@ pub(crate) async fn set_case_link(
     if let Some(saved) = receipt(&db, op.actor, op.key).await? {
         return saved.check(&hash);
     }
+    if selected.group_conversation() {
+        return Err(Error::Forbidden);
+    }
     if selected.version()? != expected || selected.case_id.as_deref() == case_id {
         return Err(Error::Conflict);
     }
@@ -132,6 +135,7 @@ struct Row {
     observation_id: Option<String>,
     reply_id: Option<String>,
     provider_record_id: Option<String>,
+    observed_participant_source_id: Option<String>,
     direction: Option<String>,
     channel: Option<String>,
     status: Option<String>,
@@ -218,6 +222,7 @@ async fn decode_observation(
         record_id: record_id.to_owned(),
         thread_id: selected.thread_id.clone(),
         provider_record_id: row.provider_record_id.clone().ok_or(Error::Storage)?,
+        observed_participant_source_id: row.observed_participant_source_id.clone().ok_or(Error::Storage)?,
         direction: Direction::parse(row.direction.as_deref().ok_or(Error::Storage)?)?,
         status: Status::parse(
             Channel::parse(row.channel.as_deref().ok_or(Error::Storage)?)?,
@@ -250,7 +255,7 @@ pub(crate) async fn timeline(
         .await?
         .ok_or(Error::NotFound)?;
     let rows=statement(&db,"SELECT h.entry_id,CAST(h.sort_at AS TEXT) sort_at,h.observation_id,h.reply_id,\
-        r.provider_record_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
+        r.provider_record_id,r.participant_source_id observed_participant_source_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
         CAST(r.occurred_at AS TEXT) observed_at,CAST(r.has_conflict AS INTEGER) has_conflict,\
         b.body_ciphertext observed_ciphertext,b.nonce observed_nonce,b.key_version observed_key_version,\
         q.employee_identity,q.state reply_state,CAST(q.version AS TEXT) reply_version,CAST(q.queued_at AS TEXT) queued_at,\
