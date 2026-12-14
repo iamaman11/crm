@@ -79,8 +79,8 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   const lateQueued=(await fixtureRpc(dispatch,rpc.queuePurposeContact,admin,lateInput)).body.receipt;
   assert.ok(lateQueued?.requestId);
   const [reserved]=await sql("SELECT task_id FROM crm_purpose_contact_intents WHERE tenant=? AND id=?","tenant-a",lateInput.intentId);
-  assert.equal(typeof reserved?.task_id,"string");
-  const reservedTask=String(reserved.task_id);
+  assert.ok(reserved&&typeof reserved.task_id==="string");
+  const reservedTask=reserved.task_id;
   const noEffects=async()=>{
     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects WHERE tenant=? AND intent_id=?","tenant-a",lateInput.intentId),[{n:0}]);
     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",reservedTask),[{n:0}]);
