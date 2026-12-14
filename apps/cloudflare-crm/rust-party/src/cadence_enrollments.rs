@@ -572,8 +572,8 @@ struct Change<'a> {
 async fn save(db: &D1Database, row: &Row, change: Change<'_>) -> Result<Saved> {
     let old = row.value()?;
     let state = serde_json::to_string(&change.value).map_err(|_| storage())?;
-    let write=bind(db,"UPDATE crm_sales_cadence_enrollments SET version=version+1,state=?,status=?,operation_key=?,assignee_identity=?,assignee_version=CAST(? AS INTEGER),last_task_id=?,last_task_request_id=?,outcome_code=?,next_check_at=CAST(? AS INTEGER),actor_identity=?,request_id=?,idem_key=?,command_digest=? WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND NOT (?=\'CANCELLED\' AND status IN (\'claimed\',\'unknown\') AND EXISTS(SELECT 1 FROM crm_purpose_contact_effects e WHERE e.tenant=crm_sales_cadence_enrollments.tenant AND e.intent_id=crm_sales_cadence_enrollments.operation_key))",
-        &[j(&state),j(status(&change.value.state)),opt(operation(&change.value.state)),j(change.assignee),n(change.assignee_version),opt(change.last_task_id),opt(change.last_task_request_id),j(change.code),n(change.next_check_at),j(change.actor),j(change.trace),j(change.key),j(change.digest),j(&row.tenant),j(&row.id),n(old.version),j(change.code)]).map_err(|_|storage())?.run().await;
+    let write=bind(db,"UPDATE crm_sales_cadence_enrollments SET version=version+1,state=?,status=?,operation_key=?,assignee_identity=?,assignee_version=CAST(? AS INTEGER),last_task_id=?,last_task_request_id=?,outcome_code=?,next_check_at=CAST(? AS INTEGER),actor_identity=?,request_id=?,idem_key=?,command_digest=? WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND NOT (? IN ('CANCELLED','CRITICAL_SERVICE') AND status IN (\'claimed\',\'unknown\') AND EXISTS(SELECT 1 FROM crm_purpose_contact_effects e WHERE e.tenant=crm_sales_cadence_enrollments.tenant AND e.intent_id=crm_sales_cadence_enrollments.operation_key)) AND (?<>'CRITICAL_SERVICE' OR EXISTS(SELECT 1 FROM crm_purpose_contact_intents i WHERE i.tenant=crm_sales_cadence_enrollments.tenant AND i.id=crm_sales_cadence_enrollments.operation_key AND i.cadence_enrollment_id=crm_sales_cadence_enrollments.id AND i.state='denied' AND i.outcome_code='CRITICAL_SERVICE') OR (NOT EXISTS(SELECT 1 FROM crm_purpose_contact_intents i WHERE i.tenant=crm_sales_cadence_enrollments.tenant AND i.id=crm_sales_cadence_enrollments.operation_key) AND EXISTS(SELECT 1 FROM crm_sales_cadence_safety s WHERE s.tenant=crm_sales_cadence_enrollments.tenant AND s.id=crm_sales_cadence_enrollments.id AND s.critical_service=1)))",
+        &[j(&state),j(status(&change.value.state)),opt(operation(&change.value.state)),j(change.assignee),n(change.assignee_version),opt(change.last_task_id),opt(change.last_task_request_id),j(change.code),n(change.next_check_at),j(change.actor),j(change.trace),j(change.key),j(change.digest),j(&row.tenant),j(&row.id),n(old.version),j(change.code),j(change.code)]).map_err(|_|storage())?.run().await;
     confirm(db, &row.tenant, change.key, change.digest, write.is_ok()).await
 }
 pub(super) async fn change(
@@ -767,9 +767,12 @@ async fn reconcile(
                 .await;
             }
             "denied" | "cancelled" => {
-                let next = value
-                    .deny_effect(value.version, key)
-                    .map_err(|_| conflict())?;
+                let next = if intent.outcome_code == "CRITICAL_SERVICE" {
+                    value.deny_critical_service(value.version, key)
+                } else {
+                    value.deny_effect(value.version, key)
+                }
+                .map_err(|_| conflict())?;
                 return system_save(db, row, next, &intent.outcome_code, None, now).await;
             }
             "queued" | "claimed" => return defer(db, row, value, now).await,
@@ -797,6 +800,12 @@ async fn reconcile(
         && s.critical_service == 0
     {
         return defer(db, row, value, now).await;
+    }
+    if s.critical_service == 1 {
+        let next = value
+            .deny_critical_service(value.version, key)
+            .map_err(|_| conflict())?;
+        return system_save(db, row, next, "CRITICAL_SERVICE", None, now).await;
     }
     if s.allowed != 1 || !granted {
         let next = value

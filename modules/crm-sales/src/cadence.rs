@@ -520,11 +520,25 @@ impl CadenceEnrollment {
     /// Only call after proving that the claimed action did not occur and
     /// that the original effect boundary denied it.
     pub fn deny_effect(&self, expected: i64, key: &str) -> Result<Self, SdkError> {
+        self.stop_denied_effect(expected, key, CadenceStopReason::ConsentDenied)
+    }
+
+    /// The original effect owner denied admission because of urgent service.
+    /// The adapter must prove that denial (or a live urgent Case before
+    /// queueing) and the absence of an effect at the commit boundary.
+    pub fn deny_critical_service(&self, expected: i64, key: &str) -> Result<Self, SdkError> {
+        self.stop_denied_effect(expected, key, CadenceStopReason::CriticalService)
+    }
+
+    fn stop_denied_effect(
+        &self,
+        expected: i64,
+        key: &str,
+        reason: CadenceStopReason,
+    ) -> Result<Self, SdkError> {
         let mut revised = self.revision(expected)?;
         self.check_claim(key)?;
-        revised.state = CadenceState::Stopped {
-            reason: CadenceStopReason::ConsentDenied,
-        };
+        revised.state = CadenceState::Stopped { reason };
         Ok(revised)
     }
 }
@@ -728,5 +742,21 @@ mod tests {
             }
         );
         assert!(stopped.apply_due(4, due, &facts()).is_err());
+        let urgent = claimed
+            .deny_critical_service(3, &claimed.operation_key())
+            .unwrap();
+        assert_eq!(
+            urgent.state,
+            CadenceState::Stopped {
+                reason: CadenceStopReason::CriticalService,
+            }
+        );
+        assert_eq!(urgent.version, 4);
+        assert!(urgent.apply_due(4, due, &facts()).is_err());
+        assert!(
+            claimed
+                .deny_critical_service(3, "different-operation")
+                .is_err()
+        );
     }
 }

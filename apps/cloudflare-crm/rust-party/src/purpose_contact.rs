@@ -334,8 +334,8 @@ struct Transition<'a> {
     digest: &'a str,
 }
 async fn transition(db: &D1Database, row: &Row, change: Transition<'_>) -> Result<Receipt> {
-    let result=stmt(db,"UPDATE crm_purpose_contact_intents SET state=?,outcome_code=?,policy_revision=?,task_request_id=?,next_check_at=CAST(? AS INTEGER),actor_identity=?,request_id=?,idem_key=?,command_digest=?,version=version+1 WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND state IN ('queued','claimed')",
-        &[j(change.state),j(change.code),optional(change.revision),optional(change.task_request_id),number(change.next_check_at),j(change.actor),j(change.request_id),j(change.key),j(change.digest),j(&row.tenant),j(&row.id),j(&row.version)])?.run().await;
+    let result=stmt(db,"UPDATE crm_purpose_contact_intents SET state=?,outcome_code=?,policy_revision=?,task_request_id=?,next_check_at=CAST(? AS INTEGER),actor_identity=?,request_id=?,idem_key=?,command_digest=?,version=version+1 WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND state IN ('queued','claimed') AND (?<>'CRITICAL_SERVICE' OR EXISTS(SELECT 1 FROM crm_sales_cadence_safety s WHERE s.tenant=crm_purpose_contact_intents.tenant AND s.id=crm_purpose_contact_intents.cadence_enrollment_id AND s.critical_service=1))",
+        &[j(change.state),j(change.code),optional(change.revision),optional(change.task_request_id),number(change.next_check_at),j(change.actor),j(change.request_id),j(change.key),j(change.digest),j(&row.tenant),j(&row.id),j(&row.version),j(change.code)])?.run().await;
     confirm(db, &row.tenant, change.key, change.digest, result.is_ok()).await
 }
 pub(super) async fn cancel(
@@ -375,11 +375,12 @@ struct Policy {
     revision: String,
     authority: i64,
     campaign_gate: String,
+    critical_service: i64,
 }
 async fn policy(db: &D1Database, row: &Row) -> Result<Policy> {
     stmt(
         db,
-        "SELECT revision,authority,campaign_gate FROM crm_purpose_contact_policy WHERE tenant=? AND id=?",
+        "SELECT p.revision,p.authority,p.campaign_gate,COALESCE(s.critical_service,0) critical_service FROM crm_purpose_contact_policy p JOIN crm_purpose_contact_intents i ON i.tenant=p.tenant AND i.id=p.id LEFT JOIN crm_sales_cadence_safety s ON s.tenant=i.tenant AND s.id=i.cadence_enrollment_id WHERE p.tenant=? AND p.id=?",
         &[j(&row.tenant), j(&row.id)],
     )?
     .first::<Policy>(None)
@@ -454,7 +455,7 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
     }
     let before = policy(db, &row).await?;
     let granted = grant(db, &row.tenant, &row.input()?).await?;
-    if before.campaign_gate == "paused" && granted {
+    if before.campaign_gate == "paused" && granted && before.critical_service == 0 {
         system_transition(
             db,
             &row,
@@ -494,7 +495,9 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
             &row,
             SystemChange {
                 state: "denied",
-                code: if before.authority != 1 {
+                code: if before.critical_service == 1 {
+                    "CRITICAL_SERVICE"
+                } else if before.authority != 1 {
                     "AUTHORITY_REVOKED"
                 } else if !eligible {
                     "CONSENT_DENIED"

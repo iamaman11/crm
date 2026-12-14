@@ -3,11 +3,13 @@ import {randomUUID,createHash} from "node:crypto";
 import {dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {CasePriority,CaseService,CaseStatus} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {WebChatService,WebChatMessageOrigin} from "../../../../packages/client/gen/crm/communications/v2/web_chat_pb.js";
 import {SalesCadenceService,CadenceActionKind as A,CadenceConditionKind as C} from "../../../../packages/client/gen/crm/sales/v2/cadence_pb.js";
 import {CadenceEnrollmentService,CadenceEnrollmentCommand as Command,CadenceEnrollmentStatus as Status} from "../../../../packages/client/gen/crm/sales/v2/cadence_enrollment_pb.js";
 import {MessageCompositionService,CompositionChannel} from "../../../../packages/client/gen/crm/communications/v2/message_composition_pb.js";
 import {MarketingSegmentService} from "../../../../packages/client/gen/crm/sales/v2/marketing_segment_pb.js";
+import {MarketingCampaignService,CampaignStatus} from "../../../../packages/client/gen/crm/sales/v2/marketing_campaign_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {ContactPointService,ContactPointKind} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
@@ -429,6 +431,79 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.equal(disabledResult?.status,Status.STOPPED);assert.equal(disabledResult.lastTaskId,undefined);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",disabledInput.enrollmentId),[{n:0}]);
   console.log(JSON.stringify({event:"crm.native.cadence-template",result:"PASS",source_sha:sourceSha,exact_revision:true,original_task:true,disabled_stop:true,role_tenant:true}));
+  // P348: an urgent original Case fences both a new cadence action and an
+  // already claimed action whose original Task receipt is still absent.
+  const urgentTeam="cadence-service-"+randomUUID(),urgentQueue="cadence-queue-"+randomUUID();
+  await fixtureRpc(dispatch,MemberService.method.createTeam,admin,{teamId:urgentTeam,name:urgentTeam,roster:{memberEmails:[granted.input.assigneeIdentity]},precondition:key()});
+  const cases=CaseService.method;
+  await fixtureRpc(dispatch,cases.createQueue,admin,{queueId:urgentQueue,name:urgentQueue,teamId:urgentTeam,precondition:key()});
+  const earlyUrgent=await create("Urgent case before claim"),lateUrgent=await create("Urgent case after claim"),independent=await create("Independent service cadence");
+  const createUrgent=async(target:typeof earlyUrgent)=>{
+    const caseId=randomUUID();
+    const input={caseId,accountId:target.input.accountId,partyId:target.input.partyId,queueId:urgentQueue,
+      priority:CasePriority.URGENT,subject:"Urgent service "+caseId,description:"Original support case",precondition:key()};
+    const result=(await fixtureRpc(dispatch,cases.createCase,admin,input)).body;
+    assert.ok(result.receipt?.requestId);assert.equal(result.case?.priority,CasePriority.URGENT);
+    const replay=(await fixtureRpc(dispatch,cases.createCase,admin,input)).body;
+    assert.equal(replay.receipt?.replayed,true);assert.equal(replay.receipt?.originalRequestId,result.receipt.requestId);
+    return caseId;
+  };
+  const urgentSegment="urgent-segment-"+randomUUID(),urgentCampaign="urgent-campaign-"+randomUUID();
+  await fixtureRpc(dispatch,MarketingSegmentService.method.captureMarketingSegment,admin,{segmentId:urgentSegment,name:"Urgent service audience",
+    selection:{selection:{case:"staticAccounts",value:{accountIds:[lateUrgent.input.accountId]}}},precondition:key()});
+  const campaign={campaignId:urgentCampaign,name:"Urgent service campaign",goal:"Proactive follow-up",segment:{id:urgentSegment,version:1n},
+    journey:{id:cadenceId,version:1n},status:CampaignStatus.ACTIVE,ownBudget:{currencyCode:"EUR",minorUnits:100n},controlBasisPoints:0,treatmentName:"Follow-up"};
+  const campaigns=MarketingCampaignService.method;
+  await fixtureRpc(dispatch,campaigns.publishMarketingCampaign,admin,{definition:campaign,precondition:key()});
+  for(const target of [earlyUrgent,independent])await fixtureRpc(dispatch,rpc.enrollCadence,admin,target.input);
+  await fixtureRpc(dispatch,rpc.enrollCadence,admin,{...lateUrgent.input,campaignId:urgentCampaign,campaignVersion:1n,segmentId:urgentSegment,segmentVersion:1n});
+  const earlyCase=await createUrgent(earlyUrgent);
+  const urgentLateId=lateUrgent.input.enrollmentId;
+  const readUrgent=async(target:typeof earlyUrgent)=>(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:target.input.enrollmentId})).body.enrollment;
+  await sql("CREATE TRIGGER fixture_cadence_urgent_late BEFORE INSERT ON crm_activity_task_records WHEN NEW.account_id='"+lateUrgent.input.accountId+"' AND NEW.id LIKE 'purpose-contact-%' BEGIN SELECT RAISE(ABORT,'FIXTURE_CADENCE_URGENT_LATE'); END");
+  let lateCase="";
+  try{
+    await runScheduled();
+    assert.equal((await readUrgent(earlyUrgent))?.outcomeCode,"CRITICAL_SERVICE");
+    const claimed=await readUrgent(lateUrgent);
+    assert.ok(claimed&&[Status.CLAIMED,Status.UNKNOWN].includes(claimed.status));
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",urgentLateId),[{n:1}]);
+    await fixtureRpc(dispatch,campaigns.publishMarketingCampaign,admin,{definition:{...campaign,status:CampaignStatus.PAUSED},precondition:{...key(),expectedVersion:1n}});
+    lateCase=await createUrgent(lateUrgent);
+    assert.deepEqual(await sql("SELECT critical_service,allowed,campaign_gate FROM crm_sales_cadence_safety WHERE tenant=? AND id=?","tenant-a",urgentLateId),[{critical_service:1,allowed:0,campaign_gate:"paused"}]);
+  }finally{await sql("DROP TRIGGER fixture_cadence_urgent_late");}
+  assert.ok(lateCase);
+  let independentResult;
+  for(let i=0;i<6;i++){
+    await runScheduled(i*300001);
+    independentResult=await readUrgent(independent);
+    if((await readUrgent(lateUrgent))?.status===Status.STOPPED&&independentResult?.status===Status.COMPLETED)break;
+  }
+  assert.equal(independentResult?.status,Status.COMPLETED);assert.ok(independentResult.lastTaskId);
+  for(const target of [earlyUrgent,lateUrgent]){
+    const id=target.input.enrollmentId;
+    const stopped=await readUrgent(target);
+    assert.equal(stopped?.status,Status.STOPPED);assert.equal(stopped.outcomeCode,"CRITICAL_SERVICE");
+    assert.equal(stopped.lastTaskId,undefined);
+    assert.deepEqual(await sql("SELECT json_extract(state,'$.state.stopped.reason') reason FROM crm_sales_cadence_enrollments WHERE tenant=? AND id=?","tenant-a",id),[{reason:"critical_service"}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.task_id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",id),[{n:0}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_sales_cadence_enrollment_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.enrollment_id AND a.request_id=e.request_id AND a.action='sales.cadence.stopped' WHERE e.tenant=? AND e.enrollment_id=? AND e.outcome_code='CRITICAL_SERVICE'","tenant-a",id),[{n:1}]);
+    assert.equal((await fixtureRpcError(dispatch,rpc.getCadenceEnrollment,tenantB,{enrollmentId:id})).status,404);
+  }
+  assert.deepEqual(await sql("SELECT state,outcome_code FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",urgentLateId),[{state:"denied",outcome_code:"CRITICAL_SERVICE"}]);
+  // Service remains independent of marketing permission, and resolving the
+  // original Case cannot silently restart the stopped proactive cadence.
+  await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{authorizationId:lateUrgent.authorizationId,precondition:{...key(),expectedVersion:1n}});
+  for(const caseId of [earlyCase,lateCase]){
+    await fixtureRpc(dispatch,cases.startCase,admin,{caseId,precondition:{...key(),expectedVersion:1n}});
+    await fixtureRpc(dispatch,cases.resolveCase,admin,{caseId,resolutionReason:"Handled urgent service independently",precondition:{...key(),expectedVersion:2n}});
+    assert.equal((await fixtureRpc(dispatch,cases.getCase,viewer,{caseId})).body.case?.status,CaseStatus.RESOLVED);
+  }
+  const stoppedBefore=await readUrgent(lateUrgent);
+  await runScheduled(1800006);
+  assert.deepEqual(await readUrgent(lateUrgent),stoppedBefore);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects e JOIN crm_purpose_contact_intents i ON i.tenant=e.tenant AND i.id=e.intent_id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",urgentLateId),[{n:0}]);
+  console.log(JSON.stringify({event:"crm.wave10.p348-urgent-cadence-stop",result:"PASS",source_sha:sourceSha,original_case:true,before_and_after_claim:true,paused_campaign:true,zero_denied_task_receipts:true,independent_service:true,independent_cadence:true,no_restart:true}));
   console.log(JSON.stringify({event:"crm.native.cadence-batch",result:"PASS",source_sha:sourceSha,segment_version:true,partial_result:true,individual_receipts:true,replay:true,stale_cancel:true,zero_cancelled_effects:true,role_tenant:true}));
   console.log(JSON.stringify({event:"crm.native.cadence-enrollment",result:"PASS",source_sha:sourceSha,immutable_version:true,original_task_receipt:true,revocation_stop:true,role_tenant:true,replay:true}));
 }

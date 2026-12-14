@@ -787,14 +787,14 @@ async function verifyCaseUsage(f:Fixture,subscriptionId:string,historicalMs:numb
   });
   const caseId=randomUUID(),otherCase=randomUUID(),partyOnly=randomUUID();
   for(const [id,account] of [[caseId,accountId],[otherCase,otherAccount],[partyOnly,undefined]] as const){
-    const createCase={caseId:id,partyId:id===otherCase?otherParty:partyId,...(account?{accountId:account}:{}),queueId,priority:CasePriority.NORMAL,
+    const createCase:{caseId:string;partyId:string;accountId?:string;queueId:string;priority:CasePriority;subject:string;description:string;precondition:ReturnType<typeof key>}={caseId:id,partyId:id===otherCase?otherParty:partyId,...(account?{accountId:account}:{}),queueId,priority:CasePriority.NORMAL,
       subject:"Service coverage "+id,description:"Synthetic usage fixture",precondition:key()};
     const made: {body:CreateCaseResponse}=await fixtureRpc(dispatch,c.createCase,admin,createCase);
     assert.equal(made.body.case?.version,1n);
     assert.equal((await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:id})).body.snapshot?.policy?.policyId,policyId);
     if(id===caseId){
       assert.ok(made.body.receipt?.requestId);
-      const replay=(await fixtureRpc(dispatch,c.createCase,admin,createCase)).body;
+      const replay:CreateCaseResponse=(await fixtureRpc(dispatch,c.createCase,admin,createCase)).body;
       assert.equal(replay.receipt?.replayed,true);
       assert.equal(replay.receipt?.originalRequestId,made.body.receipt.requestId);
       const read=(await fixtureRpc(dispatch,c.getCase,viewer,{caseId:id,receiptIdempotencyKey:createCase.precondition.idempotencyKey})).body;

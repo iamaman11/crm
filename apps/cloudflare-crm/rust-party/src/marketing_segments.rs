@@ -140,7 +140,7 @@ async fn members(
                 "",
                 MAX_SEGMENT_MEMBERS,
                 status,
-                search,
+                super::name_search::NameSearch::new(search, false).map_err(|_| invalid())?,
                 None,
             )
             .await
