@@ -52,6 +52,7 @@ function CadenceDealPicker({accountId}:{accountId:string}){
 export function CadenceEnrollmentPanel({definition,campaign,audience}:{definition:CadenceDefinitionVersion;campaign?:{id:string;version:bigint};audience?:BatchAudience}){
   const [cursor,setCursor]=useState("");
   const [draft,setDraft]=useState<string>();
+  const [followupKind,setFollowupKind]=useState("");
   const [statusFilter,setStatusFilter]=useState<S|undefined>();
   const [ownerFilter,setOwnerFilter]=useState("");
   const [teamFilter,setTeamFilter]=useState("");
@@ -89,14 +90,14 @@ export function CadenceEnrollmentPanel({definition,campaign,audience}:{definitio
     </FormGrid>
     <QueryNotice query={members}/><QueryNotice query={teams}/>
     {!query.busy&&!query.error&&query.data?.enrollments.length===0&&<p>Нет участников по выбранным условиям.</p>}
-    {admin&&<Button disabled={blocked||!!draft} onClick={()=>{mutation.changed();setParty("");setAccount("");setDraft(newId());}}>Добавить участника</Button>}{" "}
+    {admin&&<Button disabled={blocked||!!draft} onClick={()=>{mutation.changed();setParty("");setAccount("");setFollowupKind("");setDraft(newId());}}>Добавить участника</Button>}{" "}
     <Button variant="secondary" disabled={query.busy} onClick={()=>void refresh().catch(()=>{})}>Обновить участников</Button>
     {draft&&admin&&<form key={draft} onChange={mutation.changed} onSubmit={event=>{
       event.preventDefault();const data=new FormData(event.currentTarget);
       const deal=data.get("cadenceDeal");
       void mutation.runIntent(()=>prepareMutation(api.cadenceEnrollments.enrollCadence,{
         enrollmentId:draft,cadenceId:definition.cadenceId,cadenceVersion:definition.version,partyId:field(data,"partyId"),contactPointId:field(data,"cadenceContact"),accountId:field(data,"accountId"),assigneeIdentity:field(data,"cadenceOwner"),timezone:field(data,"cadenceTimezone"),
-        ...(typeof deal==="string"&&deal?{dealId:deal}:{}),...(campaign?{campaignId:campaign.id,campaignVersion:campaign.version}:{}),precondition:{idempotencyKey:mutation.key}
+        ...(typeof deal==="string"&&deal?{dealId:deal}:{}),...(followupKind==="case"?{followupSource:{source:{case:"supportCase",value:{caseId:field(data,"followupCase"),caseVersion:BigInt(field(data,"followupCaseVersion"))}}}}:followupKind==="risk"?{followupSource:{source:{case:"riskEvaluation",value:{playbookId:field(data,"followupPlaybook"),playbookVersion:BigInt(field(data,"followupPlaybookVersion")),snapshotId:field(data,"followupSnapshot")}}}}:{}),...(campaign?{campaignId:campaign.id,campaignVersion:campaign.version}:{}),precondition:{idempotencyKey:mutation.key}
       },draft),async()=>{setDraft(undefined);await refresh();});
     }}>
       <FormGrid>
@@ -104,6 +105,9 @@ export function CadenceEnrollmentPanel({definition,campaign,audience}:{definitio
         <ContactPointPicker key={party} partyId={party} name="cadenceContact" label="Подтверждённый email" emailOnly verifiedOnly required/>
         <AccountPicker onSelect={setAccount}/>
         <CadenceDealPicker key={account} accountId={account}/>
+        <SelectField name="followupKind" label="Источник follow-up" value={followupKind} onChange={event=>setFollowupKind(event.target.value)}><option value="">Не указан</option><option value="case">Обращение Service</option><option value="risk">Оценка RiskPlaybook</option></SelectField>
+        {followupKind==="case"&&<><TextField name="followupCase" label="ID обращения" required/><TextField name="followupCaseVersion" label="Версия обращения" type="number" min={1} required/></>}
+        {followupKind==="risk"&&<><TextField name="followupPlaybook" label="ID RiskPlaybook" required/><TextField name="followupPlaybookVersion" label="Версия RiskPlaybook" type="number" min={1} required/><TextField name="followupSnapshot" label="ID снимка здоровья" required/></>}
         <TextField name="cadenceTimezone" label="Часовой пояс (IANA)" defaultValue={Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC"} required/>
         <SelectField name="cadenceOwner" label="Ответственный" defaultValue={me.data?.email??""} required><option value="">Выберите сотрудника</option>{options}</SelectField>
       </FormGrid>

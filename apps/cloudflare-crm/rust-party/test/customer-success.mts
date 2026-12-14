@@ -27,6 +27,9 @@ import {
   ContactPointKind,
   ContactPointService,
 } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import {SalesCadenceService,CadenceActionKind,CadenceConditionKind} from "../../../../packages/client/gen/crm/sales/v2/cadence_pb.js";
+import {CadenceEnrollmentService,CadenceEnrollmentCommand} from "../../../../packages/client/gen/crm/sales/v2/cadence_enrollment_pb.js";
+import {ConsentAuthorizationService} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import { fixtureRpc, fixtureRpcError } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -636,6 +639,28 @@ export async function verifyCustomerSuccess({
     receiptIdempotencyKey:repeatEvaluationInput.precondition.idempotencyKey,
   });
   assert.equal(repeatProof.body.confirmedMutation?.originalRequestId,evaluation.body.receipt?.requestId);
+  // P348: link the actual evaluated playbook and its confirmed original Task.
+  const riskCadenceId=randomUUID(),riskPurpose="sales.cadence.risk",riskEnrollmentId=randomUUID();
+  await fixtureRpc(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,{cadenceId:riskCadenceId,name:"Risk follow-up",purpose:riskPurpose,steps:[{action:CadenceActionKind.TASK,subject:"Proactive follow-up",condition:CadenceConditionKind.ALWAYS}],precondition:pre("risk-cadence")});
+  const riskContactId=randomUUID();
+  await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{contactPointId:riskContactId,partyId:customerSuccessPartyId,kind:ContactPointKind.EMAIL,value:"native-a@example.test",preferred:false,precondition:pre("risk-contact")});
+  await fixtureRpc(dispatch,ContactPointService.method.verifyOwnEmailContactPoint,admin,{contactPointId:riskContactId,precondition:pre("risk-contact-verify",1n)});
+  await fixtureRpc(dispatch,ConsentAuthorizationService.method.grantVerifiedEmailConsent,admin,{authorizationId:randomUUID(),partyId:customerSuccessPartyId,contactPointId:riskContactId,purpose:riskPurpose,jurisdiction:"eu",precondition:pre("risk-consent")});
+  const riskCadence=CadenceEnrollmentService.method;
+  const riskEnroll={enrollmentId:riskEnrollmentId,cadenceId:riskCadenceId,cadenceVersion:1n,partyId:customerSuccessPartyId,accountId:customerSuccessAccountId,contactPointId:riskContactId,assigneeIdentity:"native-a@example.test",timezone:"UTC",followupSource:{source:{case:"riskEvaluation" as const,value:{playbookId,playbookVersion:1n,snapshotId}}},precondition:pre("risk-enroll")};
+  assert.equal((await fixtureRpcError(dispatch,riskCadence.enrollCadence,admin,{...riskEnroll,followupSource:{source:{case:"riskEvaluation",value:{playbookId,playbookVersion:99n,snapshotId}}}})).status,404);
+  const riskEnrolled=(await fixtureRpc(dispatch,riskCadence.enrollCadence,admin,riskEnroll)).body.receipt;
+  assert.ok(riskEnrolled?.requestId);
+  assert.equal((await fixtureRpc(dispatch,riskCadence.enrollCadence,admin,riskEnroll)).body.receipt?.replayed,true);
+  const linkedRisk=(await fixtureRpc(dispatch,riskCadence.getCadenceEnrollment,viewer,{enrollmentId:riskEnrollmentId,receiptIdempotencyKey:riskEnroll.precondition.idempotencyKey})).body;
+  assert.equal(linkedRisk.enrollment?.followupEvidence?.originalRequestId,evaluation.body.receipt?.requestId);
+  assert.equal(linkedRisk.enrollment?.followupEvidence?.taskId,riskTaskId);
+  assert.equal(linkedRisk.enrollment?.followupEvidence?.taskVersion,1n);
+  const originalTask=(await fixtureRpc(dispatch,TaskService.method.getTask,viewer,{taskId:riskTaskId,receiptIdempotencyKey:riskTaskId})).body;
+  assert.equal(linkedRisk.enrollment?.followupEvidence?.taskRequestId,originalTask.confirmedMutation?.originalRequestId);
+  assert.ok(linkedRisk.enrollment?.followupEvidence?.taskRequestId);
+  assert.equal(linkedRisk.confirmedMutation?.originalRequestId,riskEnrolled.requestId);
+  await fixtureRpc(dispatch,riskCadence.changeCadenceEnrollment,admin,{enrollmentId:riskEnrollmentId,command:CadenceEnrollmentCommand.CANCEL,precondition:pre("risk-stop",1n)});
   const nextSnapshotId=snapshotId+"-repeat";
   await fixtureRpc(dispatch,cs.refreshHealth,admin,{
     ...refreshInput,snapshotId:nextSnapshotId,precondition:pre("health-repeat"),
