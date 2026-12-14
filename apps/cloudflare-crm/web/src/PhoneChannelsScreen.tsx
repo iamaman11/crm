@@ -5,7 +5,8 @@ import {PhoneChannel as C,PhoneDirection as D,SmsProviderStatus as S,CallProvide
 import {api,newId} from "./api";
 import {allMembers,humanMember} from "./memberCatalog";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
-import {telegramHref,phoneHref,type PhoneSelection} from "./routes";
+import {telegramHref,phoneHref,serviceHref,type PhoneSelection} from "./routes";
+import {allQueues} from "./supportQueueCatalog";
 import {navigateTo} from "./navigation";
 import styles from "./TelegramScreen.module.css";
 import {GroupParticipantLink} from "./GroupParticipantLink";
@@ -36,6 +37,8 @@ function SourceEditor({refresh}:{refresh:Refresh}){
   const [kind,setKind]=useState<C>(C.SMS);
   const [label,setLabel]=useState("");
   const [adapter,setAdapter]=useState("");
+  const [intakeQueue,setIntakeQueue]=useState("");
+  const queues=useQuery(useCallback(allQueues,[]));
   const members=useQuery(useCallback(allMembers,[]));
   const services=members.data?.filter(item=>item.active&&item.role===MemberRole.ADMIN&&item.email.startsWith("service:"))??[];
   const mutation=useMutation({storageKey:"crm.phone.source.create.v1",readOnlyRecovery:true,lookup,refresh});
@@ -45,10 +48,11 @@ function SourceEditor({refresh}:{refresh:Refresh}){
     <QueryNotice query={members}/>
     <form className={styles.settingsForm} onSubmit={event=>{
       event.preventDefault();
-      if(disabled||!label.trim()||!services.some(item=>item.email===adapter))return;
+      if(disabled||!label.trim()||!services.some(item=>item.email===adapter)||
+        (intakeQueue&&(queues.busy||queues.stale||queues.error||!queues.data?.some(item=>item.active&&item.queueId===intakeQueue))))return;
       void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.phoneChannels.registerPhoneSource>[0])=>api.phoneChannels.registerPhoneSource(input),{
-        sourceId:id,channel:kind,label:label.trim(),adapterIdentity:adapter,precondition:{idempotencyKey:mutation.key},
-      },id),async()=>{setId(newId());setLabel("");setAdapter("");await refresh();});
+        sourceId:id,channel:kind,label:label.trim(),adapterIdentity:adapter,...(intakeQueue?{autoCaseQueueId:intakeQueue}:{}),precondition:{idempotencyKey:mutation.key},
+      },id),async()=>{setId(newId());setLabel("");setAdapter("");setIntakeQueue("");await refresh();});
     }}>
       <label>Канал<select value={kind} disabled={disabled} onChange={event=>{setKind(event.target.value===String(C.TELEPHONY)?C.TELEPHONY:C.SMS);mutation.changed();}}>
         <option value={C.SMS}>SMS</option><option value={C.TELEPHONY}>Телефония</option>
@@ -60,7 +64,14 @@ function SourceEditor({refresh}:{refresh:Refresh}){
         <option value="">Выберите сервис</option>
         {services.map(item=><option key={item.email} value={item.email}>{item.email}</option>)}
       </select></label>
-      <Button type="submit" disabled={disabled||!label.trim()||!adapter}>Добавить источник</Button>
+      <QueryNotice query={queues}/>
+      <label>Автоматическое создание обращений<select value={intakeQueue} disabled={disabled||queues.busy||queues.stale||!!queues.error}
+        onChange={event=>{setIntakeQueue(event.target.value);mutation.changed();}}>
+        <option value="">Не создавать автоматически</option>
+        {queues.data?.filter(item=>item.active).map(item=><option key={item.queueId} value={item.queueId}>{item.name}</option>)}
+      </select></label>
+      <p>Одно обращение на входящее SMS или звонок участника с подтверждённым контактом CRM.</p>
+      <Button type="submit" disabled={disabled||!label.trim()||!adapter||!!intakeQueue&&(queues.busy||queues.stale||!!queues.error)}>Добавить источник</Button>
     </form>
     <MutationNotice state={mutation}/>
   </Card>;
@@ -70,6 +81,7 @@ function SourceControl({source,refresh}:{source:PhoneSource;refresh:Refresh}){
   const mutation=useMutation({storageKey:"crm.phone.source.toggle.v1:"+source.sourceId,readOnlyRecovery:true,lookup,refresh});
   return <>
     <p>{channel(source.channel)} · {source.enabled?"Приём разрешён":"Приём остановлен"}</p>
+    <p>Автоматическое создание обращений: {source.autoCaseQueueId??"отключено"}</p>
     <Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>{
       void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.phoneChannels.setPhoneSourceEnabled>[0])=>api.phoneChannels.setPhoneSourceEnabled(input),{
         sourceId:source.sourceId,enabled:!source.enabled,precondition:{idempotencyKey:mutation.key,expectedVersion:source.version},
@@ -105,6 +117,7 @@ function RecordItem({record,admin}:{record:PhoneRecord;admin:boolean}){
     {value.case==="call"&&<p>Отображается наблюдаемый статус звонка, а не его содержание.</p>}
     <small>Последнее принятое событие: {time(record.occurredAtUnixNanos)}</small>
     <p>Участник по данным источника: {record.observedParticipantSourceId}</p>
+    {record.autoCaseId&&<p><a href={serviceHref({caseId:record.autoCaseId})}>Автоматически созданное обращение</a></p>}
     {record.hasConflict&&<p role="status">Есть противоречивые события источника — требуется сверка.</p>}
     <Button variant="secondary" onClick={()=>setOpen(v=>!v)}>{open?"Скрыть события":"История статусов"}</Button>
     {open&&<Evidence threadId={record.threadId} recordId={record.recordId}/>}

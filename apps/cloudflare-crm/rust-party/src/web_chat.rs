@@ -689,14 +689,9 @@ pub(super) async fn intake_case(
         "web-chat-entry",
         &[&op.actor.tenant, source_id, provider_event_id],
     );
-    let case_id = telegram_messages::stable_id(
-        "communication-case",
-        &[&op.actor.tenant, "web_chat", source_id, &entry_id],
-    );
-    let key = telegram_messages::stable_id(
-        "communication-intake",
-        &[&op.actor.tenant, "web_chat", source_id, &entry_id],
-    );
+    let channel = crate::support_cases::CommunicationChannel::WebChat;
+    let (case_id, key) =
+        crate::support_cases::communication_identity(&op.actor.tenant, channel, source_id, &entry_id);
     if let Some((_, request_id)) =
         crate::support_cases::evidence(&db, &op.actor.tenant, &key, "case", &case_id)
             .await
@@ -753,23 +748,18 @@ pub(super) async fn intake_case(
         request_id: op.request_id,
         key: &key,
     };
-    let saved = crate::support_cases::create_web_chat_case(
+    let saved = crate::support_cases::create_communication_case(
         &ctx,
-        crate::support_cases::CreateInput {
-            id: case_id,
-            party_id: Some(candidate.party_id),
-            account_id: None,
-            subject: "Входящее обращение Web Chat".to_owned(),
-            description: String::new(),
-            priority: crm_support::Priority::Normal,
+        case_id,
+        crate::support_cases::CommunicationIntake {
+            party_id: candidate.party_id,
             queue_id: candidate.queue_id,
-            assignee: None,
-            commercial_scope: None,
-        },
-        crate::support_cases::CommunicationOrigin {
-            source_id: source_id.to_owned(),
-            record_id: entry_id,
-            contact_version,
+            origin: crate::support_cases::CommunicationOrigin {
+                channel,
+                source_id: source_id.to_owned(),
+                record_id: entry_id,
+                contact_version,
+            },
         },
     )
     .await

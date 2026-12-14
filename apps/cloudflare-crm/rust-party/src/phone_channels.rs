@@ -283,6 +283,7 @@ pub(super) struct Source {
     pub source_id: String,
     pub label: String,
     pub adapter_identity: String,
+    pub auto_case_queue_id: Option<String>,
     channel: String,
     enabled: i64,
     version: String,
@@ -299,7 +300,7 @@ impl Source {
     }
 }
 const SOURCE_COLUMNS: &str =
-    "s.source_id,s.label,s.adapter_identity,s.channel,s.enabled,CAST(s.version AS TEXT) version";
+    "s.source_id,s.label,s.adapter_identity,s.auto_case_queue_id,s.channel,s.enabled,CAST(s.version AS TEXT) version";
 async fn source(db: &D1Database, actor: &Actor, key: &str) -> Result<Source> {
     id(key)?;
     let sql = format!(
@@ -319,6 +320,7 @@ pub(super) async fn register_source(
     channel: Channel,
     label: &str,
     adapter: &str,
+    auto_case_queue_id: Option<&str>,
 ) -> Result<Receipt> {
     id(key)?;
     if label.is_empty()
@@ -332,11 +334,32 @@ pub(super) async fn register_source(
     }
     let db = db(env)?;
     human_admin(&db, op.actor).await?;
-    let hash = digest(&["register", key, channel.name(), label, adapter]);
+    let mut fields = vec!["register", key, channel.name(), label, adapter];
+    if let Some(queue) = auto_case_queue_id {
+        id(queue)?;
+        fields.push(queue);
+    }
+    let hash = digest(&fields);
+    if let Some(saved) = receipt(&db, op.actor, op.key).await? {
+        return saved.check(&hash);
+    }
+    if let Some(queue) = auto_case_queue_id {
+        let ctx = crate::support_cases::Context {
+            db: &db,
+            tenant: &op.actor.tenant,
+            actor: &op.actor.identity,
+            request_id: op.request_id,
+            key: op.key,
+        };
+        crate::support_cases::assignment(&ctx, queue, None)
+            .await
+            .map_err(|_| Error::Storage)?
+            .map_err(|_| Error::Invalid)?;
+    }
     let stmt = statement(
         &db,
         "INSERT INTO crm_phone_sources(tenant,source_id,channel,label,adapter_identity,enabled,version,\
-        actor_identity,request_id,idem_key,command_digest) SELECT ?1,?2,?3,?4,?5,1,1,?6,?7,?8,?9 \
+        actor_identity,request_id,idem_key,command_digest,auto_case_queue_id) SELECT ?1,?2,?3,?4,?5,1,1,?6,?7,?8,?9,?10 \
         WHERE EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?5 AND role='admin' AND active=1) ON CONFLICT DO NOTHING",
         &[
             j(&op.actor.tenant),
@@ -348,6 +371,7 @@ pub(super) async fn register_source(
             j(op.request_id),
             j(op.key),
             j(&hash),
+            optional(auto_case_queue_id),
         ],
     )?;
     commit(&db, op, &hash, stmt).await
@@ -758,6 +782,99 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, input: Observation) ->
     }
 }
 
+/// One original inbound record, regardless of provider status revisions.
+pub(super) async fn intake_case(
+    env: &Env,
+    op: &Mutation<'_>,
+    source_id: &str,
+    record_id: &str,
+    channel: Channel,
+) -> Result<Option<(String, String)>> {
+    use crate::support_cases::{self, CommunicationChannel};
+    let db = db(env)?;
+    let channel = match channel {
+        Channel::Sms => CommunicationChannel::Sms,
+        Channel::Telephony => CommunicationChannel::Telephony,
+    };
+    let (case_id, key) =
+        support_cases::communication_identity(&op.actor.tenant, channel, source_id, record_id);
+    if let Some((_, request_id)) =
+        support_cases::evidence(&db, &op.actor.tenant, &key, "case", &case_id)
+            .await
+            .map_err(|_| Error::Storage)?
+    {
+        return Ok(Some((case_id, request_id)));
+    }
+    #[derive(Deserialize)]
+    struct Intake {
+        queue_id: String,
+        party_id: String,
+        contact_point_id: String,
+        participant_source_id: String,
+    }
+    let candidate = statement(
+        &db,
+        "SELECT s.auto_case_queue_id queue_id,l.party_id,l.contact_point_id,e.participant_source_id \
+         FROM crm_phone_events e JOIN crm_phone_sources s ON s.tenant=e.tenant AND s.source_id=e.source_id \
+         JOIN crm_phone_participant_links l ON l.tenant=e.tenant AND l.source_id=e.source_id \
+         AND l.participant_source_id=e.participant_source_id \
+         WHERE e.tenant=?1 AND e.source_id=?2 AND e.record_id=?3 AND e.channel=?5 \
+         AND e.direction='inbound' AND e.disposition='advance' AND e.base_revision IS NULL \
+         AND s.enabled=1 AND s.adapter_identity=?4 AND e.actor_identity=?4 AND s.auto_case_queue_id IS NOT NULL",
+        &[
+            j(&op.actor.tenant),
+            j(source_id),
+            j(record_id),
+            j(&op.actor.identity),
+            j(channel.name()),
+        ],
+    )?
+    .first::<Intake>(None)
+    .await
+    .map_err(|_| Error::Storage)?;
+    let Some(candidate) = candidate else {
+        return Ok(None);
+    };
+    let contact_version = match replies::verified_participant_contact(
+        &db,
+        &op.actor.tenant,
+        &candidate.participant_source_id,
+        &candidate.party_id,
+        &candidate.contact_point_id,
+    )
+    .await
+    {
+        Ok(version) => version,
+        Err(Error::Forbidden | Error::NotFound) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let ctx = support_cases::Context {
+        db: &db,
+        tenant: &op.actor.tenant,
+        actor: &op.actor.identity,
+        request_id: op.request_id,
+        key: &key,
+    };
+    let saved = support_cases::create_communication_case(
+        &ctx,
+        case_id,
+        support_cases::CommunicationIntake {
+            party_id: candidate.party_id,
+            queue_id: candidate.queue_id,
+            origin: support_cases::CommunicationOrigin {
+                channel,
+                source_id: source_id.to_owned(),
+                record_id: record_id.to_owned(),
+                contact_version,
+            },
+        },
+    )
+    .await
+    .map_err(|_| Error::Storage)?
+    .map_err(|_| Error::Unconfirmed)?;
+    Ok(Some((saved.record.id, saved.original_request_id)))
+}
+
 pub(super) struct Page<T> {
     pub items: Vec<T>,
     pub next: String,
@@ -868,6 +985,7 @@ struct RecordRow {
     linked_party_id: Option<String>,
     linked_contact_point_id: Option<String>,
     linked_case_id: Option<String>,
+    auto_case_id: Option<String>,
     direction: String,
     channel: String,
     status: String,
@@ -886,6 +1004,7 @@ pub(super) struct Record {
     pub linked_party_id: Option<String>,
     pub linked_contact_point_id: Option<String>,
     pub linked_case_id: Option<String>,
+    pub auto_case_id: Option<String>,
     pub can_queue_addressed_reply: bool,
     pub direction: Direction,
     pub status: Status,
@@ -929,13 +1048,14 @@ pub(super) async fn list_records(
     let selected = thread(&db, actor, thread_id)
         .await?
         .ok_or(Error::NotFound)?;
-    let rows=statement(&db,"SELECT r.record_id,r.provider_record_id,r.participant_source_id observed_participant_source_id,l.party_id linked_party_id,l.contact_point_id linked_contact_point_id,c.case_id linked_case_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
+    let rows=statement(&db,"SELECT r.record_id,r.provider_record_id,r.participant_source_id observed_participant_source_id,l.party_id linked_party_id,l.contact_point_id linked_contact_point_id,c.case_id linked_case_id,ac.id auto_case_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
         CAST(r.occurred_at AS TEXT) occurred_at,CAST(r.has_conflict AS INTEGER) has_conflict,b.body_ciphertext,b.nonce,b.key_version \
         FROM crm_phone_records r JOIN crm_phone_source_readers a ON a.tenant=r.tenant AND a.source_id=r.source_id AND a.identity=?2 \
         LEFT JOIN crm_phone_record_bodies b ON b.tenant=r.tenant AND b.record_id=r.record_id \
         LEFT JOIN crm_phone_participant_links l ON r.group_conversation=1 AND l.tenant=r.tenant AND l.source_id=r.source_id AND l.participant_source_id=r.participant_source_id \
          LEFT JOIN crm_phone_participant_case_links c ON c.tenant=r.tenant AND c.thread_id=r.thread_id AND c.participant_source_id=r.participant_source_id AND c.party_id=l.party_id \
-         AND EXISTS(SELECT 1 FROM crm_support_cases sc WHERE sc.tenant=c.tenant AND sc.id=c.case_id AND sc.party_id=c.party_id) WHERE r.tenant=?1 AND r.thread_id=?3 \
+         AND EXISTS(SELECT 1 FROM crm_support_cases sc WHERE sc.tenant=c.tenant AND sc.id=c.case_id AND sc.party_id=c.party_id) \
+         LEFT JOIN crm_support_cases ac ON ac.tenant=r.tenant AND ac.communication_channel=r.channel AND ac.communication_source_id=r.source_id AND ac.communication_record_id=r.record_id WHERE r.tenant=?1 AND r.thread_id=?3 \
         AND (r.occurred_at>CAST(?4 AS INTEGER) OR (r.occurred_at=CAST(?4 AS INTEGER) AND r.record_id>?5)) \
         AND (?7 IS NULL OR r.record_id=?7) ORDER BY r.occurred_at,r.record_id LIMIT ?6",
         &[j(&actor.tenant),j(&actor.identity),j(thread_id),number(after_time),j(after_id),JsValue::from_f64(f64::from(size+1)),optional(key)])?
@@ -982,6 +1102,7 @@ pub(super) async fn list_records(
             linked_party_id: r.linked_party_id,
             linked_contact_point_id: r.linked_contact_point_id,
             linked_case_id: r.linked_case_id,
+            auto_case_id: r.auto_case_id,
             can_queue_addressed_reply,
             direction: Direction::parse(&r.direction)?,
             status: Status::parse(Channel::parse(&r.channel)?, &r.status)?,

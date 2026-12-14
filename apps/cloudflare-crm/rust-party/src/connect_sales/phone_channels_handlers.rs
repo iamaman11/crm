@@ -150,6 +150,7 @@ fn write_source(row: owner::Source) -> std::result::Result<wire::PhoneSource, Co
         source_id: row.source_id,
         label: row.label,
         adapter_identity: row.adapter_identity,
+        auto_case_queue_id: row.auto_case_queue_id,
         channel: channel.into(),
         version,
         enabled,
@@ -218,6 +219,7 @@ fn write_record(row: owner::Record) -> wire::PhoneRecord {
         linked_party_id: row.linked_party_id,
         linked_contact_point_id: row.linked_contact_point_id,
         linked_case_id: row.linked_case_id,
+        auto_case_id: row.auto_case_id,
         can_queue_addressed_reply: row.can_queue_addressed_reply,
         ..Default::default()
     }
@@ -738,6 +740,7 @@ impl wire::PhoneChannelsService for PhoneChannelsV2Service {
             read_channel(input.channel)?,
             &input.label,
             &input.adapter_identity,
+            input.auto_case_queue_id.as_deref(),
         )
         .await
         .map_err(error)?;
@@ -819,6 +822,8 @@ impl wire::PhoneChannelsService for PhoneChannelsV2Service {
             ),
             None => return Err(error(owner::Error::Invalid)),
         };
+        let intake_source = input.source_id.clone();
+        let intake_channel = status.channel();
         let saved = owner::observe(
             &self.env,
             &self.op(&key),
@@ -840,7 +845,21 @@ impl wire::PhoneChannelsService for PhoneChannelsV2Service {
         )
         .await
         .map_err(error)?;
+        let intake = owner::intake_case(
+            &self.env,
+            &self.op(&key),
+            &intake_source,
+            &saved.resource_id,
+            intake_channel,
+        )
+        .await
+        .map_err(error)?;
+        let (auto_case_id, auto_case_original_request_id) = intake
+            .map(|(case_id, request_id)| (Some(case_id), Some(request_id)))
+            .unwrap_or_default();
         RpcResponse::ok(wire::ObservePhoneEventResponse {
+            auto_case_id,
+            auto_case_original_request_id,
             thread_id: saved
                 .thread_id
                 .clone()

@@ -46,6 +46,7 @@ message PhoneSource {
   string adapter_identity = 4;
   bool enabled = 5;
   int64 version = 6;
+  optional string auto_case_queue_id = 7;
 }
 message RegisterPhoneSourceRequest {
   string source_id = 1;
@@ -53,6 +54,7 @@ message RegisterPhoneSourceRequest {
   string label = 3;
   string adapter_identity = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+  optional string auto_case_queue_id = 6;
 }
 message RegisterPhoneSourceResponse {
   crm.core.v2.MutationReceipt receipt = 1;
@@ -107,6 +109,8 @@ message ObservePhoneEventResponse {
   string record_id = 2;
   PhoneObservationDisposition disposition = 3;
   crm.core.v2.MutationReceipt receipt = 4;
+  optional string auto_case_id = 5;
+  optional string auto_case_original_request_id = 6;
 }
 message PhoneThread {
   string thread_id = 1;
@@ -159,6 +163,7 @@ message PhoneRecord {
   optional string linked_case_id = 12;
   // Actor-specific authorization for an addressed reply in a group.
   bool can_queue_addressed_reply = 13;
+  optional string auto_case_id = 14;
 }
 message ListPhoneRecordsRequest {
   string thread_id = 1;

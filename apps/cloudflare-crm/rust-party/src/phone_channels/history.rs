@@ -187,6 +187,7 @@ struct Row {
     linked_party_id: Option<String>,
     linked_contact_point_id: Option<String>,
     linked_case_id: Option<String>,
+    auto_case_id: Option<String>,
     direction: Option<String>,
     channel: Option<String>,
     status: Option<String>,
@@ -280,6 +281,7 @@ async fn decode_observation(
         linked_party_id: row.linked_party_id.clone(),
         linked_contact_point_id: row.linked_contact_point_id.clone(),
         linked_case_id: row.linked_case_id.clone(),
+        auto_case_id: row.auto_case_id.clone(),
         can_queue_addressed_reply: if selected.group_conversation() && row.linked_party_id.is_some()
         {
             replies::can_queue_for(
@@ -324,7 +326,7 @@ pub(crate) async fn timeline(
         .await?
         .ok_or(Error::NotFound)?;
     let rows=statement(&db,"SELECT h.entry_id,CAST(h.sort_at AS TEXT) sort_at,h.observation_id,h.reply_id,\
-        r.provider_record_id,r.participant_source_id observed_participant_source_id,l.party_id linked_party_id,l.contact_point_id linked_contact_point_id,c.case_id linked_case_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
+        r.provider_record_id,r.participant_source_id observed_participant_source_id,l.party_id linked_party_id,l.contact_point_id linked_contact_point_id,c.case_id linked_case_id,ac.id auto_case_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
         CAST(r.occurred_at AS TEXT) observed_at,CAST(r.has_conflict AS INTEGER) has_conflict,\
         b.body_ciphertext observed_ciphertext,b.nonce observed_nonce,b.key_version observed_key_version,\
         q.participant_source_id reply_participant_source_id,q.employee_identity,q.state reply_state,CAST(q.version AS TEXT) reply_version,CAST(q.queued_at AS TEXT) queued_at,\
@@ -335,6 +337,7 @@ pub(crate) async fn timeline(
         LEFT JOIN crm_phone_participant_links l ON r.group_conversation=1 AND l.tenant=r.tenant AND l.source_id=r.source_id AND l.participant_source_id=r.participant_source_id \
         LEFT JOIN crm_phone_participant_case_links c ON c.tenant=r.tenant AND c.thread_id=r.thread_id AND c.participant_source_id=r.participant_source_id AND c.party_id=l.party_id \
         AND EXISTS(SELECT 1 FROM crm_support_cases sc WHERE sc.tenant=c.tenant AND sc.id=c.case_id AND sc.party_id=c.party_id) \
+        LEFT JOIN crm_support_cases ac ON ac.tenant=r.tenant AND ac.communication_channel=r.channel AND ac.communication_source_id=r.source_id AND ac.communication_record_id=r.record_id \
         LEFT JOIN crm_sms_replies q ON q.tenant=h.tenant AND q.reply_id=h.reply_id \
         WHERE h.tenant=?1 AND h.thread_id=?3 AND (?7 IS NULL OR h.entry_id=?7 OR h.observation_id=?7) \
         AND (h.sort_at>CAST(?4 AS INTEGER) OR (h.sort_at=CAST(?4 AS INTEGER) AND h.entry_id>?5)) \

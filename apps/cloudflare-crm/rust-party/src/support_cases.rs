@@ -442,21 +442,76 @@ pub(super) async fn create_portal_case(
     create_case_record(ctx, input, &fingerprint, Some(grant_id), None).await
 }
 
-/// Immutable original message provenance, not a second Case store.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CommunicationChannel {
+    WebChat,
+    Sms,
+    Telephony,
+}
+impl CommunicationChannel {
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::WebChat => "web_chat",
+            Self::Sms => "sms",
+            Self::Telephony => "telephony",
+        }
+    }
+    const fn subject(self) -> &'static str {
+        match self {
+            Self::WebChat => "Входящее обращение Web Chat",
+            Self::Sms => "Входящее SMS",
+            Self::Telephony => "Входящий звонок",
+        }
+    }
+}
+
+/// Immutable original message or call provenance, not a second Case store.
 #[derive(Serialize)]
 pub(super) struct CommunicationOrigin {
+    pub channel: CommunicationChannel,
     pub source_id: String,
     pub record_id: String,
     pub contact_version: i64,
 }
 
-pub(super) async fn create_web_chat_case(
+pub(super) struct CommunicationIntake {
+    pub queue_id: String,
+    pub party_id: String,
+    pub origin: CommunicationOrigin,
+}
+
+pub(super) fn communication_identity(
+    tenant: &str,
+    channel: CommunicationChannel,
+    source_id: &str,
+    record_id: &str,
+) -> (String, String) {
+    let scope = [tenant, channel.name(), source_id, record_id];
+    (
+        super::telegram_messages::stable_id("communication-case", &scope),
+        super::telegram_messages::stable_id("communication-intake", &scope),
+    )
+}
+
+pub(super) async fn create_communication_case(
     ctx: &Context<'_>,
-    input: CreateInput,
-    origin: CommunicationOrigin,
+    id: String,
+    intake: CommunicationIntake,
 ) -> Result<WriteResult<Saved<Case>>> {
-    let fingerprint = digest(ctx, ("web_chat_intake", &input, &origin))?;
-    create_case_record(ctx, input, &fingerprint, None, Some(&origin)).await
+    let input = CreateInput {
+        id,
+        party_id: Some(intake.party_id),
+        account_id: None,
+        subject: intake.origin.channel.subject().to_owned(),
+        description: String::new(),
+        priority: Priority::Normal,
+        queue_id: intake.queue_id,
+        assignee: None,
+        commercial_scope: None,
+    };
+    let fingerprint = digest(ctx, ("communication_intake", &input, &intake.origin))?;
+    create_case_record(ctx, input, &fingerprint, None, Some(&intake.origin)).await
 }
 
 async fn create_case_record(
@@ -557,7 +612,7 @@ async fn create_case_record(
             text(ctx.actor),
             optional(scope_json.as_deref()),
             optional(portal_grant),
-            optional(communication.map(|_| "web_chat")),
+            optional(communication.map(|o| o.channel.name())),
             optional(communication.map(|o| o.source_id.as_str())),
             optional(communication.map(|o| o.record_id.as_str())),
             communication.map_or(JsValue::NULL, |o| number(o.contact_version)),
