@@ -194,7 +194,8 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   // at its exact boundary while the recorded subscription/history survives.
   await verifySubscriptionBrowser(f,subscriptionId);
   assert.equal((await fixtureRpc(dispatch,rpc.getSubscription,viewer,{subscriptionId})).body.subscription?.version,9n);
-  await verifyCaseUsage(f,subscriptionId,firstEnd-1);
+  assert.ok(renewed.body.subscription);
+  await verifyCaseUsage(f,subscriptionId,firstEnd-1,renewed.body.subscription);
   const contractVersion=await verifyContractualCase(f,contractId);
   const stop=Date.now()+30_000;
   assert.ok(stop<secondEnd,"contract revocation boundary must precede subscription expiry");
@@ -757,7 +758,7 @@ async function verifySubscriptionBrowser(f:Fixture,subscriptionId:string){
   }finally{await browser.close();}
 }
 
-async function verifyCaseUsage(f:Fixture,subscriptionId:string,historicalMs:number){
+async function verifyCaseUsage(f:Fixture,subscriptionId:string,historicalMs:number,renewed:Subscription){
   const {dispatch,sql,admin,viewer,tenantB,accountId}=f;
   const rpc=SubscriptionService.method,c=CaseService.method,s=SlaService.method;
   const identity=(await fixtureRpc(dispatch,MemberService.method.getMyMembership,admin,{})).body.member?.email;
@@ -786,13 +787,57 @@ async function verifyCaseUsage(f:Fixture,subscriptionId:string,historicalMs:numb
   });
   const caseId=randomUUID(),otherCase=randomUUID(),partyOnly=randomUUID();
   for(const [id,account] of [[caseId,accountId],[otherCase,otherAccount],[partyOnly,undefined]] as const){
-    const made: {body:CreateCaseResponse}=await fixtureRpc(dispatch,c.createCase,admin,{
-      caseId:id,partyId:id===otherCase?otherParty:partyId,...(account?{accountId:account}:{}),queueId,priority:CasePriority.NORMAL,
-      subject:"Service coverage "+id,description:"Synthetic usage fixture",precondition:key(),
-    });
+    const createCase={caseId:id,partyId:id===otherCase?otherParty:partyId,...(account?{accountId:account}:{}),queueId,priority:CasePriority.NORMAL,
+      subject:"Service coverage "+id,description:"Synthetic usage fixture",precondition:key()};
+    const made: {body:CreateCaseResponse}=await fixtureRpc(dispatch,c.createCase,admin,createCase);
     assert.equal(made.body.case?.version,1n);
     assert.equal((await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:id})).body.snapshot?.policy?.policyId,policyId);
+    if(id===caseId){
+      assert.ok(made.body.receipt?.requestId);
+      const replay=(await fixtureRpc(dispatch,c.createCase,admin,createCase)).body;
+      assert.equal(replay.receipt?.replayed,true);
+      assert.equal(replay.receipt?.originalRequestId,made.body.receipt.requestId);
+      const read=(await fixtureRpc(dispatch,c.getCase,viewer,{caseId:id,receiptIdempotencyKey:createCase.precondition.idempotencyKey})).body;
+      assert.deepEqual(read.case,made.body.case);
+      assert.equal(read.case?.accountId,accountId);
+      assert.equal(read.case?.partyId,partyId);
+      assert.equal(read.confirmedMutation?.originalRequestId,made.body.receipt.requestId);
+      assert.equal(read.confirmedMutation?.resourceVersion,1n);
+      assert.equal((await fixtureRpcError(dispatch,c.getCase,tenantB,{caseId:id})).status,404);
+    }
   }
+  // C181: follow the actual renewed subscription through the original Case
+  // and Commercial owners, not just a historical entitlement in isolation.
+  const current=(await fixtureRpc(dispatch,rpc.checkEntitlement,viewer,{subscriptionId,grantCode:"support"})).body;
+  assert.equal(current.status,EntitlementStatus.AVAILABLE);
+  assert.equal(current.remaining,5n);
+  assert.equal(current.subscription?.version,9n);
+  assert.equal(current.subscription?.state,SubscriptionState.ACTIVE);
+  assert.equal(current.subscription?.plan?.version,2n);
+  assert.ok(renewed.period&&renewed.source&&current.subscription?.source);
+  assert.deepEqual(current.subscription.period,renewed.period);
+  assert.equal(current.subscription.source.contractId,renewed.source.contractId);
+  assert.equal(current.subscription.source.accountId,accountId);
+  assert.equal(current.subscription.source.lineIndex,renewed.source.lineIndex);
+  const source=current.subscription.source;
+  const original=(await fixtureRpc(dispatch,ContractService.method.getContract,viewer,{contractId:source.contractId})).body.contract;
+  assert.ok(original?.source);
+  assert.equal(current.observedContractVersion,original.version);
+  assert.equal(source.contractVersion,original.version);
+  assert.equal(source.accountId,original.source.accountId);
+  assert.equal(source.orderId,original.source.orderId);
+  assert.equal(source.orderVersion,original.source.orderVersion);
+  assert.equal(source.quoteId,original.source.quoteId);
+  assert.equal(source.quoteRevision,original.source.quoteRevision);
+  const originalLine=original.source.lines[source.lineIndex];
+  assert.ok(originalLine);
+  assert.equal(source.catalogItemId,originalLine.catalogItemId);
+  assert.equal(source.catalogItemVersionId,originalLine.catalogItemVersionId);
+  assert.equal(source.priceBookVersionId,originalLine.priceBookVersionId);
+  assert.equal(source.netMinor,originalLine.netMinor);
+  assert.equal(source.grossMinor,originalLine.grossMinor);
+  assert.equal(source.currencyCode,original.source.currencyCode);
+  assert.equal(source.currencyPrecision,original.source.currencyPrecision);
   const auditBefore=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",subscriptionId))[0]?.n;
   const historicalInput={subscriptionId,grantCode:"support",asOf:ts(historicalMs)};
   const historical=(await fixtureRpc(dispatch,rpc.checkEntitlement,viewer,historicalInput)).body;
@@ -918,7 +963,16 @@ async function verifyCaseUsage(f:Fixture,subscriptionId:string,historicalMs:numb
   const replay=await fixtureRpc(dispatch,rpc.recordSubscriptionUsage,admin,{...usage,precondition:{idempotencyKey:eventKey,expectedVersion:9n}});
   assert.equal(replay.body.receipt?.replayed,true);
   assert.equal(replay.body.subscription?.version,10n);
-  assert.equal((await fixtureRpc(dispatch,rpc.getSubscription,viewer,{subscriptionId,receiptIdempotencyKey:eventKey})).body.confirmedMutation?.originalRequestId,body.events[0]?.requestId);
+  const usageRead=(await fixtureRpc(dispatch,rpc.getSubscription,viewer,{subscriptionId,receiptIdempotencyKey:eventKey})).body;
+  assert.equal(usageRead.confirmedMutation?.originalRequestId,body.events[0]?.requestId);
+  assert.equal(usageRead.confirmedMutation?.resourceVersion,10n);
+  assert.equal(replay.body.receipt?.originalRequestId,body.events[0]?.requestId);
+  assert.deepEqual(usageRead.subscription,body.events[0]?.subscription);
+  assert.deepEqual(usageRead.subscription?.period,renewed.period);
+  assert.deepEqual(usageRead.subscription?.source,source);
+  assert.equal(usageRead.subscription?.balances.find(b=>b.grantCode==="support")?.used,8n);
+  assert.deepEqual(await sql("SELECT version,original_request_id FROM crm_subscription_receipts WHERE tenant=? AND subscription_id=? AND key=?","tenant-a",subscriptionId,eventKey),[{version:10,original_request_id:body.events[0]?.requestId}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND request_id=? AND action='subscriptions.record_usage'","tenant-a",subscriptionId,body.events[0]!.requestId),[{n:1}]);
   assert.equal((await fixtureRpcError(dispatch,rpc.recordSubscriptionUsage,admin,{...usage,precondition:pre(10n)})).status,409);
   assert.equal((await fixtureRpcError(dispatch,rpc.listSubscriptionHistory,tenantB,{subscriptionId,caseId})).status,404);
   assert.equal((await fixtureRpcError(dispatch,rpc.listSubscriptionHistory,viewer,{subscriptionId,caseId:otherCase})).status,400);
@@ -928,5 +982,7 @@ async function verifyCaseUsage(f:Fixture,subscriptionId:string,historicalMs:numb
   await fixtureRpc(dispatch,c.startCase,admin,{caseId:otherCase,precondition:pre(1n)});
   await fixtureRpc(dispatch,c.resolveCase,admin,{caseId:otherCase,resolutionReason:"Handled without paid coverage",precondition:pre(2n)});
   assert.equal((await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:otherCase})).body.snapshot?.resolution?.completedAt!==undefined,true);
+  console.log(JSON.stringify({event:"crm.wave10.c181-renewed-case",result:"PASS",source_sha:f.sourceSha,
+    exact_period:true,commercial_lineage:true,case_receipt:true,usage_receipt:true,audit_once:true,tenant_denial:true}));
   console.log(JSON.stringify({event:"crm.service.case-usage",result:"PASS",case_scope:true,role_tenant:true,usage_history:true,duplicate_rejected:true,case_wide_history:true,receipt_recovery:true,ui_reload:true,unique_case_panels_after_navigation:true,no_paid_intake_gate:true,sla_independent:true}));
 }
