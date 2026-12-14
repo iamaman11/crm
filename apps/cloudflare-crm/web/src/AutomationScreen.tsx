@@ -16,6 +16,37 @@ import {downloadCsv} from "./downloadCsv";
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Показать версию правила":["Show rule revision","Pokaż wersję reguły"],
+  "Скрыть версию правила":["Hide rule revision","Ukryj wersję reguły"],
+  "Опубликованная версия {n}":["Published revision {n}","Opublikowana wersja {n}"],
+  "Название задачи":["Task title","Tytuł zadania"],
+  "Календарь":["Calendar","Kalendarz"],
+  "Интервал":["Interval","Interwał"],
+  "Количество":["Count","Liczba"],
+  "дни":["days","dni"],
+  "недели":["weeks","tygodnie"],
+  "месяцы":["months","miesiące"],
+  "неизвестно":["unknown","nieznane"],
+  "Однократно":["Once","Jednorazowo"],
+  "Первый срок UTC":["First deadline UTC","Pierwszy termin UTC"],
+  "Местный старт":["Local start","Lokalny początek"],
+  "Активно при публикации":["Active when published","Aktywna przy publikacji"],
+  "Отключено при публикации":["Disabled when published","Wyłączona przy publikacji"],
+  "Повторы":["Retries","Ponowienia"],
+  "Базовая задержка":["Base delay","Opóźnienie bazowe"],
+  "Группа ИЛИ":["OR group","Grupa LUB"],
+  "Действие ветви":["Branch action","Działanie gałęzi"],
+  "Достаточно одного одобрения":["One approval is sufficient","Wystarczy jedna zgoda"],
+  "Все требуемые решения":["All required decisions","Wszystkie wymagane decyzje"],
+  "истечение":["expiry","wygaśnięcie"],
+  "Активность":["Activity","Aktywność"],
+  "Календарь ожидания":["Wait calendar","Kalendarz oczekiwania"],
+  "Клиент импорта":["Import account","Klient importu"],
+  "Условия":["Conditions","Warunki"],
+  "Согласование":["Approval","Zatwierdzenie"],
+  "Проверено без записи: версия {n}.":["Validated without writes: revision {n}.","Sprawdzono bez zapisu: wersja {n}."],
+  "Действие: создать задачу":["Action: create task","Działanie: utwórz zadanie"],
+  "Групп условий: {count} · Ожидание: {seconds} сек.":["Condition groups: {count} · Wait: {seconds} s.","Grupy warunków: {count} · Oczekiwanie: {seconds} s."],
   "Скачать определение правила":["Download rule definition","Pobierz definicję reguły"],
   "Перенос определения правила":["Rule definition transfer","Przenoszenie definicji reguły"],
   "Файл определения правила":["Rule definition file","Plik definicji reguły"],
@@ -1107,47 +1138,47 @@ function ImportActionTemplate({ruleId,pending,onImport,locale}:{ruleId:string;pe
     </>}
   </details>;
 }
-function scheduleDescription(rule:AutomationRule) {
+function scheduleDescription(rule:AutomationRule,locale="ru-RU") {
+  const tr=(source:string)=>processText(locale,source);
   const frequency=rule.scheduleCalendarFrequency;
   const repeat=frequency!==AutomationCalendarFrequency.UNSPECIFIED?
-    "Календарь "+(rule.scheduleTimezone||"UTC")+": "+({1:"дни",2:"недели",3:"месяцы"}[frequency as 1|2|3]??"неизвестно")+
-      " · Интервал "+rule.scheduleCalendarInterval.toString()+" · Количество "+rule.scheduleCalendarCount.toString():
-    rule.scheduleIntervalSeconds===0n?"Однократно":"Интервал "+rule.scheduleIntervalSeconds.toString()+" сек.";
-  return "Клиент: "+rule.scheduleAccountId+" · Первый срок UTC: "+new Date(Number(rule.scheduleStartMillis)).toISOString()+" · "+repeat+
-    (rule.scheduleTimezone?" · Местный старт: "+rule.scheduleLocalStart:"");
+    tr("Календарь")+" "+(rule.scheduleTimezone||"UTC")+": "+tr(({1:"дни",2:"недели",3:"месяцы"}[frequency as 1|2|3]??"неизвестно"))+
+      " · "+tr("Интервал")+" "+rule.scheduleCalendarInterval.toString()+" · "+tr("Количество")+" "+rule.scheduleCalendarCount.toString():
+    rule.scheduleIntervalSeconds===0n?tr("Однократно"):tr("Интервал")+" "+rule.scheduleIntervalSeconds.toString()+" "+tr("сек.");
+  return tr("Клиент")+": "+rule.scheduleAccountId+" · "+tr("Первый срок UTC")+": "+new Date(Number(rule.scheduleStartMillis)).toISOString()+" · "+repeat+
+    (rule.scheduleTimezone?" · "+tr("Местный старт")+": "+rule.scheduleLocalStart:"");
 }
 
 // Explicit read-only inspection; mount the query only on operator request.
-function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
+function PublishedRuleDetails({ruleId,version,locale}:{ruleId:string;version:bigint;locale:string}) {
+  const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const definition=useQuery(useCallback(async(signal:AbortSignal)=>
     (await api.automations.getAutomationRule({ruleId,version},{signal})).rule,[ruleId,version]));
   const rule=definition.data;
-  return <section aria-label="Закреплённая версия правила">
+  return <section lang={locale} aria-label={tr("Закреплённая версия правила")}>
     <QueryNotice query={definition}/>
     {rule&&<>
-      <h3>Опубликованная версия {rule.version.toString()}</h3>
-      <p>Название задачи: {rule.taskSubject}</p>
-      {rule.processMetadata&&<p>Поля процесса: {metadataDescription(rule)}</p>}
-      {rule.actionSourceRuleId&&<p>Шаблон действия: {rule.actionSourceRuleId} · v{rule.actionSourceVersion.toString()}</p>}
-      <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.ownerTeamId?"Команда: "+rule.ownerTeamId:rule.assigneeEmail} ·
-        {rule.retired?" Выведено из эксплуатации":rule.enabled?" Активно при публикации":" Отключено при публикации"}</p>
-      <p>Срок задачи после начала создания: {rule.dueAfterSeconds.toString()} сек. · Ожидание: {rule.waitAfterSeconds.toString()} сек.</p>
-      {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>Клиент для задачи по импорту: {rule.importAccountId}</p>}
-      {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
-      {rule.waitCalendarId&&<p>Календарь: {rule.waitCalendarId} · v{rule.waitCalendarVersion.toString()}</p>}
-      <p>Повторы: {rule.retryAttemptLimit===0n?"5":rule.retryAttemptLimit.toString()} · Базовая задержка:
-        {" "}{rule.retryDelaySeconds===0n?"5":rule.retryDelaySeconds.toString()} сек.</p>
+      <h3>{tr("Опубликованная версия {n}",{n:rule.version.toString()})}</h3>
+      <p>{tr("Название задачи")}: {rule.taskSubject}</p>
+      {rule.processMetadata&&<p>{tr("Поля процесса")}: {metadataDescription(rule)}</p>}
+      {rule.actionSourceRuleId&&<p>{tr("Шаблон действия")}: {rule.actionSourceRuleId} · v{rule.actionSourceVersion.toString()}</p>}
+      <p>{tr("Событие")}: {tr(triggerLabel(rule.trigger))} · {tr("Ответственный")}: {rule.ownerTeamId?tr("Команда")+": "+rule.ownerTeamId:rule.assigneeEmail} · {tr(rule.retired?"Выведено из эксплуатации":rule.enabled?"Активно при публикации":"Отключено при публикации")}</p>
+      <p>{tr("Срок задачи после начала создания")}: {rule.dueAfterSeconds.toString()} {tr("сек.")} · {tr("Ожидание")}: {rule.waitAfterSeconds.toString()} {tr("сек.")}</p>
+      {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>{tr("Клиент для задачи по импорту")}: {rule.importAccountId}</p>}
+      {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule,locale)}</p>}
+      {rule.waitCalendarId&&<p>{tr("Календарь")}: {rule.waitCalendarId} · v{rule.waitCalendarVersion.toString()}</p>}
+      <p>{tr("Повторы")}: {rule.retryAttemptLimit===0n?"5":rule.retryAttemptLimit.toString()} · {tr("Базовая задержка")}: {" "}{rule.retryDelaySeconds===0n?"5":rule.retryDelaySeconds.toString()} {tr("сек.")}</p>
       {rule.conditions?<ol>{rule.conditions.anyOf.map((group,index)=><li key={index}>
-        Группа ИЛИ {index+1}{group.source&&<p>Источник: {sourceLabel(group.source)}</p>}
-        {group.taskAction&&<p>Действие ветви: {group.taskAction.subject||"Как в правиле"} · {group.taskAction.priority?actionPriorityLabel(group.taskAction.priority):"Как в правиле"} · {group.taskAction.dueAfterSeconds>0n?group.taskAction.dueAfterSeconds.toString()+" сек.":"Как в правиле"}</p>}<ul>{group.allOf.map((predicate,position)=><li key={position}>
-          {conditionDescription(predicate.field,predicate.operator,predicate.textOperand??predicate.integerOperand?.toString()??"",predicate.negate)}
+        {tr("Группа ИЛИ")} {index+1}{group.source&&<p>{tr("Источник")}: {sourceLabel(group.source,locale)}</p>}
+        {group.taskAction&&<p>{tr("Действие ветви")}: {group.taskAction.subject||tr("Как в правиле")} · {group.taskAction.priority?tr(actionPriorityLabel(group.taskAction.priority)):tr("Как в правиле")} · {group.taskAction.dueAfterSeconds>0n?group.taskAction.dueAfterSeconds.toString()+" "+tr("сек."):tr("Как в правиле")}</p>}<ul>{group.allOf.map((predicate,position)=><li key={position}>
+          {conditionDescription(predicate.field,predicate.operator,predicate.textOperand??predicate.integerOperand?.toString()??"",predicate.negate,locale)}
         </li>)}</ul>
-      </li>)}</ol>:<p>Без дополнительных условий.</p>}
-      {rule.approvalPolicy&&<p>{approvalModeLabel(rule.approvalPolicy.mode)} ·
+      </li>)}</ol>:<p>{tr("Без дополнительных условий")}</p>}
+      {rule.approvalPolicy&&<p>{tr(approvalModeLabel(rule.approvalPolicy.mode))} ·
         {" "}{rule.approvalPolicy.firstApprover}{rule.approvalPolicy.secondApprover&&" / "+rule.approvalPolicy.secondApprover}
-        {" · "}{rule.approvalPolicy.joinAny?"Достаточно одного одобрения":"Все требуемые решения"}
-        {" · "}Ожидание {rule.approvalPolicy.delaySeconds.toString()} сек.; истечение {rule.approvalPolicy.expirySeconds.toString()} сек.</p>}
-      {rule.approvalPolicy&&rule.approvalPolicy.escalationSlot>0n&&<p>Эскалация шага {rule.approvalPolicy.escalationSlot.toString()} через {rule.approvalPolicy.escalationAfterSeconds.toString()} сек. → {rule.approvalPolicy.escalationApprover}</p>}
+        {" · "}{tr(rule.approvalPolicy.joinAny?"Достаточно одного одобрения":"Все требуемые решения")}
+        {" · "}{tr("Ожидание")} {rule.approvalPolicy.delaySeconds.toString()} {tr("сек.")}; {tr("истечение")} {rule.approvalPolicy.expirySeconds.toString()} {tr("сек.")}</p>}
+      {rule.approvalPolicy&&rule.approvalPolicy.escalationSlot>0n&&<p>{tr("Эскалация шага {step} через {seconds} сек.",{step:rule.approvalPolicy.escalationSlot.toString(),seconds:rule.approvalPolicy.escalationAfterSeconds.toString()})} → {rule.approvalPolicy.escalationApprover}</p>}
     </>}
   </section>;
 }
@@ -1241,7 +1272,7 @@ function RuleRevisionPicker({current,canWrite,pending,onRestore,onClone,locale}:
     {comparable&&<>
       <p>{tr("Версия {old} → текущая {next}",{old:comparable.version.toString(),next:current.version.toString()})}</p>
       {changes.length===0?<p>{tr("Настройки совпадают.")}</p>:<dl>{changes.map(([name,value])=>
-        <div key={name}><dt>{name}</dt><dd>{previous.get(name)} → {value}</dd></div>)}</dl>}
+        <div key={name}><dt>{tr(name)}</dt><dd>{previous.get(name)} → {value}</dd></div>)}</dl>}
       {canWrite&&<>
         <Button variant="secondary" disabled={pending||query.busy}
           onClick={()=>onClone(comparable)}>{tr("Клонировать версию")}</Button>{" "}
@@ -1284,7 +1315,7 @@ function DraftHistoryPicker({latest,pending,onRestore,locale}:{latest:SavedDraft
       <p>{tr("Черновик {old} → последний {next}",{old:historical.draftVersion.toString(),next:latest.draftVersion.toString()})} · {historical.savedBy}</p>
       <p>{tr("Основа выбранного черновика: {old} · действующая публикация: {next}",{old:historical.baseVersion.toString(),next:latest.currentPublishedVersion.toString()})}</p>
       {changes.length===0?<p>{tr("Настройки черновиков совпадают.")}</p>:<dl>{changes.map(([name,value])=>
-        <div key={name}><dt>{name}</dt><dd>{previous.get(name)} → {value}</dd></div>)}</dl>}
+        <div key={name}><dt>{tr(name)}</dt><dd>{previous.get(name)} → {value}</dd></div>)}</dl>}
       {!latest.currentRetired&&historical.draftVersion!==latest.draftVersion&&<Button variant="secondary" disabled={pending||query.busy}
         onClick={()=>onRestore(candidate)}>{tr("Восстановить черновик в редакторе")}</Button>}
       <p>{tr(latest.currentRetired?"Правило нельзя снова активировать. История сохраняется; для новой работы создайте клон.":"Просмотр не меняет историю. Восстановление подготавливает значения на текущей основе; сохранение создаёт новую ревизию с проверкой последней версии черновика.")}</p>
@@ -1292,11 +1323,11 @@ function DraftHistoryPicker({latest,pending,onRestore,locale}:{latest:SavedDraft
   </>;
 }
 
-function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
+function PinnedRuleInspector({ruleId,version,locale}:{ruleId:string;version:bigint;locale:string}) {
   const [open,setOpen]=useState(false);
   return <>
-    <Button variant="secondary" onClick={()=>setOpen(!open)}>{open?"Скрыть версию правила":"Показать версию правила"}</Button>
-    {open&&<PublishedRuleDetails ruleId={ruleId} version={version}/>}
+    <Button variant="secondary" aria-expanded={open} onClick={()=>setOpen(!open)}>{processText(locale,open?"Скрыть версию правила":"Показать версию правила")}</Button>
+    {open&&<PublishedRuleDetails ruleId={ruleId} version={version} locale={locale}/>}
   </>;
 }
 
@@ -2196,7 +2227,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
         <p>{tr("Событие")}: {tr(triggerLabel(rule.trigger))} · {tr("Ответственный")}: {rule.ownerTeamId?tr("Команда")+": "+rule.ownerTeamId:rule.assigneeEmail} ·
           {tr(actionPriorityLabel(rule.taskPriority))} · {tr("Срок после начала создания задачи")}: {rule.dueAfterSeconds.toString()} сек.</p>
         {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>{tr("Клиент для задачи по импорту")}: {rule.importAccountId}</p>}
-      {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
+      {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule,locale)}</p>}
         {rule.reminderAfterSeconds>0n&&<p>{tr("Напоминание")}: {rule.reminderAfterSeconds.toString()} {tr("сек.")}</p>}
         {rule.trigger===AutomationTrigger.TASK_OVERDUE&&<p>{tr("Порог просрочки (секунды после срока)")}: {rule.overdueGraceSeconds.toString()}</p>}
         {rule.waitAfterSeconds>0n&&<p>{tr("Ожидание до выполнения")}: {rule.waitAfterSeconds.toString()} сек.
@@ -2863,15 +2894,15 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
             onClick={reset}>{tr("Отмена")}</Button>}
           {validationError&&<p role="alert">{validationError}</p>}
           {validation?.candidate&&<section aria-label={tr("Результат проверки структуры")} role="status">
-            <p>Проверено без записи: версия {validation.candidate.version.toString()}.</p>
+            <p>{tr("Проверено без записи: версия {n}.",{n:validation.candidate.version.toString()})}</p>
             <p><code>{validation.candidate.definitionDigest}</code></p>
             <p>{tr(validation.candidate.enabled?"Проверены зависимости активного правила.":"Правило будет отключено; права исполнителя и согласующих повторно проверяются при активации.")}</p>
-            <p>{validation.candidate.omitPrimaryTask?tr("Процесс без создания основной задачи"):"Действие: создать задачу"} · {validation.candidate.taskSubject}{!validation.candidate.omitPrimaryTask&&" · "+(validation.candidate.ownerTeamId?tr("Команда")+": "+validation.candidate.ownerTeamId:validation.candidate.assigneeEmail)}</p>
-            <p>Групп условий: {validation.candidate.conditions?.anyOf.length??0} · Ожидание: {validation.candidate.waitAfterSeconds.toString()} сек.</p>
+            <p>{validation.candidate.omitPrimaryTask?tr("Процесс без создания основной задачи"):tr("Действие: создать задачу")} · {validation.candidate.taskSubject}{!validation.candidate.omitPrimaryTask&&" · "+(validation.candidate.ownerTeamId?tr("Команда")+": "+validation.candidate.ownerTeamId:validation.candidate.assigneeEmail)}</p>
+            <p>{tr("Групп условий: {count} · Ожидание: {seconds} сек.",{count:String(validation.candidate.conditions?.anyOf.length??0),seconds:validation.candidate.waitAfterSeconds.toString()})}</p>
             <DefinitionDependencies rule={validation.candidate} locale={locale}/>
             {validation.current&&<dl>{revisionFields(validation.candidate).filter(([name,value])=>
               new Map(revisionFields(validation.current!)).get(name)!==value).map(([name,value])=>
-              <div key={name}><dt>{name}</dt><dd>{new Map(revisionFields(validation.current!)).get(name)} → {value}</dd></div>)}</dl>}
+              <div key={name}><dt>{tr(name)}</dt><dd>{new Map(revisionFields(validation.current!)).get(name)} → {value}</dd></div>)}</dl>}
             <p>{tr("Публикация повторно проверит исходную версию и зависимости. Тест события выполняется отдельно.")}</p>
           </section>}
         </form>
@@ -2977,7 +3008,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
            (gate.mode===AutomationApprovalMode.PARALLEL||gate.firstDecision===AutomationApprovalDecision.APPROVE)));
         return <Card key={run.ruleId+"/"+run.sourceEventId} title={tr(state.title)}>
         <p>{tr("Правило")}: {run.ruleId} · {tr("Версия")}: {run.ruleVersion.toString()}</p>
-        <PinnedRuleInspector ruleId={run.ruleId} version={run.ruleVersion}/>
+        <PinnedRuleInspector ruleId={run.ruleId} version={run.ruleVersion} locale={locale}/>
         {run.conditionEvidenceAvailable?<details><summary>{tr("Результаты проверки условий")}</summary>
           {run.conditionEvidence.length===0?<p>{tr("Правило без условий.")}</p>:
             run.conditionEvidence.map((group,index)=><section key={index}>

@@ -4562,6 +4562,14 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await localizedEditor.getByLabel("Minuty",{exact:true}).fill("0");
        await localizedEditor.getByLabel("Przypisz pracownikowi lub zespołowi",{exact:true}).selectOption("native-viewer@example.test");
        await expect(localizedEditor.getByLabel("Aktywuj regułę",{exact:true})).not.toBeChecked();
+       const validationButton=localizedEditor.getByRole("button",{name:"Sprawdź strukturę i zależności",exact:true});
+       const validationWritesBefore=await sql("SELECT (SELECT COUNT(*) FROM crm_activity_automation_rules WHERE tenant=?) rules,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id=?) audit",tenantA,tenantA);
+       await validationButton.focus();
+       await validationButton.press("Enter");
+       const localizedValidation=localizedEditor.getByRole("status",{name:"Wynik weryfikacji struktury",exact:true});
+       await expect(localizedValidation.getByText("Sprawdzono bez zapisu: wersja 1.",{exact:true})).toBeVisible();
+       await expect(localizedValidation.getByText(/Grupy warunków: 0 · Oczekiwanie: 0 s\./)).toBeVisible();
+       assert.deepEqual(await sql("SELECT (SELECT COUNT(*) FROM crm_activity_automation_rules WHERE tenant=?) rules,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id=?) audit",tenantA,tenantA),validationWritesBefore);
        await mutation(localizedEditor.getByRole("button",{name:"Opublikuj regułę",exact:true}),AutomationService.method.putAutomationRule);
        const localizedRuleRows=await sql("SELECT id,version,enabled,process_metadata_json FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,localizedRuleTitle);
        assert.equal(localizedRuleRows.length,1);
