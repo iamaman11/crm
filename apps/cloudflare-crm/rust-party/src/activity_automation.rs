@@ -3341,8 +3341,6 @@ async fn bind_existing_tasks(
     Ok(())
 }
 
-/// Resolve a Project revision at planning time, not rule publication.
-/// The identical read is used by simulation and the actual scheduled claim.
 /// Resolve the rule with original Support facts before building the admitted graph.
 pub(super) async fn bind_sla_policy(
     db: &D1Database,
@@ -3366,6 +3364,8 @@ pub(super) async fn bind_sla_policy(
     Ok(())
 }
 
+/// Resolve a Project revision at planning time, not rule publication.
+/// The identical read is used by simulation and the actual scheduled claim.
 pub(super) async fn bind_project_template_effects(
     db: &D1Database,
     tenant: &str,

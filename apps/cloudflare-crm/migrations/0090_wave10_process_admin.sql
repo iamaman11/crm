@@ -3944,14 +3944,14 @@ BEGIN
  OR (json_type(n.value,'$.escalate_sla.case_id') IS NOT NULL AND (
  json_type(n.value,'$.escalate_sla.case_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.escalate_sla.case_id')))=0
-OR json_type(n.value,'$.escalate_sla.case_version') IS NOT 'integer'
+ OR json_type(n.value,'$.escalate_sla.case_version') IS NOT 'integer'
  OR json_extract(n.value,'$.escalate_sla.case_version')<1
  OR json_type(n.value,'$.escalate_sla.sla_version') IS NOT 'integer'
  OR json_extract(n.value,'$.escalate_sla.sla_version')<1
  ))
  OR (json_type(n.value,'$.escalate_sla.case_id') IS NULL AND (
  NEW.omit_primary_task<>1 OR json_array_length(NEW.draft_actions_json)<>1
- OR COALESCE(NEW.conditions_json,'')<>'' 
+ OR COALESCE(NEW.conditions_json,'')<>''
  OR json_type(n.value,'$.escalate_sla.case_version') IS NOT NULL
  OR json_type(n.value,'$.escalate_sla.sla_version') IS NOT NULL))
  OR json_type(n.value,'$.escalate_sla.policy_id') IS NOT 'text'
@@ -4000,14 +4000,14 @@ BEGIN
  OR (json_type(n.value,'$.escalate_sla.case_id') IS NOT NULL AND (
  json_type(n.value,'$.escalate_sla.case_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.escalate_sla.case_id')))=0
-OR json_type(n.value,'$.escalate_sla.case_version') IS NOT 'integer'
+ OR json_type(n.value,'$.escalate_sla.case_version') IS NOT 'integer'
  OR json_extract(n.value,'$.escalate_sla.case_version')<1
  OR json_type(n.value,'$.escalate_sla.sla_version') IS NOT 'integer'
  OR json_extract(n.value,'$.escalate_sla.sla_version')<1
  ))
  OR (json_type(n.value,'$.escalate_sla.case_id') IS NULL AND (
  NEW.omit_primary_task<>1 OR json_array_length(NEW.draft_actions_json)<>1
- OR COALESCE(NEW.conditions_json,'')<>'' 
+ OR COALESCE(NEW.conditions_json,'')<>''
  OR json_type(n.value,'$.escalate_sla.case_version') IS NOT NULL
  OR json_type(n.value,'$.escalate_sla.sla_version') IS NOT NULL))
  OR json_type(n.value,'$.escalate_sla.policy_id') IS NOT 'text'
