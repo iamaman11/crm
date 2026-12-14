@@ -833,12 +833,23 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      assert.equal(claimed.condition_outcome,"matched");
      const waitUntil=Number(claimed.wait_until_unix_millis);assert.ok(waitUntil>Date.now());
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenantA,approvalTaskId))[0]?.n,0);
+     const approvalHistory=page.getByRole("region",{name:"История автоматизации"});
+     const approvalRunLabel=approvalHistory.getByText("Правило: "+approvalRuleId+" · Версия: 1",{exact:true});
+     const findApprovalRun=async()=>{
+       await findRunByTask(approvalTaskId);
+       await approvalRunLabel.waitFor();
+     };
      await page.goto(dealReturnUrl.toString());
-     await page.getByRole("button",{name:"Одобрить запуск",exact:true}).waitFor();
+     await findApprovalRun();
+     await approvalRunLabel.locator("..").getByRole("button",{name:"Одобрить запуск",exact:true}).waitFor();
      await reloadDocument();
-     const approvalQueue=page.getByRole("region",{name:"История автоматизации"}).getByLabel("Ожидают моего согласования",{exact:true});
+     await findApprovalRun();
+     const approvalQueue=approvalHistory.getByLabel("Ожидают моего согласования",{exact:true});
+     const pendingQueueResponse=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(AutomationService.method.listAutomationRuns)
+       && response.request().method()==="POST");
      await approvalQueue.check();
-     await expect(page.getByRole("button",{name:"Одобрить запуск",exact:true})).toBeVisible();
+     assert.equal((await pendingQueueResponse).status(),200);
+     await expect(approvalRunLabel.locator("..").getByRole("button",{name:"Одобрить запуск",exact:true})).toBeVisible();
      await approvalQueue.uncheck();
      await navigate("automation?"+new URLSearchParams({ruleId:approvalRuleId,sourceId:approvalDealId,sourceType:String(AutomationTrigger.DEAL_CREATED),ruleVersion:"1"}).toString(),"Автоматизация");
      await expect(page.getByText("Открыт точный исходный запуск.",{exact:false})).toBeVisible();
@@ -852,6 +863,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await page.getByRole("heading",{name:"Ожидает срока",exact:true}).waitFor();
      // Exact-link approval must also disappear from the original filtered queue.
      await page.goto(dealReturnUrl.toString());
+     await findApprovalRun();
      await page.getByText("Готово к исполнению",{exact:true}).waitFor();
      const queueResponse=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(AutomationService.method.listAutomationRuns)
        && response.request().method()==="POST");
@@ -869,6 +881,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='activities.automation.approval.approve'",tenantA,approvalTaskId))[0]?.n,1);
      await page.goto(dealReturnUrl.toString());
      await page.getByRole("heading",{name:"Автоматизация",exact:true}).waitFor();
+     await findApprovalRun();
      await page.getByText(/Ожидание завершено/).first().waitFor();
      await page.getByText("Рабочий календарь ожидания: "+calendarId+" · Версия 1",{exact:true}).first().waitFor();
      const runDefinition=page.getByText("Правило: "+approvalRuleId+" · Версия: 1",{exact:true}).locator("..");
@@ -878,6 +891,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await publishedDefinition.getByText("Название задачи: "+approvalTitle,{exact:true}).waitFor();
      await publishedDefinition.getByText("Календарь: "+calendarId+" · v1",{exact:true}).waitFor();
      await reloadDocument();
+     await findApprovalRun();
      await runDefinition.getByRole("button",{name:"Показать версию правила",exact:true}).click();
      await publishedDefinition.getByText("Название задачи: "+approvalTitle,{exact:true}).waitFor();
      await runDefinition.getByText("Результаты проверки условий",{exact:true}).click();
