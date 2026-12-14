@@ -1537,9 +1537,9 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(repeat.body.observationId,ingested.body.observationId);
   assert.equal(repeat.body.receipt?.originalRequestId,ingested.body.receipt?.requestId);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.ingestEmailObservation,admin,{...ingest,body:"changed"})).status,400);
-  const observed=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{accountId:ingressAccount,observationId:ingested.body.observationId});
-  assert.equal(observed.body.body,ingest.body);
-  assert.equal(observed.body.attachments[0]?.sizeBytes,12n);
+  const ingressObservation=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{accountId:ingressAccount,observationId:ingested.body.observationId});
+  assert.equal(ingressObservation.body.body,ingest.body);
+  assert.equal(ingressObservation.body.attachments[0]?.sizeBytes,12n);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,admin,{accountId:ingressAccount,observationId:ingested.body.observationId})).status,403);
   const ingressReceipt=await fixtureRpc(dispatch,emailRpc.getEmailMutationReceipt,admin,{receiptIdempotencyKey:ingest.precondition.idempotencyKey});
   assert.equal(ingressReceipt.body.resourceId,ingested.body.observationId);
