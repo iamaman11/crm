@@ -20,7 +20,20 @@ type Values={workspaceName:string;formatLocale:string;homeSection:string;navigat
 const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:"",automationHistoryView:"",automationPaused:false,accountSections:[],accountFormFields:[],accountListViews:[],accountFields:[],processTextField:"",processNumberField:"",processNumberMin:undefined,processNumberMax:undefined,processTextMaxLength:undefined};
 const homeLabels:Record<string,string>={accounts:"Клиенты",workday:"Рабочий день",sales:"Сделки",tasks:"Задачи",service:"Обращения",projects:"Проекты","customer-success":"Успех клиентов",insights:"Аналитика бизнеса"};
 const navigationLabels:Record<string,string>={standard:"Стандартный",sales:"Продажи",service:"Сервис",operations:"Операции"};
-const readValues=(settings:Pick<WorkspaceSettings,"values">):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard",displayTimezone:settings.values.displayTimezone??"",automationHistoryView:settings.values.automationHistoryView??"",automationPaused:settings.values.automationPaused??false,accountSections:settings.values.accountSections,accountFormFields:settings.values.accountFormFields,accountFields:settings.values.accountFields.map(f=>({key:f.key,label:f.label,kind:f.kind,required:f.required,textMaxLength:f.textMaxLength,integerMin:f.integerMin,integerMax:f.integerMax})),processTextField:settings.values.processTextField??"",processNumberField:settings.values.processNumberField??"",processNumberMin:settings.values.processNumberMin,processNumberMax:settings.values.processNumberMax,processTextMaxLength:settings.values.processTextMaxLength}:defaults;
+// Draft values are plain initialization data, never a spread generated message.
+const readValues=(settings:Pick<WorkspaceSettings,"values">):Values=>{
+  const v=settings.values;
+  if(!v)return defaults;
+  return {workspaceName:v.workspaceName,formatLocale:v.formatLocale,homeSection:v.homeSection,
+    navigationProfile:v.navigationProfile||"standard",displayTimezone:v.displayTimezone??"",
+    automationHistoryView:v.automationHistoryView??"",automationPaused:v.automationPaused??false,
+    accountSections:v.accountSections.map(s=>({kind:s.kind,collapseWhenEmpty:s.collapseWhenEmpty})),
+    accountFormFields:v.accountFormFields.map(f=>({kind:f.kind,guidance:f.guidance})),
+    accountListViews:v.accountListViews.map(s=>({key:s.key,name:s.name,search:s.search,status:s.status})),
+    accountFields:v.accountFields.map(f=>({key:f.key,label:f.label,kind:f.kind,required:f.required,textMaxLength:f.textMaxLength,integerMin:f.integerMin,integerMax:f.integerMax})),
+    processTextField:v.processTextField??"",processNumberField:v.processNumberField??"",
+    processNumberMin:v.processNumberMin,processNumberMax:v.processNumberMax,processTextMaxLength:v.processTextMaxLength};
+};
 const historyViewLabels:Record<string,string>={"":"Все запуски",pending:"Незавершённые",errors:"С ошибками в истории",cancelled:"Отменённые",
   committed:"Подтверждённые",no_action:"Без действия",unknown_admissions:"С неизвестными исходами допусков",
   reconcile:"Требуется сверка квитанции",stopped:"Отказ или исчерпанный лимит"};

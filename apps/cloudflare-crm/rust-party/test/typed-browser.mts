@@ -4363,8 +4363,12 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Профиль навигации").selectOption("service");
        await workspaceForm.getByLabel("Стартовый раздел").selectOption("service");
        const beforeWorkspace=await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA);
+       checkpoint("W10 workspace plain typed draft edited with sections, forms, lists and schema");
+       const workspacePreviewResponse=page.waitForResponse(response=>matchesRpcPath(response,fixtureRpcPath(MemberService.method.previewWorkspaceSettings))&&response.request().method()==="POST");
        await workspaceForm.getByRole("button",{name:"Проверить влияние",exact:true}).click();
+       assert.equal((await workspacePreviewResponse).status(),200);
        await expect(workspaceForm.getByRole("status")).toContainText("Проверено без записи");
+       checkpoint("W10 workspace edited draft reached signed Rust preview");
        assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA),beforeWorkspace);
        await mutation(workspaceForm.getByRole("button",{name:"Опубликовать настройки",exact:true}),MemberService.method.publishWorkspaceSettings);
        await reloadDocument();

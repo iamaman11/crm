@@ -807,7 +807,9 @@ impl RunRow {
             if reason == ActionStopReason::RunBudgetExhausted
                 && action.effect_attempt_count >= action.attempt_limit
             {
-                return Ok(ActionPhase::Stopped(ActionStopReason::ActionBudgetExhausted));
+                return Ok(ActionPhase::Stopped(
+                    ActionStopReason::ActionBudgetExhausted,
+                ));
             }
             return Ok(ActionPhase::Stopped(reason));
         }
@@ -819,7 +821,9 @@ impl RunRow {
                         && admission.outcome == ActionAdmissionOutcome::InFlight
                 }))
         {
-            return Ok(ActionPhase::Stopped(ActionStopReason::ActionBudgetExhausted));
+            return Ok(ActionPhase::Stopped(
+                ActionStopReason::ActionBudgetExhausted,
+            ));
         }
         if !dependencies_confirmed || action.completion_pending == 1 {
             return Ok(ActionPhase::WaitingDependency);
