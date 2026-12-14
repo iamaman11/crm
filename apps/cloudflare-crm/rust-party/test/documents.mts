@@ -9,6 +9,7 @@ import {IdentityResolutionService,UnmergeLinkKind} from "../../../../packages/cl
 import {AccountService,AccountPartyRole} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import {MemberRole,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {InteractionKind,InteractionService} from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import type {MessageInitShape} from "@bufbuild/protobuf";
 import {ContractService} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
@@ -28,7 +29,7 @@ const pre=(expectedVersion:bigint)=>({...key(),expectedVersion});
 const rpc=DocumentService.method;
 const hash=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
 
-export async function verifyDocuments(f:Fixture,contractId:string,order:Order,proposalQuoteId:string){
+export async function verifyDocuments(f:Fixture&{jwt:(email:string)=>string;applyAttachmentDdl:()=>Promise<void>},contractId:string,order:Order,proposalQuoteId:string){
   const {dispatch,sql,admin,viewer,tenantB,accountId}=f;
   const quote=(await fixtureRpc(dispatch,QuoteService.method.getQuote,viewer,{quoteId:proposalQuoteId})).body.quote;
   // Proposal correction needs a still-approved, current quote that can
@@ -133,8 +134,11 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const otherAccount=(await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id<>? ORDER BY id LIMIT 1","tenant-a",accountId))[0]?.id;
   assert.ok(typeof otherAccount==="string");
   assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,{...attach,accountId:otherAccount,dealId:""})).status,404);
-  const otherDeal=(await sql("SELECT id FROM crm_sales_deal_records WHERE tenant=? AND account_id=? AND id<>? ORDER BY id LIMIT 1","tenant-a",accountId,buyerSource.dealId))[0]?.id;
-  assert.ok(typeof otherDeal==="string","C61 fixture must contain a second Deal of the same Account");
+  const otherDeal="c61-other-deal-"+randomUUID();
+  const createdOther=(await fixtureRpc(dispatch,DealService.method.createDeal,admin,{dealId:otherDeal,name:"C61 distinct Deal",accountId,
+    stage:{pipelineId:"pipeline.enterprise",stageId:"lead"},precondition:key()})).body;
+  assert.equal(createdOther.deal?.dealId,otherDeal);
+  assert.notEqual(otherDeal,buyerSource.dealId);
   assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,{...attach,dealId:otherDeal})).status,404);
   const attachmentChoices=async(dealId:string,selectedAccount=accountId)=>(await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
     accountId:selectedAccount,attachmentDealId:dealId,discoveryQuery:winner.documentId,page:{pageSize:10}
@@ -144,6 +148,31 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.deepEqual(await attachmentChoices(otherDeal),[]);
   assert.deepEqual(await attachmentChoices("",otherAccount),[]);
   assert.equal((await fixtureRpcError(dispatch,rpc.listDocuments,viewer,{attachmentDealId:"",page:{pageSize:10}})).status,400);
+  // 0094 adds only the lineage view and insert guard. Exercise those exact
+  // DDL statements over real existing owner rows, preserving original bytes,
+  // ordinary Interaction state, receipts and audit. Only the local test DB
+  // reconstructs the pre-0094 schema; no production migration is rewritten.
+  const legacy={...attach,interactionId:"c61-legacy-"+randomUUID(),text:"Ordinary immutable pre-attachment interaction",documents:[],precondition:key()};
+  const legacyMade=(await fixtureRpc(dispatch,interactions.createInteraction,admin,legacy)).body;
+  assert.equal(legacyMade.interaction?.documents.length,0);
+  const legacySnapshot=async()=>({
+    interactions:await sql("SELECT * FROM crm_activity_interactions WHERE tenant=? ORDER BY id","tenant-a"),
+    receipts:await sql("SELECT * FROM crm_activity_interaction_receipts WHERE tenant=? ORDER BY key","tenant-a"),
+    documents:await sql("SELECT * FROM crm_document_events WHERE tenant=? ORDER BY document_id,version","tenant-a"),
+    audits:await sql("SELECT * FROM crm_audit WHERE tenant_id=? AND subject_id IN (?,?) ORDER BY id","tenant-a",legacy.interactionId!,winner.documentId)
+  });
+  const beforeMigration=await legacySnapshot();
+  assert.ok(beforeMigration.interactions.length>0&&beforeMigration.receipts.length>0&&beforeMigration.documents.length>0&&beforeMigration.audits.length>0);
+  await f.applyAttachmentDdl();
+  assert.deepEqual(await legacySnapshot(),beforeMigration);
+  const legacyReplay=(await fixtureRpc(dispatch,interactions.createInteraction,admin,legacy)).body;
+  assert.equal(legacyReplay.receipt?.replayed,true);
+  assert.equal(legacyReplay.receipt?.originalRequestId,legacyMade.receipt?.requestId);
+  assert.deepEqual(legacyReplay.interaction,legacyMade.interaction);
+  assert.deepEqual(await attachmentChoices(buyerSource.dealId),[winner.documentId]);
+  assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,attachmentSelection)).body.sha256,initialFile.sha256);
+  assert.deepEqual(await legacySnapshot(),beforeMigration);
+  console.log(JSON.stringify({event:"crm.wave10.c61-populated-ddl",result:"PASS",source_sha:f.sourceSha,original_ddl:true,preexisting_owner_rows:true,unchanged_receipts:true,unchanged_artifact:true}));
   await sql("CREATE TRIGGER fixture_interaction_document_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.subject_id='"+attachedId+"' AND NEW.action='activities.interaction.recorded' BEGIN SELECT RAISE(ABORT,'FIXTURE_INTERACTION_DOCUMENT_AUDIT_ABORT'); END");
   try{
     assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,attach)).status,503);
@@ -170,6 +199,31 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{...linkedDownload,version:1n})).status,404);
   assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{...linkedDownload,interactionId:randomUUID()})).status,404);
   const freshAttachment=()=>({...attach,interactionId:"document-interaction-"+randomUUID(),precondition:key()});
+  // The same signed employee session must lose access immediately when its
+  // original membership owner revokes the permission; no cached attachment
+  // link or fresh mutation can bypass this current authority check.
+  const members=MemberService.method;
+  const readerEmail="c61-reader-"+randomUUID()+"@example.test";
+  const readerJwt=f.jwt(readerEmail);
+  await fixtureRpc(dispatch,members.provisionMember,admin,{email:readerEmail,role:MemberRole.VIEWER,precondition:key()});
+  assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,readerJwt,linkedDownload)).body.sha256,initialFile.sha256);
+  await fixtureRpc(dispatch,members.updateMember,admin,{email:readerEmail,active:false,precondition:pre(1n)});
+  assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,readerJwt,linkedDownload)).status,401);
+  assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,readerJwt,attachmentSelection)).status,401);
+  assert.equal((await fixtureRpcError(dispatch,interactions.getInteraction,readerJwt,{interactionId:attachedId})).status,401);
+  const authorEmail="c61-author-"+randomUUID()+"@example.test";
+  const authorJwt=f.jwt(authorEmail);
+  await fixtureRpc(dispatch,members.provisionMember,admin,{email:authorEmail,role:MemberRole.ADMIN,precondition:key()});
+  const authorIntent=freshAttachment();
+  const authorMade=(await fixtureRpc(dispatch,interactions.createInteraction,authorJwt,authorIntent)).body;
+  assert.equal(authorMade.receipt?.resourceVersion,1n);
+  await fixtureRpc(dispatch,members.updateMember,admin,{email:authorEmail,active:false,precondition:pre(1n)});
+  const deniedIntent=freshAttachment();
+  assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,authorJwt,deniedIntent)).status,401);
+  assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,authorJwt,authorIntent)).status,401);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_interactions WHERE tenant=? AND id=?","tenant-a",deniedIntent.interactionId),[{n:0}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_interaction_receipts WHERE tenant=? AND key=?","tenant-a",deniedIntent.precondition.idempotencyKey),[{n:0}]);
+  assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,linkedDownload)).body.sha256,initialFile.sha256);
   // Actual browser creation via the server-filtered selector, followed by
   // independent Viewer reloads and hashing the downloaded file bytes.
   const attachmentBrowser=await chromium.launch({headless:true});
@@ -412,7 +466,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal(historical.sha256,initialFile.sha256);
   assert.equal(historical.currentStatus,DocumentStatus.VOID);
   assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,linkedDownload)).body.sha256,initialFile.sha256);
-  console.log(JSON.stringify({event:"crm.wave10.c61-interaction-document",result:"PASS",source_sha:f.sourceSha,exact_hash:true,original_receipt:true,atomic_rollback:true,role_tenant:true,quarantine:true,retention:true,historical_version:true}));
+  console.log(JSON.stringify({event:"crm.wave10.c61-interaction-document",result:"PASS",source_sha:f.sourceSha,exact_hash:true,original_receipt:true,atomic_rollback:true,role_tenant:true,revoked_reader_and_author:true,quarantine:true,retention:true,historical_version:true}));
   const loser=candidates.find(c=>c.documentId!==winner.documentId);assert.ok(loser);
   assert.equal((await fixtureRpcError(dispatch,rpc.issueDocument,admin,loser)).status,409,"voided invoice requires a linked correction");
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getDocument,admin,{documentId:winner.documentId})).body.document,voided);

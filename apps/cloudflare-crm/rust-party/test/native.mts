@@ -1,5 +1,6 @@
 // Full generated binary Connect contract and actual React against signed workerd/D1.
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {verifyPartyNameQuality} from "./data-quality.mts";
 import {verifyDataQualityStewardship,verifyDataQualityBrowser} from "./data-quality-stewardship.mts";
 import {verifyKnowledge} from "./knowledge.mts";
@@ -384,7 +385,20 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    deal:commercialUpgradeSeed.deal,catalogItem:commercialUpgradeSeed.catalogItem
  });
  const {contractFixtureId,legacyPaymentDocumentId}=await verifyContracts({
-   dispatch:rpcFetch,sql,admin,viewer,tenantB,buyer:jwt("native-buyer@example.test"),
+   dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,buyer:jwt("native-buyer@example.test"),
+   applyAttachmentDdl:async()=>{
+     // Exact additive 0094 DDL in the isolated populated native D1. Both
+     // objects are replaced atomically; the migration ledger stays intact.
+     const ddl=readFileSync(new URL("../../migrations/0094_wave10_interaction_documents.sql",import.meta.url),"utf8");
+     const cut=ddl.indexOf("CREATE TRIGGER crm_activity_interaction_document_guard");
+     assert.ok(cut>0);
+     await batch([
+       statement("DROP TRIGGER crm_activity_interaction_document_guard"),
+       statement("DROP VIEW crm_activity_document_sources"),
+       statement(ddl.slice(0,cut).trim()),
+       statement(ddl.slice(cut).trim())
+     ]);
+   },
    buyerTwo:jwt("native-buyer-two@example.test"),
    buyerOrderId:settlementOrderId,buyerGrantId:orderQuoteFixture.buyerGrantId,
    accountId:quoteAccountId,base,sourceSha

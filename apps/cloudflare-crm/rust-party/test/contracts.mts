@@ -13,6 +13,7 @@ type Fixture={
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
   admin:string;viewer:string;tenantB:string;buyer:string;buyerTwo:string;buyerOrderId:string;buyerGrantId:string;accountId:string;base:string;sourceSha:string;
+  jwt:(email:string)=>string;applyAttachmentDdl:()=>Promise<void>;
 };
 const key=()=>({idempotencyKey:"contracts-"+randomUUID()});
 const pre=(expectedVersion:bigint)=>({...key(),expectedVersion});
