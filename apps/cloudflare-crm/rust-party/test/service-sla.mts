@@ -7,6 +7,7 @@ import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/ac
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {CasePriority,CaseService,SlaService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import type {GetCaseSlaResponse} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {BrowserSql} from "./browser-boundaries.mts";
@@ -292,7 +293,7 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB,runSch
       assert.equal(current?.assigneeIdentity,identity);
       assert.equal(confirmedEffect.escalateSla?.clock,AutomationSlaClock.FIRST_RESPONSE);
     }
-    const proof=(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:id,receiptIdempotencyKey:confirmedEffect.taskId})).body;
+    const proof:GetCaseSlaResponse=(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:id,receiptIdempotencyKey:confirmedEffect.taskId})).body;
     assert.equal(proof.snapshot?.version,2n);
     assert.equal(proof.confirmedMutation?.originalRequestId,confirmedEffect.confirmedRequestId);
     assert.equal(proof.snapshot?.policy?.policyId,id===resolutionCase?autoDestination.policyId:autoNormal.policyId);
