@@ -31,7 +31,7 @@ BEGIN
  OR json_extract(n.value,'$.approve_quote.quote_version')<json_extract(n.value,'$.approve_quote.quote_revision')
  OR json_extract(n.value,'$.approve_quote.quote_version')>=9223372036854775807
  OR json_type(n.value,'$.approval_policy') IS NOT 'object'
- OR COALESCE(json_extract(n.value,'$.approval_policy.mode'),'none') NOT IN ('single','serial','parallel')));
+ OR COALESCE(json_extract(n.value,'$.approval_policy.mode'),'none') NOT IN ('single','serial','parallel'))));
  SELECT RAISE(ABORT,'AUTOMATION_QUOTE_DEFINITION_INVALID') WHERE EXISTS(
  SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE json_extract(n.value,'$.kind')='approve_quote' AND (
  COALESCE(json_extract(n.value,'$.subject'),'')<>''
@@ -88,7 +88,7 @@ BEGIN
  OR json_extract(n.value,'$.approve_quote.quote_version')<json_extract(n.value,'$.approve_quote.quote_revision')
  OR json_extract(n.value,'$.approve_quote.quote_version')>=9223372036854775807
  OR json_type(n.value,'$.approval_policy') IS NOT 'object'
- OR COALESCE(json_extract(n.value,'$.approval_policy.mode'),'none') NOT IN ('single','serial','parallel')));
+ OR COALESCE(json_extract(n.value,'$.approval_policy.mode'),'none') NOT IN ('single','serial','parallel'))));
  SELECT RAISE(ABORT,'AUTOMATION_QUOTE_DEFINITION_INVALID') WHERE EXISTS(
  SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE json_extract(n.value,'$.kind')='approve_quote' AND (
  COALESCE(json_extract(n.value,'$.subject'),'')<>''
