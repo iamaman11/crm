@@ -16,6 +16,12 @@ import {downloadCsv} from "./downloadCsv";
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Определения различаются. Сравнение полей показывает только отображаемые изменения.":["Definitions differ. The field comparison shows only displayed changes.","Definicje różnią się. Porównanie pól pokazuje tylko wyświetlane zmiany."],
+  "Точное совпадение не подтверждено: контрольная сумма недоступна.":["Exact equality is unconfirmed: the digest is unavailable.","Dokładna zgodność niepotwierdzona: suma kontrolna jest niedostępna."],
+  "Контрольная сумма определения":["Definition digest","Suma kontrolna definicji"],
+  "Без условий":["No conditions","Bez warunków"],
+  "И":["AND","I"],
+  "ИЛИ":["OR","LUB"],
   "Показать версию правила":["Show rule revision","Pokaż wersję reguły"],
   "Скрыть версию правила":["Hide rule revision","Ukryj wersję reguły"],
   "Опубликованная версия {n}":["Published revision {n}","Opublikowana wersja {n}"],
@@ -1199,45 +1205,64 @@ function metadataDescription(rule:AutomationRule):string{
     metadata.numberLabel?metadata.numberLabel+": "+(metadata.numberValue?.toString()??"—"):"",
     "v"+metadata.workspaceVersion.toString()].filter(Boolean).join(" · ");
 }
-function revisionFields(rule:AutomationRule):[string,string][] {
+function revisionFields(rule:AutomationRule,locale:string):[string,string][] {
+  const tr=(source:string)=>processText(locale,source);
+  const inherit=tr("Как в правиле");
   const conditions=rule.conditions?.anyOf.map(group=>
-    (group.source?"["+sourceLabel(group.source)+"] ":"")+group.allOf.map(predicate=>
-    conditionDescription(predicate.field,predicate.operator,predicate.textOperand??predicate.integerOperand?.toString()??"",predicate.negate)).join(" И ")+(group.taskAction?" → "+(group.taskAction.subject||"Как в правиле")+" / "+(group.taskAction.priority?actionPriorityLabel(group.taskAction.priority):"Как в правиле")+" / "+(group.taskAction.dueAfterSeconds>0n?group.taskAction.dueAfterSeconds.toString():"Как в правиле"):"")).join(" ИЛИ ")??"Без условий";
+    (group.source?"["+sourceLabel(group.source,locale)+"] ":"")+group.allOf.map(predicate=>
+    conditionDescription(predicate.field,predicate.operator,predicate.textOperand??predicate.integerOperand?.toString()??"",predicate.negate,locale)).join(" "+tr("И")+" ")+(group.taskAction?" → "+(group.taskAction.subject||inherit)+" / "+(group.taskAction.priority?tr(actionPriorityLabel(group.taskAction.priority)):inherit)+" / "+(group.taskAction.dueAfterSeconds>0n?group.taskAction.dueAfterSeconds.toString():inherit):"")).join(" "+tr("ИЛИ")+" ")??tr("Без условий");
   const approval=rule.approvalPolicy;
   return [
-    ["Событие",triggerLabel(rule.trigger)],
+    ["Событие",tr(triggerLabel(rule.trigger))],
     ["Название задачи",rule.taskSubject],
     ["Поля процесса",metadataDescription(rule)],
     ["Шаблон действия",rule.actionSourceRuleId?rule.actionSourceRuleId+" v"+rule.actionSourceVersion.toString():"—"],
-    ["Приоритет создаваемой задачи",actionPriorityLabel(rule.taskPriority)],
-    ["Ответственный",rule.ownerTeamId?"Команда: "+rule.ownerTeamId:rule.assigneeEmail],
-    ["Активность",rule.retired?"Выведено из эксплуатации":rule.enabled?"Активно":"Отключено"],
+    ["Приоритет создаваемой задачи",tr(actionPriorityLabel(rule.taskPriority))],
+    ["Ответственный",rule.ownerTeamId?tr("Команда")+": "+rule.ownerTeamId:rule.assigneeEmail],
+    ["Активность",tr(rule.retired?"Выведено из эксплуатации":rule.enabled?"Активно":"Отключено")],
+    ["Создавать основную задачу",tr(rule.omitPrimaryTask?"Процесс без создания основной задачи":"Создавать основную задачу")],
     ["Срок задачи",rule.dueAfterSeconds.toString()],
     ["Напоминание",rule.reminderAfterSeconds.toString()],
     ["Ожидание",rule.waitAfterSeconds.toString()],
     ["Порог просрочки (секунды после срока)",rule.overdueGraceSeconds.toString()],
     ["Календарь ожидания",rule.waitCalendarId?rule.waitCalendarId+" v"+rule.waitCalendarVersion.toString():"UTC"],
     ["Повторы",rule.retryAttemptLimit.toString()+" / "+rule.retryDelaySeconds.toString()],
-    ["Расписание",rule.trigger===AutomationTrigger.SCHEDULE_DUE?scheduleDescription(rule):"—"],
+    ["Расписание",rule.trigger===AutomationTrigger.SCHEDULE_DUE?scheduleDescription(rule,locale):"—"],
     ["Клиент импорта",rule.importAccountId||"—"],
     ["Условия",conditions],
     ["Граф черновика",rule.draftActions.map(node=>
-      node.key+" ["+node.dependsOn.join(", ")+"] "+(taskOperationLabel(node.kind)+" · ")+JSON.stringify(node.subject)+" · "+
-      (node.priority?actionPriorityLabel(node.priority):"Как в правиле")+" · "+
-      (node.dueAfterSeconds>0n?node.dueAfterSeconds.toString()+" сек.":"Как в правиле")+" · "+
-      (node.waitForCompletion?(node.completionJoinAny?"Достаточно завершения любой предыдущей задачи":"Ждать завершения предыдущих задач")+" · ":"")+
-      (node.startAfterSeconds>0n?"Начало действия (секунды от запуска): "+node.startAfterSeconds.toString()+" · ":"")+
-      "Ответственный действия: "+(node.ownerTeamId||node.assigneeEmail||"Как в правиле")+" · "+
-      "Напоминание: "+(node.reminderAfterSeconds===undefined?"Как в правиле":node.reminderAfterSeconds.toString()+" сек.")+" · "+
-      (node.retryDelaySeconds>0n?node.retryDelaySeconds.toString()+" сек.":"Как в правиле")+" · "+
-      (node.retryAttemptLimit>0n?node.retryAttemptLimit.toString():"Как в правиле")+
-      (node.approvalPolicy?" · "+[approvalModeLabel(node.approvalPolicy.mode),node.approvalPolicy.firstApprover,node.approvalPolicy.secondApprover,
-        node.approvalPolicy.delaySeconds.toString(),node.approvalPolicy.expirySeconds.toString(),node.approvalPolicy.joinAny,
+      node.key+" ["+node.dependsOn.join(", ")+"] "+(tr(taskOperationLabel(node.kind))+" · ")+JSON.stringify(node.subject)+" · "+
+      (node.kind!==AutomationActionKind.CREATE_TASK&&node.kind!==AutomationActionKind.UNSPECIFIED?tr("Целевая задача действия")+": "+(node.existingTask?node.existingTask.taskId+" v"+node.existingTask.version.toString():node.targetActionKey==="source-task"?tr("Исходная задача процесса"):node.targetActionKey||tr("Основная задача"))+" · ":"")+
+      (node.descriptionPatch!==undefined?tr("Изменить описание")+": "+JSON.stringify(node.descriptionPatch)+" · ":"")+
+      (node.clearDue?tr("Очистить срок")+" · ":"")+
+      (node.priority?tr(actionPriorityLabel(node.priority)):inherit)+" · "+
+      (node.dueAfterSeconds>0n?node.dueAfterSeconds.toString()+" "+tr("сек."):inherit)+" · "+
+      (node.waitForCompletion?tr(node.completionJoinAny?"Достаточно завершения любой предыдущей задачи":"Ждать завершения предыдущих задач")+" · ":"")+
+      (node.startAfterSeconds>0n?tr("Начало действия (секунды от запуска)")+": "+node.startAfterSeconds.toString()+" · ":"")+
+      tr("Ответственный действия")+": "+(node.ownerTeamId?tr("Команда")+": "+node.ownerTeamId:node.assigneeEmail||inherit)+" · "+
+      tr("Напоминание")+": "+(node.reminderAfterSeconds===undefined?inherit:node.reminderAfterSeconds.toString()+" "+tr("сек."))+" · "+
+      (node.retryDelaySeconds>0n?node.retryDelaySeconds.toString()+" "+tr("сек."):inherit)+" · "+
+      (node.retryAttemptLimit>0n?node.retryAttemptLimit.toString():inherit)+
+      (node.approvalPolicy?" · "+[tr(approvalModeLabel(node.approvalPolicy.mode)),node.approvalPolicy.firstApprover,node.approvalPolicy.secondApprover,
+        node.approvalPolicy.delaySeconds.toString(),node.approvalPolicy.expirySeconds.toString(),tr(node.approvalPolicy.joinAny?"Достаточно одного одобрения":"Все требуемые решения"),
         node.approvalPolicy.escalationSlot.toString(),node.approvalPolicy.escalationApprover,node.approvalPolicy.escalationAfterSeconds.toString()].join(" / "):"")).join("; ")||"—"],
-    ["Согласование",approval?[approvalModeLabel(approval.mode),approval.firstApprover,approval.secondApprover,
-      approval.joinAny?"Любой":"Все",approval.delaySeconds.toString(),approval.expirySeconds.toString(),
-      approval.escalationSlot.toString(),approval.escalationApprover,approval.escalationAfterSeconds.toString()].join(" · "):"Без согласования"]
+    ["Согласование",approval?[tr(approvalModeLabel(approval.mode)),approval.firstApprover,approval.secondApprover,
+      tr(approval.joinAny?"Достаточно одного одобрения":"Все требуемые решения"),approval.delaySeconds.toString(),approval.expirySeconds.toString(),
+      approval.escalationSlot.toString(),approval.escalationApprover,approval.escalationAfterSeconds.toString()].join(" · "):tr("Без согласования")]
   ];
+}
+function RevisionDifferences({previous,current,locale,matchLabel}:{previous:AutomationRule;current:AutomationRule;locale:string;matchLabel:string}) {
+  const tr=(source:string)=>processText(locale,source);
+  const before=new Map(revisionFields(previous,locale));
+  const changes=revisionFields(current,locale).filter(([name,value])=>before.get(name)!==value);
+  const comparable=!!previous.definitionDigest&&!!current.definitionDigest;
+  if(comparable&&previous.definitionDigest===current.definitionDigest)return <p>{tr(matchLabel)}</p>;
+  return <>
+    <p>{tr(comparable?"Определения различаются. Сравнение полей показывает только отображаемые изменения.":"Точное совпадение не подтверждено: контрольная сумма недоступна.")}</p>
+    <dl>{changes.map(([name,value])=><div key={name}><dt>{tr(name)}</dt><dd>{before.get(name)} → {value}</dd></div>)}
+      <div><dt>{tr("Контрольная сумма определения")}</dt><dd style={{overflowWrap:"anywhere"}}><code>{previous.definitionDigest||"—"}</code> → <code>{current.definitionDigest||"—"}</code></dd></div>
+    </dl>
+  </>;
 }
 function RuleRevisionComparison({current,canWrite,pending,onRestore,onClone,locale}:{current:AutomationRule;locale:string;
   canWrite:boolean;pending:boolean;onRestore:(revision:AutomationRule)=>void;onClone:(revision:AutomationRule)=>void}) {
@@ -1261,9 +1286,6 @@ function RuleRevisionPicker({current,canWrite,pending,onRestore,onClone,locale}:
   },[current.ruleId,version,valid]));
   const historical=query.data;
   const comparable=valid&&historical?.version===BigInt(version)&&historical.ruleId===current.ruleId?historical:undefined;
-  const fields=comparable?revisionFields(comparable):[];
-  const previous=new Map(fields);
-  const changes=revisionFields(current).filter(([name,value])=>previous.get(name)!==value);
   return <>
     <TextField label={tr("Номер версии для сравнения")} type="number" value={version}
       onChange={event=>setVersion(event.target.value)}/>
@@ -1271,8 +1293,7 @@ function RuleRevisionPicker({current,canWrite,pending,onRestore,onClone,locale}:
     <QueryNotice query={query}/>
     {comparable&&<>
       <p>{tr("Версия {old} → текущая {next}",{old:comparable.version.toString(),next:current.version.toString()})}</p>
-      {changes.length===0?<p>{tr("Настройки совпадают.")}</p>:<dl>{changes.map(([name,value])=>
-        <div key={name}><dt>{tr(name)}</dt><dd>{previous.get(name)} → {value}</dd></div>)}</dl>}
+      <RevisionDifferences previous={comparable} current={current} locale={locale} matchLabel="Настройки совпадают."/>
       {canWrite&&<>
         <Button variant="secondary" disabled={pending||query.busy}
           onClick={()=>onClone(comparable)}>{tr("Клонировать версию")}</Button>{" "}
@@ -1305,8 +1326,6 @@ function DraftHistoryPicker({latest,pending,onRestore,locale}:{latest:SavedDraft
   },[ruleId,version,valid]));
   const historical=valid&&query.data?.draftVersion===BigInt(version)&&query.data.candidate?.ruleId===ruleId?query.data:undefined;
   const candidate=historical?.candidate;
-  const previous=new Map(candidate?revisionFields(candidate):[]);
-  const changes=latest.candidate?revisionFields(latest.candidate).filter(([name,value])=>previous.get(name)!==value):[];
   return <>
     <TextField label={tr("Номер сохранённого черновика")} type="number" value={version} onChange={event=>setVersion(event.target.value)}/>
     {!valid&&<p role="alert">{tr("Укажите версию черновика от 1 до {n}.",{n:latest.draftVersion.toString()})}</p>}
@@ -1314,8 +1333,7 @@ function DraftHistoryPicker({latest,pending,onRestore,locale}:{latest:SavedDraft
     {historical&&candidate&&<>
       <p>{tr("Черновик {old} → последний {next}",{old:historical.draftVersion.toString(),next:latest.draftVersion.toString()})} · {historical.savedBy}</p>
       <p>{tr("Основа выбранного черновика: {old} · действующая публикация: {next}",{old:historical.baseVersion.toString(),next:latest.currentPublishedVersion.toString()})}</p>
-      {changes.length===0?<p>{tr("Настройки черновиков совпадают.")}</p>:<dl>{changes.map(([name,value])=>
-        <div key={name}><dt>{tr(name)}</dt><dd>{previous.get(name)} → {value}</dd></div>)}</dl>}
+      {latest.candidate&&<RevisionDifferences previous={candidate} current={latest.candidate} locale={locale} matchLabel="Настройки черновиков совпадают."/>}
       {!latest.currentRetired&&historical.draftVersion!==latest.draftVersion&&<Button variant="secondary" disabled={pending||query.busy}
         onClick={()=>onRestore(candidate)}>{tr("Восстановить черновик в редакторе")}</Button>}
       <p>{tr(latest.currentRetired?"Правило нельзя снова активировать. История сохраняется; для новой работы создайте клон.":"Просмотр не меняет историю. Восстановление подготавливает значения на текущей основе; сохранение создаёт новую ревизию с проверкой последней версии черновика.")}</p>
@@ -2900,9 +2918,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
             <p>{validation.candidate.omitPrimaryTask?tr("Процесс без создания основной задачи"):tr("Действие: создать задачу")} · {validation.candidate.taskSubject}{!validation.candidate.omitPrimaryTask&&" · "+(validation.candidate.ownerTeamId?tr("Команда")+": "+validation.candidate.ownerTeamId:validation.candidate.assigneeEmail)}</p>
             <p>{tr("Групп условий: {count} · Ожидание: {seconds} сек.",{count:String(validation.candidate.conditions?.anyOf.length??0),seconds:validation.candidate.waitAfterSeconds.toString()})}</p>
             <DefinitionDependencies rule={validation.candidate} locale={locale}/>
-            {validation.current&&<dl>{revisionFields(validation.candidate).filter(([name,value])=>
-              new Map(revisionFields(validation.current!)).get(name)!==value).map(([name,value])=>
-              <div key={name}><dt>{tr(name)}</dt><dd>{new Map(revisionFields(validation.current!)).get(name)} → {value}</dd></div>)}</dl>}
+            {validation.current&&<RevisionDifferences previous={validation.current} current={validation.candidate} locale={locale} matchLabel="Настройки совпадают."/>}
             <p>{tr("Публикация повторно проверит исходную версию и зависимости. Тест события выполняется отдельно.")}</p>
           </section>}
         </form>

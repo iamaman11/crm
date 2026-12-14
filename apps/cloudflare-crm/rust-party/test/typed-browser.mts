@@ -4595,6 +4595,16 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await localizedRule.getByRole("button",{name:"Porównaj wersje",exact:true}).click();
        await expect(localizedRule.getByLabel("Numer wersji do porównania",{exact:true})).toBeVisible();
        await expect(localizedRule.getByText("Ustawienia są zgodne.",{exact:true})).toBeVisible();
+       await localizedRule.getByRole("button",{name:"Edytuj",exact:true}).click();
+       const localizedEdit=page.getByRole("form",{name:"Edycja reguły",exact:true});
+       await localizedEdit.getByLabel("Priorytet tworzonego zadania",{exact:true}).selectOption({label:"Niski priorytet"});
+       await mutation(localizedEdit.getByRole("button",{name:"Zapisz nową wersję",exact:true}),AutomationService.method.putAutomationRule);
+       await reloadDocument();
+       await localizedRule.getByRole("button",{name:"Porównaj wersje",exact:true}).click();
+       await expect(localizedRule.getByLabel("Numer wersji do porównania",{exact:true})).toHaveValue("1");
+       await expect(localizedRule.getByText("Wysoki priorytet → Niski priorytet",{exact:true})).toBeVisible();
+       await expect(localizedRule.getByText("Suma kontrolna definicji",{exact:true})).toBeVisible();
+       await expect(localizedRule.getByText("Ustawienia są zgodne.",{exact:true})).toHaveCount(0);
        assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?",tenantA,localizedRuleId))[0]?.n,0);
        await page.goto(base+"/#automation?"+new URLSearchParams({ruleId:localizedRuleId}));
        await expect(page.getByRole("region",{name:"Reguła "+localizedRuleId,exact:true})).toContainText("Kod procesu: BROWSER-42");
