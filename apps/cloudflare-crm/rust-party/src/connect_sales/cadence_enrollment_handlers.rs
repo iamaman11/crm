@@ -126,7 +126,9 @@ fn parse_followup_source(value: &wire::CadenceFollowupSource) -> Outcome<owner::
             playbook_version: risk.playbook_version,
             snapshot_id: risk.snapshot_id.clone(),
         }),
-        None => Err(ConnectError::invalid_argument("SALES_CADENCE_SOURCE_REQUIRED")),
+        None => Err(ConnectError::invalid_argument(
+            "SALES_CADENCE_SOURCE_REQUIRED",
+        )),
     }
 }
 
@@ -135,15 +137,31 @@ fn followup_wire(raw: &str) -> Outcome<wire::CadenceFollowupEvidence> {
     let value: owner::FollowupEvidence = serde_json::from_str(raw)
         .map_err(|_| ConnectError::internal("SALES_CADENCE_SOURCE_DECODE_FAILED"))?;
     let source = match value.source {
-        owner::FollowupSource::SupportCase { case_id, case_version } => {
-            Source::SupportCase(wire::CadenceCaseSource { case_id, case_version, ..Default::default() })
-        }
-        owner::FollowupSource::RiskEvaluation { playbook_id, playbook_version, snapshot_id } => {
-            Source::RiskEvaluation(wire::CadenceRiskSource { playbook_id, playbook_version, snapshot_id, ..Default::default() })
-        }
+        owner::FollowupSource::SupportCase {
+            case_id,
+            case_version,
+        } => Source::SupportCase(wire::CadenceCaseSource {
+            case_id,
+            case_version,
+            ..Default::default()
+        }),
+        owner::FollowupSource::RiskEvaluation {
+            playbook_id,
+            playbook_version,
+            snapshot_id,
+        } => Source::RiskEvaluation(wire::CadenceRiskSource {
+            playbook_id,
+            playbook_version,
+            snapshot_id,
+            ..Default::default()
+        }),
     };
     Ok(wire::CadenceFollowupEvidence {
-        source: Some(wire::CadenceFollowupSource { source: Some(source), ..Default::default() }).into(),
+        source: Some(wire::CadenceFollowupSource {
+            source: Some(source),
+            ..Default::default()
+        })
+        .into(),
         original_request_id: value.original_request_id,
         task_id: value.task_id,
         task_version: value.task_version,
@@ -232,7 +250,12 @@ fn projection(row: owner::Row) -> Outcome<wire::CadenceParticipation> {
         last_task_id: row.last_task_id,
         last_task_request_id: row.last_task_request_id,
         outcome_code: row.outcome_code,
-        followup_evidence: row.followup_evidence.as_deref().map(followup_wire).transpose()?.into(),
+        followup_evidence: row
+            .followup_evidence
+            .as_deref()
+            .map(followup_wire)
+            .transpose()?
+            .into(),
         ..Default::default()
     })
 }

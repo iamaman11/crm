@@ -1605,11 +1605,18 @@ pub(super) fn normalize_task_nodes(
             .into_iter()
             .cloned()
             .collect::<Vec<_>>();
-    if ordered.iter().any(|node| matches!(
-        node.escalate_sla.as_ref(),
-        Some(crm_activities::automation::SlaEscalationDefinition::Policy(_))
-    )) && (!input.omit_primary_task || ordered.len() != 1 || conditions.is_some()) {
-        return Err(invalid("ACTIVITIES_AUTOMATION_SLA_POLICY_REQUIRES_STANDALONE_RULE"));
+    if ordered.iter().any(|node| {
+        matches!(
+            node.escalate_sla.as_ref(),
+            Some(crm_activities::automation::SlaEscalationDefinition::Policy(
+                _
+            ))
+        )
+    }) && (!input.omit_primary_task || ordered.len() != 1 || conditions.is_some())
+    {
+        return Err(invalid(
+            "ACTIVITIES_AUTOMATION_SLA_POLICY_REQUIRES_STANDALONE_RULE",
+        ));
     }
     for node in &mut ordered {
         node.depends_on.sort_unstable();
@@ -3221,7 +3228,8 @@ async fn validate_existing_targets(
             }
         }
         if let Some(escalate) = &node.escalate_sla {
-            if input.trigger != "schedule_due" || input.schedule_account_id != escalate.account_id() {
+            if input.trigger != "schedule_due" || input.schedule_account_id != escalate.account_id()
+            {
                 return Err(invalid(
                     "ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED",
                 ));
@@ -3239,7 +3247,9 @@ async fn validate_existing_targets(
         }
         if let Some(enroll) = &node.enroll_cadence {
             if (input.trigger == "health_threshold_crossed") != enroll.risk_playbook.is_some() {
-                return Err(invalid("ACTIVITIES_AUTOMATION_CADENCE_RISK_PLAYBOOK_REQUIRED"));
+                return Err(invalid(
+                    "ACTIVITIES_AUTOMATION_CADENCE_RISK_PLAYBOOK_REQUIRED",
+                ));
             }
             let scoped = match input.trigger.as_str() {
                 "schedule_due" => input.schedule_account_id == enroll.account_id,
@@ -3357,7 +3367,9 @@ pub(super) async fn bind_sla_policy(
     }
     for node in nodes {
         if let Some(SlaEscalationDefinition::Policy(policy)) = &node.escalate_sla {
-            if let Some(action) = super::support_sla::select_automation_case(db, tenant, policy).await? {
+            if let Some(action) =
+                super::support_sla::select_automation_case(db, tenant, policy).await?
+            {
                 node.escalate_sla = Some(SlaEscalationDefinition::Exact(action));
             } else {
                 plan.condition_outcome = ConditionOutcome::False;

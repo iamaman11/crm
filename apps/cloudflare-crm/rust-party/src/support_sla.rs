@@ -1090,18 +1090,32 @@ pub(super) async fn select_automation_case(
     db: &D1Database,
     tenant: &str,
     rule: &crm_activities::automation::SlaPolicyEscalation,
-) -> std::result::Result<Option<crm_activities::automation::EscalateSlaAction>, connectrpc::ConnectError> {
-    use crm_activities::automation::{SlaEscalationClock as C, SlaEscalationPriority as P, SlaEscalationTarget as T};
-    let unavailable =
-        || connectrpc::ConnectError::unavailable("SUPPORT_SLA_STORAGE_UNAVAILABLE");
+) -> std::result::Result<
+    Option<crm_activities::automation::EscalateSlaAction>,
+    connectrpc::ConnectError,
+> {
+    use crm_activities::automation::{
+        SlaEscalationClock as C, SlaEscalationPriority as P, SlaEscalationTarget as T,
+    };
+    let unavailable = || connectrpc::ConnectError::unavailable("SUPPORT_SLA_STORAGE_UNAVAILABLE");
     let (due, state, clock) = match rule.clock {
-        C::FirstResponse => ("s.first_response_due", "s.first_response_state", "first_response"),
+        C::FirstResponse => (
+            "s.first_response_due",
+            "s.first_response_state",
+            "first_response",
+        ),
         C::Resolution => ("s.resolution_due", "s.resolution_state", "resolution"),
     };
     let (kind, value) = match &rule.target {
-        T::Priority(priority) => ("priority", match priority {
-            P::Low => "1", P::Normal => "2", P::High => "3", P::Urgent => "4",
-        }),
+        T::Priority(priority) => (
+            "priority",
+            match priority {
+                P::Low => "1",
+                P::Normal => "2",
+                P::High => "3",
+                P::Urgent => "4",
+            },
+        ),
         T::Queue(queue) => ("queue", queue.as_str()),
         T::Assignee(email) => ("assignee", email.as_str()),
     };
@@ -1147,14 +1161,31 @@ pub(super) async fn select_automation_case(
     );
     let (mut after_due, mut after_id) = (0, String::new());
     loop {
-        let rows = bind(db, &sql, &[
-            text(tenant), text(&rule.account_id), text(&rule.policy_id), number(rule.policy_version),
-            text(&rule.calendar_id), number(rule.calendar_version), number(at), text(kind),
-            text(value), text(clock), text(&target), number(after_due), text(&after_id),
-        ])
+        let rows = bind(
+            db,
+            &sql,
+            &[
+                text(tenant),
+                text(&rule.account_id),
+                text(&rule.policy_id),
+                number(rule.policy_version),
+                text(&rule.calendar_id),
+                number(rule.calendar_version),
+                number(at),
+                text(kind),
+                text(value),
+                text(clock),
+                text(&target),
+                number(after_due),
+                text(&after_id),
+            ],
+        )
         .map_err(|_| unavailable())?
-        .all().await.map_err(|_| unavailable())?
-        .results::<Candidate>().map_err(|_| unavailable())?;
+        .all()
+        .await
+        .map_err(|_| unavailable())?
+        .results::<Candidate>()
+        .map_err(|_| unavailable())?;
         if rows.is_empty() {
             return Ok(None);
         }

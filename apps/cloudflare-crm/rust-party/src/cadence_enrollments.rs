@@ -434,12 +434,22 @@ async fn resolve_followup(
         return Ok(None);
     };
     let (kind, source_id, version, snapshot_id) = match source {
-        FollowupSource::SupportCase { case_id, case_version } => {
-            ("support_case", case_id, *case_version, "")
-        }
-        FollowupSource::RiskEvaluation { playbook_id, playbook_version, snapshot_id } => {
+        FollowupSource::SupportCase {
+            case_id,
+            case_version,
+        } => ("support_case", case_id, *case_version, ""),
+        FollowupSource::RiskEvaluation {
+            playbook_id,
+            playbook_version,
+            snapshot_id,
+        } => {
             id(snapshot_id)?;
-            ("risk_evaluation", playbook_id, *playbook_version, snapshot_id.as_str())
+            (
+                "risk_evaluation",
+                playbook_id,
+                *playbook_version,
+                snapshot_id.as_str(),
+            )
         }
     };
     id(source_id)?;
@@ -452,7 +462,15 @@ async fn resolve_followup(
          FROM crm_sales_cadence_followup_sources WHERE tenant=? AND account_id=?
          AND (party_id IS NULL OR party_id=?) AND kind=? AND source_id=?
          AND source_version=CAST(? AS INTEGER) AND snapshot_id=?",
-        &[j(tenant), j(&input.account_id), j(&input.party_id), j(kind), j(source_id), n(version), j(snapshot_id)],
+        &[
+            j(tenant),
+            j(&input.account_id),
+            j(&input.party_id),
+            j(kind),
+            j(source_id),
+            n(version),
+            j(snapshot_id),
+        ],
     )
     .map_err(|_| storage())?
     .first::<SourceReceipt>(None)
