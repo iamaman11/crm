@@ -384,7 +384,7 @@ async fn member(db: &D1Database, tenant: &str, identity: &str) -> Result<access_
 }
 async fn admin(db: &D1Database, actor: &Actor) -> Result<i64> {
     let m = member(db, &actor.tenant, &actor.identity).await?;
-    if actor.role != "admin" || m.role != "admin" {
+    if actor.role != "admin" || m.role != "admin" || actor.identity.starts_with("service:") || actor.scope_grant_id.is_some() {
         return Err(forbidden());
     }
     Ok(m.version)
@@ -427,9 +427,134 @@ fn contact(
         due_at: due,
     }
 }
+struct EnrollmentAuthority<'a> {
+    tenant: &'a str,
+    publisher: &'a str,
+    publisher_version: i64,
+    actor: &'a str,
+    key: &'a str,
+    request_id: &'a str,
+}
+
 pub(super) async fn enroll(db: &D1Database, op: Mutation<'_>, input: Input) -> Result<Saved> {
     let publisher_version = admin(db, op.actor).await?;
-    let tenant = &op.actor.tenant;
+    enroll_with_authority(
+        db,
+        EnrollmentAuthority {
+            tenant: &op.actor.tenant,
+            publisher: &op.actor.identity,
+            publisher_version,
+            actor: &op.actor.identity,
+            key: op.key,
+            request_id: op.request_id,
+        },
+        input,
+    )
+    .await
+}
+
+pub(super) async fn validate_automation_target(
+    db: &D1Database,
+    tenant: &str,
+    target: &crm_activities::automation::EnrollCadenceAction,
+) -> Result<()> {
+    target.validate().map_err(|e| ConnectError::invalid_argument(e.code))?;
+    if crm_communications::QuietHours::try_new(&target.timezone, 0, 1).is_err() {
+        return Err(invalid());
+    }
+    member(db, tenant, &target.assignee_identity).await?;
+    sales_cadences::get(db, tenant, &target.cadence_id, Some(target.cadence_version))
+        .await?
+        .ok_or_else(missing)?;
+    // Publication does not authorize contact: the original enrollment owner
+    // evaluates current account membership and consent at actual execution.
+    Ok(())
+}
+
+/// Only the existing graph may call this entry. Read the immutable command
+/// and its original human publisher from D1; never construct a fake Actor.
+pub(super) async fn enroll_automation(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    trace: &str,
+) -> Result<Saved> {
+    #[derive(Deserialize)]
+    struct Pinned {
+        intent_json: String,
+        publisher: String,
+        publisher_version: i64,
+    }
+    #[derive(Deserialize)]
+    struct Intent {
+        resource_id: String,
+        expected_resource_version: i64,
+        account_id: String,
+        deal_id: Option<String>,
+        enroll_cadence: crm_activities::automation::EnrollCadenceAction,
+    }
+    let pinned = bind(
+        db,
+        concat!(
+            "SELECT i.intent_json,v.actor AS publisher,v.publisher_member_version AS publisher_version",
+            " FROM crm_activity_automation_action_intents i",
+            " JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq",
+            " JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version",
+            " WHERE i.tenant=? AND i.effect_key=? AND i.action_kind='enroll_cadence'",
+            " AND i.capability_version=2 AND a.manual_initiator_version=0"
+        ),
+        &[j(tenant), j(key)],
+    )
+    .map_err(|_| storage())?
+    .first::<Pinned>(None)
+    .await
+    .map_err(|_| storage())?
+    .ok_or_else(forbidden)?;
+    let intent: Intent = serde_json::from_str(&pinned.intent_json).map_err(|_| storage())?;
+    if intent.resource_id != key
+        || intent.expected_resource_version != 0
+        || intent.account_id != intent.enroll_cadence.account_id
+    {
+        return Err(forbidden());
+    }
+    let target = intent.enroll_cadence;
+    target.validate().map_err(|e| ConnectError::invalid_argument(e.code))?;
+    enroll_with_authority(
+        db,
+        EnrollmentAuthority {
+            tenant,
+            publisher: &pinned.publisher,
+            publisher_version: pinned.publisher_version,
+            actor: SYSTEM,
+            key,
+            request_id: trace,
+        },
+        Input {
+            enrollment_id: key.to_owned(),
+            cadence_id: target.cadence_id,
+            cadence_version: target.cadence_version,
+            party_id: target.party_id,
+            contact_point_id: target.contact_point_id,
+            account_id: target.account_id,
+            deal_id: intent.deal_id,
+            campaign_id: None,
+            campaign_version: None,
+            segment_id: None,
+            segment_version: None,
+            assignee_identity: target.assignee_identity,
+            timezone: target.timezone,
+        },
+    )
+    .await
+}
+
+async fn enroll_with_authority(
+    db: &D1Database,
+    op: EnrollmentAuthority<'_>,
+    input: Input,
+) -> Result<Saved> {
+    let tenant = op.tenant;
+    let publisher_version = op.publisher_version;
     for v in [
         &input.enrollment_id,
         &input.cadence_id,
@@ -444,9 +569,46 @@ pub(super) async fn enroll(db: &D1Database, op: Mutation<'_>, input: Input) -> R
     {
         return Err(invalid());
     }
-    let d = digest(&("enroll", &op.actor.identity, &input))?;
+    let d = digest(&("enroll", op.publisher, &input))?;
     if let Some(saved) = receipt(db, tenant, op.key).await? {
         return saved.check(&d);
+    }
+    let publisher = member(db, tenant, op.publisher).await?;
+    if publisher.role != "admin"
+        || publisher.version != publisher_version
+        || publisher.email.starts_with("service:")
+    {
+        return Err(forbidden());
+    }
+    if op.actor == SYSTEM {
+        // This read is repeated by the atomic Sales BEFORE INSERT fence.
+        let admitted = bind(
+            db,
+            concat!(
+                "SELECT a.seq FROM crm_activity_automation_action_intents i",
+                " JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq",
+                " JOIN crm_activity_automation_action_admissions d ON d.tenant=i.tenant AND d.run_seq=i.run_seq",
+                " AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count",
+                " WHERE i.tenant=? AND i.effect_key=? AND i.action_kind='enroll_cadence'",
+                " AND a.status='pending' AND a.cancel_request_id IS NULL AND a.source_stale=0",
+                " AND a.lease_request_id=? AND a.lease_actor='service:crm-automation'",
+                " AND a.lease_until_unix_millis>unixepoch('now')*1000",
+                " AND d.request_id=a.lease_request_id AND d.actor=a.lease_actor",
+                " AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v",
+                " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version)",
+                " AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version v",
+                " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version)"
+            ),
+            &[j(tenant), j(op.key), j(op.request_id)],
+        )
+        .map_err(|_| storage())?
+        .first::<serde_json::Value>(None)
+        .await
+        .map_err(|_| storage())?
+        .is_some();
+        if !admitted {
+            return Err(forbidden());
+        }
     }
     let assignee = member(db, tenant, &input.assignee_identity).await?;
     let definition =
@@ -525,27 +687,52 @@ pub(super) async fn enroll(db: &D1Database, op: Mutation<'_>, input: Input) -> R
         now,
     )
     .map_err(|e| ConnectError::invalid_argument(e.code))?;
-    if !purpose_contact::grant(
+    let grant_input = purpose_contact::Input {
+        id: value.operation_key(),
+        party_id: input.party_id.clone(),
+        contact_point_id: input.contact_point_id.clone(),
+        account_id: input.account_id.clone(),
+        purpose: value.definition.purpose.clone(),
+        subject: value.definition.name.clone(),
+        assignee_identity: assignee.email.clone(),
+        due_at: now,
+    };
+    let grant_revision = purpose_contact::grant_revision(
         db,
         tenant,
-        &purpose_contact::Input {
-            id: value.operation_key(),
-            party_id: input.party_id.clone(),
-            contact_point_id: input.contact_point_id.clone(),
-            account_id: input.account_id.clone(),
-            purpose: value.definition.purpose.clone(),
-            subject: value.definition.name.clone(),
-            assignee_identity: assignee.email.clone(),
-            due_at: now,
-        },
+        &input.account_id,
+        &input.party_id,
+        &input.contact_point_id,
     )
-    .await?
-    {
+    .await?;
+    if !purpose_contact::grant(db, tenant, &grant_input).await? {
         return Err(forbidden());
     }
     let state = serde_json::to_string(&value).map_err(|_| storage())?;
-    let write=bind(db,"INSERT INTO crm_sales_cadence_enrollments(tenant,id,cadence_id,cadence_version,account_id,party_id,contact_point_id,deal_id,campaign_id,campaign_version,segment_id,segment_version,publisher_identity,publisher_version,assignee_identity,assignee_version,timezone,started_at,version,state,status,next_check_at,outcome_code,actor_identity,request_id,idem_key,command_digest) VALUES(?,?,?,CAST(? AS INTEGER),?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),1,?,'active',CAST(? AS INTEGER),'',?,?,?,?) ON CONFLICT DO NOTHING",
-        &[j(tenant),j(&input.enrollment_id),j(&input.cadence_id),n(input.cadence_version),j(&input.account_id),j(&input.party_id),j(&input.contact_point_id),opt(input.deal_id.as_deref()),opt(input.campaign_id.as_deref()),input.campaign_version.map_or(JsValue::NULL,n),opt(input.segment_id.as_deref()),input.segment_version.map_or(JsValue::NULL,n),j(&op.actor.identity),n(publisher_version),j(&assignee.email),n(assignee.version),j(&input.timezone),n(now),j(&state),n(check_time(&value,now)?),j(&op.actor.identity),j(op.request_id),j(op.key),j(&d)]).map_err(|_|storage())?.run().await;
+    let sql = format!(
+        "INSERT INTO crm_sales_cadence_enrollments(tenant,id,cadence_id,cadence_version,account_id,party_id,contact_point_id,deal_id,campaign_id,campaign_version,segment_id,segment_version,publisher_identity,publisher_version,assignee_identity,assignee_version,timezone,started_at,version,state,status,next_check_at,outcome_code,actor_identity,request_id,idem_key,command_digest) SELECT ?,?,?,CAST(? AS INTEGER),?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),1,?,'active',CAST(? AS INTEGER),'',?,?,?,? WHERE {}=? ON CONFLICT DO NOTHING",
+        purpose_contact::grant_revision_sql("?1", "?5", "?6", "?7"),
+    );
+    let write=bind(db,&sql,
+        &[j(tenant),j(&input.enrollment_id),j(&input.cadence_id),n(input.cadence_version),j(&input.account_id),j(&input.party_id),j(&input.contact_point_id),opt(input.deal_id.as_deref()),opt(input.campaign_id.as_deref()),input.campaign_version.map_or(JsValue::NULL,n),opt(input.segment_id.as_deref()),input.segment_version.map_or(JsValue::NULL,n),j(op.publisher),n(publisher_version),j(&assignee.email),n(assignee.version),j(&input.timezone),n(now),j(&state),n(check_time(&value,now)?),j(op.actor),j(op.request_id),j(op.key),j(&d),j(&grant_revision)]).map_err(|_|storage())?.run().await;
+    if let Some(saved) = receipt(db, tenant, op.key).await? {
+        return saved.check(&d);
+    }
+    // A changed source invalidates the original decision, not its receipt.
+    if purpose_contact::grant_revision(
+        db,
+        tenant,
+        &input.account_id,
+        &input.party_id,
+        &input.contact_point_id,
+    )
+    .await? != grant_revision
+    {
+        if !purpose_contact::grant(db, tenant, &grant_input).await? {
+            return Err(forbidden());
+        }
+        return Err(ConnectError::unavailable("SALES_CADENCE_GRANT_CHANGED"));
+    }
     confirm(db, tenant, op.key, &d, write.is_ok()).await
 }
 #[derive(Serialize)]

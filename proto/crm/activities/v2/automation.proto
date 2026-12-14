@@ -533,6 +533,7 @@ enum AutomationActionKind {
   AUTOMATION_ACTION_KIND_SCHEDULE_REMINDER = 3;
   AUTOMATION_ACTION_KIND_COMPLETE_TASK = 4;
   AUTOMATION_ACTION_KIND_ADVANCE_STAGE = 5;
+  AUTOMATION_ACTION_KIND_ENROLL_CADENCE = 6;
 }
 // Current action-level readback; not a separate scheduler or lease.
 // Why an unconfirmed action is stopped in the current authoritative state.
@@ -657,6 +658,7 @@ message AutomationActionEvidence {
   // Present for stopped actions; not an authorization to recover.
   AutomationActionStopReason stop_reason = 36;
   AutomationAdvanceStage advance_stage = 37;
+  AutomationEnrollCadence enroll_cadence = 38;
 }
 // Current admission counters from the same authorized run projection as
 // its disposition. These are not immutable execution evidence or billing.
@@ -943,6 +945,17 @@ message AutomationAdvanceStage {
   int64 exit_checklist_catalog_version = 4;
   repeated string completed_exit_item_ids = 5;
 }
+// Exact published Cadence edition and contact. The source event identifies
+// the enrollment operation and must have the same account.
+message AutomationEnrollCadence {
+  string cadence_id = 1;
+  int64 cadence_version = 2;
+  string account_id = 3;
+  string party_id = 4;
+  string contact_point_id = 5;
+  string assignee_identity = 6;
+  string timezone = 7;
+}
 message AutomationSimulationTaskNode {
   string key = 1;
   repeated string depends_on = 2;
@@ -981,6 +994,7 @@ message AutomationSimulationTaskNode {
   // Alternative to a graph/source key: immutable owner revision in the source account.
   AutomationExistingTaskTarget existing_task = 19;
   AutomationAdvanceStage advance_stage = 20;
+  AutomationEnrollCadence enroll_cadence = 21;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -1010,6 +1024,7 @@ message AutomationSimulationTaskEffect {
   optional string description_patch = 22;
   bool clear_due = 23;
   AutomationAdvanceStage advance_stage = 24;
+  AutomationEnrollCadence enroll_cadence = 25;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

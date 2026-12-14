@@ -458,6 +458,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .collect(),
                             subject: effect.subject,
                             advance_stage: effect.advance_stage.as_ref().map(Self::advance_stage_wire).into(),
+                            enroll_cadence: effect.enroll_cadence.as_ref().map(Self::enroll_cadence_wire).into(),
                             description_patch: effect.description_patch,
                             clear_due: effect.clear_due,
                             wait_for_completion: effect.wait_for_completion,
@@ -491,6 +492,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 automation::ActionKind::UpdateTask
                                     | automation::ActionKind::CompleteTask
                                     | automation::ActionKind::AdvanceStage
+                                    | automation::ActionKind::EnrollCadence
                             ) {
                                 0
                             } else {
@@ -1179,6 +1181,9 @@ impl AutomationV2Service {
             automation::ActionKind::AdvanceStage => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ADVANCE_STAGE
             }
+            automation::ActionKind::EnrollCadence => {
+                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ENROLL_CADENCE
+            }
         }
     }
 
@@ -1191,6 +1196,21 @@ impl AutomationV2Service {
             transition_reason_code: value.transition_reason_code.clone(),
             exit_checklist_catalog_version: value.exit_checklist_catalog_version,
             completed_exit_item_ids: value.completed_exit_item_ids.clone(),
+            ..Default::default()
+        }
+    }
+
+    fn enroll_cadence_wire(
+        value: &crm_activities::automation::EnrollCadenceAction,
+    ) -> auto_wire::AutomationEnrollCadence {
+        auto_wire::AutomationEnrollCadence {
+            cadence_id: value.cadence_id.clone(),
+            cadence_version: value.cadence_version,
+            account_id: value.account_id.clone(),
+            party_id: value.party_id.clone(),
+            contact_point_id: value.contact_point_id.clone(),
+            assignee_identity: value.assignee_identity.clone(),
+            timezone: value.timezone.clone(),
             ..Default::default()
         }
     }
@@ -1233,6 +1253,9 @@ impl AutomationV2Service {
                     Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ADVANCE_STAGE) => {
                         automation::ActionKind::AdvanceStage
                     }
+                    Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ENROLL_CADENCE) => {
+                        automation::ActionKind::EnrollCadence
+                    }
                     _ => {
                         return Err(ConnectError::invalid_argument(
                             "ACTIVITIES_AUTOMATION_CAPABILITY_UNSUPPORTED",
@@ -1259,6 +1282,17 @@ impl AutomationV2Service {
                             transition_reason_code: value.transition_reason_code.clone(),
                             exit_checklist_catalog_version: value.exit_checklist_catalog_version,
                             completed_exit_item_ids: value.completed_exit_item_ids.clone(),
+                        }
+                    }),
+                    enroll_cadence: node.enroll_cadence.as_option().map(|value| {
+                        crm_activities::automation::EnrollCadenceAction {
+                            cadence_id: value.cadence_id.clone(),
+                            cadence_version: value.cadence_version,
+                            account_id: value.account_id.clone(),
+                            party_id: value.party_id.clone(),
+                            contact_point_id: value.contact_point_id.clone(),
+                            assignee_identity: value.assignee_identity.clone(),
+                            timezone: value.timezone.clone(),
                         }
                     }),
                     description_patch: node.description_patch.clone(),
@@ -2080,6 +2114,7 @@ impl AutomationV2Service {
                             })
                             .into(),
                         advance_stage: node.advance_stage.as_ref().map(Self::advance_stage_wire).into(),
+                        enroll_cadence: node.enroll_cadence.as_ref().map(Self::enroll_cadence_wire).into(),
                         description_patch: node.description_patch,
                         clear_due: node.clear_due,
                         priority: match node.priority {
@@ -2582,6 +2617,7 @@ impl AutomationV2Service {
                         .map_or_else(Default::default, |gate| gate.status);
                     evidence.push(auto_wire::AutomationActionEvidence {
                         advance_stage: action.advance_stage()?.as_ref().map(Self::advance_stage_wire).into(),
+                        enroll_cadence: action.enroll_cadence()?.as_ref().map(Self::enroll_cadence_wire).into(),
                         action_number: action.action_number,
                         kind: Self::action_kind_wire(action.action_kind).into(),
                         resource_id: action.resource_id,

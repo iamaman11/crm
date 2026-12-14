@@ -898,11 +898,19 @@ pub enum TaskActionKind {
     ScheduleReminder,
     CompleteTask,
     AdvanceStage,
+    EnrollCadence,
 }
 
 impl TaskActionKind {
     pub fn is_create_task(&self) -> bool {
         *self == Self::CreateTask
+    }
+
+    pub const fn is_task_mutation(self) -> bool {
+        matches!(
+            self,
+            Self::UpdateTask | Self::ScheduleReminder | Self::CompleteTask
+        )
     }
 
     pub const fn requires_open_task(self) -> bool {
@@ -920,6 +928,7 @@ impl TaskActionKind {
             Self::ScheduleReminder => "crm.activities.v2.TaskService/ScheduleReminder",
             Self::CompleteTask => "crm.activities.v2.TaskService/CompleteTask",
             Self::AdvanceStage => "crm.sales.v2.DealService/AdvanceStage",
+            Self::EnrollCadence => "crm.sales.v2.CadenceEnrollmentService/EnrollCadence",
         }
     }
 }
@@ -951,12 +960,57 @@ impl AdvanceStageAction {
                 reason.is_empty() || reason.trim() != reason || reason.chars().any(char::is_control)
             })
             || self.exit_checklist_catalog_version < 0
-            || (self.exit_checklist_catalog_version == 0 && !self.completed_exit_item_ids.is_empty())
-            || self.completed_exit_item_ids.iter().any(|id| RecordId::try_new(id.as_str()).is_err())
-            || self.completed_exit_item_ids.iter().collect::<BTreeSet<_>>().len()
+            || (self.exit_checklist_catalog_version == 0
+                && !self.completed_exit_item_ids.is_empty())
+            || self
+                .completed_exit_item_ids
+                .iter()
+                .any(|id| RecordId::try_new(id.as_str()).is_err())
+            || self
+                .completed_exit_item_ids
+                .iter()
+                .collect::<BTreeSet<_>>()
+                .len()
                 != self.completed_exit_item_ids.len()
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_INVALID"));
+        }
+        Ok(())
+    }
+}
+
+/// Enrollment target pinned in the published rule. The source event supplies
+/// the operation identity and must belong to this exact account.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollCadenceAction {
+    pub cadence_id: String,
+    pub cadence_version: i64,
+    pub account_id: String,
+    pub party_id: String,
+    pub contact_point_id: String,
+    pub assignee_identity: String,
+    pub timezone: String,
+}
+
+impl EnrollCadenceAction {
+    pub fn validate(&self) -> Result<(), SdkError> {
+        if self.cadence_version < 1
+            || [
+                &self.cadence_id,
+                &self.account_id,
+                &self.party_id,
+                &self.contact_point_id,
+            ]
+            .into_iter()
+            .any(|value| RecordId::try_new(value.as_str()).is_err())
+            || ActorId::try_new(self.assignee_identity.as_str()).is_err()
+            || self.assignee_identity.starts_with("service:")
+            || self.timezone.is_empty()
+            || self.timezone.trim() != self.timezone
+            || self.timezone.chars().any(char::is_control)
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_ENROLL_CADENCE_INVALID"));
         }
         Ok(())
     }
@@ -977,6 +1031,8 @@ pub struct TaskActionNode {
     pub existing_task: Option<ExistingTaskTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advance_stage: Option<AdvanceStageAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enroll_cadence: Option<EnrollCadenceAction>,
     // UpdateTask: absent = Keep, empty = Clear, nonempty = Set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description_patch: Option<String>,
@@ -1030,6 +1086,7 @@ impl TaskActionNode {
 pub struct PlannedTaskEffect {
     pub source_task: Option<Task>,
     pub advance_stage: Option<AdvanceStageAction>,
+    pub enroll_cadence: Option<EnrollCadenceAction>,
     pub kind: TaskActionKind,
     pub key: String,
     /// Unique effect identity, not necessarily a new Task resource.
@@ -1093,7 +1150,12 @@ pub fn ordered_task_nodes(
     if additional.len() >= 16 || (!include_primary && additional.is_empty()) {
         return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_LIMIT"));
     }
-    if additional.iter().filter(|node| node.kind == TaskActionKind::AdvanceStage).count() > 1 {
+    if additional
+        .iter()
+        .filter(|node| node.kind == TaskActionKind::AdvanceStage)
+        .count()
+        > 1
+    {
         return Err(invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_DUPLICATE"));
     }
     let mut pending = BTreeMap::new();
@@ -1129,20 +1191,38 @@ pub fn ordered_task_nodes(
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"));
         }
+        if node.kind == TaskActionKind::EnrollCadence {
+            node.enroll_cadence
+                .as_ref()
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ENROLL_CADENCE_INVALID"))?
+                .validate()?;
+        } else if node.enroll_cadence.is_some() {
+            return Err(invalid("ACTIVITIES_AUTOMATION_ENROLL_CADENCE_INVALID"));
+        }
         if node.kind == TaskActionKind::AdvanceStage {
-            node.advance_stage.as_ref()
+            node.advance_stage
+                .as_ref()
                 .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_INVALID"))?
                 .validate()?;
-            if !node.subject.is_empty() || node.target_action_key.is_some()
-                || node.existing_task.is_some() || node.description_patch.is_some()
-                || node.clear_due || node.priority.is_some() || node.due_after_seconds.is_some()
-                || node.reminder_after_seconds.is_some() || node.assignee_email.is_some()
-                || node.owner_team_id.is_some() || node.wait_for_completion || node.completion_join_any
-            {
-                return Err(invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_INVALID"));
-            }
         } else if node.advance_stage.is_some() {
             return Err(invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_INVALID"));
+        }
+        if matches!(node.kind, TaskActionKind::AdvanceStage | TaskActionKind::EnrollCadence) {
+            if !node.subject.is_empty()
+                || node.target_action_key.is_some()
+                || node.existing_task.is_some()
+                || node.description_patch.is_some()
+                || node.clear_due
+                || node.priority.is_some()
+                || node.due_after_seconds.is_some()
+                || node.reminder_after_seconds.is_some()
+                || node.assignee_email.is_some()
+                || node.owner_team_id.is_some()
+                || node.wait_for_completion
+                || node.completion_join_any
+            {
+                return Err(invalid("ACTIVITIES_AUTOMATION_OWNER_ACTION_INVALID"));
+            }
         }
         node.target_override()?;
         crate::domain::validate_optional_description(node.description_patch.as_deref())?;
@@ -1156,8 +1236,7 @@ pub fn ordered_task_nodes(
                 && (node.description_patch.is_some() || node.clear_due))
             || node.target_action_key.as_deref() == Some(PRIMARY)
             || (!include_primary
-                && node.kind != TaskActionKind::AdvanceStage
-                && !node.kind.is_create_task()
+                && node.kind.is_task_mutation()
                 && node.target_action_key.is_none()
                 && node.existing_task.is_none())
             || (node.clear_due && node.due_after_seconds.is_some())
@@ -1257,10 +1336,10 @@ pub fn ordered_task_nodes(
     let mut existing_previous = BTreeMap::<&str, (&str, i64)>::new();
     let mut completed_targets = BTreeSet::new();
     for node in &ordered {
-        if node.kind == TaskActionKind::AdvanceStage {
+        if matches!(node.kind, TaskActionKind::AdvanceStage | TaskActionKind::EnrollCadence) {
             continue;
         }
-        if !node.kind.is_create_task() {
+        if node.kind.is_task_mutation() {
             // Distinguish selected owner IDs from graph node keys. The Task
             // owner allows edits after completion but cannot schedule another
             // reminder or produce a second completion receipt.
@@ -1340,6 +1419,7 @@ impl PlannedAutomationTask {
         let primary = PlannedTaskEffect {
             source_task: None,
             advance_stage: None,
+            enroll_cadence: None,
             kind: TaskActionKind::CreateTask,
             key: PRIMARY.to_owned(),
             task_id: self.task_id.clone(),
@@ -1387,15 +1467,22 @@ impl PlannedAutomationTask {
                 .collect::<Result<Vec<_>, _>>()?;
             identities.insert(node.key.clone(), task_id.clone());
             if let Some(advance_stage) = &node.advance_stage {
-                if !matches!(self.source_trigger, AutomationTrigger::DealCreated | AutomationTrigger::DealChanged) {
-                    return Err(invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_SOURCE_REQUIRED"));
+                if !matches!(
+                    self.source_trigger,
+                    AutomationTrigger::DealCreated | AutomationTrigger::DealChanged
+                ) {
+                    return Err(invalid(
+                        "ACTIVITIES_AUTOMATION_ADVANCE_STAGE_SOURCE_REQUIRED",
+                    ));
                 }
-                let resource_id = RecordId::try_new(self.deal_id.as_deref()
-                    .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_SOURCE_REQUIRED"))?)
-                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_SOURCE_REQUIRED"))?;
+                let resource_id = RecordId::try_new(self.deal_id.as_deref().ok_or_else(|| {
+                    invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_SOURCE_REQUIRED")
+                })?)
+                .map_err(|_| invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_SOURCE_REQUIRED"))?;
                 effects.push(PlannedTaskEffect {
                     source_task: None,
                     advance_stage: Some(advance_stage.clone()),
+                    enroll_cadence: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -1420,7 +1507,41 @@ impl PlannedAutomationTask {
                 });
                 continue;
             }
-            let update = !node.kind.is_create_task();
+            if let Some(enroll_cadence) = &node.enroll_cadence {
+                if self.source_trigger == AutomationTrigger::InteractionCreated
+                    || enroll_cadence.account_id != self.account_id
+                {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_ENROLL_CADENCE_SOURCE_REQUIRED"));
+                }
+                effects.push(PlannedTaskEffect {
+                    source_task: None,
+                    advance_stage: None,
+                    enroll_cadence: Some(enroll_cadence.clone()),
+                    kind: node.kind,
+                    key: node.key.clone(),
+                    resource_id: task_id.clone(),
+                    task_id,
+                    expected_resource_version: 0,
+                    depends_on,
+                    account_id: self.account_id.clone(),
+                    deal_id: self.deal_id.clone(),
+                    subject: "EnrollCadence".to_owned(),
+                    description_patch: None,
+                    clear_due: false,
+                    target: self.target.clone(),
+                    priority: self.priority,
+                    due_after_seconds: None,
+                    retry_delay_seconds: node.retry_delay_seconds,
+                    retry_attempt_limit: node.retry_attempt_limit,
+                    approval_policy: node.approval_policy.clone(),
+                    reminder_after_seconds: None,
+                    wait_for_completion: false,
+                    completion_join_any: false,
+                    start_after_seconds: node.start_after_seconds,
+                });
+                continue;
+            }
+            let update = node.kind.is_task_mutation();
             let target_key = node.target_action_key.as_deref().unwrap_or(PRIMARY);
             let existing_prior = node
                 .existing_task
@@ -1499,6 +1620,7 @@ impl PlannedAutomationTask {
             effects.push(PlannedTaskEffect {
                 source_task: source_task.cloned(),
                 advance_stage: None,
+                enroll_cadence: None,
                 kind: node.kind,
                 key: node.key.clone(),
                 resource_id,
@@ -2240,6 +2362,7 @@ mod tests {
             target_action_key: None,
             existing_task: None,
             advance_stage: None,
+            enroll_cadence: None,
             description_patch: None,
             clear_due: false,
             priority: None,
@@ -2373,6 +2496,7 @@ mod tests {
             target_action_key: None,
             existing_task: None,
             advance_stage: None,
+            enroll_cadence: None,
             description_patch: None,
             clear_due: false,
             priority: None,

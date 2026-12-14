@@ -2,7 +2,7 @@
 -- No stored copy of receipts or additional execution owner. A matching key in
 -- another owner's receipt table is not proof of this action. Sales stage
 -- moves require the exact original resource/version and immutable move event.
--- The existing graph admission includes the typed Sales stage action.
+-- The existing graph admission includes typed Sales stage and Cadence actions.
 CREATE VIEW crm_activity_automation_owner_receipts AS
  SELECT i.tenant,i.effect_key AS key,r.digest,r.state,r.original_request_id,
  json_extract(r.state,'$.task_id') AS resource_id,
@@ -26,7 +26,25 @@ CREATE VIEW crm_activity_automation_owner_receipts AS
  AND json_extract(r.state,'$.stage.stage_id')=e.stage_id
  AND json_extract(r.state,'$.status')='open'
  AND e.pipeline_id=json_extract(i.intent_json,'$.advance_stage.pipeline_id')
- AND e.stage_id=json_extract(i.intent_json,'$.advance_stage.stage_id');
+ AND e.stage_id=json_extract(i.intent_json,'$.advance_stage.stage_id')
+ UNION ALL
+ SELECT i.tenant,i.effect_key AS key,e.command_digest AS digest,e.state,e.request_id AS original_request_id,
+ e.enrollment_id AS resource_id,e.version AS resource_version
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_sales_cadence_enrollment_events e ON e.tenant=i.tenant AND e.idem_key=i.effect_key
+ JOIN crm_sales_cadence_enrollments c ON c.tenant=e.tenant AND c.id=e.enrollment_id
+ WHERE i.capability_version=2 AND i.action_kind='enroll_cadence'
+ AND e.version=1 AND e.status='active' AND e.actor_identity='service:crm-automation'
+ AND e.enrollment_id=i.effect_key AND e.enrollment_id=json_extract(i.intent_json,'$.resource_id')
+ AND c.cadence_id=json_extract(i.intent_json,'$.enroll_cadence.cadence_id')
+ AND c.cadence_version=json_extract(i.intent_json,'$.enroll_cadence.cadence_version')
+ AND c.account_id=json_extract(i.intent_json,'$.enroll_cadence.account_id')
+ AND c.party_id=json_extract(i.intent_json,'$.enroll_cadence.party_id')
+ AND c.contact_point_id=json_extract(i.intent_json,'$.enroll_cadence.contact_point_id')
+ AND e.assignee_identity=json_extract(i.intent_json,'$.enroll_cadence.assignee_identity')
+ AND c.timezone=json_extract(i.intent_json,'$.enroll_cadence.timezone')
+ AND c.deal_id IS json_extract(i.intent_json,'$.deal_id')
+ AND c.campaign_id IS NULL AND c.segment_id IS NULL;
 
 DROP TRIGGER crm_activity_automation_run_commit_guard;
 CREATE TRIGGER crm_activity_automation_run_commit_guard
@@ -60,7 +78,7 @@ BEGIN
    JOIN crm_activity_automation_owner_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key AND r.original_request_id=c.receipt_request_id
    WHERE i.tenant=NEW.tenant AND i.run_seq=NEW.seq AND i.action_number=1+NEW.omit_primary_task
    AND c.receipt_request_id=NEW.task_request_id
-   AND (i.action_kind='advance_stage' OR EXISTS(SELECT 1 FROM crm_activity_task_records t
+   AND (i.action_kind IN ('advance_stage','enroll_cadence') OR EXISTS(SELECT 1 FROM crm_activity_task_records t
     WHERE t.tenant=i.tenant AND t.id=COALESCE(json_extract(i.intent_json,'$.resource_id'),i.effect_key)))))
  THEN RAISE(ABORT,'AUTOMATION_TASK_RECEIPT_REQUIRED') END;
 END;
@@ -410,3 +428,77 @@ BEGIN
  AND g.action_number IN (0,i.action_number) AND g.gate_status<>'ready')
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies_ready g WHERE g.tenant=i.tenant AND g.run_seq=i.run_seq AND g.action_number=i.action_number));
 END;
+
+
+-- P337: bind the original Sales enrollment INSERT to the same admitted
+-- effect and original publisher. A service identity never becomes an admin.
+CREATE TRIGGER crm_sales_automation_cadence_insert_guard
+BEFORE INSERT ON crm_sales_cadence_enrollments
+WHEN NEW.actor_identity='service:crm-automation'
+ OR (length(NEW.idem_key)=75 AND substr(NEW.idem_key,1,11)='automation-'
+ AND substr(NEW.idem_key,12) NOT GLOB '*[^0-9a-f]*')
+ OR (length(NEW.id)=75 AND substr(NEW.id,1,11)='automation-'
+ AND substr(NEW.id,12) NOT GLOB '*[^0-9a-f]*')
+ OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
+ WHERE i.tenant=NEW.tenant AND i.effect_key IN (NEW.id,NEW.idem_key))
+BEGIN
+ SELECT RAISE(ABORT,'AUTOMATION_ENROLL_CADENCE_EFFECT_FENCE') WHERE NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_action_admissions d ON d.tenant=i.tenant AND d.run_seq=i.run_seq
+ AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND NEW.id=i.effect_key
+ AND i.action_kind='enroll_cadence' AND i.capability_version=2
+ AND NEW.actor_identity='service:crm-automation'
+ AND NEW.publisher_identity=v.actor AND NEW.publisher_version=v.publisher_member_version
+ AND a.manual_initiator_version=0 AND a.status='pending' AND a.cancel_request_id IS NULL
+ AND a.source_stale=0 AND a.condition_outcome='matched'
+ AND a.wait_released_at_unix_millis>=a.wait_until_unix_millis
+ AND a.lease_actor=NEW.actor_identity AND a.lease_request_id=NEW.request_id
+ AND a.lease_until_unix_millis>unixepoch('now')*1000
+ AND d.actor=NEW.actor_identity AND d.request_id=NEW.request_id);
+ SELECT RAISE(ABORT,'AUTOMATION_ENROLL_CADENCE_EFFECT_FENCE') WHERE NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key
+ AND json_extract(i.intent_json,'$.resource_id')=NEW.id
+ AND json_extract(i.intent_json,'$.expected_resource_version')=0
+ AND json_extract(i.intent_json,'$.account_id')=NEW.account_id
+ AND json_extract(i.intent_json,'$.enroll_cadence.account_id')=NEW.account_id
+ AND json_extract(i.intent_json,'$.enroll_cadence.cadence_id')=NEW.cadence_id
+ AND json_extract(i.intent_json,'$.enroll_cadence.cadence_version')=NEW.cadence_version
+ AND json_extract(i.intent_json,'$.enroll_cadence.party_id')=NEW.party_id
+ AND json_extract(i.intent_json,'$.enroll_cadence.contact_point_id')=NEW.contact_point_id
+ AND json_extract(i.intent_json,'$.enroll_cadence.assignee_identity')=NEW.assignee_identity
+ AND json_extract(i.intent_json,'$.enroll_cadence.timezone')=NEW.timezone
+ AND json_extract(i.intent_json,'$.deal_id') IS NEW.deal_id
+ AND NEW.campaign_id IS NULL AND NEW.segment_id IS NULL);
+ SELECT RAISE(ABORT,'AUTOMATION_ENROLL_CADENCE_EFFECT_FENCE') WHERE NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v
+ WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version)
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version v
+ WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f
+ WHERE f.tenant=i.tenant AND f.run_seq=i.run_seq AND f.action_number=i.action_number AND f.run_attempt=a.attempt_count));
+ SELECT RAISE(ABORT,'AUTOMATION_ENROLL_CADENCE_EFFECT_FENCE') WHERE NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g
+ WHERE g.tenant=i.tenant AND g.run_seq=i.run_seq AND g.action_number IN (0,i.action_number) AND g.gate_status<>'ready')
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies_ready g
+ WHERE g.tenant=i.tenant AND g.run_seq=i.run_seq AND g.action_number=i.action_number));
+END;
+
+-- The original Deal must remain open and attached to the same account at
+-- the enrollment commit, not merely when Rust read it.
+CREATE TRIGGER crm_sales_cadence_deal_admission_guard
+BEFORE INSERT ON crm_sales_cadence_enrollments
+WHEN NEW.deal_id IS NOT NULL AND NOT EXISTS(
+ SELECT 1 FROM crm_sales_deal_records d
+ WHERE d.tenant=NEW.tenant AND d.id=NEW.deal_id AND d.account_id=NEW.account_id
+ AND json_extract(d.state,'$.status')='open')
+BEGIN SELECT RAISE(ABORT,'SALES_CADENCE_DEAL_ADMISSION_INVALID'); END;

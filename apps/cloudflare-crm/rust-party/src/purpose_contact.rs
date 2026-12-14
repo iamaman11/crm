@@ -131,6 +131,49 @@ async fn admin(db: &D1Database, actor: &Actor) -> Result<i64> {
     Ok(member.version)
 }
 
+/// Read-only compare token for the existing typed grant decision. SQL does
+/// not decide consent. It rejects a write if any input revision or validity
+/// boundary changed while Rust evaluated the original Consent owner.
+pub(super) fn grant_revision_sql(
+    tenant: &str,
+    account: &str,
+    party: &str,
+    contact: &str,
+) -> String {
+    let now = "(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000)";
+    format!(
+        "json_array(\
+         (SELECT CAST(version AS TEXT) FROM crm_account_records WHERE tenant={tenant} AND id={account}),\
+         (SELECT CAST(version AS TEXT) FROM crm_party_records WHERE tenant={tenant} AND id={party}),\
+         (SELECT json_array(CAST(version AS TEXT),\
+          json_extract(state,'$.valid_from_unix_nanos')<={now},\
+          json_extract(state,'$.valid_until_unix_nanos')<={now})\
+          FROM crm_contact_point_records WHERE tenant={tenant} AND id={contact} AND party_id={party}),\
+         (SELECT json_group_array(json_array(id,CAST(version AS TEXT),\
+          json_extract(state,'$.effective_from_unix_nanos')<={now},\
+          json_extract(state,'$.expires_at_unix_nanos')<={now},\
+          json_extract(state,'$.withdrawn_at_unix_nanos')<={now}))\
+          FROM (SELECT id,version,state FROM crm_consent_records WHERE tenant={tenant} AND party_id={party} ORDER BY id)),\
+         (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM\
+          (SELECT id,version FROM crm_privacy_communication_restrictions WHERE tenant={tenant} AND party_id={party} ORDER BY id)))"
+    )
+}
+
+pub(super) async fn grant_revision(
+    db: &D1Database,
+    tenant: &str,
+    account: &str,
+    party: &str,
+    contact: &str,
+) -> Result<String> {
+    let sql = format!("SELECT {} AS revision", grant_revision_sql("?1", "?2", "?3", "?4"));
+    stmt(db, &sql, &[j(tenant), j(account), j(party), j(contact)])?
+        .first::<String>(Some("revision"))
+        .await
+        .map_err(|_| storage())?
+        .ok_or_else(storage)
+}
+
 pub(super) async fn grant(db: &D1Database, tenant: &str, input: &Input) -> Result<bool> {
     let Some(account) = accounts::load(db, tenant, &input.account_id)
         .await

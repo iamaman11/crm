@@ -457,7 +457,8 @@ CREATE VIEW crm_sales_cadence_safety AS
  JOIN crm_sales_cadence_campaign_gate g ON g.tenant=e.tenant AND g.id=e.id;
 
 CREATE TRIGGER crm_sales_cadence_enroll_guard BEFORE INSERT ON crm_sales_cadence_enrollments BEGIN
- SELECT CASE WHEN NEW.version<>1 OR NEW.status<>'active' OR NEW.actor_identity<>NEW.publisher_identity
+ SELECT CASE WHEN NEW.version<>1 OR NEW.status<>'active'
+ OR (NEW.actor_identity<>NEW.publisher_identity AND NEW.actor_identity<>'service:crm-automation')
  OR NEW.last_task_id IS NOT NULL OR NEW.operation_key IS NOT NULL
  OR json_extract(NEW.state,'$.assessment') IS NOT NULL
  OR (NEW.segment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_sales_marketing_segments s WHERE s.tenant=NEW.tenant AND s.segment_id=NEW.segment_id AND s.version=NEW.segment_version

@@ -515,6 +515,20 @@ impl ActionEvidenceRow {
         Ok(intent.advance_stage)
     }
 
+    pub(super) fn enroll_cadence(
+        &self,
+    ) -> Result<Option<crm_activities::automation::EnrollCadenceAction>, ConnectError> {
+        #[derive(Deserialize)]
+        struct Intent {
+            enroll_cadence: Option<crm_activities::automation::EnrollCadenceAction>,
+        }
+        let intent: Intent = serde_json::from_str(&self.intent_json).map_err(|_| storage())?;
+        if intent.enroll_cadence.is_some() != (self.action_kind == ActionKind::EnrollCadence) {
+            return Err(storage());
+        }
+        Ok(intent.enroll_cadence)
+    }
+
     pub(super) fn task_intent(&self) -> Result<ActionTaskIntent, ConnectError> {
         serde_json::from_str(&self.intent_json).map_err(|_| storage())
     }
@@ -574,6 +588,17 @@ impl RunRow {
                                     && action.due_delay_seconds == 0
                                     && action.reminder_after_seconds == 0
                                     && action.advance_stage().is_ok_and(|value| value.is_some_and(|value| value.validate().is_ok()))
+                            }
+                            ActionKind::EnrollCadence => {
+                                action.action_number > 1
+                                    && self.manual_initiator_version == 0
+                                    && action.resource_id == action.effect_key
+                                    && action.expected_resource_version == 0
+                                    && action.due_delay_seconds == 0
+                                    && action.reminder_after_seconds == 0
+                                    && action.enroll_cadence().is_ok_and(|value| {
+                                        value.is_some_and(|value| value.validate().is_ok())
+                                    })
                             }
                             ActionKind::UpdateTask
                             | ActionKind::ScheduleReminder
@@ -1511,6 +1536,9 @@ pub(super) fn normalize_task_nodes(
         node.depends_on.sort_unstable();
         if node.kind == ActionKind::AdvanceStage && !matches!(input.trigger.as_str(), "deal_created" | "deal_changed") {
             return Err(invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_SOURCE_REQUIRED"));
+        }
+        if node.kind == ActionKind::EnrollCadence && input.trigger == "interaction_created" {
+            return Err(invalid("ACTIVITIES_AUTOMATION_ENROLL_CADENCE_SOURCE_REQUIRED"));
         }
         if let Some(email) = &node.assignee_email {
             let canonical = super::access_members::email(email)
@@ -2563,7 +2591,7 @@ const RUN_SELECT: &str = concat!(
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].due_after_seconds')",
     " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant",
     " AND v.rule_id=a.rule_id AND v.version=a.rule_version),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END) END,",
-    "'reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage') THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
+    "'reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence') THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].reminder_after_seconds') END,",
     " json_extract(v.state,'$.reminder_after_seconds')) FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) END,",
@@ -2606,7 +2634,7 @@ const RUN_SELECT: &str = concat!(
     "'pinned_due_after_seconds',COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].due_after_seconds'),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END),",
     "'pinned_task_priority',json_extract(e.intent_json,'$.priority'),",
-    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage') THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
+    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence') THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0) END)",
     " FROM crm_activity_automation_approval_state g JOIN crm_activity_automation_rule_versions v",
     " ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version",
@@ -3087,6 +3115,31 @@ async fn validate_existing_targets(
     let conditions =
         RuleConditions::decode(&input.conditions_json).map_err(|error| invalid_code(error.code))?;
     for node in draft_actions(&input.draft_actions_json)? {
+        if let Some(enroll) = &node.enroll_cadence {
+            let scoped = match input.trigger.as_str() {
+                "schedule_due" => input.schedule_account_id == enroll.account_id,
+                "import_finished" => input.import_account_id == enroll.account_id,
+                _ => conditions.as_ref().is_some_and(|conditions| {
+                    !conditions.any_of.is_empty()
+                        && conditions.any_of.iter().all(|group| {
+                            group.all_of.iter().any(|predicate| {
+                                predicate.field == ConditionField::AccountId
+                                    && predicate.operator == ConditionOperator::Equal
+                                    && !predicate.negate
+                                    && predicate.text_operand.as_deref()
+                                        == Some(enroll.account_id.as_str())
+                            })
+                        })
+                }),
+            };
+            if !scoped {
+                return Err(invalid("ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED"));
+            }
+            if input.enabled {
+                super::cadence_enrollments::validate_automation_target(db, tenant, enroll)
+                    .await?;
+            }
+        }
         if let Some(advance) = &node.advance_stage {
             if input.enabled {
                 let pipeline = super::sales_pipelines::get(db, tenant, &advance.pipeline_id)
@@ -4381,7 +4434,27 @@ async fn execute_graph_action(
     } else {
         action
     };
-    let result = if action.action_kind == ActionKind::AdvanceStage {
+    let result = if action.action_kind == ActionKind::EnrollCadence {
+        if !context.system_actor {
+            return Err(ConnectError::permission_denied(
+                "AUTOMATION_ENROLL_CADENCE_SYSTEM_ADMISSION_REQUIRED",
+            ));
+        }
+        Ok(super::cadence_enrollments::enroll_automation(
+            db,
+            context.tenant,
+            &action.effect_key,
+            context.request_id,
+        )
+        .await
+        .map(|saved| (saved.enrollment_id, Some(saved.request_id)))
+        .map_err(|error| {
+            activity_tasks::MutationFailure::domain(
+                error.message.unwrap_or_else(|| "AUTOMATION_CADENCE_OWNER_FAILED".into()),
+                error.code,
+            )
+        }))
+    } else if action.action_kind == ActionKind::AdvanceStage {
         if !context.system_actor {
             return Err(ConnectError::permission_denied(
                 "AUTOMATION_ADVANCE_STAGE_SYSTEM_ADMISSION_REQUIRED",
@@ -4947,7 +5020,13 @@ fn graph_intents(
             let mut value = serde_json::to_value(primary).map_err(|_| storage())?;
             value["id"] = json!(effect.task_id.as_str());
             value["subject"] = json!(effect.subject);
-            if let Some(advance_stage) = &effect.advance_stage {
+            if let Some(enroll_cadence) = &effect.enroll_cadence {
+                value["enroll_cadence"] =
+                    serde_json::to_value(enroll_cadence).map_err(|_| storage())?;
+                value["resource_id"] = json!(effect.resource_id.as_str());
+                value["expected_resource_version"] = json!(0);
+                value["description"] = json!(null);
+            } else if let Some(advance_stage) = &effect.advance_stage {
                 value["advance_stage"] = serde_json::to_value(advance_stage).map_err(|_| storage())?;
                 value["resource_id"] = json!(effect.resource_id.as_str());
                 value["expected_resource_version"] = json!(effect.expected_resource_version);

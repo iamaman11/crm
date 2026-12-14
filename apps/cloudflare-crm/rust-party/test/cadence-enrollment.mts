@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID,createHash} from "node:crypto";
 import {dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
+import {AutomationActionKind,AutomationRunStatus,AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {CasePriority,CaseService,CaseStatus} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
@@ -506,4 +507,72 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   console.log(JSON.stringify({event:"crm.wave10.p348-urgent-cadence-stop",result:"PASS",source_sha:sourceSha,original_case:true,before_and_after_claim:true,paused_campaign:true,zero_denied_task_receipts:true,independent_service:true,independent_cadence:true,no_restart:true}));
   console.log(JSON.stringify({event:"crm.native.cadence-batch",result:"PASS",source_sha:sourceSha,segment_version:true,partial_result:true,individual_receipts:true,replay:true,stale_cancel:true,zero_cancelled_effects:true,role_tenant:true}));
   console.log(JSON.stringify({event:"crm.native.cadence-enrollment",result:"PASS",source_sha:sourceSha,immutable_version:true,original_task_receipt:true,revocation_stop:true,role_tenant:true,replay:true}));
+  // P337: original Workflow occurrence, not a direct scheduler-created
+  // enrollment. Consent revoked after publication must deny the owner write.
+  const automation=AutomationService.method;
+  const workflowCadence="workflow-cadence-"+randomUUID();
+  await fixtureRpc(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,{
+    cadenceId:workflowCadence,name:"Workflow pinned cadence",purpose,
+    steps:[{action:A.WAIT,condition:C.ALWAYS,delaySeconds:86400}],precondition:key()
+  });
+  const wfAllowed=await create("Workflow enrollment allowed");
+  const wfRevoked=await create("Workflow enrollment revoked");
+  const start=Date.now()+120000;
+  const ruleFor=(target:typeof wfAllowed)=>({
+    ruleId:"workflow-enroll-"+randomUUID(),trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,
+    omitPrimaryTask:true,taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",
+    scheduleAccountId:target.input.accountId,scheduleStartMillis:BigInt(start),scheduleIntervalSeconds:0n,
+    draftActions:[{kind:AutomationActionKind.ENROLL_CADENCE,key:"enroll",subject:"",dependsOn:[],
+      enrollCadence:{cadenceId:workflowCadence,cadenceVersion:1n,accountId:target.input.accountId,
+        partyId:target.input.partyId,contactPointId:target.input.contactPointId,
+        assigneeIdentity:target.input.assigneeIdentity,timezone:target.input.timezone}}]
+  });
+  const allowedRule=ruleFor(wfAllowed),revokedRule=ruleFor(wfRevoked);
+  assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...allowedRule,precondition:key()})).status,403);
+  const outOfScope={...allowedRule,ruleId:"workflow-cross-account-"+randomUUID(),scheduleAccountId:wfRevoked.input.accountId};
+  assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...outOfScope,precondition:key()})).status,400);
+  for(const rule of [allowedRule,revokedRule]){
+    const published=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,precondition:key()})).body.rule;
+    assert.equal(published?.draftActions[0]?.enrollCadence?.cadenceVersion,1n);
+  }
+  await fixtureRpc(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,{
+    cadenceId:workflowCadence,name:"Workflow new edition",purpose,
+    steps:[{action:A.WAIT,condition:C.ALWAYS,delaySeconds:172800}],precondition:{...key(),expectedVersion:1n}
+  });
+  await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{
+    authorizationId:wfRevoked.authorizationId,precondition:{...key(),expectedVersion:1n}
+  });
+  const preview=(await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+    ruleId:allowedRule.ruleId,version:1n,scheduleOccurrenceMillis:BigInt(start)
+  })).body;
+  assert.equal(preview.hypotheticalEffects.length,1);
+  assert.equal(preview.hypotheticalEffects[0]?.capabilityMethod,"crm.sales.v2.CadenceEnrollmentService/EnrollCadence");
+  await runScheduled(180001);await runScheduled(180001);
+  const readRun=async(ruleId:string)=>(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId,page:{pageSize:10}})).body.runs[0];
+  const wfDone=await readRun(allowedRule.ruleId),wfDenied=await readRun(revokedRule.ruleId);
+  assert.ok(wfDone&&wfDenied);
+  assert.equal(wfDone.status,AutomationRunStatus.COMMITTED);
+  assert.notEqual(wfDenied.status,AutomationRunStatus.COMMITTED);
+  const effect=wfDone.actionEvidence[0],deniedEffect=wfDenied.actionEvidence[0];
+  assert.ok(effect?.confirmedRequestId&&deniedEffect);
+  assert.equal(effect.kind,AutomationActionKind.ENROLL_CADENCE);
+  assert.equal(effect.resourceId,effect.taskId);
+  assert.equal(effect.enrollCadence?.cadenceVersion,1n);
+  assert.equal(deniedEffect.receiptObserved,false);
+  const enrollment=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:effect.resourceId,receiptIdempotencyKey:effect.taskId})).body;
+  assert.equal(enrollment.enrollment?.cadenceVersion,1n);
+  assert.equal(enrollment.enrollment?.cadenceName,"Workflow pinned cadence");
+  assert.equal(enrollment.confirmedMutation?.originalRequestId,effect.confirmedRequestId);
+  const originals=()=>sql("SELECT e.enrollment_id,e.request_id,e.actor_identity,c.publisher_identity,c.cadence_version FROM crm_sales_cadence_enrollment_events e JOIN crm_sales_cadence_enrollments c ON c.tenant=e.tenant AND c.id=e.enrollment_id WHERE e.tenant=? AND c.cadence_id=? AND e.version=1","tenant-a",workflowCadence);
+  const before=await originals();assert.equal(before.length,1);
+  assert.equal(before[0]?.request_id,effect.confirmedRequestId);assert.equal(before[0]?.actor_identity,"service:crm-automation");
+  assert.equal(before[0]?.publisher_identity,"native-a@example.test");
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND request_id=? AND action='sales.cadence.enroll'","tenant-a",effect.resourceId,effect.confirmedRequestId),[{n:1}]);
+  await runScheduled(180001);await runScheduled(180001);
+  assert.deepEqual(await originals(),before);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND account_id=?","tenant-a",wfRevoked.input.accountId),[{n:0}]);
+  assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id IN (?,?,?)","tenant-a",wfDone.taskId,effect.taskId,wfDenied.taskId),[]);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getCadenceEnrollment,tenantB,{enrollmentId:effect.resourceId})).status,404);
+  for(const rule of [allowedRule,revokedRule])await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:{...key(),expectedVersion:1n}});
+  console.log(JSON.stringify({event:"crm.wave10.p337-workflow-enrollment",result:"PASS",source_sha:sourceSha,original_cadence_owner:true,pinned_edition:true,original_publisher:true,service_audit:true,revoked_consent_denied:true,one_receipt:true,tenant_scope:true,no_implicit_task:true}));
 }
