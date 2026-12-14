@@ -104,6 +104,7 @@ export function WebChatReplyItem({item,canManage,refresh}:{item:WebChatReply;can
   const cancel=item.state===S.QUEUED,unknown=item.state===S.STARTED;
   return <div className={styles.bubble}>
     <strong>{item.employeeIdentity}</strong>
+    {item.participantSourceId&&<p>Адресат: {item.participantSourceId}</p>}
     <p>{item.body}</p>
     <p role="status">{labels[item.state]??"Неизвестное состояние"}</p>
     <small>Поставлен в очередь: {new Date(Number(item.queuedAtUnixNanos/1000000n)).toLocaleString("ru")}</small>
@@ -118,16 +119,16 @@ export function WebChatReplyItem({item,canManage,refresh}:{item:WebChatReply;can
   </div>;
 }
 
-export function WebChatReplyComposer({thread,refresh}:{thread:WebChatThread;refresh:Refresh}){
+export function WebChatReplyComposer({thread,refresh,participant}:{thread:Pick<WebChatThread,"threadId"|"version"|"canQueueReply">;refresh:Refresh;participant?:string}){
   const [body,setBody]=useState("");
   const [replyId,setReplyId]=useState(newId);
-  const mutation=useMutation({storageKey:"crm.webchat.reply.queue.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
+  const mutation=useMutation({storageKey:"crm.webchat.reply.queue.v1:"+thread.threadId+(participant?":"+encodeURIComponent(participant):""),readOnlyRecovery:true,lookup,refresh});
   const disabled=mutation.busy||mutation.pending||!thread.canQueueReply;
-  return <section aria-label="Ответ посетителю">
+  return <section aria-label={participant?"Ответ участнику "+participant:"Ответ посетителю"}>
     {thread.canQueueReply?<form className={styles.settingsForm} onSubmit={e=>{
       e.preventDefault();if(disabled||!body.trim()||[...body].length>16000)return;
       void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.webChat.queueWebChatReply>[0])=>api.webChat.queueWebChatReply(input),{
-        replyId,threadId:thread.threadId,threadVersion:thread.version,body:body.trim(),precondition:{idempotencyKey:mutation.key},
+        replyId,threadId:thread.threadId,threadVersion:thread.version,...(participant?{participantSourceId:participant}:{}),body:body.trim(),precondition:{idempotencyKey:mutation.key},
       },replyId),async()=>{setBody("");setReplyId(newId());await refresh();});
     }}>
       <label>Ответ посетителю<textarea value={body} rows={4} maxLength={16000} disabled={disabled}

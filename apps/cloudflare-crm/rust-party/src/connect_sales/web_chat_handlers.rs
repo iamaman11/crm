@@ -118,6 +118,7 @@ fn write_reply(row: owner::Reply) -> std::result::Result<wire::WebChatReply, Con
     };
     Ok(wire::WebChatReply {
         reply_id: row.reply_id,
+        participant_source_id: row.participant_source_id,
         thread_id: row.thread_id,
         employee_identity: row.employee_identity,
         body: row.body.to_string(),
@@ -195,6 +196,7 @@ fn timeline(row: owner::Timeline) -> std::result::Result<wire::WebChatTimelineEn
         linked_party_id: row.linked_party_id,
         linked_contact_point_id: row.linked_contact_point_id,
         linked_case_id: row.linked_case_id,
+        can_queue_addressed_reply: row.can_queue_addressed_reply,
         provider_sequence: row.sequence,
         occurred_at_unix_nanos: row.occurred_at,
         entry: Some(entry),
@@ -325,6 +327,7 @@ impl wire::WebChatService for WebChatV2Service {
             &input.reply_id,
             input.thread_version,
             zeroize::Zeroizing::new(input.body),
+            input.participant_source_id.as_deref(),
         )
         .await
         .map_err(error)?;
@@ -356,18 +359,25 @@ impl wire::WebChatService for WebChatV2Service {
             None => return Err(error(owner::Error::Invalid)),
         };
         let begin = matches!(&transition, owner::Transition::Begin);
+        let participant = match input.transition.as_ref() {
+            Some(W::Begin(value)) => value.participant_source_id.as_deref(),
+            Some(W::Confirm(value)) => value.participant_source_id.as_deref(),
+            _ => None,
+        };
         let saved = owner::transition_reply(
             &self.env,
             &self.op(&key),
             &input.reply_id,
             expected.ok_or_else(|| error(owner::Error::Invalid))?,
             transition,
+            participant,
         )
         .await
         .map_err(error)?;
         RpcResponse::ok(wire::TransitionWebChatReplyResponse {
-            receipt: Some(self.receipt(&saved)?).into(),
-            may_invoke_provider: begin && saved.fresh_commit,
+            receipt: Some(self.receipt(&saved.receipt)?).into(),
+            may_invoke_provider: begin && saved.receipt.fresh_commit,
+            participant_source_id: saved.participant_source_id,
             ..Default::default()
         })
     }

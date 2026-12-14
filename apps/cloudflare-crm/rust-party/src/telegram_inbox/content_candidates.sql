@@ -51,7 +51,8 @@ SELECT 'web_chat_reply',w.reply_id,w.source_id,w.thread_id,s.label,l.party_id,w.
 FROM crm_web_chat_replies w JOIN crm_web_chat_sources s ON s.tenant=w.tenant AND s.source_id=w.source_id
 JOIN crm_web_chat_source_readers a ON a.tenant=w.tenant AND a.source_id=w.source_id AND a.identity=?2
 JOIN crm_web_chat_threads t ON t.tenant=w.tenant AND t.thread_id=w.thread_id
-LEFT JOIN crm_web_chat_participant_links l ON t.group_conversation=0 AND l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id
+LEFT JOIN crm_web_chat_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id
+AND l.participant_source_id=COALESCE(w.participant_source_id,t.participant_source_id)
 WHERE w.tenant=?1 AND (?3 IS NULL OR l.party_id=?3)
 ),
 phone_candidates(kind,record_id,account_id,conversation_id,label,party_id,sort_at,sort_id,version) AS (

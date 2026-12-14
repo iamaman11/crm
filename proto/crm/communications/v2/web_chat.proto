@@ -167,6 +167,7 @@ message WebChatTimelineEntry {
   optional string linked_party_id = 11;
   optional string linked_contact_point_id = 12;
   optional string linked_case_id = 13;
+  bool can_queue_addressed_reply = 14;
 }
 message ListWebChatTimelineRequest {
   string thread_id = 1;
@@ -245,6 +246,7 @@ message WebChatReply {
   int64 queued_at_unix_nanos = 7;
   optional string provider_receipt_id = 8;
   optional string provider_message_id = 9;
+  optional string participant_source_id = 10;
 }
 message QueueWebChatReplyRequest {
   string reply_id = 1;
@@ -252,16 +254,21 @@ message QueueWebChatReplyRequest {
   int64 thread_version = 3;
   string body = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+  optional string participant_source_id = 6;
 }
 message QueueWebChatReplyResponse {
   crm.core.v2.MutationReceipt receipt = 1;
 }
-message WebChatBeginReply {}
+message WebChatBeginReply {
+  // The adapter must explicitly acknowledge the intended group recipient.
+  optional string participant_source_id = 1;
+}
 message WebChatUnknownReply {}
 message WebChatCancelReply {}
 message WebChatConfirmReply {
   string provider_receipt_id = 1;
   string provider_message_id = 2;
+  optional string participant_source_id = 3;
 }
 message WebChatRejectReply {
   string provider_receipt_id = 1;
@@ -282,6 +289,8 @@ message TransitionWebChatReplyResponse {
   // Only a first successful Begin can authorize transport. Replay is not
   // authorization and requires reconciliation of the stable reply_id.
   bool may_invoke_provider = 2;
+  // Only present on a fresh Begin of an addressed group reply.
+  optional string participant_source_id = 3;
 }
 message ListWebChatRepliesRequest {
   string thread_id = 1;

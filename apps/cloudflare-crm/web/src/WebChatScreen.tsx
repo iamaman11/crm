@@ -142,7 +142,7 @@ function ThreadDetail({sourceId,threadId,entryId,admin,identity,refresh}:{source
       <p>Ответственный: {thread.assignedIdentity??"не назначен"}</p>
       <p>{thread.unread?"Есть непрочитанные сообщения":"Нет непрочитанных сообщений"}</p>
       {!thread.sourceEnabled&&<p>Приём сообщений остановлен. История сохранена.</p>}
-      {thread.groupConversation?<p>Групповой диалог. Связи участников с клиентами показаны отдельно. Отправка ответа требует отдельной адресной маршрутизации.</p>:<>
+      {thread.groupConversation?<p>Групповой диалог. Связи с клиентами и возможность адресного ответа показаны отдельно для каждого участника.</p>:<>
         <WebChatParticipantLink thread={thread} admin={admin} refresh={reload}/>
         <WebChatCaseLink thread={thread} admin={admin} refresh={reload}/>
       </>}
@@ -150,7 +150,7 @@ function ThreadDetail({sourceId,threadId,entryId,admin,identity,refresh}:{source
       {entryId&&<><h3>Найденное сообщение</h3><QueryNotice query={hit}/>
         {!hit.error&&!hit.busy&&!hit.stale&&hit.data?.entries.map(item=><Entry key={item.entryId} entry={item} identity={identity} admin={admin} refresh={reload}/>)}
         {!hit.error&&!hit.busy&&hit.data?.entries.length===0&&<p>Сообщение недоступно.</p>}</>}
-      {thread.groupConversation&&!timeline.busy&&!timeline.error&&!timeline.stale&&[...new Map([...(timeline.data?.entries??[]),...(!hit.busy&&!hit.error&&!hit.stale?hit.data?.entries??[]:[])].filter(item=>item.entry.case==="message"&&item.entry.value.origin===WebChatMessageOrigin.VISITOR&&item.observedParticipantSourceId!==undefined).map(item=>[item.observedParticipantSourceId!,item])).values()].map(item=><GroupParticipantLink key={item.observedParticipantSourceId} channel="webChat" threadId={thread.threadId} version={thread.version} participant={item.observedParticipantSourceId!} partyId={item.linkedPartyId} contactPointId={item.linkedContactPointId} caseId={item.linkedCaseId} admin={admin} refresh={reload}/>)}
+      {thread.groupConversation&&!timeline.busy&&!timeline.error&&!timeline.stale&&[...new Map([...(timeline.data?.entries??[]),...(!hit.busy&&!hit.error&&!hit.stale?hit.data?.entries??[]:[])].filter(item=>item.entry.case==="message"&&item.entry.value.origin===WebChatMessageOrigin.VISITOR&&item.observedParticipantSourceId!==undefined).map(item=>[item.observedParticipantSourceId!,item])).values()].map(item=><GroupParticipantLink key={item.observedParticipantSourceId} channel="webChat" threadId={thread.threadId} version={thread.version} participant={item.observedParticipantSourceId!} partyId={item.linkedPartyId} contactPointId={item.linkedContactPointId} caseId={item.linkedCaseId} webChatAllowed={item.canQueueAddressedReply} admin={admin} refresh={reload}/>)}
       <h3>История диалога</h3>
       <Button variant="secondary" onClick={()=>{void reload().catch(()=>{});}}>Обновить переписку</Button>
       <QueryNotice query={timeline}/>

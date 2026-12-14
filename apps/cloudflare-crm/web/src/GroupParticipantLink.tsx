@@ -5,11 +5,11 @@ import {api} from "./api";
 import {useMutation,prepareMutation,MutationNotice} from "./hooks";
 import {PartyPicker,ContactPointPicker,PartyName} from "./Pickers";
 import {contactHref} from "./routes";
-import {WebChatCaseLink} from "./WebChatReplies";
+import {WebChatCaseLink,WebChatReplyComposer} from "./WebChatReplies";
 import {PhoneCaseLink,SmsReplyComposer} from "./SmsReplies";
 
-type Props={channel:"webChat"|"phone";threadId:string;version:bigint;participant:string;partyId:string|undefined;contactPointId:string|undefined;caseId:string|undefined;smsAllowed?:boolean;admin:boolean;refresh:()=>Promise<unknown>};
-export function GroupParticipantLink({channel,threadId,version,participant,partyId,contactPointId,caseId,smsAllowed,admin,refresh}:Props){
+type Props={channel:"webChat"|"phone";threadId:string;version:bigint;participant:string;partyId:string|undefined;contactPointId:string|undefined;caseId:string|undefined;smsAllowed?:boolean;webChatAllowed?:boolean;admin:boolean;refresh:()=>Promise<unknown>};
+export function GroupParticipantLink({channel,threadId,version,participant,partyId,contactPointId,caseId,smsAllowed,webChatAllowed,admin,refresh}:Props){
   const [party,setParty]=useState("");
   const [contact,setContact]=useState("");
   const mutation=useMutation({storageKey:"crm.group.link.v1:"+channel+":"+threadId+":"+encodeURIComponent(participant),readOnlyRecovery:true,refresh,
@@ -36,6 +36,7 @@ export function GroupParticipantLink({channel,threadId,version,participant,party
     {partyId&&contactPointId&&(channel==="webChat"?<WebChatCaseLink thread={{threadId,version,partyId,...(caseId?{caseId}:{})}} participant={participant} admin={admin} refresh={refresh}/>:
       <PhoneCaseLink thread={{threadId,version,partyId,...(caseId?{caseId}:{})}} participant={participant} admin={admin} refresh={refresh}/>)}
     {smsAllowed!==undefined&&partyId&&contactPointId&&<SmsReplyComposer thread={{threadId,version,canQueueSmsReply:smsAllowed}} participant={participant} refresh={refresh}/>}
+    {webChatAllowed!==undefined&&partyId&&contactPointId&&<WebChatReplyComposer thread={{threadId,version,canQueueReply:webChatAllowed}} participant={participant} refresh={refresh}/>}
     <MutationNotice state={mutation}/>
   </section>;
 }
