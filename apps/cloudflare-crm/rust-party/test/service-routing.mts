@@ -296,6 +296,34 @@ export async function verifyServiceRouting({
   assert.equal(overloaded.openCaseCount,2n);
   assert.equal(overloaded.exclusionReason,RoutingExclusionReason.AT_CAPACITY);
 
+  // AR13: resolve the overload through the original Case owner, not a
+  // separate supervisor write. Exactly at capacity is no longer overload.
+  const redistribute={caseId:manualOverCapacity,queueId,assigneeIdentity:first,precondition:pre(2n)};
+  assert.equal((await fixtureRpcError(dispatch,cases.assignCase,viewer,redistribute)).status,403);
+  const reassigned=(await fixtureRpc(dispatch,cases.assignCase,admin,redistribute)).body;
+  assert.equal(reassigned.case?.assigneeIdentity,first);
+  assert.equal(reassigned.case?.version,3n);
+  assert.ok(reassigned.receipt?.requestId);
+  assert.equal((await fixtureRpc(dispatch,cases.assignCase,admin,redistribute)).body.receipt?.replayed,true);
+  const redistributionProof=(await fixtureRpc(dispatch,cases.getCase,viewer,{caseId:manualOverCapacity,
+    receiptIdempotencyKey:redistribute.precondition.idempotencyKey})).body;
+  assert.deepEqual(redistributionProof.case,reassigned.case);
+  assert.equal(redistributionProof.confirmedMutation?.originalRequestId,reassigned.receipt.requestId);
+  assert.equal((await fixtureRpcError(dispatch,cases.getCase,tenantB,{caseId:manualOverCapacity})).status,404);
+  const beforeResolvedRead=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenant);
+  const resolved=(await fixtureRpc(dispatch,routing.getQueueWorkload,viewer,{queueId})).body;
+  const previousOwner=resolved.candidates.find(candidate=>candidate.memberEmail===second);
+  const newOwner=resolved.candidates.find(candidate=>candidate.memberEmail===first);
+  assert.equal(previousOwner?.openCaseCount,1n);
+  assert.equal(previousOwner?.capacity,1n);
+  assert.equal(newOwner?.openCaseCount,2n);
+  assert.equal(newOwner?.capacity,2n);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenant),beforeResolvedRead);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND request_id=?",
+    tenant,manualOverCapacity,reassigned.receipt.requestId),[{n:1}]);
+  console.log(JSON.stringify({event:"crm.native.ar13-supervisor-redistribution",result:"PASS",original_case_owner:true,
+    overload_resolved:true,receipt_replay:true,viewer_denial:true,tenant_isolation:true,no_read_writes:true}));
+
   // A skill revision makes pinned profiles/policies stale until explicitly
   // refreshed. The read surface explains the stale policy and does not route.
   const skillV2=await saveSkill(dispatch,admin,billingSkill,randomUUID(),1n);
