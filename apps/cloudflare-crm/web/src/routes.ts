@@ -582,9 +582,6 @@ export function automationRunHref(run:AutomationRunSelection):string {
   return "#automation?"+new URLSearchParams({ruleId:run.ruleId,sourceId:run.sourceId,
     sourceType:String(run.sourceType),ruleVersion:run.ruleVersion.toString()}).toString();
 }
-export function automationRuleHref(ruleId:string):string {
-  return "#automation?"+new URLSearchParams({ruleId}).toString();
-}
 export function quoteReviewHref(selection:QuoteReviewSelection):string {
   return "#automation?"+new URLSearchParams({accountId:selection.accountId,dealId:selection.dealId,
     quoteId:selection.quoteId,quoteRevision:selection.quoteRevision.toString(),quoteVersion:selection.quoteVersion.toString()}).toString();
