@@ -159,6 +159,13 @@ message AccountFieldDefinition {
   optional int32 integer_min = 6;
   optional int32 integer_max = 7;
 }
+// Ordered shared list configuration; the original Account read owner applies filters.
+message AccountListView {
+  string key = 1;
+  string name = 2;
+  string search = 3;
+  crm.accounts.v2.AccountStatus status = 4;
+}
 message WorkspaceSettingsInput {
   string workspace_name = 1;
   string format_locale = 2;
@@ -182,10 +189,9 @@ message WorkspaceSettingsInput {
   bool automation_paused = 12;
   // Unspecified retains the standard related-section order.
   AccountRecordLayout account_record_layout = 13;
-  // Empty name disables the shared saved Account view. Criteria use the existing Account list contract.
-  string account_list_view_name = 14;
-  string account_list_view_search = 15;
-  crm.accounts.v2.AccountStatus account_list_view_status = 16;
+  // Empty list disables shared views; ordered, unique stable keys, at most 32.
+  repeated AccountListView account_list_views = 14;
+  reserved 15, 16;
   // Ordered, unique stable keys, at most 32 definitions.
   repeated AccountFieldDefinition account_fields = 17;
 }

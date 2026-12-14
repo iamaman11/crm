@@ -12,8 +12,9 @@ const fieldKinds:Record<AccountFieldKind,string>={
 };
 const fieldDescription=(f:FieldDefinition)=>`${f.key}: ${f.label} · ${fieldKinds[f.kind]} · ${f.required?"обязательное":"необязательное"}${f.kind===AccountFieldKind.TEXT?" · до "+(f.textMaxLength??240):f.kind===AccountFieldKind.INTEGER?" · "+(f.integerMin??-2147483648)+"…"+(f.integerMax??2147483647):""}`;
 const describeFields=(fields:readonly FieldDefinition[])=>fields.map(fieldDescription).join("; ")||"Нет полей";
-type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string;automationPaused:boolean;accountRecordLayout:AccountRecordLayout;accountListViewName:string;accountListViewSearch:string;accountListViewStatus:AccountStatus;accountFields:FieldDefinition[];processTextField:string;processNumberField:string;processNumberMin:number|undefined;processNumberMax:number|undefined;processTextMaxLength:number|undefined};
-const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:"",automationHistoryView:"",automationPaused:false,accountRecordLayout:AccountRecordLayout.UNSPECIFIED,accountListViewName:"",accountListViewSearch:"",accountListViewStatus:AccountStatus.UNSPECIFIED,accountFields:[],processTextField:"",processNumberField:"",processNumberMin:undefined,processNumberMax:undefined,processTextMaxLength:undefined};
+type ListView={key:string;name:string;search:string;status:AccountStatus};
+type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string;automationPaused:boolean;accountRecordLayout:AccountRecordLayout;accountListViews:ListView[];accountFields:FieldDefinition[];processTextField:string;processNumberField:string;processNumberMin:number|undefined;processNumberMax:number|undefined;processTextMaxLength:number|undefined};
+const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:"",automationHistoryView:"",automationPaused:false,accountRecordLayout:AccountRecordLayout.UNSPECIFIED,accountListViews:[],accountFields:[],processTextField:"",processNumberField:"",processNumberMin:undefined,processNumberMax:undefined,processTextMaxLength:undefined};
 const homeLabels:Record<string,string>={accounts:"Клиенты",workday:"Рабочий день",sales:"Сделки",tasks:"Задачи",service:"Обращения",projects:"Проекты","customer-success":"Успех клиентов",insights:"Аналитика бизнеса"};
 const navigationLabels:Record<string,string>={standard:"Стандартный",sales:"Продажи",service:"Сервис",operations:"Операции"};
 const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard",displayTimezone:settings.values.displayTimezone??"",automationHistoryView:settings.values.automationHistoryView??"",automationPaused:settings.values.automationPaused??false,accountRecordLayout:settings.values.accountRecordLayout,accountFields:settings.values.accountFields.map(f=>({key:f.key,label:f.label,kind:f.kind,required:f.required,textMaxLength:f.textMaxLength,integerMin:f.integerMin,integerMax:f.integerMax})),processTextField:settings.values.processTextField??"",processNumberField:settings.values.processNumberField??"",processNumberMin:settings.values.processNumberMin,processNumberMax:settings.values.processNumberMax,processTextMaxLength:settings.values.processTextMaxLength}:defaults;
@@ -31,15 +32,15 @@ const layoutLabel=(value:AccountRecordLayout)=>layoutLabels[value]??"Неизв�
 const accountViewStatusLabels:Record<AccountStatus,string>={
   [AccountStatus.UNSPECIFIED]:"Все", [AccountStatus.ACTIVE]:"Активные", [AccountStatus.INACTIVE]:"Неактивные"
 };
-const workspaceFields:ReadonlyArray<{key:Exclude<keyof Values,"accountFields">;label:string;display?:(value:string)=>string}>=[
+const describeViews=(views:readonly ListView[])=>views.map(v=>v.key+": "+v.name+" · "+accountViewStatusLabels[v.status]+" · "+(v.search||"Без поиска")).join("; ")||"Нет списков";
+const sameViews=(a:readonly ListView[],b:readonly ListView[])=>a.length===b.length&&a.every((v,i)=>v.key===b[i]?.key&&v.name===b[i]?.name&&v.search===b[i]?.search&&v.status===b[i]?.status);
+const sameFields=(a:readonly FieldDefinition[],b:readonly FieldDefinition[])=>a.length===b.length&&a.every((f,i)=>f.key===b[i]?.key&&f.label===b[i]?.label&&f.kind===b[i]?.kind&&f.required===b[i]?.required&&f.textMaxLength===b[i]?.textMaxLength&&f.integerMin===b[i]?.integerMin&&f.integerMax===b[i]?.integerMax);
+const workspaceFields:ReadonlyArray<{key:Exclude<keyof Values,"accountFields"|"accountListViews">;label:string;display?:(value:string)=>string}>=[
   {key:"workspaceName",label:"Название"},
   {key:"formatLocale",label:"Локаль"},
   {key:"displayTimezone",label:"Часовой пояс отображения",display:timezoneLabel},
   {key:"automationHistoryView",label:"Представление журнала процессов",display:historyViewLabel},
   {key:"accountRecordLayout",label:"Представление карточки клиента",display:value=>layoutLabel(Number(value) as AccountRecordLayout)},
-  {key:"accountListViewName",label:"Название общего списка клиентов",display:value=>value||"Выключено"},
-  {key:"accountListViewSearch",label:"Поиск общего списка клиентов",display:value=>value||"Без поиска"},
-  {key:"accountListViewStatus",label:"Статус общего списка клиентов",display:value=>accountViewStatusLabels[Number(value) as AccountStatus]??"Неизвестный статус"},
   {key:"automationPaused",label:"Исполнение автоматизации",display:value=>value==="true"?"Приостановлено":"Включено"},
   {key:"processTextField",label:"Текстовое поле процесса",display:value=>value||"Выключено"},
   {key:"processTextMaxLength",label:"Максимальная длина текста",display:value=>value||"240 (по умолчанию)"},
@@ -52,13 +53,14 @@ const workspaceFields:ReadonlyArray<{key:Exclude<keyof Values,"accountFields">;l
 function WorkspaceDiff({previous,current}:{previous:WorkspaceSettings;current:WorkspaceSettings}){
   const before=readValues(previous),after=readValues(current);
   const changed=workspaceFields.filter(field=>before[field.key]!==after[field.key]);
-  const schemaChanged=describeFields(before.accountFields)!==describeFields(after.accountFields);
+  const schemaChanged=!sameFields(before.accountFields,after.accountFields);
+  const viewsChanged=!sameViews(before.accountListViews,after.accountListViews);
   return <section aria-label="Сравнение версий настроек">
     <h4>Версия {previous.version.toString()} → текущая {current.version.toString()}</h4>
-    {changed.length===0&&!schemaChanged?<p>Настройки совпадают.</p>:<dl>{changed.map(field=>{
+    {changed.length===0&&!schemaChanged&&!viewsChanged?<p>Настройки совпадают.</p>:<dl>{changed.map(field=>{
       const display=field.display??((value:string)=>value);
       return <div key={field.key}><dt>{field.label}</dt><dd>{display(String(before[field.key]??""))} → {display(String(after[field.key]??""))}</dd></div>;
-    })}{schemaChanged&&<div><dt>Схема атрибутов клиентов</dt><dd>{describeFields(before.accountFields)} → {describeFields(after.accountFields)}</dd></div>}</dl>}
+    })}{viewsChanged&&<div><dt>Общие списки клиентов</dt><dd>{describeViews(before.accountListViews)} → {describeViews(after.accountListViews)}</dd></div>}{schemaChanged&&<div><dt>Схема атрибутов клиентов</dt><dd>{describeFields(before.accountFields)} → {describeFields(after.accountFields)}</dd></div>}</dl>}
     <p>Сравнение не изменяет настройки и права.</p>
   </section>;
 }
@@ -260,7 +262,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
     <p>Часовой пояс отображения: {timezoneLabel(original.displayTimezone)}</p>
     <p>Представление журнала процессов: {historyViewLabel(original.automationHistoryView)}</p>
     <p>Представление карточки клиента: {layoutLabel(original.accountRecordLayout)}</p>
-    <p>Общий список клиентов: {original.accountListViewName||"Выключен"}{original.accountListViewName&&" · "+accountViewStatusLabels[original.accountListViewStatus]+" · "+(original.accountListViewSearch||"Без поиска")}</p>
+    <p>Общие списки клиентов: {describeViews(original.accountListViews)}</p>
     <p>Схема атрибутов клиентов: {describeFields(original.accountFields)}</p>
     <p>Исполнение автоматизации: {original.automationPaused?"Приостановлено":"Включено"}</p>
     <p>Поля процесса: {original.processTextField||"Текстовое выключено"} · {original.processNumberField||"Числовое выключено"}</p>
@@ -330,18 +332,27 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
       </SelectField>
       <p>Меняется порядок связанных разделов в карточке и раскрытой записи списка. Все разрешённые данные и ссылки остаются доступны.</p>
       <fieldset style={{minInlineSize:0}}>
-        <legend>Общий сохранённый список клиентов</legend>
-        <TextField label="Название общего списка клиентов" value={values.accountListViewName} disabled={pending||previewBusy}
-          onChange={event=>change({accountListViewName:event.target.value,...(!event.target.value?{accountListViewSearch:"",accountListViewStatus:AccountStatus.UNSPECIFIED}:{})})}/>
-        {values.accountListViewName&&<>
-          <TextField label="Поиск общего списка клиентов" value={values.accountListViewSearch} disabled={pending||previewBusy}
-            onChange={event=>change({accountListViewSearch:event.target.value})}/>
-          <SelectField label="Статус общего списка клиентов" value={String(values.accountListViewStatus)} disabled={pending||previewBusy}
-            onChange={event=>change({accountListViewStatus:Number(event.target.value) as AccountStatus})}>
-            {Object.entries(accountViewStatusLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
-          </SelectField>
-        </>}
-        <p>Сотрудники смогут открыть общий список из раздела клиентов и затем изменить фильтры. Пустое название отключает список.</p>
+        <legend>Общие сохранённые списки клиентов</legend>
+        {values.accountListViews.map((v,i)=>{
+          const patch=(p:Partial<ListView>)=>change({accountListViews:values.accountListViews.map((item,n)=>n===i?{...item,...p}:item)});
+          return <fieldset key={i} style={{minInlineSize:0}}>
+            <legend>Список {i+1}</legend>
+            <TextField label={"Ключ общего списка "+(i+1)} value={v.key} disabled={pending||previewBusy} onChange={event=>patch({key:event.target.value})}/>
+            <TextField label={"Название общего списка клиентов "+(i+1)} value={v.name} disabled={pending||previewBusy} onChange={event=>patch({name:event.target.value})}/>
+            <TextField label={"Поиск общего списка клиентов "+(i+1)} value={v.search} disabled={pending||previewBusy} onChange={event=>patch({search:event.target.value})}/>
+            <SelectField label={"Статус общего списка клиентов "+(i+1)} value={String(v.status)} disabled={pending||previewBusy} onChange={event=>patch({status:Number(event.target.value) as AccountStatus})}>
+              {Object.entries(accountViewStatusLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
+            </SelectField>
+            <Button type="button" variant="secondary" disabled={pending||previewBusy||i===0}
+              onClick={()=>change({accountListViews:values.accountListViews.map((item,n)=>n===i-1?v:n===i?values.accountListViews[i-1]!:item)})}>Поднять список {i+1}</Button>
+            <Button type="button" variant="secondary" disabled={pending||previewBusy||i===values.accountListViews.length-1}
+              onClick={()=>change({accountListViews:values.accountListViews.map((item,n)=>n===i+1?v:n===i?values.accountListViews[i+1]!:item)})}>Опустить список {i+1}</Button>
+            <Button type="button" variant="secondary" disabled={pending||previewBusy} onClick={()=>change({accountListViews:values.accountListViews.filter((_,n)=>n!==i)})}>Удалить список {i+1}</Button>
+          </fieldset>;
+        })}
+        <Button type="button" variant="secondary" disabled={pending||previewBusy||values.accountListViews.length>=32}
+          onClick={()=>change({accountListViews:[...values.accountListViews,{key:"",name:"",search:"",status:AccountStatus.UNSPECIFIED}]})}>Добавить общий список</Button>
+        <p>Сотрудники могут открыть любой опубликованный список и затем изменить фильтры. Права доступа не изменяются.</p>
       </fieldset>
       <fieldset style={{minInlineSize:0}}>
         <legend>Схема дополнительных атрибутов клиентов</legend>
@@ -412,7 +423,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         <p>Часовой пояс: {preview.displayTimezoneChanged?timezoneLabel(original.displayTimezone)+" → "+timezoneLabel(preview.candidate.displayTimezone):"без изменений"}</p>
         <p>Представление журнала: {preview.automationHistoryViewChanged?historyViewLabel(original.automationHistoryView)+" → "+historyViewLabel(preview.candidate.automationHistoryView):"без изменений"}</p>
         <p>Карточка клиента: {preview.accountRecordLayoutChanged?layoutLabel(original.accountRecordLayout)+" → "+layoutLabel(preview.candidate.accountRecordLayout):"без изменений"}</p>
-        <p>Общий список клиентов: {preview.accountListViewChanged?(preview.candidate.accountListViewName||"Будет выключен"):"без изменений"}</p>
+        <p>Общие списки клиентов: {preview.accountListViewChanged?describeViews(original.accountListViews)+" → "+describeViews(preview.candidate.accountListViews):"без изменений"}</p>
         <p>Схема атрибутов клиентов: {preview.accountFieldsChanged?"Изменена":"без изменений"}</p>
         <p>Исполнение автоматизации: {preview.automationExecutionChanged?(preview.candidate.automationPaused?"Будет приостановлено":"Будет включено"):"без изменений"}</p>
         <p>Поля процесса: {preview.processFieldsChanged?"Изменены; будут проверяться при новых активных публикациях":"без изменений"}</p>

@@ -268,10 +268,8 @@ impl member_wire::MemberService for MemberV2Service {
             current.values.automation_history_view != candidate.automation_history_view;
         let account_record_layout_changed =
             current.values.account_record_layout != candidate.account_record_layout;
-        let account_list_view_changed = current.values.account_list_view_name
-            != candidate.account_list_view_name
-            || current.values.account_list_view_search != candidate.account_list_view_search
-            || current.values.account_list_view_status != candidate.account_list_view_status;
+        let account_list_view_changed =
+            current.values.account_list_views != candidate.account_list_views;
         let account_fields_changed = current.values.account_fields != candidate.account_fields;
         let process_fields_changed = current.values.process_text_field
             != candidate.process_text_field
@@ -739,14 +737,30 @@ fn workspace_input(
                 ));
             }
         },
-        account_list_view_name: input.account_list_view_name.clone(),
-        account_list_view_search: input.account_list_view_search.clone(),
-        account_list_view_status: match input.account_list_view_status {
-            x if x == account_wire::AccountStatus::ACCOUNT_STATUS_UNSPECIFIED => 0,
-            x if x == account_wire::AccountStatus::ACCOUNT_STATUS_ACTIVE => 1,
-            x if x == account_wire::AccountStatus::ACCOUNT_STATUS_INACTIVE => 2,
-            _ => return Err(ConnectError::invalid_argument("ACCESS_ACCOUNT_LIST_VIEW_INVALID")),
-        },
+        account_list_views: input
+            .account_list_views
+            .iter()
+            .map(|view| {
+                use access_workspace::AccountListStatus as Status;
+                use account_wire::AccountStatus as Wire;
+                let status = match view.status {
+                    buffa::EnumValue::Known(Wire::ACCOUNT_STATUS_UNSPECIFIED) => Status::All,
+                    buffa::EnumValue::Known(Wire::ACCOUNT_STATUS_ACTIVE) => Status::Active,
+                    buffa::EnumValue::Known(Wire::ACCOUNT_STATUS_INACTIVE) => Status::Inactive,
+                    _ => {
+                        return Err(ConnectError::invalid_argument(
+                            "ACCESS_ACCOUNT_LIST_VIEW_INVALID",
+                        ));
+                    }
+                };
+                Ok(access_workspace::AccountListView {
+                    key: view.key.clone(),
+                    name: view.name.clone(),
+                    search: view.search.clone(),
+                    status,
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?,
         account_fields: input
             .account_fields
             .iter()
@@ -754,11 +768,13 @@ fn workspace_input(
                 use access_workspace::AccountFieldKind as Kind;
                 use member_wire::AccountFieldKind as Wire;
                 let kind = match field.kind {
-                    x if x == Wire::ACCOUNT_FIELD_KIND_TEXT => Kind::Text,
-                    x if x == Wire::ACCOUNT_FIELD_KIND_INTEGER => Kind::Integer,
-                    x if x == Wire::ACCOUNT_FIELD_KIND_BOOLEAN => Kind::Boolean,
+                    buffa::EnumValue::Known(Wire::ACCOUNT_FIELD_KIND_TEXT) => Kind::Text,
+                    buffa::EnumValue::Known(Wire::ACCOUNT_FIELD_KIND_INTEGER) => Kind::Integer,
+                    buffa::EnumValue::Known(Wire::ACCOUNT_FIELD_KIND_BOOLEAN) => Kind::Boolean,
                     _ => {
-                        return Err(ConnectError::invalid_argument("ACCESS_ACCOUNT_FIELD_KIND_INVALID"));
+                        return Err(ConnectError::invalid_argument(
+                            "ACCESS_ACCOUNT_FIELD_KIND_INVALID",
+                        ));
                     }
                 };
                 Ok(access_workspace::AccountField {
@@ -797,14 +813,26 @@ fn workspace_values(values: access_workspace::Values) -> member_wire::WorkspaceS
             _ => member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_UNSPECIFIED,
         }
         .into(),
-        account_list_view_name: values.account_list_view_name,
-        account_list_view_search: values.account_list_view_search,
-        account_list_view_status: match values.account_list_view_status {
-            1 => account_wire::AccountStatus::ACCOUNT_STATUS_ACTIVE,
-            2 => account_wire::AccountStatus::ACCOUNT_STATUS_INACTIVE,
-            _ => account_wire::AccountStatus::ACCOUNT_STATUS_UNSPECIFIED,
-        }
-        .into(),
+        account_list_views: values
+            .account_list_views
+            .into_iter()
+            .map(|view| {
+                use access_workspace::AccountListStatus as Status;
+                use account_wire::AccountStatus as Wire;
+                member_wire::AccountListView {
+                    key: view.key,
+                    name: view.name,
+                    search: view.search,
+                    status: match view.status {
+                        Status::All => Wire::ACCOUNT_STATUS_UNSPECIFIED,
+                        Status::Active => Wire::ACCOUNT_STATUS_ACTIVE,
+                        Status::Inactive => Wire::ACCOUNT_STATUS_INACTIVE,
+                    }
+                    .into(),
+                    ..Default::default()
+                }
+            })
+            .collect(),
         account_fields: values
             .account_fields
             .into_iter()

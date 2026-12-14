@@ -19,7 +19,7 @@ function canDiscard(dirty:boolean) {
 }
 export function AccountScreen({filters,registerBlocker,workspace}:{filters:AccountFilters;registerBlocker:RegisterBlocker;workspace?:WorkspaceSettings|undefined}) {
   const {search,status,cursor}=filters;
-  const savedView=workspace?.values;
+  const savedViews=workspace?.values?.accountListViews??[];
   const [expanded,setExpanded]=useState(()=>pendingRecoveryResourceId("crm.account.update.pending.v1")??"");
   const [mode,setMode]=useState<"view"|"edit">(()=>hasPendingRecovery("crm.account.update.pending.v1")?"edit":"view");
   const [dirty,setDirty]=useState(false);
@@ -61,12 +61,10 @@ export function AccountScreen({filters,registerBlocker,workspace}:{filters:Accou
         if(!canDiscard(dirty))return;
         setExpanded("");setDirty(false);setCreateDirty(false);setCreateWarning("");setCreateOpen(true);
       }}>Создать клиента</Button>}/>
-    {savedView?.accountListViewName&&<div data-account-saved-view-version={workspace?.version.toString()}>
-      <Button variant="secondary" onClick={()=>navigate({search:savedView.accountListViewSearch,
-        status:savedView.accountListViewStatus===AccountStatus.UNSPECIFIED?null:savedView.accountListViewStatus,cursor:""})}>
-        {savedView.accountListViewName}
-      </Button>
-      <span> · общий список, версия {workspace?.version.toString()}</span>
+    {savedViews.length>0&&<div data-account-saved-view-version={workspace?.version.toString()}>
+      <span>Общие списки · версия {workspace?.version.toString()}</span>
+      {savedViews.map(view=><Button key={view.key} variant="secondary" onClick={()=>navigate({search:view.search,
+        status:view.status===AccountStatus.UNSPECIFIED?null:view.status,cursor:""})}>{view.name}</Button>)}
     </div>}
     <SearchField label="Поиск клиентов" submitted={search} onSearch={value=>navigate({search:value,cursor:""})}/>
     <SelectField label="Статус клиента" value={status??""} onChange={event=>navigate({status:accountFilterStatus(event.target.value,accountFilterStatuses),cursor:""})}>

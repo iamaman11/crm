@@ -4332,9 +4332,17 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Часовой пояс отображения").selectOption("Europe/Warsaw");
        await workspaceForm.getByLabel("Представление журнала процессов").selectOption("pending");
        await workspaceForm.getByLabel("Представление карточки клиента").selectOption("1");
-       await workspaceForm.getByLabel("Название общего списка клиентов").fill("Клиенты Wave 10");
-       await workspaceForm.getByLabel("Поиск общего списка клиентов").fill(accountId);
-       await workspaceForm.getByLabel("Статус общего списка клиентов").selectOption("1");
+       await workspaceForm.getByRole("button",{name:"Добавить общий список",exact:true}).click();
+       await workspaceForm.getByLabel("Ключ общего списка 1").fill("active");
+       await workspaceForm.getByLabel("Название общего списка клиентов 1").fill("Клиенты Wave 10");
+       await workspaceForm.getByLabel("Поиск общего списка клиентов 1").fill(accountId);
+       await workspaceForm.getByLabel("Статус общего списка клиентов 1").selectOption("1");
+       await workspaceForm.getByRole("button",{name:"Добавить общий список",exact:true}).click();
+       await workspaceForm.getByLabel("Ключ общего списка 2").fill("inactive");
+       await workspaceForm.getByLabel("Название общего списка клиентов 2").fill("Неактивные Wave 10");
+       await workspaceForm.getByLabel("Поиск общего списка клиентов 2").fill(accountId);
+       await workspaceForm.getByLabel("Статус общего списка клиентов 2").selectOption("2");
+       await workspaceForm.getByRole("button",{name:"Поднять список 2",exact:true}).click();
        await workspaceForm.getByRole("button",{name:"Добавить атрибут",exact:true}).click();
        await workspaceForm.getByLabel("Ключ атрибута 1").fill("customer_score");
        await workspaceForm.getByLabel("Название атрибута 1").fill("Оценка клиента");
@@ -4386,6 +4394,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
          await savedViewPage.goto(base+"/#accounts");
          const sharedView=savedViewPage.locator("[data-account-saved-view-version]");
          await expect(sharedView).toHaveAttribute("data-account-saved-view-version",layoutVersion);
+         await expect(sharedView.getByRole("button")).toHaveText(["Неактивные Wave 10","Клиенты Wave 10"]);
+         await sharedView.getByRole("button",{name:"Неактивные Wave 10",exact:true}).click();
+         await expect(savedViewPage.getByLabel("Статус клиента",{exact:true})).toHaveValue("2");
+         await expect(savedViewPage.getByRole("heading",{name:"Browser Account "+runId,exact:true})).toHaveCount(0);
          await sharedView.getByRole("button",{name:"Клиенты Wave 10",exact:true}).click();
          await expect(savedViewPage.getByLabel("Поиск клиентов",{exact:true})).toHaveValue(accountId);
          await expect(savedViewPage.getByLabel("Статус клиента",{exact:true})).toHaveValue("1");
@@ -4397,6 +4409,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
          await foreignViewPage.goto(base+"/#accounts");
          await expect(foreignViewPage.getByRole("heading",{name:"Клиенты",exact:true})).toBeVisible();
          await expect(foreignViewPage.getByRole("button",{name:"Клиенты Wave 10",exact:true})).toHaveCount(0);
+         await expect(foreignViewPage.getByRole("button",{name:"Неактивные Wave 10",exact:true})).toHaveCount(0);
        }finally{await savedViewPage.close();await foreignViewPage.close();}
        checkpoint("W10 published shared Account filter uses original ListAccounts, Viewer reload and tenant isolation");
        const workspaceDate=page.locator("[data-workspace-date-example]");
