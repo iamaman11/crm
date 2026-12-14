@@ -313,8 +313,9 @@ pub(super) async fn list(
         cursor,
         size,
     } = query;
-    let mut sql =
-        format!("SELECT {FIELDS},(SELECT p.rule_id FROM crm_sales_quote_active_review_policy p WHERE p.tenant=q.tenant AND p.quote_id=q.quote_id AND p.quote_revision=q.revision AND p.quote_version=q.version LIMIT 1) AS automation_review_rule_id FROM crm_sales_quote_heads q WHERE tenant=? AND quote_id>?");
+    let mut sql = format!(
+        "SELECT {FIELDS},(SELECT p.rule_id FROM crm_sales_quote_active_review_policy p WHERE p.tenant=q.tenant AND p.quote_id=q.quote_id AND p.quote_revision=q.revision AND p.quote_version=q.version LIMIT 1) AS automation_review_rule_id FROM crm_sales_quote_heads q WHERE tenant=? AND quote_id>?"
+    );
     let mut values = vec![text(tenant), text(cursor)];
     if let Some(deal_id) = deal_id {
         sql.push_str(" AND deal_id=?");

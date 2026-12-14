@@ -4883,9 +4883,7 @@ async fn execute_graph_action(
                     match action.action_kind {
                         ActionKind::AdvanceStage
                         | ActionKind::EnrollCadence
-                        | ActionKind::ApproveQuote => {
-                            "AUTOMATION_SALES_OWNER_UNAVAILABLE"
-                        }
+                        | ActionKind::ApproveQuote => "AUTOMATION_SALES_OWNER_UNAVAILABLE",
                         ActionKind::EscalateSla => "AUTOMATION_SUPPORT_OWNER_UNAVAILABLE",
                         ActionKind::ApplyProjectTemplate => "AUTOMATION_PROJECT_OWNER_UNAVAILABLE",
                         _ => "AUTOMATION_TASK_OWNER_UNAVAILABLE",
