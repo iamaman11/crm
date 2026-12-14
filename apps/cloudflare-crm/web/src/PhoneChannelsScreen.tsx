@@ -87,6 +87,7 @@ function Evidence({threadId,recordId}:{threadId:string;recordId:string}){
       <strong>{evidenceLabels[event.disposition]??"Неизвестное состояние"}</strong>
       <p>{event.status.case==="sms"?smsLabels[event.status.value]:event.status.case==="call"?callLabels[event.status.value]:"Неизвестный статус"}</p>
       <small>{time(event.occurredAtUnixNanos)} · ревизия {event.providerRevision.toString()}</small>
+      <p>Участник по данным источника: {event.observedParticipantSourceId}</p>
     </li>)}</ul>
     {!query.busy&&!query.error&&query.data?.events.length===0&&<p>Событий нет.</p>}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")}

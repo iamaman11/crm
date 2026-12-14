@@ -79,6 +79,7 @@ struct HistoryRow {
     sort_at: String,
     sort_key: String,
     provider_event_id: Option<String>,
+    observed_participant_source_id: Option<String>,
     provider_sequence: Option<String>,
     kind: String,
     provider_message_id: Option<String>,
@@ -99,6 +100,7 @@ pub(crate) enum TimelineValue {
 pub(crate) struct Timeline {
     pub entry_id: String,
     pub provider_event_id: Option<String>,
+    pub observed_participant_source_id: Option<String>,
     pub sequence: Option<i64>,
     pub occurred_at: i64,
     pub value: TimelineValue,
@@ -176,9 +178,12 @@ pub(crate) async fn timeline(
     let rows=statement(&db,
         "SELECT h.entry_id,CAST(h.sort_at AS TEXT) sort_at,h.sort_key,h.provider_event_id,\
         CAST(h.provider_sequence AS TEXT) provider_sequence,h.kind,h.provider_message_id,h.body_ciphertext,h.nonce,h.key_version,h.attachments_json,\
+        e.participant_source_id observed_participant_source_id,\
         h.reply_id,h.employee_identity,h.reply_state,CAST(h.reply_version AS TEXT) reply_version,h.provider_receipt_id \
         FROM crm_web_chat_timeline h JOIN crm_web_chat_source_readers a ON a.tenant=h.tenant AND a.source_id=h.source_id \
-        AND a.identity=?2 WHERE h.tenant=?1 AND h.thread_id=?3 AND (?7 IS NULL OR h.entry_id=?7) \
+        AND a.identity=?2 LEFT JOIN crm_web_chat_events e ON e.tenant=h.tenant AND e.source_id=h.source_id \
+        AND e.thread_id=h.thread_id AND e.entry_id=h.entry_id AND e.provider_event_id=h.provider_event_id \
+        WHERE h.tenant=?1 AND h.thread_id=?3 AND (?7 IS NULL OR h.entry_id=?7) \
         AND (h.sort_at>CAST(?4 AS INTEGER) OR (h.sort_at=CAST(?4 AS INTEGER) AND h.sort_key>?5)) \
         ORDER BY h.sort_at,h.sort_key LIMIT ?6",
         &[j(&actor.tenant),j(&actor.identity),j(thread_id),number(after),j(key),
@@ -191,6 +196,9 @@ pub(crate) async fn timeline(
     let mut reply_versions = Vec::new();
     for row in paged.items {
         let occurred_at = parse_number(&row.sort_at)?;
+        if row.provider_event_id.is_some() != row.observed_participant_source_id.is_some() {
+            return Err(Error::Storage);
+        }
         let value = if row.kind == "handoff" {
             TimelineValue::Observation(EventKind::Handoff)
         } else {
@@ -247,6 +255,7 @@ pub(crate) async fn timeline(
         items.push(Timeline {
             entry_id: row.entry_id,
             provider_event_id: row.provider_event_id,
+            observed_participant_source_id: row.observed_participant_source_id,
             sequence: row
                 .provider_sequence
                 .as_deref()

@@ -189,6 +189,7 @@ fn timeline(row: owner::Timeline) -> std::result::Result<wire::WebChatTimelineEn
     Ok(wire::WebChatTimelineEntry {
         entry_id: row.entry_id,
         provider_event_id: row.provider_event_id,
+        observed_participant_source_id: row.observed_participant_source_id,
         provider_sequence: row.sequence,
         occurred_at_unix_nanos: row.occurred_at,
         entry: Some(entry),

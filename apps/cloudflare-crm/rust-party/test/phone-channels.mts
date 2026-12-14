@@ -140,6 +140,10 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
     evidence.push(...result.body.events);cursor=result.body.pageInfo?.nextPageToken??"";
   }while(cursor);
   assert.equal(evidence.length,8);
+  assert.ok(evidence.every(event=>event.observedParticipantSourceId===first.participantSourceId));
+  const otherEvidence=(await fixtureRpc(dispatch,rpc.listPhoneEventEvidence,viewer,{threadId:anotherThread.body.threadId,recordId:anotherThread.body.recordId,page:{pageSize:1}})).body.events;
+  assert.deepEqual(otherEvidence.map(event=>event.observedParticipantSourceId),["participant-2"]);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.listPhoneEventEvidence,viewer,{threadId:anotherThread.body.threadId,recordId,page:{pageSize:1}})).body.events,[]);
   assert.ok(evidence.some(item=>item.disposition===O.OLDER)&&evidence.some(item=>item.disposition===O.CONFLICT));
   assert.equal((await fixtureRpc(dispatch,rpc.getPhoneThread,viewer,{threadId})).body.thread?.channel,C.SMS);
   assert.equal((await fixtureRpcError(dispatch,rpc.getPhoneThread,tenantB,{threadId})).status,404);

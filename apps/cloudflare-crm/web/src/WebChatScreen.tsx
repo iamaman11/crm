@@ -90,6 +90,7 @@ function Entry({entry,identity,admin,refresh}:{entry:WebChatTimelineEntry;identi
       {!entry.attachmentMetadataObserved&&<small>Источник не сообщил сведения о вложениях.</small>}
     </>:<p>Неизвестный тип наблюдения</p>}
     <small>{when(entry.occurredAtUnixNanos)}{entry.providerSequence!==undefined?" · № "+entry.providerSequence.toString():""}</small>
+    {entry.observedParticipantSourceId!==undefined&&<p>Участник по данным источника: {entry.observedParticipantSourceId}</p>}
   </div>;
 }
 

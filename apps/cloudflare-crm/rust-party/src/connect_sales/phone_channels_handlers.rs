@@ -228,6 +228,7 @@ fn write_evidence(
     let disposition = disposition(&row.disposition)?.into();
     Ok(wire::PhoneEventEvidence {
         provider_event_id: row.provider_event_id,
+        observed_participant_source_id: row.observed_participant_source_id,
         provider_revision,
         occurred_at_unix_nanos,
         disposition,

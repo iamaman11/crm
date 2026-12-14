@@ -155,6 +155,10 @@ message WebChatTimelineEntry {
   // Server-derived projection; no client-supplied availability or file ID.
   repeated WebChatAttachmentMetadata attachments = 8;
   bool attachment_metadata_observed = 9;
+  // Original participant reference on the provider observation, scoped by
+  // the source/thread. For bot and handoff it is context, not the author.
+  // Absent for CRM-local replies; never inferred from a display name.
+  optional string observed_participant_source_id = 10;
 }
 message ListWebChatTimelineRequest {
   string thread_id = 1;

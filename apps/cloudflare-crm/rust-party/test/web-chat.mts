@@ -150,6 +150,7 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   const tail=await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId,page:{pageSize:25,pageToken:page.body.pageInfo.nextPageToken}});
   assert.deepEqual(tail.body.entries.map(e=>e.providerSequence),[3n,4n,5n]);
   assert.equal(tail.body.entries[0]?.entry.case,"handoff");
+  assert.deepEqual([...page.body.entries,...tail.body.entries].map(e=>e.observedParticipantSourceId),Array(5).fill(first.participantSourceId));
   const observed=page.body.entries[0];
   assert.equal(observed?.attachmentMetadataObserved,true);
   assert.deepEqual(observed?.attachments.map(item=>item.providerAttachmentId),["document-1","image-1"]);
@@ -164,7 +165,9 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.equal(only?.attachments[0]?.providerAttachmentId,"only-attachment");
   assert.equal(only?.attachments[0]?.sizeBytes,0n);
   assert.equal(tail.body.entries[2]?.attachmentMetadataObserved,false);
-  const otherAttachments=(await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId:other.body.threadId,page:{pageSize:1}})).body.entries[0]?.attachments;
+  const otherEntry=(await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId:other.body.threadId,page:{pageSize:1}})).body.entries[0];
+  assert.equal(otherEntry?.observedParticipantSourceId,"visitor-2");
+  const otherAttachments=otherEntry?.attachments;
   assert.equal(otherAttachments?.length,2);
   assert.notEqual(otherAttachments?.[0]?.attachmentId,observed?.attachments[0]?.attachmentId);
   const exactAttachmentRead=await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId,entryId:observed!.entryId,page:{pageSize:1}});
@@ -447,6 +450,7 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.deepEqual(unified.filter(entry=>entry.entry.case!=="reply").map(entry=>entry.providerSequence),[1n,2n,3n,4n,5n]);
   const outbound=unified.filter(entry=>entry.entry.case==="reply");
   assert.equal(outbound.length,expectedReplies.length);
+  assert.ok(outbound.every(entry=>entry.observedParticipantSourceId===undefined));
   assert.deepEqual(new Set(outbound.map(entry=>entry.entryId)),new Set(expectedReplies.map(([id])=>"reply:"+id)));
   for(const [id,state] of expectedReplies){
     const value=outbound.find(entry=>entry.entryId==="reply:"+id)?.entry;

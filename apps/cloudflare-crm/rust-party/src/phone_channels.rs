@@ -939,6 +939,7 @@ pub(super) async fn list_records(
 #[derive(Deserialize)]
 pub(super) struct Evidence {
     pub provider_event_id: String,
+    pub observed_participant_source_id: String,
     pub disposition: String,
     channel: String,
     status: String,
@@ -986,7 +987,7 @@ pub(super) async fn list_evidence(
     thread(&db, actor, thread_id)
         .await?
         .ok_or(Error::NotFound)?;
-    let rows=statement(&db,"SELECT e.provider_event_id,e.disposition,e.channel,e.status,CAST(e.provider_revision AS TEXT) revision,\
+    let rows=statement(&db,"SELECT e.provider_event_id,e.participant_source_id observed_participant_source_id,e.disposition,e.channel,e.status,CAST(e.provider_revision AS TEXT) revision,\
        CAST(e.occurred_at AS TEXT) occurred_at FROM crm_phone_events e JOIN crm_phone_source_readers a ON a.tenant=e.tenant AND a.source_id=e.source_id \
        AND a.identity=?2 WHERE e.tenant=?1 AND e.thread_id=?3 AND e.record_id=?4 AND (e.provider_revision>CAST(?5 AS INTEGER) \
        OR (e.provider_revision=CAST(?5 AS INTEGER) AND e.provider_event_id>?6)) ORDER BY e.provider_revision,e.provider_event_id LIMIT ?7",

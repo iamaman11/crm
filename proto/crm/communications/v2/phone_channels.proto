@@ -167,6 +167,9 @@ message PhoneEventEvidence {
     SmsProviderStatus sms = 5;
     CallProviderStatus call = 6;
   }
+  // Original provider observation participant, scoped by source/thread;
+  // this identifies the counterparty, not necessarily the sender.
+  string observed_participant_source_id = 7;
 }
 message ListPhoneEventEvidenceRequest {
   string thread_id = 1;
