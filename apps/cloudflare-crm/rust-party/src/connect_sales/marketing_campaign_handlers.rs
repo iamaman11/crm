@@ -626,6 +626,15 @@ impl wire::MarketingCampaignService for MarketingCampaignV2Service {
             Some(Known(K::CAMPAIGN_LINEAGE_KIND_DEAL_WON)) => Some("deal_won"),
             _ => return Err(invalid()),
         };
+        let current_won = match input.current_won.as_option() {
+            None => None,
+            Some(filter) => match (filter.currency_code.as_deref(), filter.unknown_amount_only) {
+                (Some(_), true) => return Err(invalid()),
+                (Some(currency), false) => Some(owner::CurrentWonFilter::Currency(currency)),
+                (None, true) => Some(owner::CurrentWonFilter::UnknownAmount),
+                (None, false) => Some(owner::CurrentWonFilter::All),
+            },
+        };
         let (v, next) = owner::lineage(
             &self.db()?,
             &self.actor.tenant,
@@ -635,6 +644,7 @@ impl wire::MarketingCampaignService for MarketingCampaignV2Service {
                 version: input.campaign_version,
                 cohort,
                 kind,
+                current_won,
             },
             cursor,
             size,

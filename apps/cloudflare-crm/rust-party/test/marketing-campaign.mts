@@ -467,6 +467,8 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   assert.equal(reopenedSummary?.linkedWonAccounts,1);
   assert.equal(reopenedSummary?.currentLinkedWonDeals,0);
   assert.deepEqual(reopenedSummary?.currentLinkedWonValues,[]);
+  const currentSelection={campaignId:childId,campaignVersion:1n,cohort:H.TREATMENT,kind:L.DEAL_WON,currentWon:{}};
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.listCampaignLineage,viewer,currentSelection)).body.facts,[]);
   const historicalClose=(await fixtureRpc(dispatch,rpc.getCampaignDealAttribution,viewer,attributionRequest)).body.won;
   assert.equal(historicalClose?.wonCloseCurrent,false);
   assert.deepEqual(historicalClose?.wonCloseAmount,conversion.wonCloseAmount);
@@ -480,6 +482,7 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   const wonRows=(await fixtureRpc(dispatch,rpc.listCampaignLineage,viewer,{campaignId:childId,campaignVersion:1n,cohort:H.TREATMENT,kind:L.DEAL_WON,page:{pageSize:20}})).body.facts;
   assert.deepEqual(wonRows.map(f=>[f.wonDealVersion,f.wonCloseCurrent,f.wonCloseAmount?.minorUnits]),[[2n,false,12500n],[4n,true,12500n]]);
   assert.equal(wonRows[1]?.originalRequestId,wonAgain.body.receipt?.requestId);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.listCampaignLineage,viewer,currentSelection)).body.facts,wonRows.filter(f=>f.wonCloseCurrent));
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getCampaignCohortSummary,admin,{campaignId:childId,campaignVersion:1n})).body.cohorts,await summary(childId,1n));
   console.log(JSON.stringify({event:"crm.native.w10-campaign-commercial-close-values",result:"PASS",originalClose:true,exactAmount:true,unknownDistinct:true,reopen:true,noDoubleCount:true,viewerParity:true}));
   assert.equal((await fixtureRpcError(dispatch,deals.awardReferralCredit,admin,{dealId,expectedDealVersion:4n,precondition:key()})).status,409);
@@ -608,6 +611,22 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
     assert.equal(fact.wonCloseAmount?.currencyCode,original.amount?.currencyCode);
     assert.equal(fact.wonCloseAmount?.minorUnits,original.amount?.minorUnits);
   }
+  const monetarySelection={campaignId:moneyCampaignId,campaignVersion:1n,cohort:H.TREATMENT,kind:L.DEAL_WON};
+  for(const value of monetary!.currentLinkedWonValues){
+    const selection={...monetarySelection,currentWon:{currencyCode:value.currencyCode}};
+    const facts=(await fixtureRpc(dispatch,rpc.listCampaignLineage,viewer,selection)).body.facts;
+    assert.deepEqual(facts,monetaryRows.filter(f=>f.wonCloseAmount?.currencyCode===value.currencyCode));
+    assert.equal(facts.reduce((sum,f)=>sum+f.wonCloseAmount!.minorUnits,0n),value.minorUnits);
+    assert.deepEqual((await fixtureRpc(dispatch,rpc.listCampaignLineage,admin,selection)).body.facts,facts);
+  }
+  const unknown=(await fixtureRpc(dispatch,rpc.listCampaignLineage,viewer,{...monetarySelection,currentWon:{unknownAmountOnly:true}})).body.facts;
+  assert.equal(unknown.length,monetary!.currentLinkedWonUnknownAmountDeals);
+  assert.deepEqual(unknown,monetaryRows.filter(f=>!f.wonCloseAmount));
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCampaignLineage,viewer,{...monetarySelection,currentWon:{currencyCode:"EUR",unknownAmountOnly:true}})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCampaignLineage,viewer,{...monetarySelection,currentWon:{currencyCode:"invalid"}})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCampaignLineage,viewer,{...monetarySelection,cohort:undefined,currentWon:{}})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCampaignLineage,viewer,{...monetarySelection,kind:L.REGISTERED,currentWon:{}})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCampaignLineage,tenantB,{...monetarySelection,currentWon:{}})).status,404);
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getCampaignCohortSummary,admin,{campaignId:moneyCampaignId,campaignVersion:1n})).body.cohorts,await summary(moneyCampaignId,1n));
   assert.equal((await fixtureRpcError(dispatch,rpc.getCampaignCohortSummary,tenantB,{campaignId:moneyCampaignId,campaignVersion:1n})).status,404);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),monetaryAudit);

@@ -58,18 +58,23 @@ function AdPlanEditor({plan,disabled,onChange}:{plan:AdDraft;disabled:boolean;on
 function AdPlanRead({plan,currency}:{plan:CampaignAdPlan;currency:string}){
   return <section><h3>Реклама · Meta / Instagram</h3><p>Кабинет (введённая ссылка): {plan.accountRef} · {adLabels[plan.desiredStatus]}. Эффективный статус не подтверждён площадкой.</p><p>Период: {new Date(Number(plan.startsAtUnixNanos/1000000n)).toLocaleString("ru-RU")} — {new Date(Number(plan.endsAtUnixNanos/1000000n)).toLocaleString("ru-RU")}. Дневной лимит: {String(plan.dailyLimitMinorUnits)} {currency} (мин. единицы).</p>{plan.creatives.map((c:CampaignAdCreative)=><details key={c.creativeId}><summary>{c.title} · v{String(c.version)}</summary><p>{c.creativeId}</p><p>{c.body}</p></details>)}</section>;
 }
-function CohortFacts({id,version,cohort}:{id:string;version:bigint;cohort:H}){
+function CohortFacts({id,version,cohort,currencies}:{id:string;version:bigint;cohort:H;currencies:string[]}){
   const [open,setOpen]=useState(false);
-  const [kind,setKind]=useState<L|undefined>();
+  const [selection,setSelection]=useState("");
   const kinds=[L.REGISTERED,L.ATTENDED,L.ENROLLED,L.TASK_PREPARED,L.DEAL_WON] as const;
+  const currentWon=selection==="current"?{}:selection==="unknown"?{unknownAmountOnly:true}:selection.startsWith("currency:")?{currencyCode:selection.slice(9)}:undefined;
+  const kind=currentWon!==undefined?L.DEAL_WON:kinds.find(value=>String(value)===selection);
   const labels:Record<number,string>={[L.REGISTERED]:"Регистрация",[L.ATTENDED]:"Посещение",[L.ENROLLED]:"Зачисление в сценарий",[L.TASK_PREPARED]:"Задача подготовлена",[L.DEAL_WON]:"Связанная сделка выиграна"};
   return <details onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary>Исходные факты группы</summary>
     {open&&<>
-      <SelectField label="Показатель группы" value={kind??""} onChange={event=>setKind(kinds.find(value=>String(value)===event.target.value))}>
+      <SelectField label="Показатель группы" value={selection} onChange={event=>setSelection(event.target.value)}>
         <option value="">Все факты</option>{kinds.map(value=><option key={value} value={value}>{labels[value]}</option>)}
+        <option value="current">Действующие связанные выигрыши</option>
+        <option value="unknown">Действующие выигрыши без известной суммы</option>
+        {currencies.map(currency=><option key={currency} value={"currency:"+currency}>Действующие выигрыши · {currency}</option>)}
       </SelectField>
-      <CampaignLineagePanel key={String(version)+":"+String(cohort)+":"+String(kind)} campaignId={id} campaignVersion={version} cohort={cohort} {...(kind!==undefined?{kind}:{})} admin={false}/>
+      <CampaignLineagePanel key={String(version)+":"+String(cohort)+":"+selection} campaignId={id} campaignVersion={version} cohort={cohort} {...(kind!==undefined?{kind}:{})} {...(currentWon!==undefined?{currentWon}:{})} admin={false}/>
     </>}
   </details>;
 }
@@ -81,7 +86,7 @@ function CohortSummary({id,version}:{id:string;version:bigint}){
     {q.data?.cohorts.map(c=><Card key={c.cohort} title={cohortNames[c.cohort]??"Неизвестная группа"}>
       <p>Аккаунты: {c.accounts} · зарегистрированы: {c.registeredAccounts} · посетили: {c.attendedAccounts} · зачислены: {c.enrolledAccounts} · задачи подготовлены: {c.taskPreparedAccounts} · связанные выигранные сделки: {c.linkedWonAccounts}</p>
       <p>Действующие связанные выигрыши: {c.currentLinkedWonDeals} · сумма неизвестна у {c.currentLinkedWonUnknownAmountDeals}. {c.currentLinkedWonValues.map(value=>String(value.minorUnits)+" "+value.currencyCode).join(" · ")||"Нет известных сумм"}. Мин. единицы валют; не выручка и не причинная атрибуция.</p>
-      <CohortFacts id={id} version={version} cohort={c.cohort}/>
+      <CohortFacts id={id} version={version} cohort={c.cohort} currencies={c.currentLinkedWonValues.map(value=>value.currencyCode)}/>
     </Card>)}
   </section>;
 }

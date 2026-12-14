@@ -246,6 +246,12 @@ message CampaignLineageFact {
   optional bool won_close_current = 16;
   crm.core.v2.ExactMoney won_close_amount = 17;
 }
+// Select only currently effective won closes, optionally one currency or
+// the unknown-amount subset. An empty filter selects all current wins.
+message CampaignCurrentWonFilter {
+  optional string currency_code = 1;
+  bool unknown_amount_only = 2;
+}
 message ListCampaignLineageRequest {
   string campaign_id = 1;
   optional string party_id = 2;
@@ -255,6 +261,7 @@ message ListCampaignLineageRequest {
   // Cohort uses the immutable account assignment of the selected edition.
   optional CampaignCohort cohort = 5;
   optional CampaignLineageKind kind = 6;
+  CampaignCurrentWonFilter current_won = 7;
 }
 message ListCampaignLineageResponse {
   repeated CampaignLineageFact facts = 1;

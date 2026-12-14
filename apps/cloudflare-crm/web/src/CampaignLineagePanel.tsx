@@ -16,7 +16,7 @@ function Attribution({campaignId,factId}:{campaignId:string;factId:string}){
     {open&&<><QueryNotice query={q}/>{q.data&&<p>Фактов регистрации и посещения до выигрыша: {q.data.observedTouchCount}. {first?"Первое: "+first.campaignId+" v"+String(first.campaignVersion)+" · "+labels[first.kind]+" · "+first.sourceSystem+"/"+first.sourceRecordId+". ":"Первое неизвестно. "}{last?"Последнее: "+last.campaignId+" v"+String(last.campaignVersion)+" · "+labels[last.kind]+" · "+last.sourceSystem+"/"+last.sourceRecordId+".":"Последнее неизвестно."} Это наблюдаемая хронология, не доказанная причинная атрибуция.</p>}</>}
   </details>;
 }
-export function CampaignLineagePanel({campaignId,admin,campaignVersion,cohort,kind}:{campaignId:string;admin:boolean;campaignVersion?:bigint;cohort?:H;kind?:L}){
+export function CampaignLineagePanel({campaignId,admin,campaignVersion,cohort,kind,currentWon}:{campaignId:string;admin:boolean;campaignVersion?:bigint;cohort?:H;kind?:L;currentWon?:{currencyCode?:string;unknownAmountOnly?:boolean}}){
   const [cursor,setCursor]=useState("");
   const [party,setParty]=useState("");
   const [draft,setDraft]=useState(false);
@@ -28,7 +28,7 @@ export function CampaignLineagePanel({campaignId,admin,campaignVersion,cohort,ki
   const primary=account.data?.account?.parties.find(p=>p.role===AccountPartyRole.PRIMARY)?.partyId;
   const relations=useQuery(useCallback((signal:AbortSignal)=>draft&&eventParty&&primary&&primary!==eventParty?api.relationships.listPartyRelationships({partyId:eventParty,status:RelationshipStatus.ACTIVE,page:{pageSize:50,pageToken:groupCursor}},{signal}):Promise.resolve(undefined),[draft,eventParty,primary,groupCursor]));
   const groups=relations.data?.relationships.filter(r=>r.fromPartyId===primary&&r.toPartyId===eventParty&&r.type?.code==="buying_group"&&r.type.directionality===RelationshipDirectionality.DIRECTIONAL&&r.type.fromRole==="account"&&r.type.toRole==="buyer")??[];
-  const query=useQuery(useCallback((signal:AbortSignal)=>api.marketingCampaigns.listCampaignLineage({campaignId,...(party?{partyId:party}:{}),...(campaignVersion!==undefined?{campaignVersion}:{}),...(cohort!==undefined?{cohort}:{}),...(kind!==undefined?{kind}:{}),page:{pageSize:20,pageToken:cursor}},{signal}),[campaignId,party,cursor,campaignVersion,cohort,kind]));
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.marketingCampaigns.listCampaignLineage({campaignId,...(party?{partyId:party}:{}),...(campaignVersion!==undefined?{campaignVersion}:{}),...(cohort!==undefined?{cohort}:{}),...(kind!==undefined?{kind}:{}),...(currentWon!==undefined?{currentWon}:{}),page:{pageSize:20,pageToken:cursor}},{signal}),[campaignId,party,cursor,campaignVersion,cohort,kind,currentWon]));
   const mutation=useMutation({storageKey:"crm.campaign.event."+campaignId,lookup:async({resourceId,key},signal)=>{
     const [sourceSystem,sourceRecordId]=resourceId.split(":");
     if(!sourceSystem||!sourceRecordId)return undefined;

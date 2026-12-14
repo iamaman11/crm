@@ -696,12 +696,19 @@ impl Lineage {
             .transpose()
     }
 }
+pub(super) enum CurrentWonFilter<'a> {
+    All,
+    Currency(&'a str),
+    UnknownAmount,
+}
+
 pub(super) struct LineageScope<'a> {
     pub campaign: &'a str,
     pub party: Option<&'a str>,
     pub version: Option<i64>,
     pub cohort: Option<&'a str>,
     pub kind: Option<&'a str>,
+    pub current_won: Option<CurrentWonFilter<'a>>,
 }
 
 pub(super) async fn lineage(
@@ -717,11 +724,31 @@ pub(super) async fn lineage(
         version,
         cohort,
         kind,
+        current_won,
     } = scope;
     id(campaign)?;
     if cohort.is_some() && version.is_none() {
         return Err(invalid());
     }
+    if current_won.is_some()
+        && (version.is_none() || cohort.is_none() || kind.is_some_and(|k| k != "deal_won"))
+    {
+        return Err(invalid());
+    }
+    let current_only = current_won.is_some();
+    let (currency, unknown_only) = match current_won {
+        Some(CurrentWonFilter::Currency(currency)) => {
+            Budget {
+                currency: currency.to_owned(),
+                minor_units: 0,
+            }
+            .validate()
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+            (Some(currency), false)
+        }
+        Some(CurrentWonFilter::UnknownAmount) => (None, true),
+        Some(CurrentWonFilter::All) | None => (None, false),
+    };
     if let Some(version) = version {
         if version <= 0 {
             return Err(invalid());
@@ -759,6 +786,11 @@ pub(super) async fn lineage(
            AND json_extract(m.value,'$.source.account_id')=l.account_id
            AND json_extract(m.value,'$.cohort')=?5))
          AND (?6 IS NULL OR l.kind=?6)
+         AND (?10=0 OR (l.kind='deal_won' AND l.won_close_current=1
+           AND (?11 IS NULL OR (json_extract(l.won_close_fact,'$.amount.currency_code')=?11
+             AND json_extract(l.won_close_fact,'$.amount.minor_units') IS NOT NULL))
+           AND (?12=0 OR (json_extract(l.won_close_fact,'$.amount.currency_code') IS NULL
+             OR json_extract(l.won_close_fact,'$.amount.minor_units') IS NULL))))
          AND (l.occurred_at>CAST(?7 AS INTEGER) OR (l.occurred_at=CAST(?7 AS INTEGER) AND l.fact_id>?8))
          ORDER BY l.occurred_at,l.fact_id LIMIT ?9"
     );
@@ -775,6 +807,9 @@ pub(super) async fn lineage(
             n(at),
             j(fact),
             JsValue::from_f64(f64::from(size + 1)),
+            JsValue::from_f64(if current_only { 1.0 } else { 0.0 }),
+            opt(currency),
+            JsValue::from_f64(if unknown_only { 1.0 } else { 0.0 }),
         ],
     )
     .map_err(|_| storage())?
