@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {expect} from "playwright/test";
 import type {Locator, Page, Response} from "playwright";
-import {AutomationService} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import {AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {TaskService,TaskPriority} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {SlaService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
@@ -833,6 +833,16 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await page.getByText("Готово к исполнению",{exact:true}).waitFor();
      await reloadDocument();await page.getByText("Готово к исполнению",{exact:true}).waitFor();
      await page.getByRole("heading",{name:"Ожидает срока",exact:true}).waitFor();
+     // Exact-link approval must also disappear from the original filtered queue.
+     await page.goto(dealReturnUrl.toString());
+     await page.getByText("Готово к исполнению",{exact:true}).waitFor();
+     const queueResponse=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(AutomationService.method.listAutomationRuns)
+       && response.request().method()==="POST");
+     await approvalQueue.check();
+     assert.equal((await queueResponse).status(),200);
+     await expect(page.getByRole("region",{name:"История автоматизации"}).getByText("Правило: "+approvalRuleId+" · Версия: 1",{exact:true})).toHaveCount(0);
+     await approvalQueue.uncheck();
+     await page.getByText("Готово к исполнению",{exact:true}).waitFor();
      await page.goto("about:blank");
      await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(waitUntil-1)});
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenantA,approvalTaskId))[0]?.n,0);
