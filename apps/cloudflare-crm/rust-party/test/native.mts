@@ -321,7 +321,10 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyServiceRouting({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
  const customerSuccessContext=await verifyCustomerSuccess({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
  await verifyCustomerSuccessRenewals({dispatch:rpcFetch,sql,accountId,dealId,admin,viewer,tenantB,...customerSuccessContext});
- await verifyServiceSla({dispatch:rpcFetch,sql,admin,viewer,tenantB});
+ await verifyServiceSla({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha,runScheduled:async(offsetMs=0)=>{
+   const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Date.now()+offsetMs)});
+   assert.equal(result.outcome,"ok");
+ }});
  await verifyServiceDepth({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt});
  await verifyServiceAnalytics({dispatch:rpcFetch,sql,admin,viewer,tenantB});
  await verifyServiceAnalyticsUpgrade(cwd);

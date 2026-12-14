@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {expect} from "playwright/test";
 import type {Page,Locator,Response} from "playwright";
+import {AutomationActionKind,AutomationRunStatus,AutomationService,AutomationSlaClock,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {CasePriority,CaseService,SlaService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
-import {fixtureRpc,fixtureRpcError,fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {BrowserSql} from "./browser-boundaries.mts";
 
@@ -16,8 +18,9 @@ type Fixture={
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
   admin:string;viewer:string;tenantB:string;
+  runScheduled:(offsetMs?:number)=>Promise<void>;sourceSha:string;
 };
-export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB}:Fixture){
+export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB,runScheduled,sourceSha}:Fixture){
   const identity=(await fixtureRpc(dispatch,MemberService.method.getMyMembership,admin,{})).body.member?.email;
   assert.ok(identity);
   const teamId=randomUUID(),partyId=randomUUID(),queueId=randomUUID(),nextQueue=randomUUID(),calendarId=randomUUID();
@@ -190,6 +193,82 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB}:Fixtu
   assert.deepEqual((await sql("SELECT kind,reason FROM crm_support_case_sla_events WHERE tenant=? AND case_id=? AND version>=10 ORDER BY version",tenant,caseId)),[
     {kind:"escalate",reason:transfer.reason},{kind:"escalate",reason:delegate.reason},
   ]);
+
+  // Combined C106/P376: use a real owner-created 24-hour calendar and
+  // policy. Construct historical fixture inputs under original D1 guards
+  // instead of sleeping or changing immutable rows. The scheduler and every
+  // escalation/receipt below execute through the actual owner.
+  const automation=AutomationService.method;
+  const autoCalendar=randomUUID(),autoQueue=randomUUID(),autoAccount=randomUUID();
+  await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId:autoAccount,primaryPartyId:partyId,name:"SLA automation account",precondition:pre()});
+  await fixtureRpc(dispatch,c.createQueue,admin,{queueId:autoQueue,name:"SLA automation",teamId,precondition:pre()});
+  await fixtureRpc(dispatch,s.saveBusinessCalendar,admin,{calendarId:autoCalendar,active:true,timezone:"UTC",weekly:Array.from({length:7},(_,i)=>({weekday:i+1,windows:[{startMinute:0,endMinute:1440}]})),precondition:pre()});
+  const autoNormal={policyId:randomUUID(),active:true,queueId:autoQueue,priority:CasePriority.NORMAL,calendarId:autoCalendar,calendarVersion:1n,firstResponseSeconds:3600n,resolutionSeconds:7200n,precondition:pre()};
+  const autoUrgent={...autoNormal,policyId:randomUUID(),priority:CasePriority.URGENT,precondition:pre()};
+  for(const policy of [autoNormal,autoUrgent])await fixtureRpc(dispatch,s.saveSlaPolicy,admin,policy);
+  const fresh=randomUUID();
+  await fixtureRpc(dispatch,c.createCase,admin,{caseId:fresh,partyId,accountId:autoAccount,subject:"SLA not due",description:"",priority:CasePriority.NORMAL,queueId:autoQueue,precondition:pre()});
+  const historic=async(label:string)=>{
+    const id=randomUUID(),request=randomUUID(),key=randomUUID();
+    await sql("INSERT INTO crm_support_cases(tenant,id,party_id,account_id,subject,description,priority,status,queue_id,team_id,assignee,version,created_at,updated_at,event_kind,reason,note_text,idem_key,idem_digest,request_id,actor,commercial_scope,portal_intake_grant_id) SELECT tenant,?,party_id,account_id,?,description,priority,status,queue_id,team_id,assignee,version,created_at-10800,updated_at-10800,event_kind,reason,note_text,?,?,?,actor,commercial_scope,portal_intake_grant_id FROM crm_support_cases WHERE tenant=? AND id=?",id,label,key,key,request,tenant,fresh);
+    await sql("INSERT INTO crm_support_case_sla_events(tenant,case_id,version,case_version,policy_id,policy_version,calendar_id,calendar_version,calculation_version,kind,reason,actor,occurred_at,snapshot,first_response_due,resolution_due,first_response_remaining,resolution_remaining,first_response_state,resolution_state,idem_key,idem_digest,request_id) SELECT tenant,?,version,case_version,policy_id,policy_version,calendar_id,calendar_version,calculation_version,kind,reason,actor,occurred_at-10800,json_set(snapshot,'$.case_id',?,'$.evaluated_at',occurred_at-10800,'$.snapshot.first_response.running_since',json_extract(snapshot,'$.snapshot.first_response.running_since')-10800,'$.snapshot.first_response.deadline',first_response_due-10800,'$.snapshot.resolution.running_since',json_extract(snapshot,'$.snapshot.resolution.running_since')-10800,'$.snapshot.resolution.deadline',resolution_due-10800),first_response_due-10800,resolution_due-10800,first_response_remaining,resolution_remaining,first_response_state,resolution_state,NULL,NULL,? FROM crm_support_case_sla_events WHERE tenant=? AND case_id=? AND version=1",id,id,request,tenant,fresh);
+    const original=(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:id})).body.snapshot;
+    assert.equal(original?.version,1n);
+    assert.ok(original?.firstResponse?.dueAt&&original.firstResponse.dueAt.seconds<BigInt(Math.floor(Date.now()/1000)));
+    return id;
+  };
+  const automaticCase=await historic("SLA automatic overdue"),raceCase=await historic("SLA manual versus automation");
+  const start=Date.now()+120000;
+  const ruleFor=(id:string)=>({
+    ruleId:"sla-automation-"+randomUUID(),trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,
+    omitPrimaryTask:true,taskSubject:"Unused primary",assigneeEmail:identity,
+    scheduleAccountId:autoAccount,scheduleStartMillis:BigInt(start),scheduleIntervalSeconds:60n,
+    draftActions:[{kind:AutomationActionKind.ESCALATE_SLA,key:"escalate",subject:"",dependsOn:[],
+      escalateSla:{accountId:autoAccount,caseId:id,caseVersion:1n,slaVersion:1n,policyId:autoNormal.policyId,policyVersion:1n,
+        calendarId:autoCalendar,calendarVersion:1n,clock:AutomationSlaClock.FIRST_RESPONSE,priority:CasePriority.URGENT,reason:"Overdue original SLA"}}]
+  });
+  const autoRule=ruleFor(automaticCase),raceRule=ruleFor(raceCase),freshRule=ruleFor(fresh);
+  assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...autoRule,precondition:pre()})).status,403);
+  const invalidRule={...autoRule,ruleId:"sla-invalid-"+randomUUID(),draftActions:[{...autoRule.draftActions[0]!,escalateSla:{...autoRule.draftActions[0]!.escalateSla,policyVersion:99n}}]};
+  assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...invalidRule,precondition:pre()})).status,400);
+  for(const rule of [autoRule,raceRule,freshRule]){
+    const published=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,precondition:pre()})).body.rule;
+    assert.equal(published?.draftActions[0]?.escalateSla?.policyVersion,1n);
+  }
+  const preview=(await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:autoRule.ruleId,version:1n,scheduleOccurrenceMillis:BigInt(start)})).body;
+  assert.equal(preview.hypotheticalEffects[0]?.resourceId,automaticCase);
+  assert.equal(preview.hypotheticalEffects[0]?.capabilityMethod,"crm.support.v2.SlaService/EscalateCase");
+  const manual={caseId:raceCase,expectedCaseVersion:1n,priority:CasePriority.URGENT,reason:"Manual competing escalation",precondition:pre(1n)};
+  const [manualResult]=await Promise.all([fixtureRpcRace(dispatch,s.escalateCase,admin,manual),runScheduled(180001)]);
+  assert.ok([200,409].includes(manualResult.status));
+  await runScheduled(180001);await runScheduled(240001);
+  const runs=async(ruleId:string)=>(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId,page:{pageSize:50}})).body.runs;
+  const done=(await runs(autoRule.ruleId)).filter(run=>run.status===AutomationRunStatus.COMMITTED);
+  assert.equal(done.length,1);
+  const effect=done[0]!.actionEvidence[0];
+  assert.ok(effect?.confirmedRequestId);
+  assert.equal(effect.resourceId,automaticCase);
+  const ownerRead=(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:automaticCase,receiptIdempotencyKey:effect.taskId})).body;
+  assert.equal(ownerRead.snapshot?.version,2n);
+  assert.equal(ownerRead.confirmedMutation?.originalRequestId,effect.confirmedRequestId);
+  const ownerRows=()=>sql("SELECT e.case_id,e.request_id,e.actor,r.key,r.digest FROM crm_support_case_sla_events e JOIN crm_support_sla_receipts r ON r.tenant=e.tenant AND r.resource_id=e.case_id AND r.version=e.version AND r.original_request_id=e.request_id JOIN crm_support_receipts c ON c.tenant=r.tenant AND c.key=r.key AND c.digest=r.digest AND c.original_request_id=r.original_request_id WHERE e.tenant=? AND e.case_id IN (?,?) AND e.kind='escalate' ORDER BY e.case_id",tenant,automaticCase,raceCase);
+  const before=await ownerRows();
+  assert.equal(before.length,2);
+  assert.equal(before.find(row=>row.case_id===automaticCase)?.request_id,effect.confirmedRequestId);
+  assert.equal(before.find(row=>row.case_id===automaticCase)?.actor,"service:crm-automation");
+  if(manualResult.status===200)assert.equal(before.find(row=>row.case_id===raceCase)?.request_id,manualResult.body?.receipt?.requestId);
+  else assert.equal(before.find(row=>row.case_id===raceCase)?.actor,"service:crm-automation");
+  for(const id of [automaticCase,raceCase]){
+    assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId:id})).body.case?.version,2n);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='support.sla.escalate'",tenant,id),[{n:1}]);
+  }
+  assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId:fresh})).body.case?.version,1n);
+  assert.equal((await runs(freshRule.ruleId)).some(run=>run.status===AutomationRunStatus.COMMITTED),false);
+  assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id IN (?,?)",tenant,done[0]!.taskId,effect.taskId),[]);
+  assert.equal((await fixtureRpcError(dispatch,s.getCaseSla,tenantB,{caseId:automaticCase})).status,404);
+  await runScheduled(300001);assert.deepEqual(await ownerRows(),before);
+  for(const rule of [autoRule,raceRule,freshRule])await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:pre(1n)});
+  console.log(JSON.stringify({event:"crm.wave10.c106-p376-sla-owner",result:"PASS",source_sha:sourceSha,original_calendar_policy:true,historical_fixture_inputs:true,actual_scheduler:true,manual_cas_race:true,original_linked_receipts:true,one_escalation_per_case:true,not_due_denied:true}));
 
   // Calendar revisions must never rewrite existing snapshots. A policy pointing
   // at an obsolete calendar revision cannot silently start a new SLA.

@@ -4,6 +4,7 @@ package crm.activities.v2;
 
 import "crm/activities/v2/task.proto";
 import "crm/core/v2/operation.proto";
+import "crm/support/v2/case.proto";
 
 // A bounded Activities-owned rule, not an arbitrary script/graph/ACL policy.
 // Supported sources are immutable Deal-created events, overdue original Tasks,
@@ -534,6 +535,7 @@ enum AutomationActionKind {
   AUTOMATION_ACTION_KIND_COMPLETE_TASK = 4;
   AUTOMATION_ACTION_KIND_ADVANCE_STAGE = 5;
   AUTOMATION_ACTION_KIND_ENROLL_CADENCE = 6;
+  AUTOMATION_ACTION_KIND_ESCALATE_SLA = 7;
 }
 // Current action-level readback; not a separate scheduler or lease.
 // Why an unconfirmed action is stopped in the current authoritative state.
@@ -659,6 +661,7 @@ message AutomationActionEvidence {
   AutomationActionStopReason stop_reason = 36;
   AutomationAdvanceStage advance_stage = 37;
   AutomationEnrollCadence enroll_cadence = 38;
+  AutomationEscalateSla escalate_sla = 39;
 }
 // Current admission counters from the same authorized run projection as
 // its disposition. These are not immutable execution evidence or billing.
@@ -956,6 +959,26 @@ message AutomationEnrollCadence {
   string assignee_identity = 6;
   string timezone = 7;
 }
+enum AutomationSlaClock {
+  AUTOMATION_SLA_CLOCK_UNSPECIFIED = 0;
+  AUTOMATION_SLA_CLOCK_FIRST_RESPONSE = 1;
+  AUTOMATION_SLA_CLOCK_RESOLUTION = 2;
+}
+message AutomationEscalateSla {
+  string account_id = 1;
+  string case_id = 2;
+  int64 case_version = 3;
+  int64 sla_version = 4;
+  string policy_id = 5;
+  int64 policy_version = 6;
+  string calendar_id = 7;
+  int64 calendar_version = 8;
+  AutomationSlaClock clock = 9;
+  optional crm.support.v2.CasePriority priority = 10;
+  optional string queue_id = 11;
+  optional string assignee_identity = 12;
+  string reason = 13;
+}
 message AutomationSimulationTaskNode {
   string key = 1;
   repeated string depends_on = 2;
@@ -995,6 +1018,7 @@ message AutomationSimulationTaskNode {
   AutomationExistingTaskTarget existing_task = 19;
   AutomationAdvanceStage advance_stage = 20;
   AutomationEnrollCadence enroll_cadence = 21;
+  AutomationEscalateSla escalate_sla = 22;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -1025,6 +1049,7 @@ message AutomationSimulationTaskEffect {
   bool clear_due = 23;
   AutomationAdvanceStage advance_stage = 24;
   AutomationEnrollCadence enroll_cadence = 25;
+  AutomationEscalateSla escalate_sla = 26;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

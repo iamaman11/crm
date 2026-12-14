@@ -1044,6 +1044,137 @@ async fn escalation_case_receipt(
         .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
     Ok((record, saved))
 }
+/// Publication validates the exact owner revision, without deciding whether
+/// its original business clock is due. Execution checks it again.
+pub(super) async fn validate_automation_target(
+    db: &D1Database,
+    tenant: &str,
+    action: &crm_activities::automation::EscalateSlaAction,
+) -> std::result::Result<(), connectrpc::ConnectError> {
+    let invalid = || connectrpc::ConnectError::invalid_argument("SUPPORT_SLA_AUTOMATION_TARGET_INVALID");
+    action.validate().map_err(|_| invalid())?;
+    let case = support_cases::get_case(db, tenant, &action.case_id)
+        .await
+        .map_err(|_| connectrpc::ConnectError::unavailable("SUPPORT_SLA_STORAGE_UNAVAILABLE"))?
+        .ok_or_else(invalid)?;
+    let snapshot = get_case_sla(db, tenant, &action.case_id)
+        .await
+        .map_err(|_| connectrpc::ConnectError::unavailable("SUPPORT_SLA_STORAGE_UNAVAILABLE"))?
+        .ok_or_else(invalid)?;
+    if !matches_automation_revision(action, &case, &snapshot) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn matches_automation_revision(
+    action: &crm_activities::automation::EscalateSlaAction,
+    case: &Case,
+    snapshot: &StoredSnapshot,
+) -> bool {
+    case.id == action.case_id
+        && case.account_id.as_deref() == Some(action.account_id.as_str())
+        && case.status != CaseStatus::Resolved
+        && case.version == action.case_version
+        && snapshot.case_id == case.id
+        && snapshot.version == action.sla_version
+        && snapshot.snapshot.policy.id == action.policy_id
+        && snapshot.snapshot.policy.version == action.policy_version
+        && snapshot.snapshot.policy.calendar.id == action.calendar_id
+        && snapshot.snapshot.policy.calendar.version == action.calendar_version
+}
+
+fn automation_clock_due(
+    action: &crm_activities::automation::EscalateSlaAction,
+    snapshot: &StoredSnapshot,
+    at: i64,
+) -> WriteResult<bool> {
+    use crm_activities::automation::SlaEscalationClock;
+    let clock = match action.clock {
+        SlaEscalationClock::FirstResponse => &snapshot.snapshot.first_response,
+        SlaEscalationClock::Resolution => &snapshot.snapshot.resolution,
+    };
+    Ok(clock.running_since.is_some()
+        && clock.completed_at.is_none()
+        && clock.paused_at.is_none()
+        && remaining(clock, &snapshot.snapshot, at)? < 0)
+}
+
+/// The service may only execute an immutable admitted action from the same
+/// graph. No synthetic human Actor; the original Support write transaction
+/// also enforces live publication, lease and exact case/SLA revisions.
+pub(super) async fn escalate_automation(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    trace: &str,
+) -> Result<WriteResult<(Case, Saved<StoredSnapshot>)>> {
+    use crm_activities::automation::{EscalateSlaAction, SlaEscalationPriority as P, SlaEscalationTarget as T};
+    #[derive(Deserialize)]
+    struct PinnedRow {
+        intent_json: String,
+    }
+    #[derive(Deserialize)]
+    struct PinnedIntent {
+        resource_id: String,
+        expected_resource_version: i64,
+        account_id: String,
+        escalate_sla: EscalateSlaAction,
+    }
+    let pinned = bind(
+        db,
+        concat!(
+            "SELECT i.intent_json FROM crm_activity_automation_action_intents i",
+            " JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq",
+            " WHERE i.tenant=? AND i.effect_key=? AND i.action_kind='escalate_sla'",
+            " AND i.capability_version=2 AND a.manual_initiator_version=0",
+            " AND a.source_schedule_millis>0"
+        ),
+        &[text(tenant), text(key)],
+    )?.first::<PinnedRow>(None).await?;
+    let Some(pinned) = pinned else {
+        return Ok(Err(rejected("SUPPORT_SLA_AUTOMATION_EFFECT_FENCE", ErrorCategory::Authorization)));
+    };
+    let pinned: PinnedIntent = decode(&pinned.intent_json)?;
+    let action = pinned.escalate_sla;
+    if pinned.resource_id != action.case_id
+        || pinned.expected_resource_version != action.case_version
+        || pinned.account_id != action.account_id
+    {
+        return Ok(Err(rejected("SUPPORT_SLA_AUTOMATION_EFFECT_FENCE", ErrorCategory::Authorization)));
+    }
+    if let Err(error) = action.validate() {
+        return Ok(Err(MutationFailure::Rejected(Box::new(error))));
+    }
+    let target = match &action.target {
+        T::Priority(priority) => Escalation::Priority(match priority {
+            P::Low => Priority::Low,
+            P::Normal => Priority::Normal,
+            P::High => Priority::High,
+            P::Urgent => Priority::Urgent,
+        }),
+        T::Queue(queue) => Escalation::Queue(queue.clone()),
+        T::Assignee(email) => Escalation::Assignee(email.clone()),
+    };
+    let ctx = Context {
+        db,
+        tenant,
+        actor: super::activity_automation::AUTOMATION_ACTOR,
+        request_id: trace,
+        key,
+    };
+    escalate_inner(
+        &ctx,
+        &action.case_id,
+        action.case_version,
+        action.sla_version,
+        target,
+        &action.reason,
+        Some(&action),
+    )
+    .await
+}
+
 pub(super) async fn escalate(
     ctx: &Context<'_>,
     id: &str,
@@ -1051,6 +1182,18 @@ pub(super) async fn escalate(
     expected_sla: i64,
     target: Escalation,
     reason: &str,
+) -> Result<WriteResult<(Case, Saved<StoredSnapshot>)>> {
+    escalate_inner(ctx, id, expected_case, expected_sla, target, reason, None).await
+}
+
+async fn escalate_inner(
+    ctx: &Context<'_>,
+    id: &str,
+    expected_case: i64,
+    expected_sla: i64,
+    target: Escalation,
+    reason: &str,
+    automation: Option<&crm_activities::automation::EscalateSlaAction>,
 ) -> Result<WriteResult<(Case, Saved<StoredSnapshot>)>> {
     let fingerprint = digest(
         ctx,
@@ -1083,6 +1226,24 @@ pub(super) async fn escalate(
     };
     if current.version != expected_sla {
         return Ok(Err(conflict("SUPPORT_SLA_VERSION_CONFLICT")));
+    }
+    if let Some(action) = automation {
+        if !matches_automation_revision(action, &previous, &current) {
+            return Ok(Err(conflict("SUPPORT_SLA_AUTOMATION_REVISION_CONFLICT")));
+        }
+        match automation_clock_due(action, &current, now().max(current.evaluated_at)) {
+            Ok(true) => (),
+            Ok(false) => return Ok(Err(conflict("SUPPORT_SLA_AUTOMATION_CLOCK_NOT_DUE"))),
+            Err(error) => return Ok(Err(error)),
+        }
+        let admitted = bind(
+            ctx.db,
+            "SELECT 1 AS admitted FROM crm_activity_automation_live_owner_admission WHERE tenant=? AND effect_key=? AND request_id=? AND action_kind='escalate_sla'",
+            &[text(ctx.tenant), text(ctx.key), text(ctx.request_id)],
+        )?.first::<serde_json::Value>(None).await?.is_some();
+        if !admitted {
+            return Ok(Err(rejected("SUPPORT_SLA_AUTOMATION_EFFECT_FENCE", ErrorCategory::Authorization)));
+        }
     }
     let mut case = previous.clone();
     let kind = match target {

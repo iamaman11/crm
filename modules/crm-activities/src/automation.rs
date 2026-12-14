@@ -899,6 +899,7 @@ pub enum TaskActionKind {
     CompleteTask,
     AdvanceStage,
     EnrollCadence,
+    EscalateSla,
 }
 
 impl TaskActionKind {
@@ -929,6 +930,7 @@ impl TaskActionKind {
             Self::CompleteTask => "crm.activities.v2.TaskService/CompleteTask",
             Self::AdvanceStage => "crm.sales.v2.DealService/AdvanceStage",
             Self::EnrollCadence => "crm.sales.v2.CadenceEnrollmentService/EnrollCadence",
+            Self::EscalateSla => "crm.support.v2.SlaService/EscalateCase",
         }
     }
 }
@@ -1016,6 +1018,84 @@ impl EnrollCadenceAction {
     }
 }
 
+/// The original Support clock, not a second Automation SLA clock.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlaEscalationClock {
+    FirstResponse,
+    Resolution,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlaEscalationPriority {
+    Low,
+    Normal,
+    High,
+    Urgent,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlaEscalationTarget {
+    Priority(SlaEscalationPriority),
+    Queue(String),
+    Assignee(String),
+}
+
+/// An explicit account-scoped case revision selected for a scheduled check.
+/// The Support owner decides whether the original clock is actually overdue.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EscalateSlaAction {
+    pub account_id: String,
+    pub case_id: String,
+    pub case_version: i64,
+    pub sla_version: i64,
+    pub policy_id: String,
+    pub policy_version: i64,
+    pub calendar_id: String,
+    pub calendar_version: i64,
+    pub clock: SlaEscalationClock,
+    pub target: SlaEscalationTarget,
+    pub reason: String,
+}
+
+impl EscalateSlaAction {
+    pub fn validate(&self) -> Result<(), SdkError> {
+        if [
+            &self.account_id,
+            &self.case_id,
+            &self.policy_id,
+            &self.calendar_id,
+        ]
+        .into_iter()
+        .any(|id| RecordId::try_new(id.as_str()).is_err())
+            || [
+                self.case_version,
+                self.sla_version,
+                self.policy_version,
+                self.calendar_version,
+            ]
+            .into_iter()
+            .any(|version| version < 1)
+            || self.reason.is_empty()
+            || self.reason.trim() != self.reason
+            || self.reason.len() > 4000
+            || match &self.target {
+                SlaEscalationTarget::Priority(_) => false,
+                SlaEscalationTarget::Queue(id) => RecordId::try_new(id.as_str()).is_err(),
+                SlaEscalationTarget::Assignee(email) => {
+                    ActorId::try_new(email.as_str()).is_err() || email.starts_with("service:")
+                }
+            }
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_ESCALATE_SLA_INVALID"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TaskActionNode {
     #[serde(default, skip_serializing_if = "TaskActionKind::is_create_task")]
@@ -1033,6 +1113,8 @@ pub struct TaskActionNode {
     pub advance_stage: Option<AdvanceStageAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enroll_cadence: Option<EnrollCadenceAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalate_sla: Option<EscalateSlaAction>,
     // UpdateTask: absent = Keep, empty = Clear, nonempty = Set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description_patch: Option<String>,
@@ -1087,6 +1169,7 @@ pub struct PlannedTaskEffect {
     pub source_task: Option<Task>,
     pub advance_stage: Option<AdvanceStageAction>,
     pub enroll_cadence: Option<EnrollCadenceAction>,
+    pub escalate_sla: Option<EscalateSlaAction>,
     pub kind: TaskActionKind,
     pub key: String,
     /// Unique effect identity, not necessarily a new Task resource.
@@ -1191,6 +1274,14 @@ pub fn ordered_task_nodes(
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"));
         }
+        if node.kind == TaskActionKind::EscalateSla {
+            node.escalate_sla
+                .as_ref()
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ESCALATE_SLA_INVALID"))?
+                .validate()?;
+        } else if node.escalate_sla.is_some() {
+            return Err(invalid("ACTIVITIES_AUTOMATION_ESCALATE_SLA_INVALID"));
+        }
         if node.kind == TaskActionKind::EnrollCadence {
             node.enroll_cadence
                 .as_ref()
@@ -1207,7 +1298,10 @@ pub fn ordered_task_nodes(
         } else if node.advance_stage.is_some() {
             return Err(invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_INVALID"));
         }
-        if matches!(node.kind, TaskActionKind::AdvanceStage | TaskActionKind::EnrollCadence) {
+        if matches!(
+            node.kind,
+            TaskActionKind::AdvanceStage | TaskActionKind::EnrollCadence | TaskActionKind::EscalateSla
+        ) {
             if !node.subject.is_empty()
                 || node.target_action_key.is_some()
                 || node.existing_task.is_some()
@@ -1336,7 +1430,10 @@ pub fn ordered_task_nodes(
     let mut existing_previous = BTreeMap::<&str, (&str, i64)>::new();
     let mut completed_targets = BTreeSet::new();
     for node in &ordered {
-        if matches!(node.kind, TaskActionKind::AdvanceStage | TaskActionKind::EnrollCadence) {
+        if matches!(
+            node.kind,
+            TaskActionKind::AdvanceStage | TaskActionKind::EnrollCadence | TaskActionKind::EscalateSla
+        ) {
             continue;
         }
         if node.kind.is_task_mutation() {
@@ -1420,6 +1517,7 @@ impl PlannedAutomationTask {
             source_task: None,
             advance_stage: None,
             enroll_cadence: None,
+            escalate_sla: None,
             kind: TaskActionKind::CreateTask,
             key: PRIMARY.to_owned(),
             task_id: self.task_id.clone(),
@@ -1483,6 +1581,7 @@ impl PlannedAutomationTask {
                     source_task: None,
                     advance_stage: Some(advance_stage.clone()),
                     enroll_cadence: None,
+                    escalate_sla: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -1511,12 +1610,15 @@ impl PlannedAutomationTask {
                 if self.source_trigger == AutomationTrigger::InteractionCreated
                     || enroll_cadence.account_id != self.account_id
                 {
-                    return Err(invalid("ACTIVITIES_AUTOMATION_ENROLL_CADENCE_SOURCE_REQUIRED"));
+                    return Err(invalid(
+                        "ACTIVITIES_AUTOMATION_ENROLL_CADENCE_SOURCE_REQUIRED",
+                    ));
                 }
                 effects.push(PlannedTaskEffect {
                     source_task: None,
                     advance_stage: None,
                     enroll_cadence: Some(enroll_cadence.clone()),
+                    escalate_sla: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     resource_id: task_id.clone(),
@@ -1526,6 +1628,43 @@ impl PlannedAutomationTask {
                     account_id: self.account_id.clone(),
                     deal_id: self.deal_id.clone(),
                     subject: "EnrollCadence".to_owned(),
+                    description_patch: None,
+                    clear_due: false,
+                    target: self.target.clone(),
+                    priority: self.priority,
+                    due_after_seconds: None,
+                    retry_delay_seconds: node.retry_delay_seconds,
+                    retry_attempt_limit: node.retry_attempt_limit,
+                    approval_policy: node.approval_policy.clone(),
+                    reminder_after_seconds: None,
+                    wait_for_completion: false,
+                    completion_join_any: false,
+                    start_after_seconds: node.start_after_seconds,
+                });
+                continue;
+            }
+            if let Some(escalate_sla) = &node.escalate_sla {
+                if self.source_trigger != AutomationTrigger::ScheduleDue
+                    || escalate_sla.account_id != self.account_id
+                {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_ESCALATE_SLA_SOURCE_REQUIRED"));
+                }
+                let resource_id = RecordId::try_new(escalate_sla.case_id.as_str())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_ESCALATE_SLA_INVALID"))?;
+                effects.push(PlannedTaskEffect {
+                    source_task: None,
+                    advance_stage: None,
+                    enroll_cadence: None,
+                    escalate_sla: Some(escalate_sla.clone()),
+                    kind: node.kind,
+                    key: node.key.clone(),
+                    task_id,
+                    resource_id,
+                    expected_resource_version: escalate_sla.case_version,
+                    depends_on,
+                    account_id: self.account_id.clone(),
+                    deal_id: None,
+                    subject: "EscalateSla".to_owned(),
                     description_patch: None,
                     clear_due: false,
                     target: self.target.clone(),
@@ -1621,6 +1760,7 @@ impl PlannedAutomationTask {
                 source_task: source_task.cloned(),
                 advance_stage: None,
                 enroll_cadence: None,
+                escalate_sla: None,
                 kind: node.kind,
                 key: node.key.clone(),
                 resource_id,
@@ -2363,6 +2503,7 @@ mod tests {
             existing_task: None,
             advance_stage: None,
             enroll_cadence: None,
+            escalate_sla: None,
             description_patch: None,
             clear_due: false,
             priority: None,
@@ -2497,6 +2638,7 @@ mod tests {
             existing_task: None,
             advance_stage: None,
             enroll_cadence: None,
+            escalate_sla: None,
             description_patch: None,
             clear_due: false,
             priority: None,
