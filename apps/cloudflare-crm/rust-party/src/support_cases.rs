@@ -397,7 +397,7 @@ pub(super) async fn create_case(
     input: CreateInput,
 ) -> Result<WriteResult<Saved<Case>>> {
     let fingerprint = digest(ctx, ("create_case", &input))?;
-    create_case_record(ctx, input, &fingerprint, None).await
+    create_case_record(ctx, input, &fingerprint, None, None).await
 }
 
 pub(super) async fn create_portal_case(
@@ -439,7 +439,24 @@ pub(super) async fn create_portal_case(
         assignee: None,
         commercial_scope: None,
     };
-    create_case_record(ctx, input, &fingerprint, Some(grant_id)).await
+    create_case_record(ctx, input, &fingerprint, Some(grant_id), None).await
+}
+
+/// Immutable original message provenance, not a second Case store.
+#[derive(Serialize)]
+pub(super) struct CommunicationOrigin {
+    pub source_id: String,
+    pub record_id: String,
+    pub contact_version: i64,
+}
+
+pub(super) async fn create_web_chat_case(
+    ctx: &Context<'_>,
+    input: CreateInput,
+    origin: CommunicationOrigin,
+) -> Result<WriteResult<Saved<Case>>> {
+    let fingerprint = digest(ctx, ("web_chat_intake", &input, &origin))?;
+    create_case_record(ctx, input, &fingerprint, None, Some(&origin)).await
 }
 
 async fn create_case_record(
@@ -447,6 +464,7 @@ async fn create_case_record(
     input: CreateInput,
     fingerprint: &str,
     portal_grant: Option<&str>,
+    communication: Option<&CommunicationOrigin>,
 ) -> Result<WriteResult<Saved<Case>>> {
     match existing(ctx, fingerprint).await {
         Ok(Some(record)) => return Ok(Ok(record)),
@@ -519,7 +537,7 @@ async fn create_case_record(
     let time = number(at);
     let statement = bind(
         ctx.db,
-        "INSERT INTO crm_support_cases(tenant,id,party_id,account_id,subject,description,priority,status,queue_id,team_id,assignee,version,created_at,updated_at,event_kind,reason,note_text,idem_key,idem_digest,request_id,actor,commercial_scope,portal_intake_grant_id) VALUES(?,?,?,?,?,?,?,'open',?,?,?,1,?,?,'create','','',?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
+        "INSERT INTO crm_support_cases(tenant,id,party_id,account_id,subject,description,priority,status,queue_id,team_id,assignee,version,created_at,updated_at,event_kind,reason,note_text,idem_key,idem_digest,request_id,actor,commercial_scope,portal_intake_grant_id,communication_channel,communication_source_id,communication_record_id,communication_contact_version) VALUES(?,?,?,?,?,?,?,'open',?,?,?,1,?,?,'create','','',?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
         &[
             text(ctx.tenant),
             text(&input.id),
@@ -539,6 +557,10 @@ async fn create_case_record(
             text(ctx.actor),
             optional(scope_json.as_deref()),
             optional(portal_grant),
+            optional(communication.map(|_| "web_chat")),
+            optional(communication.map(|o| o.source_id.as_str())),
+            optional(communication.map(|o| o.record_id.as_str())),
+            communication.map_or(JsValue::NULL, |o| number(o.contact_version)),
         ],
     )?;
     let write = write_case(ctx, statement, sla).await;

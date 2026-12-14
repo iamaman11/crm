@@ -25,6 +25,7 @@ message WebChatSource {
   string adapter_identity = 4;
   bool enabled = 5;
   int64 version = 6;
+  optional string auto_case_queue_id = 7;
 }
 
 message RegisterWebChatSourceRequest {
@@ -33,6 +34,8 @@ message RegisterWebChatSourceRequest {
   string label = 3;
   string adapter_identity = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+  // Optional original Support queue for automatic intake of verified visitors.
+  optional string auto_case_queue_id = 6;
 }
 message RegisterWebChatSourceResponse {
   crm.core.v2.MutationReceipt receipt = 1;
@@ -106,6 +109,8 @@ message ObserveWebChatEventRequest {
 message ObserveWebChatEventResponse {
   string thread_id = 1;
   crm.core.v2.MutationReceipt receipt = 2;
+  optional string auto_case_id = 3;
+  optional string auto_case_original_request_id = 4;
 }
 
 message WebChatThread {
@@ -168,6 +173,7 @@ message WebChatTimelineEntry {
   optional string linked_contact_point_id = 12;
   optional string linked_case_id = 13;
   bool can_queue_addressed_reply = 14;
+  optional string auto_case_id = 15;
 }
 message ListWebChatTimelineRequest {
   string thread_id = 1;

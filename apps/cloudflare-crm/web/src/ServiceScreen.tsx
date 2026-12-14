@@ -5,6 +5,7 @@ import {Button,Card,FormGrid,PageHeader,RecordPanel,SelectField,TextField} from 
 import {CasePriority,CaseStatus,CaseReplyMacroAction,MemberRole,WarrantyCoverageStatus,CommercialTermsSource} from "@ultimate-crm/client/cloudflare";
 import type {Case,SupportQueue,Team,Member} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,field,newId} from "./api";
+import {allQueues} from "./supportQueueCatalog";
 import {MutationNotice,Paging,QueryNotice,prepareMutation,useMutation,useQuery} from "./hooks";
 import {ServiceAnalytics,CaseFeedbackEvidencePanel} from "./ServiceAnalytics";
 import styles from "./ServiceScreen.module.css";
@@ -34,19 +35,6 @@ const optionalField=(data:FormData,name:string)=>{
   const value=data.get(name);return typeof value==="string"&&value?value:undefined;
 };
 
-async function allQueues(signal:AbortSignal) {
-  const queues:SupportQueue[]=[];
-  const seen=new Set<string>();
-  let next="";
-  do {
-    const page=await api.support.listQueues({page:{pageSize:100,pageToken:next}},{signal});
-    queues.push(...page.queues);
-    next=page.pageInfo?.nextPageToken??"";
-    if(next&&seen.has(next))throw Error("Повторный курсор очередей");
-    if(next)seen.add(next);
-  }while(next);
-  return queues;
-}
 
 type CaseEditor={kind:"create";id:string}|{kind:"assign"|"priority"|"start"|"resolve"|"reopen"|"note"|"commercial_correction";record:Case};
 type QueueEditor={kind:"create";id:string}|{kind:"update";queue:SupportQueue};

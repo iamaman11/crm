@@ -485,7 +485,12 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   // even when different visitors send identical content. It must not
   // inherit the individual Party link or private reply authority.
   const groupSource="w10-p379-web-group";
-  await fixtureRpc(dispatch,rpc.registerWebChatSource,admin,{...register,sourceId:groupSource,label:"P379 group fixture",precondition:{idempotencyKey:randomUUID()}});
+  const intakeQueue=(await fixtureRpc(dispatch,CaseService.method.getCase,viewer,{caseId})).body.case!.queueId;
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerWebChatSource,admin,{...register,sourceId:"p378-bad-queue",autoCaseQueueId:"missing-queue",precondition:{idempotencyKey:randomUUID()}})).status,400);
+  const groupRegistration={...register,sourceId:groupSource,label:"P379 group fixture",autoCaseQueueId:intakeQueue,precondition:{idempotencyKey:randomUUID()}};
+  await fixtureRpc(dispatch,rpc.registerWebChatSource,admin,groupRegistration);
+  assert.equal((await fixtureRpc(dispatch,rpc.registerWebChatSource,admin,groupRegistration)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpc(dispatch,rpc.listWebChatSources,viewer,{page:{pageSize:100}})).body.sources.find(s=>s.sourceId===groupSource)?.autoCaseQueueId,intakeQueue);
   const groupFirst={...first,sourceId:groupSource,groupConversation:true,providerThreadId:"group-1",
     providerEventId:"group-event-1",event:message("group-message-1",O.VISITOR,"Same group display text"),
     precondition:{idempotencyKey:randomUUID()}};
@@ -495,6 +500,7 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
     event:message("group-message-2",O.VISITOR,"Same group display text"),precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}};
   const groupSaved=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,groupSecond);
   assert.equal(groupSaved.body.threadId,groupId);
+  assert.equal(groupSaved.body.autoCaseId,undefined,"No inferred Party for unlinked visitor");
   assert.equal(groupSaved.body.receipt?.resourceVersion,2n);
   assert.equal((await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,groupSecond)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,{...groupSecond,groupConversation:false})).status,409);
@@ -617,6 +623,28 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.equal(exactReply.entry.value.providerMessageId,"p379-addressed-web-message");
   assert.equal(exactReply.observedParticipantSourceId,undefined);
   console.log(JSON.stringify({event:"crm.wave10.p379-addressed-web-chat",result:"PASS",exact_recipient:true,grant_revoke_zero_begin:true,one_shot:true,confirmation_recipient:true,physical_provider:false}));
+  const intakeVersion=(await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId:groupId})).body.thread!.version;
+  const incoming={...groupSecond,providerEventId:"p378-intake-event",providerSequence:4n,
+    event:message("p378-intake-message",O.VISITOR,"Automatic case source remains here"),
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:intakeVersion}};
+  const auto=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,incoming);
+  assert.ok(auto.body.autoCaseId);assert.ok(auto.body.autoCaseOriginalRequestId);
+  const autoCaseId=auto.body.autoCaseId!;
+  const autoCase=(await fixtureRpc(dispatch,CaseService.method.getCase,viewer,{caseId:autoCaseId})).body.case;
+  assert.equal(autoCase?.partyId,partyId);assert.equal(autoCase?.queueId,intakeQueue);assert.equal(autoCase?.version,1n);
+  assert.equal(autoCase?.description,"","Source message is not duplicated into the Case");
+  const autoReplay=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,incoming);
+  assert.equal(autoReplay.body.receipt?.replayed,true);assert.equal(autoReplay.body.autoCaseId,autoCaseId);
+  assert.equal(autoReplay.body.autoCaseOriginalRequestId,auto.body.autoCaseOriginalRequestId);
+  const autoAlias=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,{...incoming,precondition:{...incoming.precondition,idempotencyKey:randomUUID()}});
+  assert.equal(autoAlias.body.autoCaseId,autoCaseId);
+  assert.equal(autoAlias.body.autoCaseOriginalRequestId,auto.body.autoCaseOriginalRequestId);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant=? AND communication_channel='web_chat' AND communication_source_id=?","tenant-a",groupSource),[{n:1}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_case_events WHERE tenant=? AND case_id=?","tenant-a",autoCaseId),[{n:1}]);
+  const intakeEntry=(await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId:groupId,page:{pageSize:100}})).body.entries.find(e=>e.providerEventId===incoming.providerEventId);
+  assert.equal(intakeEntry?.autoCaseId,autoCaseId);
+  assert.equal((await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId:groupId})).body.thread?.caseId,undefined);
+  console.log(JSON.stringify({event:"crm.wave10.p378-web-chat-intake",result:"PASS",original_case_owner:true,original_message:true,replay_one_case:true,source_queue:true,physical_provider:false}));
   console.log(JSON.stringify({event:"crm.wave10.p379-web-chat-group",result:"PASS",same_thread:true,distinct_participants:true,immutable_mode:true,scoped_history:true,unaddressed_group_reply_denied:true,addressed_reply:true,physical_provider:false}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.native-web-chat-ingress",result:"PASS",signed_site:true,encrypted_transcript:true,dedup:true,out_of_order:true,handoff:true,assignment:true,read:true,common_inbox:true,search:true,rollback:true,source_revoke:true,physical_provider:false}));

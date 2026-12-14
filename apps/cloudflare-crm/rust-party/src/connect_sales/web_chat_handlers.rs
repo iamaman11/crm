@@ -48,6 +48,7 @@ fn source(row: owner::Source) -> std::result::Result<wire::WebChatSource, Connec
         site_origin: row.site_origin,
         label: row.label,
         adapter_identity: row.adapter_identity,
+        auto_case_queue_id: row.auto_case_queue_id,
         enabled,
         version,
         ..Default::default()
@@ -196,6 +197,7 @@ fn timeline(row: owner::Timeline) -> std::result::Result<wire::WebChatTimelineEn
         linked_party_id: row.linked_party_id,
         linked_contact_point_id: row.linked_contact_point_id,
         linked_case_id: row.linked_case_id,
+        auto_case_id: row.auto_case_id,
         can_queue_addressed_reply: row.can_queue_addressed_reply,
         provider_sequence: row.sequence,
         occurred_at_unix_nanos: row.occurred_at,
@@ -443,6 +445,7 @@ impl wire::WebChatService for WebChatV2Service {
             &input.site_origin,
             &input.label,
             &input.adapter_identity,
+            input.auto_case_queue_id.as_deref(),
         )
         .await
         .map_err(error)?;
@@ -522,6 +525,8 @@ impl wire::WebChatService for WebChatV2Service {
             Some(Event::Handoff(_)) => (owner::EventKind::Handoff, None),
             None => return Err(error(owner::Error::Invalid)),
         };
+        let intake_source = input.source_id.clone();
+        let intake_event = input.provider_event_id.clone();
         let saved = owner::observe(
             &self.env,
             &self.op(&key),
@@ -542,8 +547,16 @@ impl wire::WebChatService for WebChatV2Service {
         )
         .await
         .map_err(error)?;
+        let intake = owner::intake_case(&self.env, &self.op(&key), &intake_source, &intake_event)
+            .await
+            .map_err(error)?;
+        let (auto_case_id, auto_case_original_request_id) = intake
+            .map(|(case_id, request_id)| (Some(case_id), Some(request_id)))
+            .unwrap_or_default();
         RpcResponse::ok(wire::ObserveWebChatEventResponse {
             thread_id: saved.resource_id.clone(),
+            auto_case_id,
+            auto_case_original_request_id,
             receipt: Some(self.receipt(&saved)?).into(),
             ..Default::default()
         })

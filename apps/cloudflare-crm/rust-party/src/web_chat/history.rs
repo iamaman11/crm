@@ -140,6 +140,7 @@ struct HistoryRow {
     linked_party_id: Option<String>,
     linked_contact_point_id: Option<String>,
     linked_case_id: Option<String>,
+    auto_case_id: Option<String>,
     provider_sequence: Option<String>,
     kind: String,
     provider_message_id: Option<String>,
@@ -165,6 +166,7 @@ pub(crate) struct Timeline {
     pub linked_party_id: Option<String>,
     pub linked_contact_point_id: Option<String>,
     pub linked_case_id: Option<String>,
+    pub auto_case_id: Option<String>,
     pub can_queue_addressed_reply: bool,
     pub sequence: Option<i64>,
     pub occurred_at: i64,
@@ -243,7 +245,7 @@ pub(crate) async fn timeline(
     let rows=statement(&db,
         "SELECT h.entry_id,CAST(h.sort_at AS TEXT) sort_at,h.sort_key,h.provider_event_id,\
         CAST(h.provider_sequence AS TEXT) provider_sequence,h.kind,h.provider_message_id,h.body_ciphertext,h.nonce,h.key_version,h.attachments_json,\
-        e.participant_source_id observed_participant_source_id,l.party_id linked_party_id,l.contact_point_id linked_contact_point_id,c.case_id linked_case_id,\
+        e.participant_source_id observed_participant_source_id,l.party_id linked_party_id,l.contact_point_id linked_contact_point_id,c.case_id linked_case_id,ac.id auto_case_id,\
         h.reply_id,q.participant_source_id reply_participant_source_id,h.employee_identity,h.reply_state,CAST(h.reply_version AS TEXT) reply_version,h.provider_receipt_id \
         FROM crm_web_chat_timeline h JOIN crm_web_chat_source_readers a ON a.tenant=h.tenant AND a.source_id=h.source_id \
         AND a.identity=?2 LEFT JOIN crm_web_chat_events e ON e.tenant=h.tenant AND e.source_id=h.source_id \
@@ -252,6 +254,7 @@ pub(crate) async fn timeline(
         LEFT JOIN crm_web_chat_participant_case_links c ON c.tenant=e.tenant AND c.thread_id=e.thread_id AND c.participant_source_id=e.participant_source_id AND c.party_id=l.party_id \
         AND EXISTS(SELECT 1 FROM crm_support_cases sc WHERE sc.tenant=c.tenant AND sc.id=c.case_id AND sc.party_id=c.party_id) \
         LEFT JOIN crm_web_chat_replies q ON q.tenant=h.tenant AND q.thread_id=h.thread_id AND q.reply_id=h.reply_id \
+        LEFT JOIN crm_support_cases ac ON ac.tenant=e.tenant AND ac.communication_channel='web_chat' AND ac.communication_source_id=e.source_id AND ac.communication_record_id=e.entry_id \
         WHERE h.tenant=?1 AND h.thread_id=?3 AND (?7 IS NULL OR h.entry_id=?7) \
         AND (h.sort_at>CAST(?4 AS INTEGER) OR (h.sort_at=CAST(?4 AS INTEGER) AND h.sort_key>?5)) \
         ORDER BY h.sort_at,h.sort_key LIMIT ?6",
@@ -335,6 +338,7 @@ pub(crate) async fn timeline(
             linked_party_id: row.linked_party_id,
             linked_contact_point_id: row.linked_contact_point_id,
             linked_case_id: row.linked_case_id,
+            auto_case_id: row.auto_case_id,
             can_queue_addressed_reply,
             sequence: row
                 .provider_sequence

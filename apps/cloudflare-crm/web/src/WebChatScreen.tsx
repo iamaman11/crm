@@ -5,7 +5,8 @@ import {WebChatHandling,WebChatMessageOrigin,MemberRole,AttachmentAvailability,
 import {api,newId} from "./api";
 import {allMembers,humanMember} from "./memberCatalog";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
-import {telegramHref,webChatHref,type WebChatSelection} from "./routes";
+import {telegramHref,webChatHref,serviceHref,type WebChatSelection} from "./routes";
+import {allQueues} from "./supportQueueCatalog";
 import {navigateTo} from "./navigation";
 import styles from "./TelegramScreen.module.css";
 import {GroupParticipantLink} from "./GroupParticipantLink";
@@ -28,6 +29,8 @@ function SourceEditor({refresh}:{refresh:Refresh}){
   const [site,setSite]=useState("");
   const [label,setLabel]=useState("");
   const [adapter,setAdapter]=useState("");
+  const [intakeQueue,setIntakeQueue]=useState("");
+  const queues=useQuery(useCallback(allQueues,[]));
   const members=useQuery(useCallback(allMembers,[]));
   const services=members.data?.filter(item=>item.active&&item.role===MemberRole.ADMIN&&item.email.startsWith("service:"))??[];
   const mutation=useMutation({storageKey:"crm.webchat.source.create.v1",readOnlyRecovery:true,lookup,refresh});
@@ -37,15 +40,16 @@ function SourceEditor({refresh}:{refresh:Refresh}){
     <QueryNotice query={members}/>
     <form className={styles.settingsForm} onSubmit={event=>{
       event.preventDefault();
-      if(disabled||!label.trim()||!services.some(item=>item.email===adapter))return;
+      if(disabled||!label.trim()||!services.some(item=>item.email===adapter)||
+        (intakeQueue&&(queues.busy||queues.stale||queues.error||!queues.data?.some(item=>item.active&&item.queueId===intakeQueue))))return;
       void mutation.runIntent(()=>{
         const url=new URL(site.trim());
         if(url.protocol!=="https:"||url.pathname!=="/"||url.search||url.hash||url.username||url.password)
           throw Error("Укажите только HTTPS-адрес сайта.");
         return prepareMutation((input:Parameters<typeof api.webChat.registerWebChatSource>[0])=>api.webChat.registerWebChatSource(input),{
-          sourceId:id,siteOrigin:url.origin,label:label.trim(),adapterIdentity:adapter,precondition:{idempotencyKey:mutation.key},
+          sourceId:id,siteOrigin:url.origin,label:label.trim(),adapterIdentity:adapter,...(intakeQueue?{autoCaseQueueId:intakeQueue}:{}),precondition:{idempotencyKey:mutation.key},
         },id);
-      },async()=>{setId(newId());setSite("");setLabel("");setAdapter("");await refresh();});
+      },async()=>{setId(newId());setSite("");setLabel("");setAdapter("");setIntakeQueue("");await refresh();});
     }}>
       <label>Название сайта<input required value={label} maxLength={120} disabled={disabled}
         onChange={e=>{setLabel(e.target.value);mutation.changed();}}/></label>
@@ -56,7 +60,14 @@ function SourceEditor({refresh}:{refresh:Refresh}){
         <option value="">Выберите сервис</option>
         {services.map(item=><option key={item.email} value={item.email}>{item.email}</option>)}
       </select></label>
-      <Button type="submit" disabled={disabled||!adapter||!site||!label.trim()}>Добавить сайт</Button>
+      <QueryNotice query={queues}/>
+      <label>Автоматическое создание обращений<select value={intakeQueue} disabled={disabled||queues.busy||queues.stale||!!queues.error}
+        onChange={event=>{setIntakeQueue(event.target.value);mutation.changed();}}>
+        <option value="">Не создавать автоматически</option>
+        {queues.data?.filter(item=>item.active).map(item=><option key={item.queueId} value={item.queueId}>{item.name}</option>)}
+      </select></label>
+      <p>Обращение создаётся только для сообщения участника с подтверждённым контактом CRM. Текст сообщения остаётся в истории источника.</p>
+      <Button type="submit" disabled={disabled||!adapter||!site||!label.trim()||!!intakeQueue&&(queues.busy||queues.stale||!!queues.error)}>Добавить сайт</Button>
     </form>
     <MutationNotice state={mutation}/>
   </Card>;
@@ -65,6 +76,7 @@ function SourceEditor({refresh}:{refresh:Refresh}){
 function SourceControl({source,refresh}:{source:WebChatSource;refresh:Refresh}){
   const mutation=useMutation({storageKey:"crm.webchat.source.toggle.v1:"+source.sourceId,readOnlyRecovery:true,lookup,refresh});
   return <>
+    <p>Автоматическое создание обращений: {source.autoCaseQueueId?source.autoCaseQueueId:"отключено"}</p>
     <Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>{
       void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.webChat.setWebChatSourceEnabled>[0])=>api.webChat.setWebChatSourceEnabled(input),{
         sourceId:source.sourceId,enabled:!source.enabled,precondition:{idempotencyKey:mutation.key,expectedVersion:source.version},
@@ -92,6 +104,7 @@ function Entry({entry,identity,admin,refresh}:{entry:WebChatTimelineEntry;identi
     </>:<p>Неизвестный тип наблюдения</p>}
     <small>{when(entry.occurredAtUnixNanos)}{entry.providerSequence!==undefined?" · № "+entry.providerSequence.toString():""}</small>
     {entry.observedParticipantSourceId!==undefined&&<p>Участник по данным источника: {entry.observedParticipantSourceId}</p>}
+    {entry.autoCaseId&&<p><a href={serviceHref({caseId:entry.autoCaseId})}>Автоматически созданное обращение</a></p>}
   </div>;
 }
 

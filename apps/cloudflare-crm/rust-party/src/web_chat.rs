@@ -174,6 +174,7 @@ pub(super) struct Source {
     pub site_origin: String,
     pub label: String,
     pub adapter_identity: String,
+    pub auto_case_queue_id: Option<String>,
     enabled: i64,
     version: String,
 }
@@ -185,7 +186,7 @@ impl Source {
         self.enabled == 1
     }
 }
-const SOURCE_COLUMNS: &str = "s.source_id,s.site_origin,s.label,s.adapter_identity,s.enabled,CAST(s.version AS TEXT) AS version";
+const SOURCE_COLUMNS: &str = "s.source_id,s.site_origin,s.label,s.adapter_identity,s.auto_case_queue_id,s.enabled,CAST(s.version AS TEXT) AS version";
 async fn source(db: &D1Database, actor: &Actor, key: &str) -> Result<Source> {
     id(key)?;
     let sql = format!(
@@ -206,6 +207,7 @@ pub(super) async fn register_source(
     site: &str,
     label: &str,
     adapter: &str,
+    auto_case_queue_id: Option<&str>,
 ) -> Result<Receipt> {
     id(key)?;
     origin(site)?;
@@ -220,12 +222,33 @@ pub(super) async fn register_source(
     }
     let db = db(env)?;
     human_admin(&db, op.actor).await?;
-    let hash = digest(&["register", key, site, label, adapter]);
+    let mut fields = vec!["register", key, site, label, adapter];
+    if let Some(queue) = auto_case_queue_id {
+        id(queue)?;
+        fields.push(queue);
+    }
+    let hash = digest(&fields);
+    if let Some(saved) = receipt(&db, op.actor, op.key).await? {
+        return saved.check(&hash);
+    }
+    if let Some(queue) = auto_case_queue_id {
+        let ctx = crate::support_cases::Context {
+            db: &db,
+            tenant: &op.actor.tenant,
+            actor: &op.actor.identity,
+            request_id: op.request_id,
+            key: op.key,
+        };
+        crate::support_cases::assignment(&ctx, queue, None)
+            .await
+            .map_err(|_| Error::Storage)?
+            .map_err(|_| Error::Invalid)?;
+    }
     let stmt = statement(
         &db,
         "INSERT INTO crm_web_chat_sources(tenant,source_id,site_origin,label,adapter_identity,enabled,version,\
-         actor_identity,request_id,idem_key,command_digest) \
-         SELECT ?1,?2,?3,?4,?5,1,1,?6,?7,?8,?9 WHERE EXISTS(SELECT 1 FROM crm_users \
+         actor_identity,request_id,idem_key,command_digest,auto_case_queue_id) \
+         SELECT ?1,?2,?3,?4,?5,1,1,?6,?7,?8,?9,?10 WHERE EXISTS(SELECT 1 FROM crm_users \
          WHERE tenant_id=?1 AND email=?5 AND role='admin' AND active=1) ON CONFLICT DO NOTHING",
         &[
             j(&op.actor.tenant),
@@ -237,6 +260,7 @@ pub(super) async fn register_source(
             j(op.request_id),
             j(op.key),
             j(&hash),
+            optional(auto_case_queue_id),
         ],
     )?;
     commit(&db, op, &hash, stmt).await
@@ -650,6 +674,108 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, input: Observation) ->
         }
         Err(other) => Err(other),
     }
+}
+
+/// Runs only after the signed source observation has its original receipt.
+/// A replay recovers the same Support receipt even after the Case changes.
+pub(super) async fn intake_case(
+    env: &Env,
+    op: &Mutation<'_>,
+    source_id: &str,
+    provider_event_id: &str,
+) -> Result<Option<(String, String)>> {
+    let db = db(env)?;
+    let entry_id = telegram_messages::stable_id(
+        "web-chat-entry",
+        &[&op.actor.tenant, source_id, provider_event_id],
+    );
+    let case_id = telegram_messages::stable_id(
+        "communication-case",
+        &[&op.actor.tenant, "web_chat", source_id, &entry_id],
+    );
+    let key = telegram_messages::stable_id(
+        "communication-intake",
+        &[&op.actor.tenant, "web_chat", source_id, &entry_id],
+    );
+    if let Some((_, request_id)) =
+        crate::support_cases::evidence(&db, &op.actor.tenant, &key, "case", &case_id)
+            .await
+            .map_err(|_| Error::Storage)?
+    {
+        return Ok(Some((case_id, request_id)));
+    }
+    #[derive(Deserialize)]
+    struct Intake {
+        queue_id: String,
+        party_id: String,
+        contact_point_id: String,
+        participant_source_id: String,
+    }
+    let candidate = statement(
+        &db,
+        "SELECT s.auto_case_queue_id queue_id,l.party_id,l.contact_point_id,e.participant_source_id \
+         FROM crm_web_chat_events e JOIN crm_web_chat_sources s ON s.tenant=e.tenant AND s.source_id=e.source_id \
+         JOIN crm_web_chat_participant_links l ON l.tenant=e.tenant AND l.source_id=e.source_id \
+         AND l.participant_source_id=e.participant_source_id \
+         WHERE e.tenant=?1 AND e.source_id=?2 AND e.entry_id=?3 AND e.kind='visitor' \
+         AND s.enabled=1 AND s.adapter_identity=?4 AND e.actor_identity=?4 AND s.auto_case_queue_id IS NOT NULL",
+        &[
+            j(&op.actor.tenant),
+            j(source_id),
+            j(&entry_id),
+            j(&op.actor.identity),
+        ],
+    )?
+    .first::<Intake>(None)
+    .await
+    .map_err(|_| Error::Storage)?;
+    let Some(candidate) = candidate else {
+        return Ok(None);
+    };
+    let contact_version = match replies::verified_participant_contact(
+        &db,
+        &op.actor.tenant,
+        source_id,
+        &candidate.participant_source_id,
+        &candidate.party_id,
+        &candidate.contact_point_id,
+    )
+    .await
+    {
+        Ok(version) => version,
+        Err(Error::Forbidden | Error::NotFound) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let ctx = crate::support_cases::Context {
+        db: &db,
+        tenant: &op.actor.tenant,
+        actor: &op.actor.identity,
+        request_id: op.request_id,
+        key: &key,
+    };
+    let saved = crate::support_cases::create_web_chat_case(
+        &ctx,
+        crate::support_cases::CreateInput {
+            id: case_id,
+            party_id: Some(candidate.party_id),
+            account_id: None,
+            subject: "Входящее обращение Web Chat".to_owned(),
+            description: String::new(),
+            priority: crm_support::Priority::Normal,
+            queue_id: candidate.queue_id,
+            assignee: None,
+            commercial_scope: None,
+        },
+        crate::support_cases::CommunicationOrigin {
+            source_id: source_id.to_owned(),
+            record_id: entry_id,
+            contact_version,
+        },
+    )
+    .await
+    .map_err(|_| Error::Storage)?
+    .map_err(|_| Error::Unconfirmed)?;
+    Ok(Some((saved.record.id, saved.original_request_id)))
 }
 
 pub(super) struct Page<T> {
