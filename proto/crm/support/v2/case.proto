@@ -243,9 +243,28 @@ message GetCaseRequest {
   optional string receipt_idempotency_key = 2;
 }
 
+enum CaseCommunicationChannel {
+  CASE_COMMUNICATION_CHANNEL_UNSPECIFIED = 0;
+  CASE_COMMUNICATION_CHANNEL_WEB_CHAT = 1;
+  CASE_COMMUNICATION_CHANNEL_SMS = 2;
+  CASE_COMMUNICATION_CHANNEL_TELEPHONY = 3;
+  CASE_COMMUNICATION_CHANNEL_TELEGRAM = 4;
+  CASE_COMMUNICATION_CHANNEL_EMAIL = 5;
+}
+
+// Exact original owner record. Returned only while the caller has live
+// communication read access; never included in public portal snapshots.
+message CaseCommunicationSource {
+  CaseCommunicationChannel channel = 1;
+  string source_id = 2;
+  optional string thread_id = 3;
+  string record_id = 4;
+}
+
 message GetCaseResponse {
   Case case = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+  CaseCommunicationSource communication_source = 3;
 }
 
 message ListCasesRequest {

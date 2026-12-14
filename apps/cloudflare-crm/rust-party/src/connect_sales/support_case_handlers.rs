@@ -2096,9 +2096,36 @@ impl wire::CaseService for SupportV2Service {
                 &input.case_id,
             )
             .await?;
+        let source = owner::communication_source(
+            &db,
+            &self.0.tenant,
+            &self.0.actor,
+            &input.case_id,
+        )
+        .await
+        .map_err(|e| self.read_error(e))?;
+        let source = source.map(|source| {
+            use owner::CommunicationChannel as C;
+            use wire::CaseCommunicationChannel as W;
+            wire::CaseCommunicationSource {
+                channel: match source.channel {
+                    C::WebChat => W::CASE_COMMUNICATION_CHANNEL_WEB_CHAT,
+                    C::Sms => W::CASE_COMMUNICATION_CHANNEL_SMS,
+                    C::Telephony => W::CASE_COMMUNICATION_CHANNEL_TELEPHONY,
+                    C::Telegram => W::CASE_COMMUNICATION_CHANNEL_TELEGRAM,
+                    C::Email => W::CASE_COMMUNICATION_CHANNEL_EMAIL,
+                }
+                .into(),
+                source_id: source.source_id,
+                thread_id: (!source.thread_id.is_empty()).then_some(source.thread_id),
+                record_id: source.record_id,
+                ..Default::default()
+            }
+        });
         RpcResponse::ok(wire::GetCaseResponse {
             case: case_wire(record).into(),
             confirmed_mutation: confirmed.into(),
+            communication_source: source.into(),
             ..Default::default()
         })
     }

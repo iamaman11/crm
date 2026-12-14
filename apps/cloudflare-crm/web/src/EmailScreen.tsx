@@ -11,7 +11,7 @@ import {allQueues} from "./supportQueueCatalog";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {navigateTo} from "./navigation";
 import {AccountPicker,PartyName,PartyPicker} from "./Pickers";
-import {emailHref,type EmailSelection} from "./routes";
+import {emailHref,serviceHref,type EmailSelection} from "./routes";
 import styles from "./TelegramScreen.module.css";
 
 type Refresh=()=>Promise<unknown>;
@@ -315,6 +315,7 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
           <p>От: {observation.sender} · {dateText(observation.occurredAt)}</p>
           <p>Кому: {observation.recipients.join(", ")}</p>
           <p>Message-ID: {observation.messageId}</p>
+          {observation.autoCaseId&&<p><a href={serviceHref({caseId:observation.autoCaseId})}>Автоматически созданное обращение</a></p>}
           <p>{observation.readByMe?"Прочитано мной":"Не прочитано мной"}</p>
           {!observation.readByMe&&<Button variant="secondary" disabled={markRead.busy||markRead.pending||detail.stale}
             onClick={()=>void markRead.runIntent(()=>prepareMutation(

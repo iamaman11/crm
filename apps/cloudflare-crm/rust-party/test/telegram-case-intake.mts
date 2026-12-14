@@ -57,6 +57,10 @@ export async function verifyTelegramCaseIntake({dispatch,sql,runScheduled,admin,
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_case_events WHERE tenant='tenant-a' AND case_id=?",String(result.id)),[{n:1}]);
   assert.deepEqual(await sql("SELECT version,original_request_id FROM crm_support_receipts WHERE tenant='tenant-a' AND resource_kind='case' AND resource_id=?",String(result.id)),[{version:1,original_request_id:incoming.request}]);
   assert.deepEqual(await sql("SELECT actor,request_id FROM crm_audit WHERE tenant_id='tenant-a' AND action='support.case.create' AND subject_id=?",String(result.id)),[{actor:runtime,request_id:incoming.request}]);
+  const reverse=await fixtureRpc(dispatch,CaseService.method.getCase,viewer,{caseId:String(result.id)});
+  assert.equal(reverse.body.communicationSource?.sourceId,accountId);
+  assert.equal(reverse.body.communicationSource?.threadId,conversationId);
+  assert.equal(reverse.body.communicationSource?.recordId,incoming.id);
   const list=await fixtureRpc(dispatch,inbox.listMessages,viewer,{conversationId,page:{pageSize:20}});
   const found=list.body.entries.find(e=>e.entry.case==="message"&&e.entry.value.messageId===incoming.id);
   assert.ok(found?.entry.case==="message");assert.equal(found.entry.value.autoCaseId,result.id);
@@ -119,6 +123,14 @@ export async function verifyTelegramCaseIntake({dispatch,sql,runScheduled,admin,
   assert.deepEqual(await sql("SELECT original_request_id FROM crm_support_receipts WHERE tenant='tenant-a' AND resource_kind='case' AND resource_id=?",String(emailCase.id)),[{original_request_id:eligible.body.receipt!.requestId}]);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a' AND action='support.case.create' AND subject_id=? AND request_id=?",String(emailCase.id),eligible.body.receipt!.requestId),[{n:1}]);
   assert.equal((await fixtureRpcError(dispatch,email.getEmailObservation,tenantB,{accountId:emailAccount,observationId:eligible.body.observationId})).status,403);
+  const emailReverse=await fixtureRpc(dispatch,CaseService.method.getCase,viewer,{caseId:String(emailCase.id)});
+  assert.equal(emailReverse.body.communicationSource?.sourceId,emailAccount);
+  assert.equal(emailReverse.body.communicationSource?.recordId,eligible.body.observationId);
+  assert.equal(emailReverse.body.communicationSource?.threadId,undefined);
+  const emailWithoutRead=await fixtureRpc(dispatch,CaseService.method.getCase,admin,{caseId:String(emailCase.id)});
+  assert.equal(emailWithoutRead.body.communicationSource,undefined);
+  const emailDetail=await fixtureRpc(dispatch,email.getEmailObservation,viewer,{accountId:emailAccount,observationId:eligible.body.observationId});
+  assert.equal(emailDetail.body.observation?.autoCaseId,emailCase.id);
   const pendingEmail=await fixtureRpc(dispatch,email.ingestEmailObservation,admin,{...emailInput(),senderEvidence});
   const disableEmail={accountId:emailAccount,precondition:pre(1n)};
   assert.equal((await fixtureRpcError(dispatch,email.configureEmailIntake,viewer,disableEmail)).status,403);

@@ -1718,6 +1718,7 @@ fn email_observation(
         root_message_id: item.root_message_id.clone(),
         thread_state: email_thread_state_wire(item.thread_state).into(),
         read_by_me: item.read_by_me,
+        auto_case_id: item.auto_case_id.clone(),
         ..Default::default()
     })
 }

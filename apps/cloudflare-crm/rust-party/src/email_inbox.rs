@@ -1054,6 +1054,7 @@ pub(super) struct ObservationRow {
     pub(super) ciphertext: Vec<u8>,
     pub(super) nonce: Vec<u8>,
     pub(super) key_version: u32,
+    pub(super) auto_case_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1070,6 +1071,7 @@ struct EmailThreadRow {
     ciphertext: Vec<u8>,
     nonce: Vec<u8>,
     key_version: u32,
+    auto_case_id: Option<String>,
 }
 
 #[derive(Clone, Deserialize, serde::Serialize)]
@@ -1139,6 +1141,7 @@ pub struct ObservationView {
     pub thread_state: Option<ObservationThreadState>,
     pub root_message_id: Option<String>,
     pub read_by_me: bool,
+    pub auto_case_id: Option<String>,
 }
 
 pub struct EmailThreadSummaryView {
@@ -1148,7 +1151,7 @@ pub struct EmailThreadSummaryView {
     pub latest: ObservationView,
 }
 
-const OBSERVATION_COLUMNS: &str = "o.message_key,o.source_key,o.direction,CAST(o.occurred_at AS TEXT) AS occurred_at,CAST(o.observed_at AS TEXT) AS observed_at,o.reference_keys,o.ciphertext,o.nonce,o.key_version";
+const OBSERVATION_COLUMNS: &str = "o.message_key,o.source_key,o.direction,CAST(o.occurred_at AS TEXT) AS occurred_at,CAST(o.observed_at AS TEXT) AS observed_at,o.reference_keys,o.ciphertext,o.nonce,o.key_version,(SELECT c.id FROM crm_support_cases c WHERE c.tenant=o.tenant AND c.communication_channel='email' AND c.communication_source_id=o.account_id AND c.communication_record_id=o.message_key) auto_case_id";
 
 fn valid_observation_key(value: &str) -> bool {
     value.len() == 64
@@ -1314,6 +1317,7 @@ pub(super) async fn decode_observation(
         thread_state: None,
         root_message_id: None,
         read_by_me: false,
+        auto_case_id: row.auto_case_id,
     })
 }
 
@@ -1932,6 +1936,7 @@ pub async fn list_threads(
             ciphertext: row.ciphertext,
             nonce: row.nonce,
             key_version: row.key_version,
+            auto_case_id: row.auto_case_id,
         };
         let mut latest = decode_observation(env, actor, account, observation).await?;
         latest.thread_state = Some(state);

@@ -2,8 +2,8 @@ import {contractStateLabel,caseStatusLabels as statusLabels,casePriorityLabels a
 import {useCallback,useEffect,useState} from "react";
 import {navigateTo} from "./navigation";
 import {Button,Card,FormGrid,PageHeader,RecordPanel,SelectField,TextField} from "@ultimate-crm/ui";
-import {CasePriority,CaseStatus,CaseReplyMacroAction,MemberRole,WarrantyCoverageStatus,CommercialTermsSource} from "@ultimate-crm/client/cloudflare";
-import type {Case,SupportQueue,Team,Member} from "@ultimate-crm/client/cloudflare";
+import {CasePriority,CaseStatus,CaseReplyMacroAction,MemberRole,WarrantyCoverageStatus,CommercialTermsSource,CaseCommunicationChannel} from "@ultimate-crm/client/cloudflare";
+import type {Case,SupportQueue,Team,Member,CaseCommunicationSource} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,field,newId} from "./api";
 import {allQueues} from "./supportQueueCatalog";
 import {MutationNotice,Paging,QueryNotice,prepareMutation,useMutation,useQuery} from "./hooks";
@@ -23,10 +23,20 @@ import {allMembers,humanMember} from "./memberCatalog";
 import {allTeams} from "./teamCatalog";
 import {allPages} from "./projectFields";
 import {ownerChoices,ownerLabel} from "./ownerCatalog";
-import {taskHref,knowledgeRevisionHref,serviceHref,emptyServiceFilters,serviceCaseStatuses as statuses,serviceCasePriorities as priorities} from "./routes";
+import {taskHref,knowledgeRevisionHref,serviceHref,webChatHref,phoneHref,telegramHref,emailHref,emptyServiceFilters,serviceCaseStatuses as statuses,serviceCasePriorities as priorities} from "./routes";
 import type {ServiceFilters} from "./routes";
 import {CaseCommercialSource} from "./CaseCommercialSource";
 
+function communicationHref(source:CaseCommunicationSource):string|undefined {
+  switch(source.channel){
+    case CaseCommunicationChannel.WEB_CHAT:return source.threadId?webChatHref({sourceId:source.sourceId,threadId:source.threadId,entryId:source.recordId}):undefined;
+    case CaseCommunicationChannel.SMS:
+    case CaseCommunicationChannel.TELEPHONY:return source.threadId?phoneHref({sourceId:source.sourceId,threadId:source.threadId,recordId:source.recordId}):undefined;
+    case CaseCommunicationChannel.TELEGRAM:return source.threadId?telegramHref({conversationId:source.threadId,entryKey:"message:"+source.recordId}):undefined;
+    case CaseCommunicationChannel.EMAIL:return emailHref({accountId:source.sourceId,observationId:source.recordId});
+    default:return undefined;
+  }
+}
 const eventLabels:Readonly<Record<string,string>>={
   create:"Создание",assign:"Назначение",priority:"Приоритет",start:"В работу",
   resolve:"Решение",reopen:"Повторное открытие",note:"Внутренняя заметка",commercial_correction:"Коррекция договорной привязки",
@@ -70,7 +80,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
       api.support.getCase({caseId:focused},{signal}),
       api.support.listCaseEvents({caseId:focused,page:{pageSize:25,pageToken:eventCursor}},{signal}),
     ]);
-    return {record:record.case,history};
+    return {record:record.case,history,communicationSource:record.communicationSource};
   },[focused,eventCursor]));
   const refresh=async()=>{setEditor(undefined);await Promise.all([query.reload(),detail.reload()]);};
   const caseMutation=useMutation({
@@ -108,6 +118,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
   const teamName=(id:string)=>catalog.teams.find(t=>t.teamId===id)?.name??id;
   const queueName=(id:string)=>catalog.queues.find(q=>q.queueId===id)?.name??id;
   const record=!detail.error&&detail.data?.record?.caseId===focused?detail.data?.record:undefined;
+  const sourceHref=record&&!detail.stale&&detail.data?.communicationSource?communicationHref(detail.data.communicationSource):undefined;
   const list=query.error?undefined:query.data;
   return <div className={styles.screen}>
     <PageHeader title="Обращения" description="Ручной приём и внутренняя работа с обращениями клиентов."
@@ -175,6 +186,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
         <p>ID обращения: {record.caseId}</p>
         {!focusedCaseId&&<a href={scopedHref({caseId:record.caseId})}>Постоянная ссылка на обращение</a>}
         <p>{record.description}</p>
+        {sourceHref&&<p><a href={sourceHref}>Исходное сообщение или звонок</a></p>}
         <p>Статус: {statusLabels[record.status]} · Приоритет: {priorityLabels[record.priority]}</p>
         <p>Очередь: {queueName(record.queueId)} · Команда: {teamName(record.teamId)} · Ответственный: {record.assigneeIdentity??"Не назначен"}</p>
         {record.partyId&&<p><PartyName partyId={record.partyId}/></p>}

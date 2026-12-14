@@ -326,6 +326,7 @@ pub(crate) async fn search_channel_content(
                         ciphertext: row.ciphertext,
                         nonce: row.nonce,
                         key_version: row.key_version,
+                        auto_case_id: None,
                     },
                 )
                 .await

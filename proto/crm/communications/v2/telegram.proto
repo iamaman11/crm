@@ -891,6 +891,7 @@ message EmailObservation {
   EmailThreadState thread_state = 11;
   // Local CRM reader only, not a remote mailbox flag or delivery receipt.
   bool read_by_me = 12;
+  optional string auto_case_id = 13;
 }
 
 message ListEmailThreadsRequest {

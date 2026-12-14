@@ -274,6 +274,49 @@ pub(super) async fn get_case(db: &D1Database, tenant: &str, id: &str) -> Result<
     .await
 }
 
+#[derive(Deserialize)]
+pub(super) struct CommunicationSource {
+    pub channel: CommunicationChannel,
+    pub source_id: String,
+    pub thread_id: String,
+    pub record_id: String,
+}
+
+/// A Case read never grants access to the original mailbox or conversation.
+/// Resolve the immutable origin only through the live channel reader views.
+/// No message body or contact identity is copied to Support.
+pub(super) async fn communication_source(
+    db: &D1Database,
+    tenant: &str,
+    actor: &str,
+    case_id: &str,
+) -> Result<Option<CommunicationSource>> {
+    bind(
+        db,
+        "WITH origin AS (SELECT tenant,communication_channel channel,communication_source_id source_id,communication_record_id record_id \
+         FROM crm_support_cases WHERE tenant=?1 AND id=?2 AND communication_channel IS NOT NULL) \
+         SELECT x.channel,x.source_id,e.thread_id,x.record_id FROM origin x \
+         JOIN crm_web_chat_events e ON e.tenant=x.tenant AND e.source_id=x.source_id AND e.entry_id=x.record_id \
+         WHERE x.channel='web_chat' AND EXISTS(SELECT 1 FROM crm_web_chat_source_readers a WHERE a.tenant=x.tenant AND a.source_id=x.source_id AND a.identity=?3) \
+         UNION ALL \
+         SELECT x.channel,x.source_id,e.thread_id,x.record_id FROM origin x \
+         JOIN crm_phone_records e ON e.tenant=x.tenant AND e.source_id=x.source_id AND e.record_id=x.record_id AND e.channel=x.channel \
+         WHERE x.channel IN ('sms','telephony') AND EXISTS(SELECT 1 FROM crm_phone_source_readers a WHERE a.tenant=x.tenant AND a.source_id=x.source_id AND a.identity=?3) \
+         UNION ALL \
+         SELECT x.channel,x.source_id,m.conversation_id,x.record_id FROM origin x \
+         JOIN crm_telegram_messages m ON m.tenant=x.tenant AND m.message_id=x.record_id \
+         JOIN crm_telegram_conversations c ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id AND c.account_id=x.source_id \
+         WHERE x.channel='telegram' AND EXISTS(SELECT 1 FROM crm_telegram_account_readers a WHERE a.tenant=x.tenant AND a.account_id=x.source_id AND a.identity=?3) \
+         UNION ALL \
+         SELECT x.channel,x.source_id,'' thread_id,x.record_id FROM origin x \
+         JOIN crm_email_observations e ON e.tenant=x.tenant AND e.account_id=x.source_id AND e.message_key=x.record_id \
+         WHERE x.channel='email' AND EXISTS(SELECT 1 FROM crm_email_account_access a WHERE a.tenant=x.tenant AND a.account_id=x.source_id AND a.identity=?3)",
+        &[text(tenant), text(case_id), text(actor)],
+    )?
+    .first::<CommunicationSource>(None)
+    .await
+}
+
 async fn valid_team(ctx: &Context<'_>, team_id: &str) -> Result<bool> {
     Ok(access_teams::get(ctx.db, ctx.tenant, team_id)
         .await?
@@ -442,7 +485,7 @@ pub(super) async fn create_portal_case(
     create_case_record(ctx, input, &fingerprint, Some(grant_id), None).await
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum CommunicationChannel {
     WebChat,
