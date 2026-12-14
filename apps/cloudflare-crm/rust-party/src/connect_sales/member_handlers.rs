@@ -268,6 +268,10 @@ impl member_wire::MemberService for MemberV2Service {
             current.values.automation_history_view != candidate.automation_history_view;
         let account_record_layout_changed =
             current.values.account_record_layout != candidate.account_record_layout;
+        let account_list_view_changed = current.values.account_list_view_name
+            != candidate.account_list_view_name
+            || current.values.account_list_view_search != candidate.account_list_view_search
+            || current.values.account_list_view_status != candidate.account_list_view_status;
         let process_fields_changed = current.values.process_text_field
             != candidate.process_text_field
             || current.values.process_number_field != candidate.process_number_field
@@ -326,6 +330,7 @@ impl member_wire::MemberService for MemberV2Service {
             automation_history_view_changed,
             automation_execution_changed: current_paused != candidate_paused,
             account_record_layout_changed,
+            account_list_view_changed,
             process_fields_changed,
             incompatible_active_rule_count,
             incompatible_active_rules,
@@ -732,6 +737,14 @@ fn workspace_input(
                 ));
             }
         },
+        account_list_view_name: input.account_list_view_name.clone(),
+        account_list_view_search: input.account_list_view_search.clone(),
+        account_list_view_status: match input.account_list_view_status {
+            x if x == account_wire::AccountStatus::ACCOUNT_STATUS_UNSPECIFIED => 0,
+            x if x == account_wire::AccountStatus::ACCOUNT_STATUS_ACTIVE => 1,
+            x if x == account_wire::AccountStatus::ACCOUNT_STATUS_INACTIVE => 2,
+            _ => return Err(ConnectError::invalid_argument("ACCESS_ACCOUNT_LIST_VIEW_INVALID")),
+        },
         process_text_field: input.process_text_field.clone(),
         process_number_field: input.process_number_field.clone(),
         process_number_min: input.process_number_min,
@@ -755,6 +768,14 @@ fn workspace_values(values: access_workspace::Values) -> member_wire::WorkspaceS
             1 => member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_COMMERCIAL_FIRST,
             2 => member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_ACTIVITY_FIRST,
             _ => member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_UNSPECIFIED,
+        }
+        .into(),
+        account_list_view_name: values.account_list_view_name,
+        account_list_view_search: values.account_list_view_search,
+        account_list_view_status: match values.account_list_view_status {
+            1 => account_wire::AccountStatus::ACCOUNT_STATUS_ACTIVE,
+            2 => account_wire::AccountStatus::ACCOUNT_STATUS_INACTIVE,
+            _ => account_wire::AccountStatus::ACCOUNT_STATUS_UNSPECIFIED,
         }
         .into(),
         process_text_field: values.process_text_field,

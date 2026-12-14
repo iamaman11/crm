@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package crm.access.v2;
 
+import "crm/accounts/v2/account.proto";
 import "crm/core/v2/operation.proto";
 
 // Authoritative membership is crm_users in the SAME tenant-bound D1. Signed
@@ -165,6 +166,10 @@ message WorkspaceSettingsInput {
   bool automation_paused = 12;
   // Unspecified retains the standard related-section order.
   AccountRecordLayout account_record_layout = 13;
+  // Empty name disables the shared saved Account view. Criteria use the existing Account list contract.
+  string account_list_view_name = 14;
+  string account_list_view_search = 15;
+  crm.accounts.v2.AccountStatus account_list_view_status = 16;
 }
 message WorkspaceSettings {
   int64 version = 1;
@@ -226,6 +231,7 @@ message PreviewWorkspaceSettingsResponse {
   string next_impact_after_rule_id = 12;
   bool automation_execution_changed = 13;
   bool account_record_layout_changed = 14;
+  bool account_list_view_changed = 15;
 }
 message PublishWorkspaceSettingsRequest {
   WorkspaceSettingsInput values = 1;

@@ -4332,6 +4332,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Часовой пояс отображения").selectOption("Europe/Warsaw");
        await workspaceForm.getByLabel("Представление журнала процессов").selectOption("pending");
        await workspaceForm.getByLabel("Представление карточки клиента").selectOption("1");
+       await workspaceForm.getByLabel("Название общего списка клиентов").fill("Клиенты Wave 10");
+       await workspaceForm.getByLabel("Поиск общего списка клиентов").fill(accountId);
+       await workspaceForm.getByLabel("Статус общего списка клиентов").selectOption("1");
        await workspaceForm.getByLabel("Название текстового поля процесса").fill("Kod procesu");
        await workspaceForm.getByLabel("Максимальная длина текста (символов)").fill("10");
        await workspaceForm.getByLabel("Название числового поля процесса").fill("Minuty");
@@ -4369,6 +4372,25 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
          assert.deepEqual(await order(),["commercial","work","relations","timeline"]);
        }finally{await layoutViewer.close();}
        checkpoint("W10 tenant-published Account related-section order and revision in Viewer after reload");
+       const savedViewPage=await emailViewer.newPage();
+       const foreignViewPage=await emailForeign.newPage();
+       try{
+         await savedViewPage.goto(base+"/#accounts");
+         const sharedView=savedViewPage.locator("[data-account-saved-view-version]");
+         await expect(sharedView).toHaveAttribute("data-account-saved-view-version",layoutVersion);
+         await sharedView.getByRole("button",{name:"Клиенты Wave 10",exact:true}).click();
+         await expect(savedViewPage.getByLabel("Поиск клиентов",{exact:true})).toHaveValue(accountId);
+         await expect(savedViewPage.getByLabel("Статус клиента",{exact:true})).toHaveValue("1");
+         await expect(savedViewPage.getByRole("heading",{name:"Browser Account "+runId,exact:true})).toBeVisible();
+         await savedViewPage.reload();
+         await expect(savedViewPage.getByLabel("Поиск клиентов",{exact:true})).toHaveValue(accountId);
+         await savedViewPage.getByLabel("Статус клиента",{exact:true}).selectOption("2");
+         await expect(savedViewPage.getByRole("heading",{name:"Browser Account "+runId,exact:true})).toHaveCount(0);
+         await foreignViewPage.goto(base+"/#accounts");
+         await expect(foreignViewPage.getByRole("heading",{name:"Клиенты",exact:true})).toBeVisible();
+         await expect(foreignViewPage.getByRole("button",{name:"Клиенты Wave 10",exact:true})).toHaveCount(0);
+       }finally{await savedViewPage.close();await foreignViewPage.close();}
+       checkpoint("W10 published shared Account filter uses original ListAccounts, Viewer reload and tenant isolation");
        const workspaceDate=page.locator("[data-workspace-date-example]");
        const expectedWorkspaceDate=await workspaceDate.evaluate(el=>new Date(el.getAttribute("datetime")??"").toLocaleString("pl-PL",{timeZone:"Europe/Warsaw"}));
        await expect(workspaceDate).toHaveText(expectedWorkspaceDate);

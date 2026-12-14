@@ -1,13 +1,13 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import {AccountRecordLayout,AdministrativeAuditScope,CompiledPermission,MemberRole} from "@ultimate-crm/client/cloudflare";
+import {AccountRecordLayout,AccountStatus,AdministrativeAuditScope,CompiledPermission,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
 import {api,dateMillisText,workspaceDisplayTimezones} from "./api";
 import {automationRuleHref} from "./routes";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 
-type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string;automationPaused:boolean;accountRecordLayout:AccountRecordLayout;processTextField:string;processNumberField:string;processNumberMin:number|undefined;processNumberMax:number|undefined;processTextMaxLength:number|undefined};
-const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:"",automationHistoryView:"",automationPaused:false,accountRecordLayout:AccountRecordLayout.UNSPECIFIED,processTextField:"",processNumberField:"",processNumberMin:undefined,processNumberMax:undefined,processTextMaxLength:undefined};
+type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string;automationPaused:boolean;accountRecordLayout:AccountRecordLayout;accountListViewName:string;accountListViewSearch:string;accountListViewStatus:AccountStatus;processTextField:string;processNumberField:string;processNumberMin:number|undefined;processNumberMax:number|undefined;processTextMaxLength:number|undefined};
+const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:"",automationHistoryView:"",automationPaused:false,accountRecordLayout:AccountRecordLayout.UNSPECIFIED,accountListViewName:"",accountListViewSearch:"",accountListViewStatus:AccountStatus.UNSPECIFIED,processTextField:"",processNumberField:"",processNumberMin:undefined,processNumberMax:undefined,processTextMaxLength:undefined};
 const homeLabels:Record<string,string>={accounts:"Клиенты",workday:"Рабочий день",sales:"Сделки",tasks:"Задачи",service:"Обращения",projects:"Проекты","customer-success":"Успех клиентов",insights:"Аналитика бизнеса"};
 const navigationLabels:Record<string,string>={standard:"Стандартный",sales:"Продажи",service:"Сервис",operations:"Операции"};
 const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard",displayTimezone:settings.values.displayTimezone??"",automationHistoryView:settings.values.automationHistoryView??"",automationPaused:settings.values.automationPaused??false,accountRecordLayout:settings.values.accountRecordLayout,processTextField:settings.values.processTextField??"",processNumberField:settings.values.processNumberField??"",processNumberMin:settings.values.processNumberMin,processNumberMax:settings.values.processNumberMax,processTextMaxLength:settings.values.processTextMaxLength}:defaults;
@@ -22,12 +22,18 @@ const layoutLabels:Record<AccountRecordLayout,string>={
   [AccountRecordLayout.ACTIVITY_FIRST]:"Сначала история взаимодействий"
 };
 const layoutLabel=(value:AccountRecordLayout)=>layoutLabels[value]??"Неизвестный профиль";
+const accountViewStatusLabels:Record<AccountStatus,string>={
+  [AccountStatus.UNSPECIFIED]:"Все", [AccountStatus.ACTIVE]:"Активные", [AccountStatus.INACTIVE]:"Неактивные"
+};
 const workspaceFields:ReadonlyArray<{key:keyof Values;label:string;display?:(value:string)=>string}>=[
   {key:"workspaceName",label:"Название"},
   {key:"formatLocale",label:"Локаль"},
   {key:"displayTimezone",label:"Часовой пояс отображения",display:timezoneLabel},
   {key:"automationHistoryView",label:"Представление журнала процессов",display:historyViewLabel},
   {key:"accountRecordLayout",label:"Представление карточки клиента",display:value=>layoutLabel(Number(value) as AccountRecordLayout)},
+  {key:"accountListViewName",label:"Название общего списка клиентов",display:value=>value||"Выключено"},
+  {key:"accountListViewSearch",label:"Поиск общего списка клиентов",display:value=>value||"Без поиска"},
+  {key:"accountListViewStatus",label:"Статус общего списка клиентов",display:value=>accountViewStatusLabels[Number(value) as AccountStatus]??"Неизвестный статус"},
   {key:"automationPaused",label:"Исполнение автоматизации",display:value=>value==="true"?"Приостановлено":"Включено"},
   {key:"processTextField",label:"Текстовое поле процесса",display:value=>value||"Выключено"},
   {key:"processTextMaxLength",label:"Максимальная длина текста",display:value=>value||"240 (по умолчанию)"},
@@ -247,6 +253,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
     <p>Часовой пояс отображения: {timezoneLabel(original.displayTimezone)}</p>
     <p>Представление журнала процессов: {historyViewLabel(original.automationHistoryView)}</p>
     <p>Представление карточки клиента: {layoutLabel(original.accountRecordLayout)}</p>
+    <p>Общий список клиентов: {original.accountListViewName||"Выключен"}{original.accountListViewName&&" · "+accountViewStatusLabels[original.accountListViewStatus]+" · "+(original.accountListViewSearch||"Без поиска")}</p>
     <p>Исполнение автоматизации: {original.automationPaused?"Приостановлено":"Включено"}</p>
     <p>Поля процесса: {original.processTextField||"Текстовое выключено"} · {original.processNumberField||"Числовое выключено"}</p>
     <p>Пример отображения: <time dateTime="2026-07-01T12:00:00Z" data-workspace-date-example>{dateMillisText(Date.UTC(2026,6,1,12))}</time></p>
@@ -314,6 +321,20 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         {Object.entries(layoutLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
       </SelectField>
       <p>Меняется порядок связанных разделов в карточке и раскрытой записи списка. Все разрешённые данные и ссылки остаются доступны.</p>
+      <fieldset style={{minInlineSize:0}}>
+        <legend>Общий сохранённый список клиентов</legend>
+        <TextField label="Название общего списка клиентов" value={values.accountListViewName} disabled={pending||previewBusy}
+          onChange={event=>change({accountListViewName:event.target.value,...(!event.target.value?{accountListViewSearch:"",accountListViewStatus:AccountStatus.UNSPECIFIED}:{})})}/>
+        {values.accountListViewName&&<>
+          <TextField label="Поиск общего списка клиентов" value={values.accountListViewSearch} disabled={pending||previewBusy}
+            onChange={event=>change({accountListViewSearch:event.target.value})}/>
+          <SelectField label="Статус общего списка клиентов" value={String(values.accountListViewStatus)} disabled={pending||previewBusy}
+            onChange={event=>change({accountListViewStatus:Number(event.target.value) as AccountStatus})}>
+            {Object.entries(accountViewStatusLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
+          </SelectField>
+        </>}
+        <p>Сотрудники смогут открыть общий список из раздела клиентов и затем изменить фильтры. Пустое название отключает список.</p>
+      </fieldset>
       <SelectField label="Исполнение автоматизации" value={values.automationPaused?"paused":"enabled"} disabled={pending||previewBusy}
         onChange={event=>change({automationPaused:event.target.value==="paused"})}>
         <option value="enabled">Включено</option><option value="paused">Приостановлено</option>
@@ -355,6 +376,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         <p>Часовой пояс: {preview.displayTimezoneChanged?timezoneLabel(original.displayTimezone)+" → "+timezoneLabel(preview.candidate.displayTimezone):"без изменений"}</p>
         <p>Представление журнала: {preview.automationHistoryViewChanged?historyViewLabel(original.automationHistoryView)+" → "+historyViewLabel(preview.candidate.automationHistoryView):"без изменений"}</p>
         <p>Карточка клиента: {preview.accountRecordLayoutChanged?layoutLabel(original.accountRecordLayout)+" → "+layoutLabel(preview.candidate.accountRecordLayout):"без изменений"}</p>
+        <p>Общий список клиентов: {preview.accountListViewChanged?(preview.candidate.accountListViewName||"Будет выключен"):"без изменений"}</p>
         <p>Исполнение автоматизации: {preview.automationExecutionChanged?(preview.candidate.automationPaused?"Будет приостановлено":"Будет включено"):"без изменений"}</p>
         <p>Поля процесса: {preview.processFieldsChanged?"Изменены; будут проверяться при новых активных публикациях":"без изменений"}</p>
         <section aria-label="Влияние на активные правила">

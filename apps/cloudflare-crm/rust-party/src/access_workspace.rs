@@ -25,6 +25,12 @@ pub(super) struct Values {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub account_record_layout: i32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account_list_view_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account_list_view_search: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub account_list_view_status: i32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub process_text_field: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub process_number_field: String,
@@ -88,6 +94,18 @@ impl Values {
             )
         {
             return Err("ACCESS_WORKSPACE_VALUES_INVALID");
+        }
+        if !matches!(self.account_list_view_status, 0..=2)
+            || self.account_list_view_name.chars().count() > 80
+            || self.account_list_view_name.trim() != self.account_list_view_name
+            || self.account_list_view_name.chars().any(char::is_control)
+            || self.account_list_view_search.chars().count() > 200
+            || self.account_list_view_search.trim() != self.account_list_view_search
+            || self.account_list_view_search.chars().any(char::is_control)
+            || (self.account_list_view_name.is_empty()
+                && (!self.account_list_view_search.is_empty() || self.account_list_view_status != 0))
+        {
+            return Err("ACCESS_ACCOUNT_LIST_VIEW_INVALID");
         }
         for label in [&self.process_text_field, &self.process_number_field] {
             if label.trim() != label
@@ -155,6 +173,9 @@ fn defaults() -> Publication {
             automation_history_view: String::new(),
             automation_paused: 0,
             account_record_layout: 0,
+            account_list_view_name: String::new(),
+            account_list_view_search: String::new(),
+            account_list_view_status: 0,
             process_text_field: String::new(),
             process_number_field: String::new(),
             process_number_min: None,
@@ -177,7 +198,7 @@ pub(super) async fn read(
     }
     let row = bind(
         db,
-        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version=?2) ORDER BY version DESC LIMIT 1",
+        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_view_name,account_list_view_search,account_list_view_status,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version=?2) ORDER BY version DESC LIMIT 1",
         &[
             JsValue::from_str(tenant),
             version.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
@@ -200,7 +221,7 @@ pub(super) async fn list(
 ) -> Result<(Vec<Publication>, Option<i64>)> {
     let rows = bind(
         db,
-        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version<?2) ORDER BY version DESC LIMIT ?3",
+        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_view_name,account_list_view_search,account_list_view_status,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version<?2) ORDER BY version DESC LIMIT ?3",
         &[
             JsValue::from_str(tenant),
             before.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
@@ -341,7 +362,7 @@ pub(super) async fn receipt(
 ) -> Result<Option<Publication>> {
     bind(
         db,
-        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=? AND idem_key=?",
+        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_view_name,account_list_view_search,account_list_view_status,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=? AND idem_key=?",
         &[JsValue::from_str(tenant), JsValue::from_str(key)],
     )?
     .first::<Publication>(None)
@@ -414,8 +435,8 @@ pub(super) async fn publish(
     let write = bind(
         ctx.db,
         concat!(
-            "INSERT INTO crm_access_workspace_versions(tenant,version,workspace_name,format_locale,home_section,actor,request_id,idem_key,idem_digest,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length)",
-            " SELECT ?1,?2+1,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19",
+            "INSERT INTO crm_access_workspace_versions(tenant,version,workspace_name,format_locale,home_section,actor,request_id,idem_key,idem_digest,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_view_name,account_list_view_search,account_list_view_status,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length)",
+            " SELECT ?1,?2+1,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22",
             " WHERE COALESCE((SELECT MAX(version) FROM crm_access_workspace_versions WHERE tenant=?1),0)=?2",
             " AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?6 AND active=1 AND role='admin')",
             " ON CONFLICT DO NOTHING"
@@ -435,6 +456,9 @@ pub(super) async fn publish(
             JsValue::from_str(&values.automation_history_view),
             JsValue::from_f64(f64::from(values.automation_paused)),
             JsValue::from_f64(f64::from(values.account_record_layout)),
+            JsValue::from_str(&values.account_list_view_name),
+            JsValue::from_str(&values.account_list_view_search),
+            JsValue::from_f64(f64::from(values.account_list_view_status)),
             JsValue::from_str(&values.process_text_field),
             JsValue::from_str(&values.process_number_field),
             values
