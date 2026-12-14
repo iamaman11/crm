@@ -3244,23 +3244,23 @@ async fn validate_existing_targets(
                 super::cadence_enrollments::validate_automation_target(db, tenant, enroll).await?;
             }
         }
-        if let Some(advance) = &node.advance_stage {
-            if input.enabled {
-                let pipeline = super::sales_pipelines::get(db, tenant, &advance.pipeline_id)
-                    .await
-                    .map_err(|_| storage())?
-                    .filter(|pipeline| !pipeline.archived)
-                    .ok_or_else(|| {
-                        invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_TARGET_NOT_FOUND")
-                    })?;
-                if !pipeline
-                    .stage(&advance.stage_id)
-                    .is_some_and(|stage| !stage.archived)
-                {
-                    return Err(invalid(
-                        "ACTIVITIES_AUTOMATION_ADVANCE_STAGE_TARGET_NOT_FOUND",
-                    ));
-                }
+        if let Some(advance) = &node.advance_stage
+            && input.enabled
+        {
+            let pipeline = super::sales_pipelines::get(db, tenant, &advance.pipeline_id)
+                .await
+                .map_err(|_| storage())?
+                .filter(|pipeline| !pipeline.archived)
+                .ok_or_else(|| {
+                    invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_TARGET_NOT_FOUND")
+                })?;
+            if !pipeline
+                .stage(&advance.stage_id)
+                .is_some_and(|stage| !stage.archived)
+            {
+                return Err(invalid(
+                    "ACTIVITIES_AUTOMATION_ADVANCE_STAGE_TARGET_NOT_FOUND",
+                ));
             }
         }
         let Some(target) = node.existing_task.as_ref() else {

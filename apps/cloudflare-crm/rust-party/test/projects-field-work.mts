@@ -158,7 +158,7 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    assert.equal(task?.accountId,accountId);assert.equal(task?.subject,recurringSubject);
  }
  // Combined C207/P434: ordinary Project owner, two real scheduled periods.
- const automaticProject=randomUUID(),automaticRule=randomUUID(),automaticStart=startMillis+120_000;
+ const automaticProject=randomUUID(),automaticRule=randomUUID(),automaticStart=startMillis;
  await fixtureRpc(dispatch,p.createProject,admin,{...create,projectId:automaticProject,details:{...details,title:"Automatic recurring project"},precondition:pre()});
  const projectRule={ruleId:automaticRule,trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,
    taskSubject:"Unused primary",omitPrimaryTask:true,assigneeEmail:identity,scheduleAccountId:accountId,
