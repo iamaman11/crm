@@ -18,11 +18,12 @@ export const phoneReplyBrowserThread="browser-reply-thread";
 
 type Fixture={
   dispatch:RpcDispatch;sql:(query:string,...params:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
+  runScheduled:()=>Promise<void>;
   admin:string;viewer:string;tenantB:string;knownService:string;unknownService:string;partyId:string;caseId:string;accountCaseId:string;
 };
 const pre=(expectedVersion?:bigint)=>expectedVersion===undefined?{idempotencyKey:randomUUID()}:{idempotencyKey:randomUUID(),expectedVersion};
 
-export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,knownService,unknownService,partyId,caseId,accountCaseId}:Fixture){
+export async function verifyPhoneChannels({dispatch,sql,runScheduled,admin,viewer,tenantB,knownService,unknownService,partyId,caseId,accountCaseId}:Fixture){
   const rpc=PhoneChannelsService.method;
   const register={sourceId:phoneSmsSource,channel:C.SMS,label:phoneSmsLabel,adapterIdentity:"service:ci-fixture.access",precondition:pre()};
   assert.equal((await fixtureRpcError(dispatch,rpc.registerPhoneSource,viewer,register)).status,403);
@@ -721,7 +722,27 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
       providerEventId:"p378-on-"+groupChannel,observation:groupObservation("p378-on-record-"+groupChannel),precondition:pre()});
     assert.ok(fresh.body.autoCaseId);
     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant=? AND communication_source_id=?","tenant-a",groupSource),[{n:2}]);
-    console.log(JSON.stringify({event:"crm.wave10.p378-phone-intake",channel:groupChannel,result:"PASS",original_case_owner:true,one_case_per_record:true,status_replay:true,versioned_configuration:true,no_retroactive_case:true,physical_provider:false}));
+    const recoveryEvent={...incoming,sourceVersion:3n,providerEventId:"p378-recovery-"+groupChannel,
+      observation:groupObservation("p378-recovery-record-"+groupChannel),precondition:pre()};
+    await sql("CREATE TRIGGER fixture_fail_phone_intake BEFORE INSERT ON crm_support_cases WHEN NEW.communication_channel IN ('sms','telephony') BEGIN SELECT RAISE(ABORT,'fixture Support intake unavailable'); END");
+    try{
+      assert.equal((await fixtureRpcError(dispatch,rpc.observePhoneEvent,knownService,recoveryEvent)).status,503);
+      assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_communication_intake_pending WHERE tenant=? AND source_id=?","tenant-a",groupSource),[{n:1}]);
+      await runScheduled();
+      assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_communication_intake_pending WHERE tenant=? AND source_id=?","tenant-a",groupSource),[{n:1}]);
+    }finally{await sql("DROP TRIGGER fixture_fail_phone_intake");}
+    await runScheduled();await runScheduled();
+    const recoveryRecord=String((await sql("SELECT record_id FROM crm_phone_events WHERE tenant=? AND source_id=? AND provider_event_id=?","tenant-a",groupSource,recoveryEvent.providerEventId))[0]?.record_id);
+    const recovered=(await fixtureRpc(dispatch,rpc.listPhoneRecords,viewer,{threadId:groupId,recordId:recoveryRecord,page:{pageSize:1}})).body.records[0];
+    assert.ok(recovered?.autoCaseId,"Scheduled recovery without source replay");
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant=? AND communication_source_id=?","tenant-a",groupSource),[{n:3}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_case_events WHERE tenant=? AND case_id=?","tenant-a",recovered.autoCaseId),[{n:1}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_communication_intake_pending WHERE tenant=? AND source_id=?","tenant-a",groupSource),[{n:0}]);
+    const recoveredReplay=await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,recoveryEvent);
+    assert.equal(recoveredReplay.body.autoCaseId,recovered.autoCaseId);
+    assert.equal(recoveredReplay.body.receipt?.replayed,true);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_phone_events WHERE tenant=? AND source_id=? AND provider_event_id IN ('group-first','group-second') AND intake_contact_version IS NOT NULL","tenant-a",groupSource),[{n:0}]);
+    console.log(JSON.stringify({event:"crm.wave10.p378-phone-intake",channel:groupChannel,result:"PASS",original_case_owner:true,one_case_per_record:true,status_replay:true,versioned_configuration:true,no_retroactive_case:true,scheduled_recovery:true,physical_provider:false}));
   }
   console.log(JSON.stringify({event:"crm.wave10.p379-phone-group",result:"PASS",sms:true,call_legs:true,immutable_participant:true,distinct_threads:true,scoped_read:true,individual_effects_denied:true,physical_provider:false}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);

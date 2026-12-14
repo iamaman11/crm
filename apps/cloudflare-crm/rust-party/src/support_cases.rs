@@ -1314,3 +1314,9 @@ pub(super) async fn first_public_response(
     bind(db, "SELECT version,occurred_at FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND customer_grant_id IS NULL AND version<=CAST(? AS INTEGER) ORDER BY version LIMIT 1",
         &[text(tenant),text(case_id),number(head)])?.first(None).await
 }
+
+mod communication_intake;
+
+pub(super) async fn dispatch_communication_intake(db: &D1Database) -> Result<(u32, u32)> {
+    communication_intake::dispatch(db).await
+}

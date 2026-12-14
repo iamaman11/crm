@@ -659,9 +659,9 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, input: Observation) ->
         &db,
         "INSERT INTO crm_web_chat_events(tenant,source_id,thread_id,provider_thread_id,participant_source_id,entry_id,\
          provider_event_id,provider_sequence,occurred_at,source_version,base_version,kind,provider_message_id,\
-         body_ciphertext,nonce,key_version,attachments_json,payload_digest,actor_identity,request_id,idem_key,command_digest,group_conversation) \
+         body_ciphertext,nonce,key_version,attachments_json,payload_digest,actor_identity,request_id,idem_key,command_digest,group_conversation,intake_contact_version) \
          VALUES(?1,?2,?3,?4,?5,?6,?7,CAST(?8 AS INTEGER),CAST(?9 AS INTEGER),CAST(?10 AS INTEGER),\
-         CAST(?11 AS INTEGER),?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,CAST(?23 AS INTEGER)) ON CONFLICT DO NOTHING",
+         CAST(?11 AS INTEGER),?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,CAST(?23 AS INTEGER),(SELECT cp.version FROM crm_web_chat_sources s JOIN crm_web_chat_participant_links l ON l.tenant=s.tenant AND l.source_id=s.source_id AND l.participant_source_id=?5 JOIN crm_contact_point_records cp ON cp.tenant=l.tenant AND cp.id=l.contact_point_id AND cp.party_id=l.party_id WHERE s.tenant=?1 AND s.source_id=?2 AND s.version=CAST(?10 AS INTEGER) AND s.enabled=1 AND s.auto_case_queue_id IS NOT NULL AND ?12='visitor')) ON CONFLICT DO NOTHING",
         &[
             j(&op.actor.tenant),
             j(&input.source_id),
@@ -715,11 +715,30 @@ pub(super) async fn intake_case(
         "web-chat-entry",
         &[&op.actor.tenant, source_id, provider_event_id],
     );
+    recover_intake_case(
+        &db,
+        &op.actor.tenant,
+        &op.actor.identity,
+        op.request_id,
+        source_id,
+        &entry_id,
+    )
+    .await
+}
+
+pub(super) async fn recover_intake_case(
+    db: &D1Database,
+    tenant: &str,
+    adapter: &str,
+    request_id: &str,
+    source_id: &str,
+    entry_id: &str,
+) -> Result<Option<(String, String)>> {
     let channel = crate::support_cases::CommunicationChannel::WebChat;
     let (case_id, key) =
-        crate::support_cases::communication_identity(&op.actor.tenant, channel, source_id, &entry_id);
+        crate::support_cases::communication_identity(tenant, channel, source_id, entry_id);
     if let Some((_, request_id)) =
-        crate::support_cases::evidence(&db, &op.actor.tenant, &key, "case", &case_id)
+        crate::support_cases::evidence(db, tenant, &key, "case", &case_id)
             .await
             .map_err(|_| Error::Storage)?
     {
@@ -733,19 +752,15 @@ pub(super) async fn intake_case(
         participant_source_id: String,
     }
     let candidate = statement(
-        &db,
+        db,
         "SELECT s.auto_case_queue_id queue_id,l.party_id,l.contact_point_id,e.participant_source_id \
          FROM crm_web_chat_events e JOIN crm_web_chat_sources s ON s.tenant=e.tenant AND s.source_id=e.source_id \
          JOIN crm_web_chat_participant_links l ON l.tenant=e.tenant AND l.source_id=e.source_id \
          AND l.participant_source_id=e.participant_source_id \
          WHERE e.tenant=?1 AND e.source_id=?2 AND e.entry_id=?3 AND e.kind='visitor' \
-         AND s.enabled=1 AND s.version=e.source_version AND s.adapter_identity=?4 AND e.actor_identity=?4 AND s.auto_case_queue_id IS NOT NULL",
-        &[
-            j(&op.actor.tenant),
-            j(source_id),
-            j(&entry_id),
-            j(&op.actor.identity),
-        ],
+         AND s.enabled=1 AND s.version=e.source_version AND s.adapter_identity=?4 AND e.actor_identity=?4 AND s.auto_case_queue_id IS NOT NULL \
+         AND e.intake_contact_version IS NOT NULL AND EXISTS(SELECT 1 FROM crm_contact_point_records cp WHERE cp.tenant=l.tenant AND cp.id=l.contact_point_id AND cp.party_id=l.party_id AND cp.version=e.intake_contact_version)",
+        &[j(tenant), j(source_id), j(entry_id), j(adapter)],
     )?
     .first::<Intake>(None)
     .await
@@ -754,8 +769,8 @@ pub(super) async fn intake_case(
         return Ok(None);
     };
     let contact_version = match replies::verified_participant_contact(
-        &db,
-        &op.actor.tenant,
+        db,
+        tenant,
         source_id,
         &candidate.participant_source_id,
         &candidate.party_id,
@@ -768,10 +783,10 @@ pub(super) async fn intake_case(
         Err(error) => return Err(error),
     };
     let ctx = crate::support_cases::Context {
-        db: &db,
-        tenant: &op.actor.tenant,
-        actor: &op.actor.identity,
-        request_id: op.request_id,
+        db,
+        tenant,
+        actor: adapter,
+        request_id,
         key: &key,
     };
     let saved = crate::support_cases::create_communication_case(
@@ -783,7 +798,7 @@ pub(super) async fn intake_case(
             origin: crate::support_cases::CommunicationOrigin {
                 channel,
                 source_id: source_id.to_owned(),
-                record_id: entry_id,
+                record_id: entry_id.to_owned(),
                 contact_version,
             },
         },

@@ -38,6 +38,14 @@ pub(super) async fn scheduled(event: ScheduledEvent, env: &Env, _ctx: ScheduleCo
             ),
             Err(_) => console_error!("CRM_PURPOSE_CONTACT_DISPATCH_FAILED"),
         }
+        match super::support_cases::dispatch_communication_intake(&db).await {
+            Ok((processed, failed)) => console_log!(
+                "CRM_COMMUNICATION_INTAKE_RECOVERY: processed={} failed={}",
+                processed,
+                failed
+            ),
+            Err(_) => console_error!("CRM_COMMUNICATION_INTAKE_RECOVERY_STORAGE_FAILED"),
+        }
         let automation = super::activity_automation::dispatch_scheduled(&db, now).await;
         let report_delivery = super::sales_report_delivery::dispatch(&db, now).await;
         Ok((automation, report_delivery))

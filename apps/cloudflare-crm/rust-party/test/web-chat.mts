@@ -14,10 +14,11 @@ export const webChatFixtureBody="W9D fixture transcript searchable phrase";
 type Fixture={
   dispatch:RpcDispatch;
   sql:(query:string,...params:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
+  runScheduled:()=>Promise<void>;
   admin:string;viewer:string;tenantB:string;knownService:string;unknownService:string;partyId:string;caseId:string;accountCaseId:string;
 };
 
-export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownService,unknownService,partyId,caseId,accountCaseId}:Fixture){
+export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tenantB,knownService,unknownService,partyId,caseId,accountCaseId}:Fixture){
   const rpc=WebChatService.method,sourceId=webChatFixtureSource,siteOrigin="https://web-chat-fixture.example.test";
   const register={sourceId,siteOrigin,label:webChatFixtureLabel,adapterIdentity:"service:ci-fixture.access",
     precondition:{idempotencyKey:randomUUID()}};
@@ -667,7 +668,30 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
     event:message("p378-on-message",O.VISITOR,"Intake enabled again"),precondition:{idempotencyKey:randomUUID(),expectedVersion:onVersion}};
   assert.ok((await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,onEvent)).body.autoCaseId);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant=? AND communication_source_id=?","tenant-a",groupSource),[{n:2}]);
-  console.log(JSON.stringify({event:"crm.wave10.p378-web-chat-intake",result:"PASS",original_case_owner:true,original_message:true,replay_one_case:true,source_queue:true,versioned_configuration:true,physical_provider:false}));
+  const recoveryVersion=(await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId:groupId})).body.thread!.version;
+  const recoveryEvent={...onEvent,providerEventId:"p378-recovery-event",providerSequence:7n,
+    event:message("p378-recovery-message",O.VISITOR,"Recovery without another source request"),
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:recoveryVersion}};
+  await sql("CREATE TRIGGER fixture_fail_web_intake BEFORE INSERT ON crm_support_cases WHEN NEW.communication_channel='web_chat' BEGIN SELECT RAISE(ABORT,'fixture Support intake unavailable'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,recoveryEvent)).status,503);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_communication_intake_pending WHERE tenant=? AND source_id=?","tenant-a",groupSource),[{n:1}]);
+    await runScheduled();
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_communication_intake_pending WHERE tenant=? AND source_id=?","tenant-a",groupSource),[{n:1}]);
+  }finally{await sql("DROP TRIGGER fixture_fail_web_intake");}
+  await runScheduled();await runScheduled();
+  const recovered=(await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId:groupId,page:{pageSize:100}})).body.entries.find(e=>e.providerEventId===recoveryEvent.providerEventId);
+  assert.ok(recovered?.autoCaseId,"Scheduled recovery without source replay");
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant=? AND communication_source_id=?","tenant-a",groupSource),[{n:3}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_case_events WHERE tenant=? AND case_id=?","tenant-a",recovered.autoCaseId),[{n:1}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_communication_intake_pending WHERE tenant=? AND source_id=?","tenant-a",groupSource),[{n:0}]);
+  const recoveredReplay=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,recoveryEvent);
+  assert.equal(recoveredReplay.body.autoCaseId,recovered.autoCaseId);
+  assert.equal(recoveredReplay.body.receipt?.replayed,true);
+  // A later customer link may not create an intake from a previously unlinked observation.
+  const unlinkedPins=await sql("SELECT COUNT(*) n FROM crm_web_chat_events WHERE tenant=? AND source_id=? AND provider_event_id IN ('group-event-1','group-event-2') AND intake_contact_version IS NOT NULL","tenant-a",groupSource);
+  assert.deepEqual(unlinkedPins,[{n:0}]);
+  console.log(JSON.stringify({event:"crm.wave10.p378-web-chat-intake",result:"PASS",original_case_owner:true,original_message:true,replay_one_case:true,source_queue:true,versioned_configuration:true,scheduled_recovery:true,no_retroactive_link:true,physical_provider:false}));
   console.log(JSON.stringify({event:"crm.wave10.p379-web-chat-group",result:"PASS",same_thread:true,distinct_participants:true,immutable_mode:true,scoped_history:true,unaddressed_group_reply_denied:true,addressed_reply:true,physical_provider:false}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.native-web-chat-ingress",result:"PASS",signed_site:true,encrypted_transcript:true,dedup:true,out_of_order:true,handoff:true,assignment:true,read:true,common_inbox:true,search:true,rollback:true,source_revoke:true,physical_provider:false}));
