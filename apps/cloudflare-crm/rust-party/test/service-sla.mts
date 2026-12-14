@@ -326,7 +326,7 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB,runSch
   assert.equal(previewPolicy.actionPlanned,true);
   const previewEffect=previewPolicy.hypotheticalEffects[0];
   assert.ok(previewEffect?.escalateSla);
-  assert.ok([firstPolicyCase,secondPolicyCase].includes(previewEffect.resourceId));
+  assert.ok([firstPolicyCase,secondPolicyCase].some(caseId=>caseId===previewEffect.resourceId));
   assert.equal(previewEffect.escalateSla.policyScope,false);
   assert.equal(previewEffect.escalateSla.caseVersion,1n);
   assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId:previewEffect.resourceId})).body.case?.version,1n);
