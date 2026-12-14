@@ -515,6 +515,11 @@ fn quote_wire_at(
         acceptance: acceptance.into(),
         source_quote_id: event.source_quote_id.clone(),
         source_revision: event.source_revision,
+        automation_review_rule_id: if current {
+            event.automation_review_rule_id.clone()
+        } else {
+            None
+        },
         actions: Some(wire::QuoteActions {
             revise: current && writable,
             clone: writable,

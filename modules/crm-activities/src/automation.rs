@@ -901,6 +901,7 @@ pub enum TaskActionKind {
     EnrollCadence,
     EscalateSla,
     ApplyProjectTemplate,
+    ApproveQuote,
 }
 
 impl TaskActionKind {
@@ -933,6 +934,7 @@ impl TaskActionKind {
             Self::EnrollCadence => "crm.sales.v2.CadenceEnrollmentService/EnrollCadence",
             Self::EscalateSla => "crm.support.v2.SlaService/EscalateCase",
             Self::ApplyProjectTemplate => "crm.projects.v2.ProjectService/ChangeProject",
+            Self::ApproveQuote => "crm.sales.v2.QuoteService/ApproveQuote",
         }
     }
 }
@@ -1223,6 +1225,31 @@ impl PlannedProjectTemplate {
     }
 }
 
+/// Exact submitted commercial revision, reviewed by the existing action gate.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveQuoteAction {
+    pub account_id: String,
+    pub quote_id: String,
+    pub quote_revision: i64,
+    pub quote_version: i64,
+}
+
+impl ApproveQuoteAction {
+    pub fn validate(&self) -> Result<(), SdkError> {
+        if self.quote_revision < 1
+            || self.quote_version < self.quote_revision
+            || self.quote_version == i64::MAX
+            || [&self.account_id, &self.quote_id]
+                .into_iter()
+                .any(|id| RecordId::try_new(id.as_str()).is_err())
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_QUOTE_TARGET_INVALID"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TaskActionNode {
     #[serde(default, skip_serializing_if = "TaskActionKind::is_create_task")]
@@ -1244,6 +1271,8 @@ pub struct TaskActionNode {
     pub escalate_sla: Option<SlaEscalationDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apply_project_template: Option<ApplyProjectTemplateAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve_quote: Option<ApproveQuoteAction>,
     // UpdateTask: absent = Keep, empty = Clear, nonempty = Set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description_patch: Option<String>,
@@ -1300,6 +1329,7 @@ pub struct PlannedTaskEffect {
     pub enroll_cadence: Option<EnrollCadenceAction>,
     pub escalate_sla: Option<EscalateSlaAction>,
     pub apply_project_template: Option<PlannedProjectTemplate>,
+    pub approve_quote: Option<ApproveQuoteAction>,
     pub kind: TaskActionKind,
     pub key: String,
     /// Unique effect identity, not necessarily a new Task resource.
@@ -1404,6 +1434,17 @@ pub fn ordered_task_nodes(
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"));
         }
+        if node.kind == TaskActionKind::ApproveQuote {
+            node.approve_quote
+                .as_ref()
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_QUOTE_TARGET_INVALID"))?
+                .validate()?;
+            if include_primary || additional.len() != 1 || node.approval_policy.is_none() {
+                return Err(invalid("ACTIVITIES_AUTOMATION_QUOTE_APPROVAL_REQUIRED"));
+            }
+        } else if node.approve_quote.is_some() {
+            return Err(invalid("ACTIVITIES_AUTOMATION_QUOTE_TARGET_INVALID"));
+        }
         if node.kind == TaskActionKind::ApplyProjectTemplate {
             node.apply_project_template
                 .as_ref()
@@ -1442,6 +1483,7 @@ pub fn ordered_task_nodes(
                 | TaskActionKind::EnrollCadence
                 | TaskActionKind::EscalateSla
                 | TaskActionKind::ApplyProjectTemplate
+                | TaskActionKind::ApproveQuote
         ) {
             if !node.subject.is_empty()
                 || node.target_action_key.is_some()
@@ -1577,6 +1619,7 @@ pub fn ordered_task_nodes(
                 | TaskActionKind::EnrollCadence
                 | TaskActionKind::EscalateSla
                 | TaskActionKind::ApplyProjectTemplate
+                | TaskActionKind::ApproveQuote
         ) {
             continue;
         }
@@ -1663,6 +1706,7 @@ impl PlannedAutomationTask {
             enroll_cadence: None,
             escalate_sla: None,
             apply_project_template: None,
+            approve_quote: None,
             kind: TaskActionKind::CreateTask,
             key: PRIMARY.to_owned(),
             task_id: self.task_id.clone(),
@@ -1728,6 +1772,7 @@ impl PlannedAutomationTask {
                     enroll_cadence: None,
                     escalate_sla: None,
                     apply_project_template: None,
+                    approve_quote: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -1768,6 +1813,7 @@ impl PlannedAutomationTask {
                     enroll_cadence: Some(enroll_cadence.clone()),
                     escalate_sla: None,
                     apply_project_template: None,
+                    approve_quote: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     resource_id: task_id.clone(),
@@ -1811,6 +1857,7 @@ impl PlannedAutomationTask {
                     enroll_cadence: None,
                     escalate_sla: Some(escalate_sla.clone()),
                     apply_project_template: None,
+                    approve_quote: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -1820,6 +1867,45 @@ impl PlannedAutomationTask {
                     account_id: self.account_id.clone(),
                     deal_id: None,
                     subject: "EscalateSla".to_owned(),
+                    description_patch: None,
+                    clear_due: false,
+                    target: self.target.clone(),
+                    priority: self.priority,
+                    due_after_seconds: None,
+                    retry_delay_seconds: node.retry_delay_seconds,
+                    retry_attempt_limit: node.retry_attempt_limit,
+                    approval_policy: node.approval_policy.clone(),
+                    reminder_after_seconds: None,
+                    wait_for_completion: false,
+                    completion_join_any: false,
+                    start_after_seconds: node.start_after_seconds,
+                });
+                continue;
+            }
+            if let Some(target) = &node.approve_quote {
+                if self.source_trigger != AutomationTrigger::ScheduleDue
+                    || target.account_id != self.account_id
+                {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_QUOTE_SOURCE_REQUIRED"));
+                }
+                let resource_id = RecordId::try_new(target.quote_id.as_str())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_QUOTE_TARGET_INVALID"))?;
+                effects.push(PlannedTaskEffect {
+                    source_task: None,
+                    advance_stage: None,
+                    enroll_cadence: None,
+                    escalate_sla: None,
+                    apply_project_template: None,
+                    approve_quote: Some(target.clone()),
+                    kind: node.kind,
+                    key: node.key.clone(),
+                    task_id,
+                    resource_id,
+                    expected_resource_version: target.quote_version,
+                    depends_on,
+                    account_id: self.account_id.clone(),
+                    deal_id: None,
+                    subject: "ApproveQuote".to_owned(),
                     description_patch: None,
                     clear_due: false,
                     target: self.target.clone(),
@@ -1861,6 +1947,7 @@ impl PlannedAutomationTask {
                     enroll_cadence: None,
                     escalate_sla: None,
                     apply_project_template: Some(project_template),
+                    approve_quote: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -1967,6 +2054,7 @@ impl PlannedAutomationTask {
                 enroll_cadence: None,
                 escalate_sla: None,
                 apply_project_template: None,
+                approve_quote: None,
                 kind: node.kind,
                 key: node.key.clone(),
                 resource_id,
@@ -2711,6 +2799,7 @@ mod tests {
             enroll_cadence: None,
             escalate_sla: None,
             apply_project_template: None,
+            approve_quote: None,
             description_patch: None,
             clear_due: false,
             priority: None,
@@ -2847,6 +2936,7 @@ mod tests {
             enroll_cadence: None,
             escalate_sla: None,
             apply_project_template: None,
+            approve_quote: None,
             description_patch: None,
             clear_due: false,
             priority: None,

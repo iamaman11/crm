@@ -68,6 +68,11 @@ pub(super) enum Command {
     },
     Submit,
     Approve,
+    /// Only the original Approval decision and admitted scheduler may supply this.
+    ApproveAdmitted {
+        reviewer: String,
+        revision: i64,
+    },
     Reject(String),
     Accept {
         source: String,
@@ -85,6 +90,8 @@ pub(super) enum Command {
 
 #[derive(Clone, Deserialize)]
 pub(super) struct Event {
+    #[serde(default)]
+    pub automation_review_rule_id: Option<String>,
     pub quote_id: String,
     pub deal_id: String,
     pub version: i64,
@@ -214,6 +221,7 @@ pub(super) fn can_review_at(actor: &Actor, event: &Event, now: i64) -> bool {
     can_mutate(actor)
         && !actor.identity.starts_with("service:")
         && actor.identity != event.author
+        && event.automation_review_rule_id.is_none()
         && event.status == QuoteStatus::Submitted
         && event
             .expires_at
@@ -253,13 +261,13 @@ pub(super) async fn get(
     let (sql, values) = match revision {
         Some(rev) => (
             format!(
-                "SELECT {FIELDS} FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? AND revision=? ORDER BY version DESC LIMIT 1"
+                "SELECT {FIELDS},(SELECT p.rule_id FROM crm_sales_quote_active_review_policy p WHERE p.tenant=q.tenant AND p.quote_id=q.quote_id AND p.quote_revision=q.revision AND p.quote_version=q.version LIMIT 1) AS automation_review_rule_id FROM crm_sales_quote_events q WHERE tenant=? AND quote_id=? AND revision=? ORDER BY version DESC LIMIT 1"
             ),
             vec![text(tenant), text(quote_id), number(rev)],
         ),
         None => (
             format!(
-                "SELECT {FIELDS} FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? ORDER BY version DESC LIMIT 1"
+                "SELECT {FIELDS},(SELECT p.rule_id FROM crm_sales_quote_active_review_policy p WHERE p.tenant=q.tenant AND p.quote_id=q.quote_id AND p.quote_revision=q.revision AND p.quote_version=q.version LIMIT 1) AS automation_review_rule_id FROM crm_sales_quote_events q WHERE tenant=? AND quote_id=? ORDER BY version DESC LIMIT 1"
             ),
             vec![text(tenant), text(quote_id)],
         ),
@@ -306,7 +314,7 @@ pub(super) async fn list(
         size,
     } = query;
     let mut sql =
-        format!("SELECT {FIELDS} FROM crm_sales_quote_heads WHERE tenant=? AND quote_id>?");
+        format!("SELECT {FIELDS},(SELECT p.rule_id FROM crm_sales_quote_active_review_policy p WHERE p.tenant=q.tenant AND p.quote_id=q.quote_id AND p.quote_revision=q.revision AND p.quote_version=q.version LIMIT 1) AS automation_review_rule_id FROM crm_sales_quote_heads q WHERE tenant=? AND quote_id>?");
     let mut values = vec![text(tenant), text(cursor)];
     if let Some(deal_id) = deal_id {
         sql.push_str(" AND deal_id=?");
@@ -330,7 +338,7 @@ pub(super) async fn list(
     }
     if let Some(reviewer) = reviewer {
         sql.push_str(
-            " AND status='submitted' AND author<>? AND expires_at_unix_nanos>CAST(? AS INTEGER)",
+            " AND status='submitted' AND author<>? AND expires_at_unix_nanos>CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_sales_quote_active_review_policy p WHERE p.tenant=q.tenant AND p.quote_id=q.quote_id AND p.quote_revision=q.revision AND p.quote_version=q.version)",
         );
         values.push(text(reviewer));
         values.push(number(now));
@@ -844,13 +852,32 @@ async fn prepare(
                     ("submit", QuoteStatus::Submitted)
                 }
                 Command::Approve => {
+                    if event.automation_review_rule_id.is_some() {
+                        return Err(conflict("SALES_QUOTE_AUTOMATION_APPROVAL_REQUIRED"));
+                    }
                     let status = revision
                         .review(prior, actor, can_mutate(ctx.actor), None, now)
                         .map_err(domain)?;
                     require_fresh(ctx, &revision, now).await?;
                     ("approve", status)
                 }
+                Command::ApproveAdmitted {
+                    reviewer,
+                    revision: expected_revision,
+                } => {
+                    if revision.revision != expected_revision {
+                        return Err(conflict("SALES_QUOTE_VERSION_CONFLICT"));
+                    }
+                    let status = revision
+                        .review(prior, &reviewer, true, None, now)
+                        .map_err(domain)?;
+                    require_fresh(ctx, &revision, now).await?;
+                    ("approve", status)
+                }
                 Command::Reject(value) => {
+                    if event.automation_review_rule_id.is_some() {
+                        return Err(conflict("SALES_QUOTE_AUTOMATION_APPROVAL_REQUIRED"));
+                    }
                     let status = revision
                         .review(prior, actor, can_mutate(ctx.actor), Some(&value), now)
                         .map_err(domain)?;
@@ -926,7 +953,12 @@ pub(super) async fn mutate(
     command: Command,
 ) -> WriteResult<Saved> {
     let scoped = matches!(&command, Command::ScopedAccept { .. });
-    if (scoped && ctx.actor.role != "buyer") || (!scoped && !can_mutate(ctx.actor)) {
+    let admitted = matches!(&command, Command::ApproveAdmitted { .. });
+    if (scoped && ctx.actor.role != "buyer")
+        || (admitted
+            && (ctx.actor.identity != "service:crm-automation" || ctx.actor.role != "automation"))
+        || (!scoped && !admitted && !can_mutate(ctx.actor))
+    {
         return Err(rejected(
             "SALES_QUOTE_MUTATION_DENIED",
             ErrorCategory::Authorization,
@@ -979,6 +1011,10 @@ pub(super) async fn mutate(
         }
         other => other,
     };
+    let event_actor = match &command {
+        Command::ApproveAdmitted { reviewer, .. } => reviewer.clone(),
+        _ => ctx.actor.identity.clone(),
+    };
     let next = match prepare(ctx, quote_id, expected, command, now).await {
         Ok(next) => next,
         Err(error) => {
@@ -1006,7 +1042,7 @@ pub(super) async fn mutate(
             text(next.action),
             text(status_name(next.status)),
             text(&next.revision.author),
-            text(&ctx.actor.identity),
+            text(&event_actor),
             number(next.revision.expires_at_unix_nanos),
             number(now),
             text(&next.snapshot),
@@ -1061,4 +1097,158 @@ pub(super) async fn mutate(
             Ok(saved)
         }
     }
+}
+
+/// Resolve only a current submitted revision in the exact Account through
+/// the original Sales owner. This read does not create an approval or a Task.
+pub(super) async fn validate_automation_target(
+    db: &D1Database,
+    tenant: &str,
+    target: &crm_activities::automation::ApproveQuoteAction,
+) -> std::result::Result<String, connectrpc::ConnectError> {
+    use connectrpc::ConnectError;
+    target
+        .validate()
+        .map_err(|error| ConnectError::invalid_argument(error.code))?;
+    let unavailable = |_| ConnectError::internal("SALES_QUOTE_OWNER_UNAVAILABLE");
+    let stale = || ConnectError::failed_precondition("SALES_QUOTE_AUTOMATION_TARGET_STALE");
+    let event = get(db, tenant, &target.quote_id, None)
+        .await
+        .map_err(unavailable)?
+        .ok_or_else(stale)?;
+    let revision = event.revision_snapshot().map_err(unavailable)?;
+    let deal = sales_deals::load(db, tenant, &event.deal_id)
+        .await
+        .map_err(unavailable)?
+        .ok_or_else(stale)?;
+    if event.version != target.quote_version
+        || event.revision != target.quote_revision
+        || event.status != QuoteStatus::Submitted
+        || revision.expires_at_unix_nanos <= now_nanos()
+        || deal
+            .account()
+            .is_none_or(|account| account.resource_id != target.account_id)
+    {
+        return Err(stale());
+    }
+    Ok(event.author)
+}
+
+/// The executor stays a service, not an impersonated signed human. The
+/// commercial event records the actual independent human vote; the reserved
+/// effect key and request trace bind it to the original Approval/admission.
+/// D1 repeats the entire authority and exact revision fence at insertion.
+pub(super) async fn approve_automation(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    request_id: &str,
+) -> WriteResult<Saved> {
+    #[derive(Deserialize)]
+    struct Pinned {
+        intent_json: String,
+    }
+    #[derive(Deserialize)]
+    struct Intent {
+        resource_id: String,
+        expected_resource_version: i64,
+        account_id: String,
+        approve_quote: crm_activities::automation::ApproveQuoteAction,
+    }
+    #[derive(Deserialize)]
+    struct Review {
+        reviewer: String,
+    }
+    #[derive(Deserialize)]
+    struct Receipt {
+        original_request_id: String,
+    }
+    let denied = || {
+        rejected(
+            "SALES_QUOTE_AUTOMATION_EFFECT_FENCE",
+            ErrorCategory::Authorization,
+        )
+    };
+    let pinned = bind(
+        db,
+        "SELECT intent_json FROM crm_activity_automation_action_intents WHERE tenant=? AND effect_key=? AND action_kind='approve_quote' AND capability_version=2",
+        &[text(tenant), text(key)],
+    )
+    .map_err(read_failed)?
+    .first::<Pinned>(None)
+    .await
+    .map_err(read_failed)?
+    .ok_or_else(denied)?;
+    let intent: Intent = serde_json::from_str(&pinned.intent_json)
+        .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
+    let target = intent.approve_quote;
+    target.validate().map_err(domain)?;
+    if target.quote_id != intent.resource_id
+        || target.quote_version != intent.expected_resource_version
+        || target.account_id != intent.account_id
+    {
+        return Err(denied());
+    }
+    let executor = Actor {
+        tenant: tenant.to_owned(),
+        identity: "service:crm-automation".into(),
+        role: "automation".into(),
+        scope_grant_id: None,
+    };
+    let ctx = Context {
+        db,
+        actor: &executor,
+        key,
+        request_id,
+    };
+    // A committed original event remains recoverable after cancellation,
+    // rule replacement, expiry or membership revocation. No fresh authority
+    // is inferred from this readback.
+    if let Some(event) = prior(&ctx).await.map_err(read_failed)? {
+        let receipt = bind(
+            db,
+            "SELECT original_request_id FROM crm_activity_automation_owner_receipts WHERE tenant=? AND key=? AND resource_id=? AND resource_version=CAST(? AS INTEGER)",
+            &[text(tenant), text(key), text(&target.quote_id), number(target.quote_version + 1)],
+        )
+        .map_err(read_failed)?
+        .first::<Receipt>(None)
+        .await
+        .map_err(read_failed)?
+        .ok_or_else(denied)?;
+        if receipt.original_request_id != event.request_id {
+            return Err(denied());
+        }
+        let command = Command::ApproveAdmitted {
+            reviewer: event.actor.clone(),
+            revision: target.quote_revision,
+        };
+        let bytes = serde_json::to_vec(&(
+            &executor.identity,
+            &target.quote_id,
+            Some(target.quote_version),
+            &command,
+        ))
+        .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
+        return replay(event, &format!("{:x}", Sha256::digest(bytes)));
+    }
+    let review = bind(
+        db,
+        "SELECT reviewer FROM crm_sales_quote_automation_review_authority WHERE tenant=? AND effect_key=? AND request_id=?",
+        &[text(tenant), text(key), text(request_id)],
+    )
+    .map_err(read_failed)?
+    .first::<Review>(None)
+    .await
+    .map_err(read_failed)?
+    .ok_or_else(denied)?;
+    mutate(
+        &ctx,
+        &target.quote_id,
+        Some(target.quote_version),
+        Command::ApproveAdmitted {
+            reviewer: review.reviewer,
+            revision: target.quote_revision,
+        },
+    )
+    .await
 }

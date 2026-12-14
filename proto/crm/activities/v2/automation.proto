@@ -537,6 +537,7 @@ enum AutomationActionKind {
   AUTOMATION_ACTION_KIND_ENROLL_CADENCE = 6;
   AUTOMATION_ACTION_KIND_ESCALATE_SLA = 7;
   AUTOMATION_ACTION_KIND_APPLY_PROJECT_TEMPLATE = 8;
+  AUTOMATION_ACTION_KIND_APPROVE_QUOTE = 9;
 }
 // Current action-level readback; not a separate scheduler or lease.
 // Why an unconfirmed action is stopped in the current authoritative state.
@@ -664,6 +665,7 @@ message AutomationActionEvidence {
   AutomationEnrollCadence enroll_cadence = 38;
   AutomationEscalateSla escalate_sla = 39;
   AutomationPlannedProjectTemplate apply_project_template = 40;
+  AutomationApproveQuote approve_quote = 41;
 }
 // Current admission counters from the same authorized run projection as
 // its disposition. These are not immutable execution evidence or billing.
@@ -989,6 +991,12 @@ message AutomationEscalateSla {
   bool policy_scope = 14;
 }
 // The rule pins the template edition; each scheduled occurrence pins a live Project revision.
+message AutomationApproveQuote {
+  string account_id = 1;
+  string quote_id = 2;
+  int64 quote_revision = 3;
+  int64 quote_version = 4;
+}
 message AutomationApplyProjectTemplate {
   string account_id = 1;
   string project_id = 2;
@@ -1041,6 +1049,7 @@ message AutomationSimulationTaskNode {
   AutomationEnrollCadence enroll_cadence = 21;
   AutomationEscalateSla escalate_sla = 22;
   AutomationApplyProjectTemplate apply_project_template = 23;
+  AutomationApproveQuote approve_quote = 24;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -1073,6 +1082,7 @@ message AutomationSimulationTaskEffect {
   AutomationEnrollCadence enroll_cadence = 25;
   AutomationEscalateSla escalate_sla = 26;
   AutomationPlannedProjectTemplate apply_project_template = 27;
+  AutomationApproveQuote approve_quote = 28;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

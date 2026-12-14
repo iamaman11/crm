@@ -6,11 +6,17 @@ import {chromium} from "playwright";
 import {CatalogService,CatalogItemKind,CatalogLifecycle,ConfigurationRuleKind} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
 import {QuoteService,QuoteStatus,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,QuoteGrantAction,BuyerQuoteOutcome} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace,fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {AutomationService,AutomationActionKind,AutomationApprovalMode,AutomationApprovalDecision,AutomationTrigger,AutomationRunStatus} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import {MemberService,MemberRole} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Fixture = {
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
+  jwt:(email:string)=>string;
+  reviewerEmail:string;
+  runScheduled:(input:{cron:string;scheduledTime:Date})=>Promise<{outcome:string}>;
+  reloadAutomationWorker:()=>Promise<void>;
   admin:string; reviewer:string; viewer:string; tenantB:string; buyer:string; dealId:string; accountId:string; base:string; sourceSha:string;
 };
 const key=()=>({$typeName:"crm.core.v2.MutationPrecondition" as const,idempotencyKey:"quote-"+randomUUID()});
@@ -287,6 +293,113 @@ export async function verifySalesQuotes(f:Fixture) {
     "tenant-a",approvalRaceId
   );
   assert.equal(Number(approvalAudit[0]?.n),3);
+
+  // Original Approval graph executes the exact original Sales operation, never a surrogate Task.
+  const automation=AutomationService.method;
+  const secondEmail="quote-review-"+randomUUID()+"@example.test";
+  assert.equal((await fixtureRpc(dispatch,MemberService.method.provisionMember,admin,{
+    email:secondEmail,role:MemberRole.ADMIN,precondition:key()
+  })).status,200);
+  const second=f.jwt(secondEmail);
+  for(const scenario of ["serial","parallel","cancelled","rejected","stale","revoked"] as const){
+    const targetId="quote-automation-"+scenario+"-"+randomUUID();
+    await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:targetId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+    const submitted=await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:targetId,precondition:pre(1n)});
+    assert.equal(submitted.body.quote?.version,2n);
+    const start=Date.now()+120_000;
+    const ruleId="quote-approval-"+randomUUID();
+    const mode=scenario==="parallel"?AutomationApprovalMode.PARALLEL:AutomationApprovalMode.SERIAL;
+    const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+      ruleId,trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,omitPrimaryTask:true,
+      taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",dueAfterSeconds:0n,
+      scheduleAccountId:f.accountId,scheduleStartMillis:BigInt(start),scheduleIntervalSeconds:0n,
+      draftActions:[{key:"approve-quote",kind:AutomationActionKind.APPROVE_QUOTE,subject:"",dependsOn:[],
+        approveQuote:{accountId:f.accountId,quoteId:targetId,quoteRevision:1n,quoteVersion:2n},
+        approvalPolicy:{mode,firstApprover:f.reviewerEmail,secondApprover:secondEmail,delaySeconds:0n,expirySeconds:3600n}}],
+      precondition:key()
+    });
+    assert.equal(published.status,200);
+    const current=async()=>(await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId:targetId})).body.quote;
+    assert.equal((await current())?.automationReviewRuleId,ruleId);
+    assert.equal((await current())?.actions?.approve,false);
+    assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,reviewer,{quoteId:targetId,precondition:pre(2n)})).status,409);
+    const preview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,scheduleOccurrenceMillis:BigInt(start)});
+    assert.equal(preview.status,200);
+    assert.deepEqual(preview.body.hypotheticalEffects.map(node=>node.resourceId),[targetId]);
+    assert.deepEqual(preview.body.hypotheticalEffects.map(node=>node.expectedResourceVersion),[2n]);
+    assert.equal((await current())?.version,2n);
+    const tick=async()=>assert.equal((await f.runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(start)})).outcome,"ok");
+    await tick();await tick();
+    const lookup={ruleId,sourceType:AutomationTrigger.SCHEDULE_DUE,sourceId:"schedule-"+start,expectedRuleVersion:1n};
+    const read=async()=>(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,lookup)).body.run;
+    const pending=await read();
+    assert.ok(pending);assert.equal(pending.omitPrimaryTask,true);
+    assert.equal(pending.actionEvidence.length,1);
+    const action=pending.actionEvidence[0]!;
+    assert.equal(action.taskId,preview.body.hypotheticalEffects[0]?.taskId);
+    assert.equal(action.resourceId,targetId);
+    const vote=(decision=AutomationApprovalDecision.APPROVE)=>({
+      ruleId,ruleVersion:1n,sourceType:lookup.sourceType,sourceId:lookup.sourceId,
+      expectedTaskId:action.taskId,decision,precondition:key()
+    });
+    const firstVote=vote(),secondVote=vote();
+    if(scenario==="cancelled"){
+      assert.equal((await fixtureRpc(dispatch,automation.cancelAutomationRun,admin,{...lookup,precondition:key()})).status,200);
+    }else if(scenario==="rejected"){
+      assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,reviewer,vote(AutomationApprovalDecision.REJECT))).status,200);
+    }else{
+      assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,viewer,firstVote)).status,403);
+      assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,tenantB,firstVote)).status,404);
+      if(scenario==="parallel"){
+        assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,second,secondVote)).status,200);
+      }else{
+        assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,reviewer,firstVote)).status,200);
+      }
+      await tick();
+      assert.equal((await current())?.status,QuoteStatus.SUBMITTED);
+      if(scenario==="stale"){
+        const revised=await fixtureRpc(dispatch,rpc.reviseQuote,admin,{quoteId:targetId,draft,precondition:pre(2n)});
+        assert.equal(revised.body.quote?.version,3n);
+      }
+      const finalActor=scenario==="parallel"?reviewer:second;
+      const finalVote=scenario==="parallel"?firstVote:secondVote;
+      assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,finalActor,finalVote)).status,200);
+      assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,finalActor,finalVote)).body.receipt?.replayed,true);
+      if(scenario==="revoked"){
+        assert.equal((await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{
+          email:secondEmail,active:false,precondition:pre(1n)
+        })).status,200);
+      }
+    }
+    await f.reloadAutomationWorker();await tick();await tick();
+    const effects=await sql("SELECT version,revision,actor,request_id,idem_key FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? AND action='approve'","tenant-a",targetId);
+    const result=await read();
+    if(scenario==="serial"||scenario==="parallel"){
+      assert.equal(result?.status,AutomationRunStatus.COMMITTED);
+      assert.equal((await current())?.status,QuoteStatus.APPROVED);
+      assert.equal((await current())?.version,3n);
+      assert.equal(effects.length,1);
+      const event=effects[0]!;
+      assert.equal(event.idem_key,action.taskId);
+      assert.equal(event.request_id,result?.actionEvidence[0]?.confirmedRequestId);
+      assert.equal(event.revision,1);
+      assert.ok([f.reviewerEmail,secondEmail].includes(String(event.actor)));
+      if(scenario==="serial")assert.equal(event.actor,secondEmail);
+      const receipt=await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId:targetId,receiptIdempotencyKey:action.taskId});
+      assert.equal(receipt.body.confirmedMutation?.originalRequestId,event.request_id);
+      assert.equal(receipt.body.confirmedMutation?.resourceVersion,3n);
+      assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND request_id=?","tenant-a",targetId,String(event.request_id)))[0]?.n,1);
+    }else{
+      assert.notEqual(result?.status,AutomationRunStatus.COMMITTED);
+      assert.deepEqual(effects,[]);
+      assert.equal((await current())?.version,scenario==="stale"?3n:2n);
+    }
+    assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id IN (?,?)","tenant-a",pending.taskId,action.taskId),[]);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",action.taskId))[0]?.n,0);
+    await tick();
+    assert.deepEqual(await sql("SELECT version,revision,actor,request_id,idem_key FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? AND action='approve'","tenant-a",targetId),effects);
+  }
+  console.log(JSON.stringify({event:"crm.native-w10-quote-automation",result:"PASS",serial:true,parallel:true,cancelled:true,rejected:true,stale:true,revoked:true,originalReceipt:true,noTask:true}));
   // Create both accepted Order source Quotes while Catalog configuration v1 is
   // still current. Later Catalog edits must not reprice their immutable snapshots.
   const buyerQuoteId="quote-buyer-"+randomUUID();

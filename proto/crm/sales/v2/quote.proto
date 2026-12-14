@@ -211,6 +211,8 @@ message Quote {
   // Current effective status; historical events retain their recorded status.
   QuoteStatus effective_status = 14;
   bool buyer_declined = 15;
+  // Current exact revision is governed by the original Automation approval.
+  optional string automation_review_rule_id = 16;
 }
 
 message QuoteEvent {

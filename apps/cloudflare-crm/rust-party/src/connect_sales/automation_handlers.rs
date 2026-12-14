@@ -487,6 +487,11 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .as_ref()
                                 .map(Self::escalate_sla_wire)
                                 .into(),
+                            approve_quote: effect
+                                .approve_quote
+                                .as_ref()
+                                .map(Self::approve_quote_wire)
+                                .into(),
                             apply_project_template: effect
                                 .apply_project_template
                                 .as_ref()
@@ -528,6 +533,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                     | automation::ActionKind::EnrollCadence
                                     | automation::ActionKind::EscalateSla
                                     | automation::ActionKind::ApplyProjectTemplate
+                                    | automation::ActionKind::ApproveQuote
                             ) {
                                 0
                             } else {
@@ -1219,6 +1225,9 @@ impl AutomationV2Service {
             automation::ActionKind::EnrollCadence => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ENROLL_CADENCE
             }
+            automation::ActionKind::ApproveQuote => {
+                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_APPROVE_QUOTE
+            }
             automation::ActionKind::ApplyProjectTemplate => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_APPLY_PROJECT_TEMPLATE
             }
@@ -1261,6 +1270,18 @@ impl AutomationV2Service {
                     ..Default::default()
                 })
                 .into(),
+            ..Default::default()
+        }
+    }
+
+    fn approve_quote_wire(
+        value: &crm_activities::automation::ApproveQuoteAction,
+    ) -> auto_wire::AutomationApproveQuote {
+        auto_wire::AutomationApproveQuote {
+            account_id: value.account_id.clone(),
+            quote_id: value.quote_id.clone(),
+            quote_revision: value.quote_revision,
+            quote_version: value.quote_version,
             ..Default::default()
         }
     }
@@ -1458,6 +1479,9 @@ impl AutomationV2Service {
                     Known(
                         auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ENROLL_CADENCE,
                     ) => automation::ActionKind::EnrollCadence,
+                    Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_APPROVE_QUOTE) => {
+                        automation::ActionKind::ApproveQuote
+                    }
                     Known(
                         auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_APPLY_PROJECT_TEMPLATE,
                     ) => automation::ActionKind::ApplyProjectTemplate,
@@ -1512,6 +1536,14 @@ impl AutomationV2Service {
                         .as_option()
                         .map(Self::parse_escalate_sla)
                         .transpose()?,
+                    approve_quote: node.approve_quote.as_option().map(|value| {
+                        crm_activities::automation::ApproveQuoteAction {
+                            account_id: value.account_id.clone(),
+                            quote_id: value.quote_id.clone(),
+                            quote_revision: value.quote_revision,
+                            quote_version: value.quote_version,
+                        }
+                    }),
                     apply_project_template: node
                         .apply_project_template
                         .as_option()
@@ -2342,6 +2374,11 @@ impl AutomationV2Service {
                         advance_stage: node.advance_stage.as_ref().map(Self::advance_stage_wire).into(),
                         enroll_cadence: node.enroll_cadence.as_ref().map(Self::enroll_cadence_wire).into(),
                         escalate_sla: node.escalate_sla.as_ref().map(Self::sla_definition_wire).into(),
+                        approve_quote: node
+                            .approve_quote
+                            .as_ref()
+                            .map(Self::approve_quote_wire)
+                            .into(),
                         apply_project_template: node
                             .apply_project_template
                             .as_ref()
@@ -2862,6 +2899,11 @@ impl AutomationV2Service {
                             .escalate_sla()?
                             .as_ref()
                             .map(Self::escalate_sla_wire)
+                            .into(),
+                        approve_quote: action
+                            .approve_quote()?
+                            .as_ref()
+                            .map(Self::approve_quote_wire)
                             .into(),
                         apply_project_template: action
                             .apply_project_template()?

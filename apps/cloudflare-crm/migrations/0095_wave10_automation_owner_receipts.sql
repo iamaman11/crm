@@ -82,7 +82,23 @@ CREATE VIEW crm_activity_automation_owner_receipts AS
  WHERE json_extract(a.value,'$.template_id')=json_extract(i.intent_json,'$.apply_project_template.target.template_id')
  AND json_extract(a.value,'$.template_version')=json_extract(i.intent_json,'$.apply_project_template.target.template_version')
  AND json_extract(a.value,'$.period_key')=json_extract(i.intent_json,'$.apply_project_template.period_key')
- AND json_extract(a.value,'$.application_id')=json_extract(i.intent_json,'$.apply_project_template.application_id'));
+ AND json_extract(a.value,'$.application_id')=json_extract(i.intent_json,'$.apply_project_template.application_id'))
+ UNION ALL
+ SELECT i.tenant,i.effect_key AS key,e.idem_digest AS digest,e.snapshot AS state,
+ e.request_id AS original_request_id,e.quote_id AS resource_id,e.version AS resource_version
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_sales_quote_events e ON e.tenant=i.tenant AND e.idem_key=i.effect_key
+ WHERE i.capability_version=2 AND i.action_kind='approve_quote'
+ AND e.action='approve' AND e.status='approved'
+ AND e.quote_id=json_extract(i.intent_json,'$.resource_id')
+ AND e.revision=json_extract(i.intent_json,'$.approve_quote.quote_revision')
+ AND e.version=1+json_extract(i.intent_json,'$.expected_resource_version')
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions d
+ WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number
+ AND d.request_id=e.request_id AND d.actor='service:crm-automation')
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_approval_decisions d
+ WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number
+ AND d.actor=e.actor AND d.decision='approve');
 
 DROP TRIGGER crm_activity_automation_run_commit_guard;
 CREATE TRIGGER crm_activity_automation_run_commit_guard
@@ -116,7 +132,7 @@ BEGIN
    JOIN crm_activity_automation_owner_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key AND r.original_request_id=c.receipt_request_id
    WHERE i.tenant=NEW.tenant AND i.run_seq=NEW.seq AND i.action_number=1+NEW.omit_primary_task
    AND c.receipt_request_id=NEW.task_request_id
-   AND (i.action_kind IN ('advance_stage','enroll_cadence','escalate_sla','apply_project_template') OR EXISTS(SELECT 1 FROM crm_activity_task_records t
+   AND (i.action_kind IN ('advance_stage','enroll_cadence','escalate_sla','apply_project_template','approve_quote') OR EXISTS(SELECT 1 FROM crm_activity_task_records t
     WHERE t.tenant=i.tenant AND t.id=COALESCE(json_extract(i.intent_json,'$.resource_id'),i.effect_key)))))
  THEN RAISE(ABORT,'AUTOMATION_TASK_RECEIPT_REQUIRED') END;
 END;
