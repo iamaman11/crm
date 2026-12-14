@@ -6,6 +6,7 @@ import {MemberRole,TelegramAccountMode,TelegramAccountStatus,TelegramConnectionP
 import {api,dateText,newId} from "./api";
 import {allMembers,humanMember} from "./memberCatalog";
 import {allOwners,ownerWire,ownerLabel} from "./ownerCatalog";
+import {allQueues} from "./supportQueueCatalog";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import styles from "./TelegramScreen.module.css";
 
@@ -65,17 +66,20 @@ function CreateAccount({refresh}:{refresh:Refresh}){
   const [owner,setOwner]=useState("");
   const [mode,setMode]=useState<TelegramAccountMode>(TelegramAccountMode.SHARED);
   const [assignment,setAssignment]=useState("");
+  const [queue,setQueue]=useState("");
+  const queues=useQuery(useCallback(allQueues,[]));
   const [id,setId]=useState(newId);
   const mutation=useMutation({storageKey:"crm.telegram.account.create.v1",readOnlyRecovery:true,lookup:lookupReceipt,refresh});
   const personal=mode===TelegramAccountMode.PERSONAL;
   return <Card title="Добавить рабочий аккаунт">
     <QueryNotice query={members}/><QueryNotice query={owners}/>
     <form className={styles.settingsForm} onSubmit={event=>{
-      event.preventDefault();const selected=ownerWire(assignment);if(!owner||(personal&&!selected))return;
+      event.preventDefault();const selected=ownerWire(assignment);if(!owner||(personal&&!selected)||
+        (queue&&(queues.busy||queues.stale||queues.error||!queues.data?.some(item=>item.active&&item.queueId===queue))))return;
       void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.telegramAccounts.createTelegramAccount>[0])=>api.telegramAccounts.createTelegramAccount(input),{
-        accountId:id,ownerIdentity:owner,mode,...(personal&&selected?{personalAssignment:selected}:{}),
+        accountId:id,ownerIdentity:owner,mode,...(personal&&selected?{personalAssignment:selected}:{}),...(queue?{autoCaseQueueId:queue}:{}),
         precondition:{idempotencyKey:mutation.key}
-      },id),async()=>{setId(newId());setOwner("");setAssignment("");await refresh();});
+      },id),async()=>{setId(newId());setOwner("");setAssignment("");setQueue("");await refresh();});
     }}>
       <label>Владелец<select value={owner} required disabled={mutation.pending}
         onChange={event=>{setOwner(event.target.value);mutation.changed();}}>
@@ -91,7 +95,14 @@ function CreateAccount({refresh}:{refresh:Refresh}){
         <option value="">Выберите назначение</option>
         {owners.data?.choices.filter(item=>item.eligible).map(item=><option key={item.value} value={item.value}>{item.label}</option>)}
       </select></label>}
-      <Button type="submit" disabled={mutation.busy||mutation.pending||!owner||(personal&&!assignment)}>Создать аккаунт</Button>
+      <QueryNotice query={queues}/>
+      <label>Автоматическое создание обращений<select value={queue} disabled={mutation.pending||queues.busy||queues.stale||!!queues.error}
+        onChange={event=>{setQueue(event.target.value);mutation.changed();}}>
+        <option value="">Не создавать автоматически</option>
+        {queues.data?.filter(item=>item.active).map(item=><option key={item.queueId} value={item.queueId}>{item.name}</option>)}
+      </select></label>
+      <p>Автоматическое создание обращений требует действующего доступа администратора к аккаунту и подтверждённого контакта клиента.</p>
+      <Button type="submit" disabled={mutation.busy||mutation.pending||!owner||(personal&&!assignment)||!!queue&&(queues.busy||queues.stale||!!queues.error)}>Создать аккаунт</Button>
     </form><MutationNotice state={mutation}/>
   </Card>;
 }
@@ -150,6 +161,7 @@ function AccountDetail({accountId,isAdmin,identity,refresh}:{accountId:string;is
     <Card title="Подключение">
       <QueryNotice query={status}/>
       {account&&<><p>{account.ownerIdentity} · {statusNames[account.status]??"Неизвестный статус"}</p>
+        <p>Автоматическое создание обращений: {account.autoCaseQueueId??"отключено"}</p>
         {account.telegramUserId!==undefined&&<p>Telegram ID: {account.telegramUserId.toString()}</p>}
         {phase!==undefined&&<p>{phaseNames[phase]??"Неизвестное состояние"}</p>}
         {failure&&<FeedbackPanel tone="warning" title={connectionFailure(failure)}/>}

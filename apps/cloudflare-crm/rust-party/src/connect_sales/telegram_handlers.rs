@@ -101,6 +101,7 @@ fn account(
     };
     Ok(telegram_wire::TelegramAccount {
         account_id: item.account_id.clone(),
+        auto_case_queue_id: item.auto_case_queue_id.clone(),
         owner_identity: item.owner_identity.clone(),
         expected_telegram_user_id: item.expected_user.as_deref().and_then(|v| v.parse().ok()),
         telegram_user_id: item
@@ -417,6 +418,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
                 mode,
                 assignment,
                 expected_user,
+                auto_case_queue_id: input.auto_case_queue_id,
             },
             &self.request_id,
             &key,
@@ -1033,6 +1035,7 @@ fn timeline_entry(item: TimelineView) -> InboxResult<telegram_wire::TelegramConv
             Entry::Message(
                 telegram_wire::TelegramMessage {
                     message_id: row.id,
+                    auto_case_id: row.auto_case_id,
                     conversation_id: row.conversation_id,
                     provider_message_id: number(&required(row.provider_message_id)?)?,
                     sender_user_id: number(&required(row.sender_user_id)?)?,

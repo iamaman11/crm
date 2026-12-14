@@ -13,6 +13,7 @@ import {verifyMarketingSegments} from "./marketing-segment.mts";
 import {verifyMarketingCampaign} from "./marketing-campaign.mts";
 import {verifyTelegramAccountStorage} from "./communications-migration.mts";
 import {verifyTelegramAccountRpc} from "./telegram-accounts.mts";
+import {verifyTelegramCaseIntake} from "./telegram-case-intake.mts";
 import {verifyExternalCalendar} from "./external-calendar.mts";
 import {verifyWebChat} from "./web-chat.mts";
 import {verifyPhoneChannels} from "./phone-channels.mts";
@@ -340,6 +341,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const tickIntake=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
  await verifyWebChat({dispatch:rpcFetch,sql,runScheduled:tickIntake,admin,viewer,tenantB,knownService,unknownService,...webChatCaseFixture});
  await verifyPhoneChannels({dispatch:rpcFetch,sql,runScheduled:tickIntake,admin,viewer,tenantB,knownService,unknownService,...webChatCaseFixture});
+ await verifyTelegramCaseIntake({dispatch:rpcFetch,sql,runScheduled:tickIntake,admin,viewer,tenantB,...webChatCaseFixture});
  await verifyMessageComposition({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService});
  await verifyCommunicationPreferences({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,partyId:browserPartyId});
  await verifyWorkspaceAdmin({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt});

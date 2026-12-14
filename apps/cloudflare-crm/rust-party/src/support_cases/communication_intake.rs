@@ -88,6 +88,9 @@ pub(super) async fn dispatch(db: &D1Database) -> Result<(u32, u32)> {
             )
             .await
             .map_err(|error| format!("{error:?}")),
+            "telegram" => recover_telegram(db, &c.tenant, &c.source_id, &c.record_id)
+                .await
+                .map_err(|error| error.to_string()),
             _ => Err("INVALID_CHANNEL".to_owned()),
         };
         match result {
@@ -112,4 +115,70 @@ pub(super) async fn dispatch(db: &D1Database) -> Result<(u32, u32)> {
         after = row.cursor;
     }
     Ok((processed, failed))
+}
+
+/// The pinned MTProto observation and live owner grant are the sole authority.
+async fn recover_telegram(
+    db: &D1Database,
+    tenant: &str,
+    source_id: &str,
+    record_id: &str,
+) -> Result<Option<(String, String)>> {
+    let channel = CommunicationChannel::Telegram;
+    let (case_id, key) = communication_identity(tenant, channel, source_id, record_id);
+    if let Some((_, request_id)) = evidence(db, tenant, &key, "case", &case_id).await? {
+        return Ok(Some((case_id, request_id)));
+    }
+    #[derive(Deserialize)]
+    struct Intake {
+        party_id: String,
+        contact_point_id: String,
+        contact_version: i64,
+        queue_id: String,
+        request_id: String,
+    }
+    let Some(candidate) = bind(
+        db,
+        "SELECT party_id,contact_point_id,contact_version,queue_id,request_id FROM crm_telegram_intake_records WHERE tenant=? AND source_id=? AND record_id=?",
+        &[text(tenant), text(source_id), text(record_id)],
+    )?
+    .first::<Intake>(None)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let Some(point) = crate::contact_points::load(db, tenant, &candidate.contact_point_id).await?
+    else {
+        return Ok(None);
+    };
+    if point.version() != candidate.contact_version
+        || !point.is_valid_at(now_nanos())
+        || !point.verification().is_verified()
+    {
+        return Ok(None);
+    }
+    let ctx = Context {
+        db,
+        tenant,
+        actor: "service:telegram-runtime",
+        request_id: &candidate.request_id,
+        key: &key,
+    };
+    let result = create_communication_case(
+        &ctx,
+        case_id,
+        CommunicationIntake {
+            party_id: candidate.party_id,
+            queue_id: candidate.queue_id,
+            origin: CommunicationOrigin {
+                channel,
+                source_id: source_id.to_owned(),
+                record_id: record_id.to_owned(),
+                contact_version: candidate.contact_version,
+            },
+        },
+    )
+    .await?;
+    let saved = result.map_err(|_| worker::Error::RustError("TELEGRAM_INTAKE_UNCONFIRMED".to_owned()))?;
+    Ok(Some((saved.record.id, saved.original_request_id)))
 }

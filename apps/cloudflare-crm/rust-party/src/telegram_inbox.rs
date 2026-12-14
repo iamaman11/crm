@@ -439,6 +439,7 @@ pub struct TimelineRow {
     pub media_source_id: Option<String>,
     pub media_type: Option<String>,
     pub media_size_bytes: Option<String>,
+    pub auto_case_id: Option<String>,
     pub outbox_state: Option<OutboxState>,
     pub recorded_at: Option<String>,
     pub edited_at: Option<String>,
@@ -529,13 +530,14 @@ pub async fn list_messages(
            CAST(m.edited_at AS TEXT) AS edited_at,CAST(m.deleted_at AS TEXT) AS deleted_at,\
            NULL AS error_code,NULL AS retry_after,NULL AS updated_at,\
            m.body_ciphertext,m.body_nonce,m.encryption_key_version,CAST(m.version AS TEXT) AS version,m.media_kind,m.media_source_id,m.media_type,\
-           CAST(m.media_size_bytes AS TEXT) AS media_size_bytes,NULL AS dispatch_attempts,receipt.outbox_id AS linked_outbox_id \
+           CAST(m.media_size_bytes AS TEXT) AS media_size_bytes,NULL AS dispatch_attempts,receipt.outbox_id AS linked_outbox_id,ac.id AS auto_case_id \
            FROM crm_telegram_messages m JOIN accessible c \
            ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id \
            LEFT JOIN crm_telegram_outbox receipt ON receipt.tenant=m.tenant \
              AND receipt.account_id=c.account_id AND receipt.conversation_id=m.conversation_id \
              AND receipt.provider_message_id=m.provider_message_id \
              AND receipt.state='accepted_by_telegram' AND m.direction='outbound' \
+           LEFT JOIN crm_support_cases ac ON ac.tenant=m.tenant AND ac.communication_channel='telegram' AND ac.communication_source_id=c.account_id AND ac.communication_record_id=m.message_id \
            UNION ALL \
            SELECT 'outbox',o.outbox_id,'outbox:'||o.outbox_id,CAST(o.created_at AS TEXT),\
            o.account_id,o.conversation_id,CAST(o.provider_message_id AS TEXT),NULL,NULL,NULL,\
@@ -543,7 +545,7 @@ pub async fn list_messages(
            NULL,o.state,NULL,NULL,NULL,o.error_code,CAST(o.retry_after AS TEXT),\
            CAST(o.updated_at AS TEXT),o.body_ciphertext,o.body_nonce,o.encryption_key_version,\
            CAST(o.version AS TEXT),NULL,NULL,NULL,NULL,\
-           (SELECT count(*) FROM crm_telegram_dispatch_attempts a WHERE a.tenant=o.tenant AND a.outbox_id=o.outbox_id),NULL \
+           (SELECT count(*) FROM crm_telegram_dispatch_attempts a WHERE a.tenant=o.tenant AND a.outbox_id=o.outbox_id),NULL,NULL \
            FROM crm_telegram_outbox o JOIN accessible c \
            ON c.tenant=o.tenant AND c.conversation_id=o.conversation_id AND c.account_id=o.account_id \
            WHERE NOT EXISTS (SELECT 1 FROM crm_telegram_messages m WHERE m.tenant=o.tenant \
@@ -648,7 +650,7 @@ pub async fn get_outbox(
          NULL AS deleted_at,o.error_code,CAST(o.retry_after AS TEXT) AS retry_after,\
          CAST(o.updated_at AS TEXT) AS updated_at,o.body_ciphertext,o.body_nonce,\
          o.encryption_key_version,CAST(o.version AS TEXT) AS version,NULL AS media_kind,\
-         NULL AS media_source_id,NULL AS media_type,NULL AS media_size_bytes,\
+         NULL AS media_source_id,NULL AS media_type,NULL AS media_size_bytes,NULL AS auto_case_id,\
          (SELECT count(*) FROM crm_telegram_dispatch_attempts x WHERE x.tenant=o.tenant AND x.outbox_id=o.outbox_id) AS dispatch_attempts \
          FROM crm_telegram_outbox o JOIN crm_telegram_accounts a \
            ON a.tenant=o.tenant AND a.account_id=o.account_id \

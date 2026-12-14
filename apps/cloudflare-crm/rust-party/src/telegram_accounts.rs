@@ -377,6 +377,7 @@ pub struct StartAccount {
     pub mode: AccountMode,
     pub assignment: Option<AccountAssignment>,
     pub expected_user: Option<TelegramUserId>,
+    pub auto_case_queue_id: Option<String>,
 }
 
 fn require_admin(actor: &Actor) -> Result<()> {
@@ -433,6 +434,10 @@ pub async fn start_account(
         hasher.update((field.len() as u64).to_be_bytes());
         hasher.update(field.as_bytes());
     }
+    if let Some(queue) = input.auto_case_queue_id.as_deref() {
+        hasher.update((queue.len() as u64).to_be_bytes());
+        hasher.update(queue.as_bytes());
+    }
     let digest = format!("{:X}", hasher.finalize());
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
     if let Some(receipt) = mutation_receipt(
@@ -448,13 +453,26 @@ pub async fn start_account(
     {
         return Ok(receipt);
     }
+    if let Some(queue) = input.auto_case_queue_id.as_deref() {
+        let ctx = crate::support_cases::Context {
+            db: &db,
+            tenant: &actor.tenant,
+            actor: &actor.identity,
+            request_id,
+            key,
+        };
+        crate::support_cases::assignment(&ctx, queue, None)
+            .await
+            .map_err(|_| OwnerConnectionError::Storage)?
+            .map_err(|_| OwnerConnectionError::InvalidInput)?;
+    }
     let nullable = |value: Option<&str>| value.map_or(JsValue::NULL, JsValue::from_str);
     let insert = bind(
         &db,
         "INSERT INTO crm_telegram_accounts \
          (tenant,account_id,owner_identity,expected_telegram_user_id,mode,assignment_kind,assignment_id,\
-          status,created_at,updated_at,created_by,updated_by,request_id) \
-         SELECT ?,?,?,CAST(? AS INTEGER),?,?,?,'pending_qr',CAST(? AS INTEGER),CAST(? AS INTEGER),?,?,? \
+          status,created_at,updated_at,created_by,updated_by,request_id,auto_case_queue_id) \
+         SELECT ?,?,?,CAST(? AS INTEGER),?,?,?,'pending_qr',CAST(? AS INTEGER),CAST(? AS INTEGER),?,?,?,? \
          WHERE EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=? AND u.email=? \
          AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%') \
          AND EXISTS (SELECT 1 FROM crm_users owner WHERE owner.tenant_id=? \
@@ -472,6 +490,7 @@ pub async fn start_account(
             JsValue::from_str(&actor.identity),
             JsValue::from_str(&actor.identity),
             JsValue::from_str(request_id),
+            nullable(input.auto_case_queue_id.as_deref()),
             JsValue::from_str(&actor.tenant),
             JsValue::from_str(&actor.identity),
             JsValue::from_str(&actor.tenant),
@@ -1268,6 +1287,7 @@ pub async fn complete_password(
 #[derive(Debug, Clone, Deserialize)]
 pub struct AccountSnapshot {
     pub account_id: String,
+    pub auto_case_queue_id: Option<String>,
     pub owner_identity: String,
     pub expected_user: Option<String>,
     pub telegram_user_id: Option<String>,
@@ -1318,7 +1338,7 @@ pub(crate) async fn account_snapshot_for_tenant(
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
     bind(
         &db,
-        "SELECT account_id,owner_identity,CAST(expected_telegram_user_id AS TEXT) AS expected_user,\
+        "SELECT account_id,auto_case_queue_id,owner_identity,CAST(expected_telegram_user_id AS TEXT) AS expected_user,\
          CAST(telegram_user_id AS TEXT) AS telegram_user_id,mode,assignment_kind,assignment_id,\
          status,CAST(version AS TEXT) AS version,CAST(created_at AS TEXT) AS created_at,\
          CAST(updated_at AS TEXT) AS updated_at,CAST(session_generation AS TEXT) AS generation,\
@@ -1476,7 +1496,7 @@ pub async fn list_accessible_accounts(
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
     let rows = bind(
         &db,
-        "SELECT a.account_id,a.owner_identity,CAST(a.expected_telegram_user_id AS TEXT) AS expected_user,\
+        "SELECT a.account_id,a.auto_case_queue_id,a.owner_identity,CAST(a.expected_telegram_user_id AS TEXT) AS expected_user,\
          CAST(a.telegram_user_id AS TEXT) AS telegram_user_id,a.mode,a.assignment_kind,a.assignment_id,\
          a.status,CAST(a.version AS TEXT) AS version,CAST(a.created_at AS TEXT) AS created_at,\
          CAST(a.updated_at AS TEXT) AS updated_at,CAST(a.session_generation AS TEXT) AS generation FROM crm_telegram_accounts a \

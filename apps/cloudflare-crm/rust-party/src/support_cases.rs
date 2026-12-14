@@ -448,6 +448,7 @@ pub(super) enum CommunicationChannel {
     WebChat,
     Sms,
     Telephony,
+    Telegram,
 }
 impl CommunicationChannel {
     pub(super) const fn name(self) -> &'static str {
@@ -455,6 +456,7 @@ impl CommunicationChannel {
             Self::WebChat => "web_chat",
             Self::Sms => "sms",
             Self::Telephony => "telephony",
+            Self::Telegram => "telegram",
         }
     }
     const fn subject(self) -> &'static str {
@@ -462,6 +464,7 @@ impl CommunicationChannel {
             Self::WebChat => "Входящее обращение Web Chat",
             Self::Sms => "Входящее SMS",
             Self::Telephony => "Входящий звонок",
+            Self::Telegram => "Входящее сообщение Telegram",
         }
     }
 }

@@ -131,6 +131,7 @@ message TelegramAccount {
   int64 version = 8;
   google.protobuf.Timestamp created_at = 9;
   google.protobuf.Timestamp updated_at = 10;
+  optional string auto_case_queue_id = 11;
 }
 
 message TelegramAccountGrant {
@@ -201,6 +202,7 @@ message TelegramMessage {
   int64 version = 16;
   TelegramMediaKind media_kind = 17;
   TelegramAttachmentMetadata attachment = 18;
+  optional string auto_case_id = 19;
 }
 
 message TelegramOutboxItem {
@@ -239,6 +241,8 @@ message CreateTelegramAccountRequest {
   crm.core.v2.MutationPrecondition precondition = 5;
   // CRM identity of the human owner who will confirm the Telegram login.
   string owner_identity = 6;
+  // Optional existing Support queue; account registration does not grant reader access.
+  optional string auto_case_queue_id = 7;
 }
 
 message CreateTelegramAccountResponse {

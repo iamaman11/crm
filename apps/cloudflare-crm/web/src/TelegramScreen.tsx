@@ -12,7 +12,7 @@ import {api,dateText,newId} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {navigateTo} from "./navigation";
 import {PartyPicker,PartyName} from "./Pickers";
-import {emailHref,telegramHref,webChatHref,phoneHref,type EmailSelection,type WebChatSelection,type PhoneSelection} from "./routes";
+import {emailHref,telegramHref,webChatHref,phoneHref,serviceHref,type EmailSelection,type WebChatSelection,type PhoneSelection} from "./routes";
 import {allOwners,ownerValue,ownerWire} from "./ownerCatalog";
 import styles from "./TelegramScreen.module.css";
 import {TelegramAccounts} from "./TelegramAccounts";
@@ -84,6 +84,7 @@ function Message({item,canReply,refresh}:{item:TelegramConversationEntry;canRepl
     return <li className={outgoing?styles.outgoing:styles.incoming}>
       <div className={styles.bubble}>
         <p>{value.status===TelegramMessageStatus.TOMBSTONED?"Сообщение удалено":value.bodyText}</p>
+        {value.autoCaseId&&<p><a href={serviceHref({caseId:value.autoCaseId})}>Автоматически созданное обращение</a></p>}
         {value.mediaKind!==TelegramMediaKind.UNSPECIFIED&&<small>{
           value.mediaKind===TelegramMediaKind.PHOTO?"Фото: файл недоступен в CRM":
           value.mediaKind===TelegramMediaKind.DOCUMENT?"Документ: файл недоступен в CRM":

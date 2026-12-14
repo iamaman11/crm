@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import {createCipheriv,createHash,createHmac,randomBytes,randomUUID} from "node:crypto";
+import {TelegramAccountService,TelegramInboxService,TelegramAccountMode,TelegramAccountPermission} from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
+import {ContactPointService,ContactPointKind} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import {CaseService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import {fixtureRpc,fixtureRpcError,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+
+type Fixture={
+  dispatch:RpcDispatch;sql:(query:string,...params:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
+  runScheduled:()=>Promise<void>;admin:string;viewer:string;tenantB:string;partyId:string;caseId:string;
+};
+const pre=(expectedVersion?:bigint)=>({idempotencyKey:randomUUID(),...(expectedVersion===undefined?{}:{expectedVersion})});
+export async function verifyTelegramCaseIntake({dispatch,sql,runScheduled,admin,viewer,tenantB,partyId,caseId}:Fixture){
+  const rpc=TelegramAccountService.method,inbox=TelegramInboxService.method;
+  const queueId=(await fixtureRpc(dispatch,CaseService.method.getCase,viewer,{caseId})).body.case!.queueId;
+  const accountId="w10-p378-tg-"+randomUUID(),peer="890123",runtime="service:telegram-runtime",adminIdentity="native-a@example.test";
+  const registration={accountId,ownerIdentity:adminIdentity,mode:TelegramAccountMode.SHARED,
+    expectedTelegramUserId:890124n,autoCaseQueueId:queueId,precondition:pre()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.createTelegramAccount,viewer,registration)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.createTelegramAccount,admin,{...registration,autoCaseQueueId:"missing-queue",precondition:pre()})).status,400);
+  const created=await fixtureRpc(dispatch,rpc.createTelegramAccount,admin,registration);
+  assert.equal(created.body.account?.autoCaseQueueId,queueId);
+  assert.equal((await fixtureRpc(dispatch,rpc.createTelegramAccount,admin,registration)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.createTelegramAccount,admin,{...registration,autoCaseQueueId:undefined})).status,409);
+  // Same provider-free, encrypted observation seam as the existing MTProto native fixture.
+  const runtimeName="crm-telegram-v1-"+createHash("sha256").update("crm-telegram-runtime-v1\0tenant-a\0"+accountId).digest("hex");
+  await sql("UPDATE crm_telegram_accounts SET status='active',telegram_user_id=890124,session_ref=?,session_key_version=1,version=version+1,updated_at=updated_at+1,updated_by=?,request_id=? WHERE tenant='tenant-a' AND account_id=?",runtimeName+":1",runtime,randomUUID(),accountId);
+  const grant=(identity:string)=>fixtureRpc(dispatch,rpc.setAccountGrant,admin,{accountId,subject:{owner:{case:"assigneeIdentity",value:identity}},
+    permission:TelegramAccountPermission.READ,precondition:pre()});
+  const ownerGrant=(await grant(adminIdentity)).body.grant!;
+  await grant("native-viewer@example.test");
+  const conversationId="telegram-conversation-"+randomUUID();
+  await sql("INSERT INTO crm_telegram_conversations(tenant,conversation_id,account_id,peer_user_id,status,unread_count,version,created_at,updated_at,created_by,updated_by,created_request_id,updated_request_id,last_action) VALUES('tenant-a',?,?,?,'open',0,1,100,100,?,?,?,?,'create')",conversationId,accountId,peer,runtime,runtime,randomUUID(),randomUUID());
+  const contactId="p378-tg-contact-"+randomUUID();
+  await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{contactPointId:contactId,partyId,kind:ContactPointKind.MESSAGING,value:"telegram:"+peer,preferred:false,precondition:pre()});
+  await sql("UPDATE crm_contact_point_records SET state=json_set(state,'$.verification',json_object('state','verified','evidence_ref','fixture:telegram-intake','verified_at_unix_nanos',json_extract(state,'$.updated_at_unix_nanos')),'$.version',2),version=2,idem_key=?,idem_digest=?,request_id=?,last_action='contact_points.verify' WHERE tenant='tenant-a' AND id=?",randomUUID(),randomUUID(),randomUUID(),contactId);
+  const domain="crm-telegram-message-v1";
+  const key=createHmac("sha256",Buffer.from("47".repeat(32),"hex")).update([domain,"tenant-a",accountId,"1"].join("\0")).digest();
+  async function observe(providerId:number){
+    const id="telegram-message-"+randomUUID(),request=randomUUID(),at=(BigInt(Date.now())*1_000_000n).toString();
+    const nonce=randomBytes(12),cipher=createCipheriv("aes-256-gcm",key,nonce);
+    cipher.setAAD(Buffer.from([domain,"tenant-a",accountId,conversationId].join("\0")));
+    const encrypted=Buffer.concat([cipher.update("Synthetic P378 Telegram message","utf8"),cipher.final(),cipher.getAuthTag()]);
+    await sql("INSERT INTO crm_telegram_messages(tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,state,body_ciphertext,body_nonce,encryption_key_version,occurred_at,recorded_at,version,recorded_by,request_id,intake_contact_version,intake_session_generation) "+
+      "VALUES('tenant-a',?,?,CAST(? AS INTEGER),CAST(? AS INTEGER),'inbound','telegram','received',X'"+encrypted.toString("hex")+"',X'"+nonce.toString("hex")+"',1,CAST(? AS INTEGER),CAST(? AS INTEGER),1,?,?,"+
+      "(SELECT contact_version FROM crm_telegram_intake_authority WHERE tenant='tenant-a' AND conversation_id=?),(SELECT session_generation FROM crm_telegram_intake_authority WHERE tenant='tenant-a' AND conversation_id=?))",id,conversationId,String(providerId),peer,at,at,runtime,request,conversationId,conversationId);
+    return {id,request};
+  }
+  const unlinked=await observe(1);
+  await fixtureRpc(dispatch,inbox.linkConversationToParty,admin,{conversationId,partyId,contactPointId:contactId,precondition:pre(1n)});
+  assert.deepEqual(await sql("SELECT intake_contact_version v FROM crm_telegram_messages WHERE tenant='tenant-a' AND message_id=?",unlinked.id),[{v:null}]);
+  const incoming=await observe(2);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_communication_intake_pending WHERE tenant='tenant-a' AND source_id=?",accountId),[{n:1}]);
+  await runScheduled();await runScheduled();
+  const result=(await sql("SELECT id,actor,party_id,queue_id,request_id FROM crm_support_cases WHERE tenant='tenant-a' AND communication_channel='telegram' AND communication_source_id=? AND communication_record_id=?",accountId,incoming.id))[0];
+  assert.ok(result?.id);assert.equal(result.actor,runtime);assert.equal(result.party_id,partyId);assert.equal(result.queue_id,queueId);assert.equal(result.request_id,incoming.request);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_case_events WHERE tenant='tenant-a' AND case_id=?",String(result.id)),[{n:1}]);
+  const list=await fixtureRpc(dispatch,inbox.listMessages,viewer,{conversationId,page:{pageSize:20}});
+  const found=list.body.entries.find(e=>e.entry.case==="message"&&e.entry.value.messageId===incoming.id);
+  assert.ok(found?.entry.case==="message");assert.equal(found.entry.value.autoCaseId,result.id);
+  assert.equal((await fixtureRpcError(dispatch,inbox.listMessages,tenantB,{conversationId,page:{pageSize:20}})).status,403);
+  const revoked=await observe(3);
+  await fixtureRpc(dispatch,rpc.revokeAccountGrant,admin,{grantId:ownerGrant.grantId,precondition:pre(ownerGrant.version)});
+  await runScheduled();await runScheduled();
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant='tenant-a' AND communication_source_id=? AND communication_record_id IN (?,?)",accountId,unlinked.id,revoked.id),[{n:0}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant='tenant-a' AND communication_source_id=?",accountId),[{n:1}]);
+  console.log(JSON.stringify({event:"crm.wave10.p378-telegram-intake",result:"PASS",original_support_owner:true,one_case:true,source_correlation:true,grant_revocation_zero_effect:true,no_retroactive_link:true,physical_provider:false}));
+}
