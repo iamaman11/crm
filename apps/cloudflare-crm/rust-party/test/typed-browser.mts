@@ -2707,12 +2707,70 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(grantCard.getByText("ID ограничения: "+browserRestrictionId,{exact:true})).toBeVisible();
    await navigate("privacy","Запросы о данных");
    await selectPagedPicker(page,"Участник для ограничения",partyId);
-   await mutation(restrictionCard.getByRole("button",{name:"Снять ограничение коммуникаций",exact:true}),PrivacyCaseService.method.releaseCommunicationRestriction);
-   await reloadDocument();
-   await selectPagedPicker(page,"Участник для ограничения",partyId);
-   await expect(restrictionCard).toContainText("Снято");
-   const readAuditBefore=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
    try{
+     // C298/P326: measure the actual signed write and the very first reads
+     // from the already open, independently authorized Viewer context.
+     // No retry or browser reload before observing the committed revision.
+     const restrictionMethod=PrivacyCaseService.method.getCommunicationRestriction;
+     const evaluationMethod=ConsentAuthorizationService.method.evaluateConsent;
+     const restrictionInput={restrictionId:browserRestrictionId};
+     const evaluationInput={partyId,contactPointId:consentVerifiedContactId,purpose:n06GrantPurpose,channel:1};
+     const readHeaders={"content-type":"application/proto","connect-protocol-version":"1"};
+     const readRestriction=async()=>{
+       const response=await restrictionViewer.request.post(base+fixtureRpcPath(restrictionMethod),{
+         headers:readHeaders,data:Buffer.from(encodeFixtureRpcInput(restrictionMethod,restrictionInput))});
+       assert.equal(response.status(),200);
+       assert.equal(response.headers()["x-crm-source-sha"],sourceSha);
+       return decodeFixtureRpcOutput(restrictionMethod,new Uint8Array(await response.body()));
+     };
+     const evaluateRestriction=async()=>{
+       const response=await restrictionViewer.request.post(base+fixtureRpcPath(evaluationMethod),{
+         headers:readHeaders,data:Buffer.from(encodeFixtureRpcInput(evaluationMethod,evaluationInput))});
+       assert.equal(response.status(),200);
+       assert.equal(response.headers()["x-crm-source-sha"],sourceSha);
+       return decodeFixtureRpcOutput(evaluationMethod,new Uint8Array(await response.body()));
+     };
+     const [beforeRestrictionRead,beforeConsentDecision]=await Promise.all([readRestriction(),evaluateRestriction()]);
+     assert.equal(beforeRestrictionRead.restriction?.version,1n);
+     assert.equal(beforeConsentDecision.allowed,false);
+     assert.equal(beforeConsentDecision.blockingRestrictionId,browserRestrictionId);
+     const releaseMethod=PrivacyCaseService.method.releaseCommunicationRestriction;
+     const releasePending=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(releaseMethod))&&r.request().method()==="POST");
+     const writeStarted=performance.now();
+     await restrictionCard.getByRole("button",{name:"Снять ограничение коммуникаций",exact:true}).click();
+     const releaseResponse=await releasePending;
+     const acknowledged=performance.now();
+     assert.equal(releaseResponse.status(),200);
+     const released=decodeFixtureRpcOutput(releaseMethod,new Uint8Array(await releaseResponse.body()));
+     assert.equal(released.restriction?.version,2n);
+     assert.equal(released.receipt?.resourceVersion,2n);
+     const timed=async<T,>(read:()=>Promise<T>)=>{
+       const value=await read();
+       const observed=performance.now();
+       return {value,ack_to_read_ms:Math.round(observed-acknowledged),write_to_read_ms:Math.round(observed-writeStarted)};
+     };
+     const [restrictionRead,consentRead]=await Promise.all([timed(readRestriction),timed(evaluateRestriction)]);
+     assert.equal(restrictionRead.value.restriction?.version,2n);
+     assert.equal(consentRead.value.allowed,true);
+     assert.equal(consentRead.value.blockingRestrictionId,undefined);
+     assert.ok(consentRead.value.determiningAuthorizationIds.includes(consentGranted.authorizationId));
+     await assertMutation(releaseResponse,releaseMethod.name);
+     await page.getByRole("heading",{name:/^Сохранено/}).last().waitFor();
+     const readAuditBefore=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+     const refreshStarted=performance.now();
+     await restrictionRefresh.click();
+     await expect(observedRestriction.getByText("Снято · версия 2",{exact:true})).toBeVisible();
+     const refreshMs=Math.round(performance.now()-refreshStarted);
+     assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),readAuditBefore);
+     console.log(JSON.stringify({event:"crm.browser.w10c-cross-owner-freshness",result:"PASS",source_sha:sourceSha,
+       signed_second_session:true,first_read_after_ack:true,privacy_version:2,consent_owner:true,
+       write_to_ack_ms:Math.round(acknowledged-writeStarted),
+       privacy_ack_to_read_ms:restrictionRead.ack_to_read_ms,privacy_write_to_read_ms:restrictionRead.write_to_read_ms,
+       consent_ack_to_read_ms:consentRead.ack_to_read_ms,consent_write_to_read_ms:consentRead.write_to_read_ms,
+       explicit_viewer_refresh_ms:refreshMs,production_slo_claim:false}));
+     await reloadDocument();
+     await selectPagedPicker(page,"Участник для ограничения",partyId);
+     await expect(restrictionCard).toContainText("Снято");
      const restrictionPath="**"+fixtureRpcPath(PrivacyCaseService.method.listCommunicationRestrictions);
      await restrictionViewer.route(restrictionPath,route=>route.abort("failed"));
      try{
