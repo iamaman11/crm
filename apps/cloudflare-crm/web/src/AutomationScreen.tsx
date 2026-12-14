@@ -2281,10 +2281,9 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
             onFirst={()=>setDraftCursor("")} onNext={()=>setDraftCursor(drafts.data?.pageInfo?.nextPageToken??"")}/>
         </section>
         <PortableRuleImport locale={locale} pending={pending} onSave={(candidate,base,draftVersion,digest)=>{
-          draftMutation.changed();
           void draftMutation.runIntent(()=>prepareMutation(api.automations.saveAutomationDraft,{
             candidate,baseVersion:base,expectedDefinitionDigest:digest,
-            precondition:{idempotencyKey:draftMutation.key,...(draftVersion===undefined?{}:{expectedVersion:draftVersion})}
+            precondition:{idempotencyKey:newId(),...(draftVersion===undefined?{}:{expectedVersion:draftVersion})}
           },candidate.ruleId??""),async()=>{if(draftCursor==="")await drafts.reload();else setDraftCursor("");});
         }}/>
         <form aria-label={tr(editing?"Редактирование правила":"Новое правило")}

@@ -67,11 +67,13 @@ impl auto_wire::AutomationService for AutomationV2Service {
             &self.d1()?,
             &self.actor,
             Self::rule_input(candidate.clone())?,
-            input.base_version,
-            expected,
+            automation::DraftSaveGuard {
+                base: input.base_version,
+                expected,
+                definition_digest: &input.expected_definition_digest,
+            },
             &key,
             &self.request_id,
-            &input.expected_definition_digest,
         )
         .await?;
         RpcResponse::ok(auto_wire::SaveAutomationDraftResponse {

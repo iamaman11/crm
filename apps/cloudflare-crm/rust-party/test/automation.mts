@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import {create,fromJsonString,toJsonString} from "@bufbuild/protobuf";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import {CustomerDataOperationsSourceService,CustomerDataOperationsService,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,ImportJobStatus} from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import type { ImportJob } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
-import { AutomationActionAdmissionOutcome, AutomationApprovalGateStatus, AutomationRunDisposition, AutomationConditionField, AutomationConditionOperator, AutomationConditionOutcome, AutomationRunStatus, AutomationService, AutomationTrigger, AutomationRuleLifecycle, AutomationDraftBaseState } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import { AutomationActionAdmissionOutcome, AutomationApprovalGateStatus, AutomationRunDisposition, AutomationConditionField, AutomationConditionOperator, AutomationConditionOutcome, AutomationRunStatus, AutomationService, AutomationTrigger, AutomationRuleLifecycle, AutomationDraftBaseState, AutomationMigrationProfileSchema } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService, TaskPriority, TaskStatus } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
@@ -179,7 +180,15 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const p=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{...publish,expectedDefinitionDigest:secondDigest});
    assert.equal(p.status,200,formatRpcFailure(p));assert.equal(p.body.rule?.taskSubject,"Second "+suffix);
    assert.equal(p.body.rule?.definitionDigest,secondDigest);
-   assert.equal((await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId,version:1n})).body.rule?.definitionDigest,secondDigest);
+   const historicalRule=(await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId,version:1n})).body.rule;
+   assert.ok(historicalRule);
+   assert.equal(historicalRule.definitionDigest,secondDigest);
+   const profileText=toJsonString(AutomationMigrationProfileSchema,create(AutomationMigrationProfileSchema,{
+     profileVersion:1,sourceRule:historicalRule
+   }));
+   const decoded=fromJsonString(AutomationMigrationProfileSchema,profileText);
+   assert.equal(decoded.profileVersion,1);
+   assert.deepEqual(decoded.sourceRule,historicalRule);
    assert.equal((await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{...publish,expectedDefinitionDigest:secondDigest})).body.receipt?.replayed,true);
    assert.equal((await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,publish)).body.receipt?.replayed,true);
    assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,admin,{...publish,draftVersion:3n})).status,409);

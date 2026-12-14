@@ -1307,15 +1307,12 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
     }
 }
 pub(super) fn definition_digest(row: &RuleRow) -> Result<String, ConnectError> {
-    let bytes = serde_json::to_vec(&("crm.automation.definition/v1", wire_input(row)))
-        .map_err(|_| storage())?;
+    let bytes =
+        serde_json::to_vec(&("crm.automation.definition/v1", wire_input(row))).map_err(|_| storage())?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
-pub(super) fn verify_definition_digest(
-    row: &RuleRow,
-    expected: &str,
-) -> Result<(), ConnectError> {
+pub(super) fn verify_definition_digest(row: &RuleRow, expected: &str) -> Result<(), ConnectError> {
     if !expected.is_empty() && definition_digest(row)? != expected {
         return Err(invalid("AUTOMATION_DEFINITION_DIGEST_MISMATCH"));
     }
@@ -1937,16 +1934,25 @@ fn checked_draft_receipt(row: DraftRow, hash: &str, rule: &str) -> Result<DraftR
     Ok(row)
 }
 
+pub(super) struct DraftSaveGuard<'a> {
+    pub base: i64,
+    pub expected: Option<i64>,
+    pub definition_digest: &'a str,
+}
+
 pub(super) async fn save_draft(
     db: &D1Database,
     principal: &access::Actor,
     mut input: RuleInput,
-    base: i64,
-    expected: Option<i64>,
+    guard: DraftSaveGuard<'_>,
     key: &str,
     request_id: &str,
-    expected_definition_digest: &str,
 ) -> Result<(DraftRow, bool), ConnectError> {
+    let DraftSaveGuard {
+        base,
+        expected,
+        definition_digest,
+    } = guard;
     if !(0..9_007_199_254_740_991).contains(&base)
         || expected.is_some_and(|v| !(1..9_007_199_254_740_991).contains(&v))
     {
@@ -1957,7 +1963,7 @@ pub(super) async fn save_draft(
     normalize_rule(&mut input, base + 1)?;
     let rule = input.rule_id.clone();
     let candidate = draft_candidate(input, base + 1);
-    verify_definition_digest(&candidate, expected_definition_digest)?;
+    verify_definition_digest(&candidate, definition_digest)?;
     let state = serde_json::to_string(&candidate).map_err(|_| storage())?;
     let encoded = serde_json::to_vec(&json!([
         "save_automation_draft",
