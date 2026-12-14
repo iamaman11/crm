@@ -82,6 +82,13 @@ export async function verifyOrders(f:Fixture){
   })).status,409,"idempotency key cannot be reused for a different order");
   assert.equal((await fixtureRpcError(dispatch,rpc.getOrder,tenantB,{orderId})).status,404,
     "Order is isolated to the signed tenant");
+  const duplicate={...create,orderId:"order-duplicate-"+randomUUID(),precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.createOrder,admin,duplicate)).status,409,
+    "A new key and ID cannot create a second Order for the same accepted Quote revision");
+  assert.deepEqual(await sql("SELECT order_id FROM crm_order_records WHERE tenant=? AND quote_id=? AND quote_revision=1","tenant-a",create.quoteId),[{order_id:orderId}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_order_events WHERE tenant=? AND order_id=?","tenant-a",duplicate.orderId),[{n:0}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_order_receipts WHERE tenant=? AND key=?","tenant-a",duplicate.precondition.idempotencyKey),[{n:0}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",duplicate.orderId),[{n:0}]);
   const read=await fixtureRpc(dispatch,rpc.getOrder,viewer,{orderId});
   assert.equal(read.body.order?.quoteCalculation?.lines[0]?.priceBookVersionId.startsWith("quote-bv-"),true);
   assert.equal(read.body.order?.quoteCalculation?.chargesAmount?.minorUnits,10n);
@@ -960,13 +967,36 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await page.getByLabel("Order ID",{exact:true}).fill(orderId);
       await page.getByLabel("Quote ID",{exact:true}).fill(f.browserQuoteId);
       await page.getByLabel("Принятая редакция Quote",{exact:true}).fill("1");
-      const createPending=page.waitForResponse(r=>
-        r.url().endsWith("/crm.orders.v2.OrderService/CreateOrder")&&r.request().method()==="POST");
-      await page.getByRole("button",{name:"Создать из принятого Quote",exact:true}).click();
-      const createResponse=await createPending;
-      assert.equal(createResponse.status(),200,"Orders UI must create through the real Worker");
-      assert.equal(createResponse.headers()["x-crm-source-sha"],f.sourceSha);
-      assert.ok(createResponse.headers()["x-request-id"]);
+      // AR13: the original create commits, but the supervisor receives no
+      // acknowledgment. Recovery must read the exact receipt, not resend.
+      const createRoute="**"+fixtureRpcPath(OrderService.method.createOrder);
+      const createIds:string[]=[];
+      await page.route(createRoute,async route=>{
+        const response=await route.fetch();
+        assert.equal(response.status(),200,"Orders UI must create through the real Worker");
+        assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+        createIds.push(response.headers()["x-request-id"]??"");
+        await route.abort("failed");
+      });
+      const createButton=page.getByRole("button",{name:"Создать из принятого Quote",exact:true});
+      await createButton.click();
+      await page.getByRole("heading",{name:/Результат записи не подтверждён/}).waitFor();
+      assert.equal(await createButton.isDisabled(),true);
+      page.once("dialog",dialog=>void dialog.accept());
+      await page.reload();
+      await page.getByRole("button",{name:"Проверить результат записи",exact:true}).click();
+      const creationConfirmed=page.getByRole("heading",{name:/Сохранено ранее\. Подтверждение найдено\. Версия при записи: 1\./});
+      await creationConfirmed.waitFor();
+      assert.equal(createIds.length,1,"Receipt-only recovery must not resend CreateOrder");
+      assert.ok(createIds[0]);
+      assert.ok((await creationConfirmed.innerText()).includes(createIds[0]));
+      assert.deepEqual(await f.sql(
+        "SELECT e.request_id,r.original_request_id,a.request_id AS audit_id FROM crm_order_events e JOIN crm_order_receipts r ON r.tenant=e.tenant AND r.key=e.idempotency_key JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=? AND e.action='create'",
+        "tenant-a",orderId
+      ),[{request_id:createIds[0],original_request_id:createIds[0],audit_id:createIds[0]}]);
+      assert.deepEqual(await f.sql("SELECT order_id,version FROM crm_order_records WHERE tenant=? AND quote_id=? AND quote_revision=1","tenant-a",f.browserQuoteId),[{order_id:orderId,version:1}]);
+      await page.unroute(createRoute);
+      console.log(JSON.stringify({event:"crm.browser.ar13-order-create-recovery",result:"PASS",source_sha:f.sourceSha,one_create:true,receipt_only:true,original_order_event_receipt_audit:true}));
       const openButton=page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true});
       await openButton.waitFor({timeout:30000});
       await assertListMoney(page);
