@@ -2776,6 +2776,35 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await actionEvidence(),actions);
    console.log(JSON.stringify({event:"crm.native-w10-action-intent",result:"PASS",immutable:true,original_receipt:true,no_preview_write:true,replay:true}));
    console.log(JSON.stringify({event:"crm.native-w10-decision-table",result:"PASS",first_match:true,preview_parity:true,one_effect:true,replay:true}));
+   // A real manual graph may have no implicit primary Task. Its public
+   // completion evidence must follow the first original owner receipt.
+   const explicitId="w10-explicit-receipt-"+suffix;
+   const explicitRule={...decisionRule,ruleId:explicitId,omitPrimaryTask:true,
+     draftActions:[{key:"only",kind:1,dependsOn:[],subject:"Explicit owner receipt "+suffix}]};
+   await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...explicitRule,precondition:key("explicit-rule")});
+   const explicitRequest={ruleId:explicitId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("explicit-run")};
+   const explicit=(await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,explicitRequest)).body;
+   assert.equal(explicit.run?.status,2);assert.equal(explicit.run?.omitPrimaryTask,true);
+   const explicitAction=explicit.run?.actionEvidence[0];assert.ok(explicitAction?.confirmedRequestId);
+   assert.equal(explicit.run?.actionEvidence.length,1);assert.equal(explicitAction.actionNumber,2);
+   assert.equal(explicit.receipt?.originalRequestId,explicitAction.confirmedRequestId);
+   assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",explicit.run!.taskId),[]);
+   const ownerReceipt=await sql("SELECT key,digest,original_request_id,state FROM crm_activity_automation_owner_receipts WHERE tenant=? AND key=?","tenant-a",explicitAction.taskId);
+   assert.equal(ownerReceipt.length,1);
+   assert.deepEqual(ownerReceipt,await sql("SELECT key,digest,original_request_id,state FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",explicitAction.taskId));
+   assert.deepEqual(await sql("SELECT key FROM crm_activity_automation_owner_receipts WHERE tenant=? AND key=?","tenant-b",explicitAction.taskId),[]);
+   const beforeExplicitRead=await simulationCounts();
+   const explicitRead={ruleId:explicitId,interactionId:sourceId,receiptIdempotencyKey:explicitRequest.precondition.idempotencyKey};
+   await reloadAutomationWorker();
+   const confirmedExplicit=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,explicitRead)).body;
+   assert.equal(confirmedExplicit.confirmedMutation?.originalRequestId,explicitAction.confirmedRequestId);
+   assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...explicitRead,receiptIdempotencyKey:decisionRequest.precondition.idempotencyKey})).body.confirmedMutation,undefined);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,explicitRead)).status,404);
+   const replayExplicit=(await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,explicitRequest)).body;
+   assert.equal(replayExplicit.receipt?.replayed,true);
+   assert.equal(replayExplicit.receipt?.originalRequestId,explicitAction.confirmedRequestId);
+   assert.deepEqual(await simulationCounts(),beforeExplicitRead);
+   console.log(JSON.stringify({event:"crm.wave10.owner-receipt-readback",result:"PASS",explicit_graph:true,no_primary_task:true,original_owner_receipt:true,wrong_key_denied:true,tenant_isolation:true,reload:true,replay:true}));
    const serialRuleId="w10-executable-serial-"+suffix;
    const serialRule={...decisionRule,ruleId:serialRuleId,dueAfterSeconds:600n,reminderAfterSeconds:300n,
      conditions:{anyOf:[branch("meeting","Not selected",1,300n),...decisionRule.conditions.anyOf.slice(1)]},draftActions:[{key:"follow-up",dependsOn:["primary"],subject:"Serial follow-up "+suffix,priority:1,dueAfterSeconds:1800n,retryDelaySeconds:7n,reminderAfterSeconds:1200n,assigneeEmail:"native-a@example.test"}]};

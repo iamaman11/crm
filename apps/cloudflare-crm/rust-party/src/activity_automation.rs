@@ -2710,7 +2710,7 @@ fn run_filter() -> String {
            a.task_id,a.original_request_id,a.task_request_id) \
          OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.effect_key=?) \
          OR EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions d WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.request_id=?) \
-         OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_task_receipts r \
+         OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_owner_receipts r \
            ON r.tenant=i.tenant AND r.key=i.effect_key WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND r.original_request_id=?)) \
          AND (?=0 OR (a.status='pending' AND a.cancel_request_id IS NULL AND a.condition_outcome='matched' \
            AND EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r WHERE r.tenant=a.tenant AND r.run_seq=a.seq))) \
@@ -4275,7 +4275,7 @@ async fn admit_graph_action(
             " AND b.attempts<b.attempt_limit AND b.rejected=0 AND b.approval_status IN ('none','ready')",
             " AND b.retry_not_before_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))",
             " AND b.start_not_before_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)))",
-            " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r",
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_owner_receipts r",
             " WHERE r.tenant=e.tenant AND r.key=i.effect_key)",
             " ON CONFLICT(tenant,run_seq,action_number,run_attempt) DO NOTHING"
         ),
@@ -7159,23 +7159,14 @@ pub(super) async fn confirmed_request(
     if binding.rule_id != run.rule_id || binding.source_event_id != run.source_event_id {
         return Ok(None);
     }
-    let original = bind(
-        db,
-        concat!(
-            "SELECT original_request_id FROM crm_activity_task_receipts",
-            " WHERE tenant=? AND key=?"
-        ),
-        &[JsValue::from_str(tenant), JsValue::from_str(&run.task_id)],
-    )
-    .map_err(|_| storage())?
-    .first::<serde_json::Value>(None)
-    .await
-    .map_err(|_| storage())?;
+    // The first confirmed action owns the run's completion receipt, even
+    // when the implicit primary Task was intentionally omitted. Validate
+    // the entire graph against the original owner evidence before readback.
+    let actions = run.action_evidence()?;
     Ok(run.task_request_id.clone().filter(|request| {
-        original
-            .as_ref()
-            .and_then(|v| v.get("original_request_id"))
-            .and_then(|v| v.as_str())
-            == Some(request.as_str())
+        actions.first().is_some_and(|action| {
+            action.confirmed_request_id.as_deref() == Some(request.as_str())
+                && action.receipt_request_id.as_deref() == Some(request.as_str())
+        })
     }))
 }
