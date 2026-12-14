@@ -1065,22 +1065,38 @@ pub struct EscalateSlaAction {
 
 impl EscalateSlaAction {
     pub fn validate(&self) -> Result<(), SdkError> {
-        if [
-            &self.account_id,
-            &self.case_id,
-            &self.policy_id,
-            &self.calendar_id,
-        ]
-        .into_iter()
-        .any(|id| RecordId::try_new(id.as_str()).is_err())
-            || [
-                self.case_version,
-                self.sla_version,
-                self.policy_version,
-                self.calendar_version,
-            ]
+        self.policy().validate()?;
+        if RecordId::try_new(self.case_id.as_str()).is_err()
+            || self.case_version < 1
+            || self.sla_version < 1
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_ESCALATE_SLA_INVALID"));
+        }
+        Ok(())
+    }
+}
+
+/// Account-scoped selection, resolved by the original Support owner.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlaPolicyEscalation {
+    pub account_id: String,
+    pub policy_id: String,
+    pub policy_version: i64,
+    pub calendar_id: String,
+    pub calendar_version: i64,
+    pub clock: SlaEscalationClock,
+    pub target: SlaEscalationTarget,
+    pub reason: String,
+}
+
+impl SlaPolicyEscalation {
+    pub fn validate(&self) -> Result<(), SdkError> {
+        if [&self.account_id, &self.policy_id, &self.calendar_id]
             .into_iter()
-            .any(|version| version < 1)
+            .any(|id| RecordId::try_new(id.as_str()).is_err())
+            || self.policy_version < 1
+            || self.calendar_version < 1
             || self.reason.is_empty()
             || self.reason.trim() != self.reason
             || self.reason.len() > 4000
@@ -1095,6 +1111,60 @@ impl EscalateSlaAction {
             return Err(invalid("ACTIVITIES_AUTOMATION_ESCALATE_SLA_INVALID"));
         }
         Ok(())
+    }
+
+    pub fn pin(&self, case_id: String, case_version: i64, sla_version: i64) -> EscalateSlaAction {
+        EscalateSlaAction {
+            account_id: self.account_id.clone(),
+            case_id,
+            case_version,
+            sla_version,
+            policy_id: self.policy_id.clone(),
+            policy_version: self.policy_version,
+            calendar_id: self.calendar_id.clone(),
+            calendar_version: self.calendar_version,
+            clock: self.clock,
+            target: self.target.clone(),
+            reason: self.reason.clone(),
+        }
+    }
+}
+
+impl EscalateSlaAction {
+    pub fn policy(&self) -> SlaPolicyEscalation {
+        SlaPolicyEscalation {
+            account_id: self.account_id.clone(),
+            policy_id: self.policy_id.clone(),
+            policy_version: self.policy_version,
+            calendar_id: self.calendar_id.clone(),
+            calendar_version: self.calendar_version,
+            clock: self.clock,
+            target: self.target.clone(),
+            reason: self.reason.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum SlaEscalationDefinition {
+    Exact(EscalateSlaAction),
+    Policy(SlaPolicyEscalation),
+}
+
+impl SlaEscalationDefinition {
+    pub fn validate(&self) -> Result<(), SdkError> {
+        match self {
+            Self::Exact(value) => value.validate(),
+            Self::Policy(value) => value.validate(),
+        }
+    }
+
+    pub fn account_id(&self) -> &str {
+        match self {
+            Self::Exact(value) => &value.account_id,
+            Self::Policy(value) => &value.account_id,
+        }
     }
 }
 
@@ -1159,7 +1229,7 @@ pub struct TaskActionNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enroll_cadence: Option<EnrollCadenceAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub escalate_sla: Option<EscalateSlaAction>,
+    pub escalate_sla: Option<SlaEscalationDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apply_project_template: Option<ApplyProjectTemplateAction>,
     // UpdateTask: absent = Keep, empty = Clear, nonempty = Set.
@@ -1708,7 +1778,10 @@ impl PlannedAutomationTask {
                 });
                 continue;
             }
-            if let Some(escalate_sla) = &node.escalate_sla {
+            if let Some(definition) = &node.escalate_sla {
+                let SlaEscalationDefinition::Exact(escalate_sla) = definition else {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_SLA_SELECTION_NOT_RESOLVED"));
+                };
                 if self.source_trigger != AutomationTrigger::ScheduleDue
                     || escalate_sla.account_id != self.account_id
                 {

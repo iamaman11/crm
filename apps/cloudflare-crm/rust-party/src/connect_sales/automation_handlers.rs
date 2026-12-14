@@ -387,7 +387,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                     .map_err(|_| ConnectError::internal("AUTOMATION_DRAFT_ENCODING_FAILED"))?;
             }
         }
-        let preview = automation::simulate(
+        let mut preview = automation::simulate(
             &self.d1()?,
             &self.actor,
             &input.rule_id,
@@ -398,6 +398,15 @@ impl auto_wire::AutomationService for AutomationV2Service {
         .await?;
         if !preview.draft {
             hypothetical_actions = automation::draft_actions(&preview.rule.draft_actions_json)?;
+        }
+        if let Some(plan) = &mut preview.plan {
+            automation::bind_sla_policy(
+                &self.d1()?,
+                &self.actor.tenant,
+                plan,
+                &mut hypothetical_actions,
+            )
+            .await?;
         }
         use auto_wire::AutomationSimulationEligibility as Eligibility;
         let eligibility = if !preview.rule.enabled {
@@ -1273,6 +1282,27 @@ impl AutomationV2Service {
     fn escalate_sla_wire(
         value: &crm_activities::automation::EscalateSlaAction,
     ) -> auto_wire::AutomationEscalateSla {
+        let mut wire = Self::sla_policy_wire(&value.policy());
+        wire.policy_scope = false;
+        wire.case_id = value.case_id.clone();
+        wire.case_version = value.case_version;
+        wire.sla_version = value.sla_version;
+        wire
+    }
+
+    fn sla_definition_wire(
+        value: &crm_activities::automation::SlaEscalationDefinition,
+    ) -> auto_wire::AutomationEscalateSla {
+        use crm_activities::automation::SlaEscalationDefinition;
+        match value {
+            SlaEscalationDefinition::Exact(action) => Self::escalate_sla_wire(action),
+            SlaEscalationDefinition::Policy(policy) => Self::sla_policy_wire(policy),
+        }
+    }
+
+    fn sla_policy_wire(
+        value: &crm_activities::automation::SlaPolicyEscalation,
+    ) -> auto_wire::AutomationEscalateSla {
         use crm_activities::automation::{
             SlaEscalationClock as C, SlaEscalationPriority as P, SlaEscalationTarget as T,
         };
@@ -1296,9 +1326,7 @@ impl AutomationV2Service {
         };
         auto_wire::AutomationEscalateSla {
             account_id: value.account_id.clone(),
-            case_id: value.case_id.clone(),
-            case_version: value.case_version,
-            sla_version: value.sla_version,
+            policy_scope: true,
             policy_id: value.policy_id.clone(),
             policy_version: value.policy_version,
             calendar_id: value.calendar_id.clone(),
@@ -1320,11 +1348,11 @@ impl AutomationV2Service {
 
     fn parse_escalate_sla(
         value: &auto_wire::AutomationEscalateSla,
-    ) -> Result<crm_activities::automation::EscalateSlaAction, ConnectError> {
+    ) -> Result<crm_activities::automation::SlaEscalationDefinition, ConnectError> {
         use buffa::EnumValue::Known;
         use crm_activities::automation::{
-            EscalateSlaAction, SlaEscalationClock as C, SlaEscalationPriority as P,
-            SlaEscalationTarget as T,
+            SlaEscalationClock as C, SlaEscalationDefinition, SlaEscalationPriority as P,
+            SlaEscalationTarget as T, SlaPolicyEscalation,
         };
         use proto::crm::support::v2::CasePriority as W;
         let invalid =
@@ -1352,11 +1380,8 @@ impl AutomationV2Service {
             Known(auto_wire::AutomationSlaClock::AUTOMATION_SLA_CLOCK_RESOLUTION) => C::Resolution,
             _ => return Err(invalid()),
         };
-        let result = EscalateSlaAction {
+        let policy = SlaPolicyEscalation {
             account_id: value.account_id.clone(),
-            case_id: value.case_id.clone(),
-            case_version: value.case_version,
-            sla_version: value.sla_version,
             policy_id: value.policy_id.clone(),
             policy_version: value.policy_version,
             calendar_id: value.calendar_id.clone(),
@@ -1364,6 +1389,18 @@ impl AutomationV2Service {
             clock,
             target,
             reason: value.reason.clone(),
+        };
+        let result = if value.policy_scope {
+            if !value.case_id.is_empty() || value.case_version != 0 || value.sla_version != 0 {
+                return Err(invalid());
+            }
+            SlaEscalationDefinition::Policy(policy)
+        } else {
+            SlaEscalationDefinition::Exact(policy.pin(
+                value.case_id.clone(),
+                value.case_version,
+                value.sla_version,
+            ))
         };
         result
             .validate()
@@ -2291,7 +2328,7 @@ impl AutomationV2Service {
                             .into(),
                         advance_stage: node.advance_stage.as_ref().map(Self::advance_stage_wire).into(),
                         enroll_cadence: node.enroll_cadence.as_ref().map(Self::enroll_cadence_wire).into(),
-                        escalate_sla: node.escalate_sla.as_ref().map(Self::escalate_sla_wire).into(),
+                        escalate_sla: node.escalate_sla.as_ref().map(Self::sla_definition_wire).into(),
                         apply_project_template: node
                             .apply_project_template
                             .as_ref()

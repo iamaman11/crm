@@ -1068,6 +1068,110 @@ pub(super) async fn validate_automation_target(
     Ok(())
 }
 
+pub(super) async fn validate_automation_policy(
+    db: &D1Database,
+    tenant: &str,
+    rule: &crm_activities::automation::SlaPolicyEscalation,
+) -> std::result::Result<(), connectrpc::ConnectError> {
+    let invalid =
+        || connectrpc::ConnectError::invalid_argument("SUPPORT_SLA_AUTOMATION_TARGET_INVALID");
+    rule.validate().map_err(|_| invalid())?;
+    let policy = get_policy(db, tenant, &rule.policy_id, Some(rule.policy_version))
+        .await
+        .map_err(|_| connectrpc::ConnectError::unavailable("SUPPORT_SLA_STORAGE_UNAVAILABLE"))?
+        .ok_or_else(invalid)?;
+    if policy.calendar_id != rule.calendar_id || policy.calendar_version != rule.calendar_version {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(super) async fn select_automation_case(
+    db: &D1Database,
+    tenant: &str,
+    rule: &crm_activities::automation::SlaPolicyEscalation,
+) -> std::result::Result<Option<crm_activities::automation::EscalateSlaAction>, connectrpc::ConnectError> {
+    use crm_activities::automation::{SlaEscalationClock as C, SlaEscalationPriority as P, SlaEscalationTarget as T};
+    let unavailable =
+        || connectrpc::ConnectError::unavailable("SUPPORT_SLA_STORAGE_UNAVAILABLE");
+    let (due, state, clock) = match rule.clock {
+        C::FirstResponse => ("s.first_response_due", "s.first_response_state", "first_response"),
+        C::Resolution => ("s.resolution_due", "s.resolution_state", "resolution"),
+    };
+    let (kind, value) = match &rule.target {
+        T::Priority(priority) => ("priority", match priority {
+            P::Low => "1", P::Normal => "2", P::High => "3", P::Urgent => "4",
+        }),
+        T::Queue(queue) => ("queue", queue.as_str()),
+        T::Assignee(email) => ("assignee", email.as_str()),
+    };
+    let target = json(&rule.target).map_err(|_| unavailable())?;
+    let at = now();
+    #[derive(Deserialize)]
+    struct Candidate {
+        case_id: String,
+        case_version: i64,
+        snapshot: String,
+        due: i64,
+    }
+    let sql = format!(
+        "SELECT c.id AS case_id,c.version AS case_version,s.snapshot,{due} AS due
+         FROM crm_support_cases c JOIN crm_support_case_sla_current s
+         ON s.tenant=c.tenant AND s.case_id=c.id
+         WHERE c.tenant=?1 AND c.account_id=?2 AND c.status<>'resolved'
+         AND s.policy_id=?3 AND s.policy_version=CAST(?4 AS INTEGER)
+         AND s.calendar_id=?5 AND s.calendar_version=CAST(?6 AS INTEGER)
+         AND {state} IN ('running','breached') AND {due}>0 AND {due}<CAST(?7 AS INTEGER)
+         AND (CASE ?8 WHEN 'priority' THEN
+           (CASE c.priority WHEN 'low' THEN 1 WHEN 'normal' THEN 2 WHEN 'high' THEN 3 WHEN 'urgent' THEN 4 ELSE 99 END)<CAST(?9 AS INTEGER)
+          WHEN 'queue' THEN c.queue_id<>?9 WHEN 'assignee' THEN c.assignee IS NOT ?9 ELSE 0 END)
+         AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
+          JOIN crm_activity_automation_owner_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key
+          WHERE i.tenant=c.tenant AND i.action_kind='escalate_sla' AND r.resource_id=c.id
+          AND json_extract(i.intent_json,'$.escalate_sla.policy_id')=?3
+          AND json_extract(i.intent_json,'$.escalate_sla.policy_version')=CAST(?4 AS INTEGER)
+          AND json_extract(i.intent_json,'$.escalate_sla.clock')=?10
+          AND json_extract(i.intent_json,'$.escalate_sla.target')=json(?11))
+         AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
+          JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+          JOIN crm_activity_automation_action_execution e ON e.tenant=i.tenant AND e.run_seq=i.run_seq AND e.action_number=i.action_number
+          JOIN crm_activity_automation_rule_authority v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+          WHERE i.tenant=c.tenant AND i.action_kind='escalate_sla' AND a.status='pending'
+          AND a.cancel_request_id IS NULL AND a.source_stale=0 AND e.failure_kind<>'rejected'
+          AND json_extract(i.intent_json,'$.resource_id')=c.id
+          AND json_extract(i.intent_json,'$.expected_resource_version')=c.version
+          AND json_extract(i.intent_json,'$.escalate_sla.clock')=?10
+          AND json_extract(i.intent_json,'$.escalate_sla.target')=json(?11))
+         AND ({due}>CAST(?12 AS INTEGER) OR ({due}=CAST(?12 AS INTEGER) AND c.id>?13))
+         ORDER BY {due},c.id LIMIT 32"
+    );
+    let (mut after_due, mut after_id) = (0, String::new());
+    loop {
+        let rows = bind(db, &sql, &[
+            text(tenant), text(&rule.account_id), text(&rule.policy_id), number(rule.policy_version),
+            text(&rule.calendar_id), number(rule.calendar_version), number(at), text(kind),
+            text(value), text(clock), text(&target), number(after_due), text(&after_id),
+        ])
+        .map_err(|_| unavailable())?
+        .all().await.map_err(|_| unavailable())?
+        .results::<Candidate>().map_err(|_| unavailable())?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        for row in rows {
+            let snapshot: StoredSnapshot = decode(&row.snapshot).map_err(|_| unavailable())?;
+            after_due = row.due;
+            after_id = row.case_id.clone();
+            let action = rule.pin(row.case_id, row.case_version, snapshot.version);
+            if automation_clock_due(&action, &snapshot, at.max(snapshot.evaluated_at))
+                .map_err(|_| unavailable())?
+            {
+                return Ok(Some(action));
+            }
+        }
+    }
+}
+
 fn matches_automation_revision(
     action: &crm_activities::automation::EscalateSlaAction,
     case: &Case,

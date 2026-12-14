@@ -1605,6 +1605,12 @@ pub(super) fn normalize_task_nodes(
             .into_iter()
             .cloned()
             .collect::<Vec<_>>();
+    if ordered.iter().any(|node| matches!(
+        node.escalate_sla.as_ref(),
+        Some(crm_activities::automation::SlaEscalationDefinition::Policy(_))
+    )) && (!input.omit_primary_task || ordered.len() != 1 || conditions.is_some()) {
+        return Err(invalid("ACTIVITIES_AUTOMATION_SLA_POLICY_REQUIRES_STANDALONE_RULE"));
+    }
     for node in &mut ordered {
         node.depends_on.sort_unstable();
         if node.kind == ActionKind::AdvanceStage
@@ -3215,13 +3221,20 @@ async fn validate_existing_targets(
             }
         }
         if let Some(escalate) = &node.escalate_sla {
-            if input.trigger != "schedule_due" || input.schedule_account_id != escalate.account_id {
+            if input.trigger != "schedule_due" || input.schedule_account_id != escalate.account_id() {
                 return Err(invalid(
                     "ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED",
                 ));
             }
             if input.enabled {
-                super::support_sla::validate_automation_target(db, tenant, escalate).await?;
+                match escalate {
+                    crm_activities::automation::SlaEscalationDefinition::Exact(action) => {
+                        super::support_sla::validate_automation_target(db, tenant, action).await?;
+                    }
+                    crm_activities::automation::SlaEscalationDefinition::Policy(policy) => {
+                        super::support_sla::validate_automation_policy(db, tenant, policy).await?;
+                    }
+                }
             }
         }
         if let Some(enroll) = &node.enroll_cadence {
@@ -3330,6 +3343,29 @@ async fn bind_existing_tasks(
 
 /// Resolve a Project revision at planning time, not rule publication.
 /// The identical read is used by simulation and the actual scheduled claim.
+/// Resolve the rule with original Support facts before building the admitted graph.
+pub(super) async fn bind_sla_policy(
+    db: &D1Database,
+    tenant: &str,
+    plan: &mut PlannedAutomationTask,
+    nodes: &mut [TaskActionNode],
+) -> Result<(), ConnectError> {
+    use crm_activities::automation::SlaEscalationDefinition;
+    if plan.condition_outcome != ConditionOutcome::Matched {
+        return Ok(());
+    }
+    for node in nodes {
+        if let Some(SlaEscalationDefinition::Policy(policy)) = &node.escalate_sla {
+            if let Some(action) = super::support_sla::select_automation_case(db, tenant, policy).await? {
+                node.escalate_sla = Some(SlaEscalationDefinition::Exact(action));
+            } else {
+                plan.condition_outcome = ConditionOutcome::False;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn bind_project_template_effects(
     db: &D1Database,
     tenant: &str,
@@ -5777,7 +5813,8 @@ async fn dispatch_tenant(
         else {
             continue;
         };
-        let nodes = draft_actions(&rule.draft_actions_json)?;
+        let mut nodes = draft_actions(&rule.draft_actions_json)?;
+        bind_sla_policy(db, tenant, &mut plan, &mut nodes).await?;
         bind_existing_tasks(db, tenant, &mut plan, &nodes).await?;
         let mut effects = plan
             .plan_effects(rule.omit_primary_task == 0, &nodes)

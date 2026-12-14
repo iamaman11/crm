@@ -211,10 +211,10 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB,runSch
   for(const policy of [autoNormal,autoUrgent,autoDestination])await fixtureRpc(dispatch,s.saveSlaPolicy,admin,policy);
   const fresh=randomUUID();
   await fixtureRpc(dispatch,c.createCase,admin,{caseId:fresh,partyId,accountId:autoAccount,subject:"SLA not due",description:"",priority:CasePriority.NORMAL,queueId:autoQueue,precondition:pre()});
-  const historic=async(label:string)=>{
+  const historic=async(label:string,sourceCase=fresh)=>{
     const id=randomUUID(),request=randomUUID(),key=randomUUID();
-    await sql("INSERT INTO crm_support_cases(tenant,id,party_id,account_id,subject,description,priority,status,queue_id,team_id,assignee,version,created_at,updated_at,event_kind,reason,note_text,idem_key,idem_digest,request_id,actor,commercial_scope,portal_intake_grant_id) SELECT tenant,?,party_id,account_id,?,description,priority,status,queue_id,team_id,assignee,version,created_at-10800,updated_at-10800,event_kind,reason,note_text,?,?,?,actor,commercial_scope,portal_intake_grant_id FROM crm_support_cases WHERE tenant=? AND id=?",id,label,key,key,request,tenant,fresh);
-    await sql("INSERT INTO crm_support_case_sla_events(tenant,case_id,version,case_version,policy_id,policy_version,calendar_id,calendar_version,calculation_version,kind,reason,actor,occurred_at,snapshot,first_response_due,resolution_due,first_response_remaining,resolution_remaining,first_response_state,resolution_state,idem_key,idem_digest,request_id) SELECT tenant,?,version,case_version,policy_id,policy_version,calendar_id,calendar_version,calculation_version,kind,reason,actor,occurred_at-10800,json_set(snapshot,'$.case_id',?,'$.evaluated_at',occurred_at-10800,'$.snapshot.first_response.running_since',json_extract(snapshot,'$.snapshot.first_response.running_since')-10800,'$.snapshot.first_response.deadline',first_response_due-10800,'$.snapshot.resolution.running_since',json_extract(snapshot,'$.snapshot.resolution.running_since')-10800,'$.snapshot.resolution.deadline',resolution_due-10800),first_response_due-10800,resolution_due-10800,first_response_remaining,resolution_remaining,first_response_state,resolution_state,NULL,NULL,? FROM crm_support_case_sla_events WHERE tenant=? AND case_id=? AND version=1",id,id,request,tenant,fresh);
+    await sql("INSERT INTO crm_support_cases(tenant,id,party_id,account_id,subject,description,priority,status,queue_id,team_id,assignee,version,created_at,updated_at,event_kind,reason,note_text,idem_key,idem_digest,request_id,actor,commercial_scope,portal_intake_grant_id) SELECT tenant,?,party_id,account_id,?,description,priority,status,queue_id,team_id,assignee,version,created_at-10800,updated_at-10800,event_kind,reason,note_text,?,?,?,actor,commercial_scope,portal_intake_grant_id FROM crm_support_cases WHERE tenant=? AND id=?",id,label,key,key,request,tenant,sourceCase);
+    await sql("INSERT INTO crm_support_case_sla_events(tenant,case_id,version,case_version,policy_id,policy_version,calendar_id,calendar_version,calculation_version,kind,reason,actor,occurred_at,snapshot,first_response_due,resolution_due,first_response_remaining,resolution_remaining,first_response_state,resolution_state,idem_key,idem_digest,request_id) SELECT tenant,?,version,case_version,policy_id,policy_version,calendar_id,calendar_version,calculation_version,kind,reason,actor,occurred_at-10800,json_set(snapshot,'$.case_id',?,'$.evaluated_at',occurred_at-10800,'$.snapshot.first_response.running_since',json_extract(snapshot,'$.snapshot.first_response.running_since')-10800,'$.snapshot.first_response.deadline',first_response_due-10800,'$.snapshot.resolution.running_since',json_extract(snapshot,'$.snapshot.resolution.running_since')-10800,'$.snapshot.resolution.deadline',resolution_due-10800),first_response_due-10800,resolution_due-10800,first_response_remaining,resolution_remaining,first_response_state,resolution_state,NULL,NULL,? FROM crm_support_case_sla_events WHERE tenant=? AND case_id=? AND version=1",id,id,request,tenant,sourceCase);
     const original=(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:id})).body.snapshot;
     assert.equal(original?.version,1n);
     assert.ok(original?.firstResponse?.dueAt&&original.firstResponse.dueAt.seconds<BigInt(Math.floor(Date.now()/1000)));
@@ -310,6 +310,27 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB,runSch
     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_case_sla_events WHERE tenant=? AND case_id=? AND kind='escalate'",tenant,id),[{n:1}]);
   }
   for(const rule of automaticRules)await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:pre(1n)});
+  const selectionAccount=randomUUID(),selectionFresh=randomUUID();
+  await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId:selectionAccount,primaryPartyId:partyId,name:"SLA selection account",precondition:pre()});
+  await fixtureRpc(dispatch,c.createCase,admin,{caseId:selectionFresh,partyId,accountId:selectionAccount,subject:"SLA selection not due",description:"",priority:CasePriority.NORMAL,queueId:autoQueue,precondition:pre()});
+  const firstPolicyCase=await historic("SLA selection one",selectionFresh),secondPolicyCase=await historic("SLA selection two",selectionFresh);
+  const policyBase=ruleFor(firstPolicyCase);
+  const policyStart=Date.now()+120000;
+  const policyRule={...policyBase,scheduleAccountId:selectionAccount,scheduleStartMillis:BigInt(policyStart),draftActions:policyBase.draftActions.map(node=>({
+    ...node,escalateSla:{...node.escalateSla,accountId:selectionAccount,policyScope:true,caseId:"",caseVersion:0n,slaVersion:0n}
+  }))};
+  const policyPublished=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...policyRule,precondition:pre()})).body.rule;
+  assert.equal(policyPublished?.draftActions[0]?.escalateSla?.policyScope,true);
+  await runScheduled(120001);await runScheduled(180001);await runScheduled(240001);await runScheduled(240001);
+  const selected=(await runs(policyRule.ruleId)).filter(run=>run.status===AutomationRunStatus.COMMITTED);
+  assert.equal(selected.length,2);
+  assert.deepEqual(new Set(selected.map(run=>run.actionEvidence[0]?.resourceId)),new Set([firstPolicyCase,secondPolicyCase]));
+  for(const id of [firstPolicyCase,secondPolicyCase]){
+    assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId:id})).body.case?.version,2n);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_case_sla_events WHERE tenant=? AND case_id=? AND kind='escalate'",tenant,id),[{n:1}]);
+  }
+  assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId:selectionFresh})).body.case?.version,1n);
+  await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...policyRule,enabled:false,precondition:pre(1n)});
   console.log(JSON.stringify({event:"crm.wave10.c106-p376-sla-owner",result:"PASS",source_sha:sourceSha,original_calendar_policy:true,historical_fixture_inputs:true,actual_scheduler:true,manual_cas_race:true,original_linked_receipts:true,one_escalation_per_case:true,not_due_denied:true,both_clocks:true,all_escalation_targets:true}));
 
   // Calendar revisions must never rewrite existing snapshots. A policy pointing

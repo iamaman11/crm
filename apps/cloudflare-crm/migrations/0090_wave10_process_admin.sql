@@ -3941,18 +3941,26 @@ BEGIN
  OR json_type(n.value,'$.escalate_sla') IS NOT 'object'
  OR json_type(n.value,'$.escalate_sla.account_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.escalate_sla.account_id')))=0
- OR json_type(n.value,'$.escalate_sla.case_id') IS NOT 'text'
+ OR (json_type(n.value,'$.escalate_sla.case_id') IS NOT NULL AND (
+ json_type(n.value,'$.escalate_sla.case_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.escalate_sla.case_id')))=0
+OR json_type(n.value,'$.escalate_sla.case_version') IS NOT 'integer'
+ OR json_extract(n.value,'$.escalate_sla.case_version')<1
+ OR json_type(n.value,'$.escalate_sla.sla_version') IS NOT 'integer'
+ OR json_extract(n.value,'$.escalate_sla.sla_version')<1
+ ))
+ OR (json_type(n.value,'$.escalate_sla.case_id') IS NULL AND (
+ NEW.omit_primary_task<>1 OR json_array_length(NEW.draft_actions_json)<>1
+ OR COALESCE(NEW.conditions_json,'')<>'' 
+ OR json_type(n.value,'$.escalate_sla.case_version') IS NOT NULL
+ OR json_type(n.value,'$.escalate_sla.sla_version') IS NOT NULL))
  OR json_type(n.value,'$.escalate_sla.policy_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.escalate_sla.policy_id')))=0
  OR json_type(n.value,'$.escalate_sla.calendar_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.escalate_sla.calendar_id')))=0
  OR json_type(n.value,'$.escalate_sla.reason') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.escalate_sla.reason')))=0
- OR json_type(n.value,'$.escalate_sla.case_version') IS NOT 'integer'
- OR json_extract(n.value,'$.escalate_sla.case_version')<1
- OR json_type(n.value,'$.escalate_sla.sla_version') IS NOT 'integer'
- OR json_extract(n.value,'$.escalate_sla.sla_version')<1
+
  OR json_type(n.value,'$.escalate_sla.policy_version') IS NOT 'integer'
  OR json_extract(n.value,'$.escalate_sla.policy_version')<1
  OR json_type(n.value,'$.escalate_sla.calendar_version') IS NOT 'integer'
@@ -3989,18 +3997,26 @@ BEGIN
  OR json_type(n.value,'$.escalate_sla') IS NOT 'object'
  OR json_type(n.value,'$.escalate_sla.account_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.escalate_sla.account_id')))=0
- OR json_type(n.value,'$.escalate_sla.case_id') IS NOT 'text'
+ OR (json_type(n.value,'$.escalate_sla.case_id') IS NOT NULL AND (
+ json_type(n.value,'$.escalate_sla.case_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.escalate_sla.case_id')))=0
+OR json_type(n.value,'$.escalate_sla.case_version') IS NOT 'integer'
+ OR json_extract(n.value,'$.escalate_sla.case_version')<1
+ OR json_type(n.value,'$.escalate_sla.sla_version') IS NOT 'integer'
+ OR json_extract(n.value,'$.escalate_sla.sla_version')<1
+ ))
+ OR (json_type(n.value,'$.escalate_sla.case_id') IS NULL AND (
+ NEW.omit_primary_task<>1 OR json_array_length(NEW.draft_actions_json)<>1
+ OR COALESCE(NEW.conditions_json,'')<>'' 
+ OR json_type(n.value,'$.escalate_sla.case_version') IS NOT NULL
+ OR json_type(n.value,'$.escalate_sla.sla_version') IS NOT NULL))
  OR json_type(n.value,'$.escalate_sla.policy_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.escalate_sla.policy_id')))=0
  OR json_type(n.value,'$.escalate_sla.calendar_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.escalate_sla.calendar_id')))=0
  OR json_type(n.value,'$.escalate_sla.reason') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.escalate_sla.reason')))=0
- OR json_type(n.value,'$.escalate_sla.case_version') IS NOT 'integer'
- OR json_extract(n.value,'$.escalate_sla.case_version')<1
- OR json_type(n.value,'$.escalate_sla.sla_version') IS NOT 'integer'
- OR json_extract(n.value,'$.escalate_sla.sla_version')<1
+
  OR json_type(n.value,'$.escalate_sla.policy_version') IS NOT 'integer'
  OR json_extract(n.value,'$.escalate_sla.policy_version')<1
  OR json_type(n.value,'$.escalate_sla.calendar_version') IS NOT 'integer'
@@ -4038,8 +4054,21 @@ BEGIN
  OR json_extract(v.state,'$.trigger') IS NOT 'schedule_due'
  OR json_type(i.value,'$.id') IS NOT 'text' OR json_extract(i.value,'$.id') IN ('',NEW.task_id)
  OR (SELECT COUNT(*) FROM json_each(NEW.graph_task_intents_json) j WHERE json_extract(j.value,'$.id')=json_extract(i.value,'$.id'))<>1
- OR json_extract(i.value,'$.resource_id') IS NOT json_extract(n.value,'$.escalate_sla.case_id')
- OR json_extract(i.value,'$.expected_resource_version') IS NOT json_extract(n.value,'$.escalate_sla.case_version')
+ OR json_extract(i.value,'$.resource_id') IS NOT json_extract(i.value,'$.escalate_sla.case_id')
+ OR json_extract(i.value,'$.expected_resource_version') IS NOT json_extract(i.value,'$.escalate_sla.case_version')
+ OR (json_type(n.value,'$.escalate_sla.case_id') IS NOT NULL AND (
+ json_extract(i.value,'$.resource_id') IS NOT json_extract(n.value,'$.escalate_sla.case_id')
+ OR json_extract(i.value,'$.expected_resource_version') IS NOT json_extract(n.value,'$.escalate_sla.case_version')))
+ OR (json_type(n.value,'$.escalate_sla.case_id') IS NULL AND NOT EXISTS(
+ SELECT 1 FROM crm_support_cases c JOIN crm_support_case_sla_current s ON s.tenant=c.tenant AND s.case_id=c.id
+ WHERE c.tenant=NEW.tenant AND c.id=json_extract(i.value,'$.resource_id')
+ AND c.account_id=json_extract(i.value,'$.account_id') AND c.status<>'resolved'
+ AND c.version=json_extract(i.value,'$.expected_resource_version')
+ AND s.version=json_extract(i.value,'$.escalate_sla.sla_version')
+ AND s.policy_id=json_extract(n.value,'$.escalate_sla.policy_id')
+ AND s.policy_version=json_extract(n.value,'$.escalate_sla.policy_version')
+ AND s.calendar_id=json_extract(n.value,'$.escalate_sla.calendar_id')
+ AND s.calendar_version=json_extract(n.value,'$.escalate_sla.calendar_version')))
  OR json_extract(i.value,'$.account_id') IS NOT json_extract(NEW.task_intent,'$.account_id')
  OR json_extract(i.value,'$.account_id') IS NOT json_extract(n.value,'$.escalate_sla.account_id')
  OR json_extract(i.value,'$.deal_id') IS NOT NULL OR json_extract(i.value,'$.subject') IS NOT 'EscalateSla'
@@ -4055,12 +4084,14 @@ BEGIN
  AND json_extract(n.value,'$.kind')='escalate_sla' AND (
  json_type(i.value,'$.escalate_sla') IS NOT 'object'
  OR json_extract(i.value,'$.escalate_sla.account_id') IS NOT json_extract(n.value,'$.escalate_sla.account_id')
- OR json_extract(i.value,'$.escalate_sla.case_id') IS NOT json_extract(n.value,'$.escalate_sla.case_id')
+ OR (json_type(n.value,'$.escalate_sla.case_id') IS NOT NULL AND
+ json_extract(i.value,'$.escalate_sla.case_id') IS NOT json_extract(n.value,'$.escalate_sla.case_id'))
  OR json_extract(i.value,'$.escalate_sla.policy_id') IS NOT json_extract(n.value,'$.escalate_sla.policy_id')
  OR json_extract(i.value,'$.escalate_sla.calendar_id') IS NOT json_extract(n.value,'$.escalate_sla.calendar_id')
  OR json_extract(i.value,'$.escalate_sla.reason') IS NOT json_extract(n.value,'$.escalate_sla.reason')
- OR json_extract(i.value,'$.escalate_sla.case_version') IS NOT json_extract(n.value,'$.escalate_sla.case_version')
- OR json_extract(i.value,'$.escalate_sla.sla_version') IS NOT json_extract(n.value,'$.escalate_sla.sla_version')
+ OR (json_type(n.value,'$.escalate_sla.case_id') IS NOT NULL AND (
+ json_extract(i.value,'$.escalate_sla.case_version') IS NOT json_extract(n.value,'$.escalate_sla.case_version')
+ OR json_extract(i.value,'$.escalate_sla.sla_version') IS NOT json_extract(n.value,'$.escalate_sla.sla_version')))
  OR json_extract(i.value,'$.escalate_sla.policy_version') IS NOT json_extract(n.value,'$.escalate_sla.policy_version')
  OR json_extract(i.value,'$.escalate_sla.calendar_version') IS NOT json_extract(n.value,'$.escalate_sla.calendar_version')
  OR json_extract(i.value,'$.escalate_sla.clock') IS NOT json_extract(n.value,'$.escalate_sla.clock')

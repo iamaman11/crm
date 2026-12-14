@@ -980,6 +980,8 @@ message AutomationEscalateSla {
   optional string queue_id = 11;
   optional string assignee_identity = 12;
   string reason = 13;
+  // Rule-only selection. Executable actions always pin exact case fields.
+  bool policy_scope = 14;
 }
 // The rule pins the template edition; each scheduled occurrence pins a live Project revision.
 message AutomationApplyProjectTemplate {
