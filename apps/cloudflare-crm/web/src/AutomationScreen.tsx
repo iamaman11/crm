@@ -6,8 +6,8 @@ import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse,Workspa
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,newId,dateMillisText} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
-import {taskHref} from "./routes";
-import type {AutomationRunSelection} from "./routes";
+import {taskHref,dealHref} from "./routes";
+import type {AutomationRunSelection,QuoteReviewSelection} from "./routes";
 import {allMembers,humanMember} from "./memberCatalog";
 import {allTeams} from "./teamCatalog";
 import {AccountPicker} from "./Pickers";
@@ -18,6 +18,9 @@ import {downloadCsv} from "./downloadCsv";
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Согласовать коммерческое предложение":["Approve quote","Zatwierdź ofertę"],
+  "Вернуться к предложению":["Back to quote","Wróć do oferty"],
+  "Настройка согласования предложения":["Quote approval setup","Konfiguracja zatwierdzania oferty"],
+  "Выбранная редакция заполнена из карточки. Укажите согласующих и время запуска, затем опубликуйте правило.":["The selected revision is filled from the quote. Choose approvers and a start time, then publish the rule.","Wybrana rewizja została pobrana z karty oferty. Wybierz zatwierdzających i czas uruchomienia, następnie opublikuj regułę."],
   "ID предложения":["Quote ID","ID oferty"],
   "Редакция предложения":["Quote revision","Rewizja oferty"],
   "Версия предложения":["Quote version","Wersja oferty"],
@@ -1960,6 +1963,17 @@ function nodeApprovalDraft(policy?:AutomationRule["approvalPolicy"]):NodeApprova
 
 const actionGraphDraft=(rule:AutomationRule)=>rule.draftActions.map(node=>({kind:node.kind===AutomationActionKind.UNSPECIFIED?AutomationActionKind.CREATE_TASK:node.kind,key:node.key,dependencies:node.dependsOn.join(", "),subject:node.subject,targetActionKey:node.existingTask?"@existing-task":node.targetActionKey,existingTaskId:node.existingTask?.taskId??"",existingTaskVersion:node.existingTask?.version.toString()??"",advancePipeline:node.advanceStage?.pipelineId??"",advanceStage:node.advanceStage?.stageId??"",advanceReason:node.advanceStage?.transitionReasonCode??"",advanceChecklistVersion:node.advanceStage?.exitChecklistCatalogVersion.toString()??"0",advanceChecklistItems:node.advanceStage?.completedExitItemIds.join(", ")??"",cadenceId:node.enrollCadence?.cadenceId??"",cadenceVersion:node.enrollCadence?.cadenceVersion.toString()??"1",cadenceAccount:node.enrollCadence?.accountId??"",cadenceParty:node.enrollCadence?.partyId??"",cadenceContact:node.enrollCadence?.contactPointId??"",cadenceAssignee:node.enrollCadence?.assigneeIdentity??"",cadenceTimezone:node.enrollCadence?.timezone??"UTC",cadenceRiskId:node.enrollCadence?.riskPlaybook?.playbookId??"",cadenceRiskVersion:node.enrollCadence?.riskPlaybook?.playbookVersion.toString()??"1",projectAccount:node.applyProjectTemplate?.accountId??"",projectId:node.applyProjectTemplate?.projectId??"",projectTemplate:node.applyProjectTemplate?.templateId??"",projectTemplateVersion:node.applyProjectTemplate?.templateVersion.toString()??"1",quoteId:node.approveQuote?.quoteId??"",quoteRevision:node.approveQuote?.quoteRevision.toString()??"1",quoteVersion:node.approveQuote?.quoteVersion.toString()??"2",slaPolicyScope:node.escalateSla?.policyScope??false,slaAccount:node.escalateSla?.accountId??"",slaCase:node.escalateSla?.caseId??"",slaCaseVersion:node.escalateSla?.caseVersion.toString()??"1",slaVersion:node.escalateSla?.slaVersion.toString()??"1",slaPolicy:node.escalateSla?.policyId??"",slaPolicyVersion:node.escalateSla?.policyVersion.toString()??"1",slaCalendar:node.escalateSla?.calendarId??"",slaCalendarVersion:node.escalateSla?.calendarVersion.toString()??"1",slaReason:node.escalateSla?.reason??"",slaClock:node.escalateSla?.clock??AutomationSlaClock.FIRST_RESPONSE,slaPriority:node.escalateSla?.priority??CasePriority.URGENT,slaQueue:node.escalateSla?.queueId??"",slaAssignee:node.escalateSla?.assigneeIdentity??"",slaTarget:node.escalateSla?.queueId?"queue":node.escalateSla?.assigneeIdentity?"assignee":"priority",descriptionPatch:node.descriptionPatch,clearDue:node.clearDue,priority:node.priority,due:node.dueAfterSeconds.toString(),reminder:node.reminderAfterSeconds?.toString()??"",owner:node.ownerTeamId?"team:"+node.ownerTeamId:node.assigneeEmail,waitForCompletion:node.waitForCompletion,completionJoinAny:node.completionJoinAny,startAfter:node.startAfterSeconds.toString(),retry:node.retryDelaySeconds.toString(),attempts:node.retryAttemptLimit.toString(),approval:nodeApprovalDraft(node.approvalPolicy)}));
 
+// Shared editor defaults; routing never publishes a rule.
+function emptyActionDraft(omitPrimaryTask:boolean):ReturnType<typeof actionGraphDraft>[number] {
+  return {kind:AutomationActionKind.CREATE_TASK,key:"",dependencies:omitPrimaryTask?"":"primary",subject:"",targetActionKey:"",existingTaskId:"",existingTaskVersion:"",advancePipeline:"",advanceStage:"",advanceReason:"",advanceChecklistVersion:"0",advanceChecklistItems:"",cadenceId:"",cadenceVersion:"1",cadenceAccount:"",cadenceParty:"",cadenceContact:"",cadenceAssignee:"",cadenceTimezone:"UTC",cadenceRiskId:"",cadenceRiskVersion:"1",projectAccount:"",projectId:"",projectTemplate:"",projectTemplateVersion:"1",quoteId:"",quoteRevision:"1",quoteVersion:"2",slaPolicyScope:false,slaAccount:"",slaCase:"",slaCaseVersion:"1",slaVersion:"1",slaPolicy:"",slaPolicyVersion:"1",slaCalendar:"",slaCalendarVersion:"1",slaReason:"",slaClock:AutomationSlaClock.FIRST_RESPONSE,slaPriority:CasePriority.URGENT,slaQueue:"",slaAssignee:"",slaTarget:"priority",descriptionPatch:undefined,clearDue:false,priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",retry:"0",attempts:"0",owner:"",waitForCompletion:false,completionJoinAny:false,startAfter:"0",approval:nodeApprovalDraft()};
+}
+function quoteActionDraft(selection:QuoteReviewSelection):ReturnType<typeof actionGraphDraft>[number] {
+  const draft=emptyActionDraft(true);
+  return {...draft,kind:AutomationActionKind.APPROVE_QUOTE,key:"approve-quote",
+    quoteId:selection.quoteId,quoteRevision:selection.quoteRevision.toString(),quoteVersion:selection.quoteVersion.toString(),
+    approval:{...draft.approval,mode:AutomationApprovalMode.SINGLE}};
+}
+
 // The existing Task owner provides names, account scope and the exact revision.
 function ExistingTaskPicker({accountId,taskId,version,disabled,locale,onSelect,onRefresh}:{
   accountId:string;taskId:string;version:string;disabled:boolean;locale:string;
@@ -2015,7 +2029,7 @@ function ExistingTaskPicker({accountId,taskId,version,disabled,locale,onSelect,o
   </div>;
 }
 
-export function AutomationScreen({initialRuleId="",initialInteractionId="",initialScheduleAccountId="",locale="ru-RU",initialHistoryView="",workspace,initialRun}:{initialRuleId?:string;initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string;initialHistoryView?:string;workspace?:WorkspaceSettings|undefined;initialRun?:AutomationRunSelection}) {
+export function AutomationScreen({initialRuleId="",initialInteractionId="",initialScheduleAccountId="",locale="ru-RU",initialHistoryView="",workspace,initialRun,initialQuoteReview}:{initialRuleId?:string;initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string;initialHistoryView?:string;workspace?:WorkspaceSettings|undefined;initialRun?:AutomationRunSelection;initialQuoteReview?:QuoteReviewSelection}) {
   const processTextLabel=workspace?.values?.processTextField??"";
   const processTextMaxLength=workspace?.values?.processTextMaxLength??240;
   const processNumberLabel=workspace?.values?.processNumberField??"";
@@ -2034,12 +2048,12 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
   const validationGeneration=useRef(0);
   const [draftId,setDraftId]=useState<string>(newId);
   const [draftVersion,setDraftVersion]=useState<bigint>();
-  const [draftActions,setDraftActions]=useState<{kind:AutomationActionKind;key:string;dependencies:string;subject:string;targetActionKey:string;existingTaskId:string;existingTaskVersion:string;advancePipeline:string;advanceStage:string;advanceReason:string;advanceChecklistVersion:string;advanceChecklistItems:string;cadenceId:string;cadenceVersion:string;cadenceAccount:string;cadenceParty:string;cadenceContact:string;cadenceAssignee:string;cadenceTimezone:string;cadenceRiskId:string;cadenceRiskVersion:string;projectAccount:string;projectId:string;projectTemplate:string;projectTemplateVersion:string;quoteId:string;quoteRevision:string;quoteVersion:string;slaPolicyScope:boolean;slaAccount:string;slaCase:string;slaCaseVersion:string;slaVersion:string;slaPolicy:string;slaPolicyVersion:string;slaCalendar:string;slaCalendarVersion:string;slaReason:string;slaClock:AutomationSlaClock;slaPriority:CasePriority;slaQueue:string;slaAssignee:string;slaTarget:string;descriptionPatch:string|undefined;clearDue:boolean;priority:TaskPriority;due:string;reminder:string;retry:string;attempts:string;owner:string;waitForCompletion:boolean;completionJoinAny:boolean;startAfter:string;approval:NodeApprovalDraft}[]>([]);
+  const [draftActions,setDraftActions]=useState<ReturnType<typeof actionGraphDraft>>(()=>initialQuoteReview?[quoteActionDraft(initialQuoteReview)]:[]);
   const [draftCursor,setDraftCursor]=useState("");
   const [draftSearch,setDraftSearch]=useState("");
   const [draftBaseState,setDraftBaseState]=useState(AutomationDraftBaseState.UNSPECIFIED);
-  const [subject,setSubject]=useState("");
-  const [omitPrimaryTask,setOmitPrimaryTask]=useState(false);
+  const [subject,setSubject]=useState(initialQuoteReview?tr("Настройка согласования предложения"):"");
+  const [omitPrimaryTask,setOmitPrimaryTask]=useState(!!initialQuoteReview);
   const [processTextValue,setProcessTextValue]=useState("");
   const [processNumber,setProcessNumber]=useState("");
   const [actionSource,setActionSource]=useState<ActionSource>();
@@ -2255,7 +2269,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
     recoveryMutation.busy||recoveryMutation.pending;
   const addDraftAction=()=>{
     if(pending||actionSource)return;
-    setDraftActions(old=>old.length>=15?old:[...old,{kind:AutomationActionKind.CREATE_TASK,key:"",dependencies:omitPrimaryTask?"":"primary",subject:"",targetActionKey:"",existingTaskId:"",existingTaskVersion:"",advancePipeline:"",advanceStage:"",advanceReason:"",advanceChecklistVersion:"0",advanceChecklistItems:"",cadenceId:"",cadenceVersion:"1",cadenceAccount:"",cadenceParty:"",cadenceContact:"",cadenceAssignee:"",cadenceTimezone:"UTC",cadenceRiskId:"",cadenceRiskVersion:"1",projectAccount:"",projectId:"",projectTemplate:"",projectTemplateVersion:"1",quoteId:"",quoteRevision:"1",quoteVersion:"2",slaPolicyScope:false,slaAccount:"",slaCase:"",slaCaseVersion:"1",slaVersion:"1",slaPolicy:"",slaPolicyVersion:"1",slaCalendar:"",slaCalendarVersion:"1",slaReason:"",slaClock:AutomationSlaClock.FIRST_RESPONSE,slaPriority:CasePriority.URGENT,slaQueue:"",slaAssignee:"",slaTarget:"priority",descriptionPatch:undefined,clearDue:false,priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",retry:"0",attempts:"0",owner:"",waitForCompletion:false,completionJoinAny:false,startAfter:"0",approval:nodeApprovalDraft()}]);
+    setDraftActions(old=>old.length>=15?old:[...old,emptyActionDraft(omitPrimaryTask)]);
     changedRule();
   };
   const changeDraftLink=(key:string,index:number,connect:boolean)=>{
@@ -2298,6 +2312,11 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
       description={tr("Настройте, когда создавать задачу, кому её назначить и нужно ли согласование. Автоматические правила работают даже при закрытом CRM.")}/>
     <p>{tr("Автоматические правила проверяются каждые пять минут. Решения, попытки, отмены и результаты видны в истории запусков.")}</p>
     <QueryNotice query={me}/>
+    {initialQuoteReview&&<section aria-label={tr("Настройка согласования предложения")}>
+      <p>{initialQuoteReview.quoteId} · {tr("Редакция предложения")} {initialQuoteReview.quoteRevision.toString()} · v{initialQuoteReview.quoteVersion.toString()}</p>
+      <p>{tr("Выбранная редакция заполнена из карточки. Укажите согласующих и время запуска, затем опубликуйте правило.")}</p>
+      <a href={dealHref(initialQuoteReview.dealId,initialQuoteReview.quoteId)}>{tr("Вернуться к предложению")}</a>
+    </section>}
     <section aria-label={tr("Правила автоматизации")}>
       <h2>{tr("Правила")}</h2>
       {initialRuleId&&<p>{tr("Текущая версия выбранного правила")}: {initialRuleId} · <a href="#automation">{tr("Все правила")}</a></p>}

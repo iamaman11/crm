@@ -16,7 +16,7 @@ import {AccountPicker,AccountPageName} from "./Pickers";
 import {SearchField} from "./SearchField";
 import {DealActions,DealContactPicker,DealDetails,dealStatusText,forecastCategoryText,probabilitySourceText} from "./DealRecord";
 import {inputDate,parseDate} from "./calendarInput";
-import {dealHref,salesViewHref,salesPipelineHref,documentsHref} from "./routes";
+import {dealHref,salesViewHref,salesPipelineHref,documentsHref,automationRuleHref,quoteReviewHref} from "./routes";
 import {navigateTo} from "./navigation";
 import {minorUnits,decimalUnits,decimalDisplay,moneyText,basisPoints,percent,percentText,weightedMoneyText} from "./money";
 import {allPipelines} from "./salesPipelineCatalog";
@@ -1718,6 +1718,7 @@ function QuotePanel({dealId,initialQuoteId,choices}:{dealId:string;initialQuoteI
     }catch(error){mutation.reportError(error);}
   }
   const actions=detail.stale?undefined:q?.actions;
+  const quoteAccount=q?.calculation?.lines[0]?.customerAccountId;
   return <section aria-label="Коммерческие предложения">
     <h2>Коммерческие предложения</h2>
     <QueryNotice query={quotes}/>
@@ -1882,6 +1883,10 @@ function QuotePanel({dealId,initialQuoteId,choices}:{dealId:string;initialQuoteI
     {q&&<div>
       <h3>Предложение {q.quoteId}</h3>
       <QuoteSnapshot quote={q}/>
+      {q.automationReviewRuleId?<p>Согласование через автоматизацию: <a href={automationRuleHref(q.automationReviewRuleId)}>Открыть правило согласования</a></p>:
+        canWrite&&!detail.stale&&q.effectiveStatus===QuoteStatus.SUBMITTED&&quoteAccount&&<p>
+          <a href={quoteReviewHref({accountId:quoteAccount,dealId:q.dealId,quoteId:q.quoteId,quoteRevision:q.revision,quoteVersion:q.version})}>Настроить процесс согласования предложения</a>
+        </p>}
       {canWrite&&<QuoteGrantPanel key={q.quoteId} quote={q} choices={choices}/>}
       {actions?.revise&&<Button disabled={blocked} onClick={()=>edit("revise")}>Создать редакцию</Button>}{" "}
       {actions?.submit&&<Button disabled={blocked} onClick={()=>void transition("submit")}>Отправить на согласование</Button>}{" "}

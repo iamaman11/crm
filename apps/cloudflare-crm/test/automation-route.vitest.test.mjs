@@ -1,5 +1,5 @@
 import {expect,it} from "vitest";
-import {automationHref,automationRunHref,customerSuccessHref,scheduledTasksHref,workdayHref,parseRoute} from "../web/src/routes.ts";
+import {automationHref,automationRunHref,automationRuleHref,quoteReviewHref,customerSuccessHref,scheduledTasksHref,workdayHref,parseRoute} from "../web/src/routes.ts";
 
 it("deep-links the original Interaction to the existing typed automation projection",()=>{
   const id="interaction-typed-123";
@@ -48,4 +48,20 @@ it("preserves exact supervisor source selections and rejects mixed or malformed 
     "#customer-success?renewalId=renewal-2","#customer-success?accountId=a&renewalId=b&renewalId=c",
     "#workday?view=exceptions&scope=mine","#workday?view=exceptions&view=exceptions"
   ]) expect(parseRoute(hash,[])).toMatchObject({kind:"not-found"});
+});
+
+it("round-trips an exact Quote review selection without granting authority or mixing contexts",()=>{
+  const selection={accountId:"account-1",dealId:"deal-1",quoteId:"quote-1",quoteRevision:2n,quoteVersion:5n};
+  const route=quoteReviewHref(selection);
+  expect(parseRoute(route,[])).toMatchObject({kind:"section",screen:"automation",accountId:selection.accountId,quoteReviewSelection:selection});
+  expect(parseRoute(automationRuleHref("rule-1"),[])).toMatchObject({kind:"section",screen:"automation",automationRuleId:"rule-1"});
+  for(const hash of [
+    route+"&ruleId=other",route+"&quoteId=second",route+"&sourceId=other",route+"&interactionId=other",
+    route.replace("quoteVersion=5","quoteVersion=1"),
+    route.replace("quoteRevision=2","quoteRevision=0"),
+    route.replace("quoteVersion=5","quoteVersion=9223372036854775807"),
+    route.replace("quoteId=quote-1","quoteId=%00"),
+    route.replace("dealId=deal-1","dealId=.."),
+    route.replace("&accountId=account-1","").replace("?accountId=account-1&","?")
+  ])expect(parseRoute(hash,[])).toMatchObject({kind:"not-found"});
 });

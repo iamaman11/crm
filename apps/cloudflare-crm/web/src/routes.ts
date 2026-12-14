@@ -41,6 +41,7 @@ export type SearchSource=typeof searchSources[number];
 export type PhoneSelection={sourceId:string;threadId:string;recordId:string;manage:boolean};
 export type WebChatSelection={sourceId:string;threadId:string;entryId:string;manage:boolean};
 export type AutomationRunSelection={ruleId:string;sourceId:string;sourceType:AutomationTrigger;ruleVersion:bigint};
+export type QuoteReviewSelection={accountId:string;dealId:string;quoteId:string;quoteRevision:bigint;quoteVersion:bigint};
 export type ExternalCalendarSelection={sourceId:string;eventId:string};
 export type EmailSelection={accountId:string;draftId:string;manage:boolean;observationId?:string};
 export type KnowledgeSelection={articleId:string;locale:string;revisionId:string};
@@ -90,7 +91,7 @@ export type Route =
   | {kind:"buyer-document";deliveryId:string;documentVersion:bigint}
   | {kind:"partner-portal";grantId:string;grantVersion:bigint}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string;typos?:boolean}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;automationRuleId?:string;automationSelection?:AutomationRunSelection;renewalId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;serviceFilters?:ServiceFilters;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;catalogSelection?:CatalogSelection;orderId?:string;contractId?:string;economicsSelection?:EconomicsSelection;serviceReportSelection?:ServiceReportSelection;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;automationRuleId?:string;automationSelection?:AutomationRunSelection;quoteReviewSelection?:QuoteReviewSelection;renewalId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;serviceFilters?:ServiceFilters;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;catalogSelection?:CatalogSelection;orderId?:string;contractId?:string;economicsSelection?:EconomicsSelection;serviceReportSelection?:ServiceReportSelection;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
   | {kind:"service-portal";grantId:string;caseId:string}
   | {kind:"not-found";path:string};
 
@@ -285,6 +286,20 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     return {kind:"section",screen:"team",partyId:"",accountId:"",reportId:id};
   }
   if(path==="automation"){
+    // A commercial selection only fills the editor. Rust resolves the exact
+    // submitted revision, account and review authority before publication.
+    if(["quoteId","quoteRevision","quoteVersion","dealId"].some(key=>params.has(key))){
+      const keys=["accountId","dealId","quoteId","quoteRevision","quoteVersion"];
+      const accountId=params.get("accountId")??"",dealId=params.get("dealId")??"",quoteId=params.get("quoteId")??"";
+      const revision=params.get("quoteRevision")??"",version=params.get("quoteVersion")??"";
+      const validId=(id:string)=>validTeamId(id)&&id===id.trim()&&!/\p{Cc}/u.test(id);
+      const validVersion=(value:string)=>/^\d{1,19}$/.test(value)&&BigInt(value)>0n&&BigInt(value)<9223372036854775807n;
+      if([...params.keys()].some(key=>!keys.includes(key))||keys.some(key=>params.getAll(key).length!==1)||
+        ![accountId,dealId,quoteId].every(validId)||!validVersion(revision)||!validVersion(version)||BigInt(version)<BigInt(revision))
+        return {kind:"not-found",path:source};
+      return {kind:"section",screen:"automation",partyId:"",accountId,
+        quoteReviewSelection:{accountId,dealId,quoteId,quoteRevision:BigInt(revision),quoteVersion:BigInt(version)}};
+    }
     // Exact original run selection. No browser authority or new rule is inferred.
     if(["sourceId","sourceType","ruleVersion"].some(key=>params.has(key))){
       const keys=["ruleId","sourceId","sourceType","ruleVersion"];
@@ -566,6 +581,13 @@ export function intelligenceHref(opts:{start?:string;end?:string;pipelineId?:str
 export function automationRunHref(run:AutomationRunSelection):string {
   return "#automation?"+new URLSearchParams({ruleId:run.ruleId,sourceId:run.sourceId,
     sourceType:String(run.sourceType),ruleVersion:run.ruleVersion.toString()}).toString();
+}
+export function automationRuleHref(ruleId:string):string {
+  return "#automation?"+new URLSearchParams({ruleId}).toString();
+}
+export function quoteReviewHref(selection:QuoteReviewSelection):string {
+  return "#automation?"+new URLSearchParams({accountId:selection.accountId,dealId:selection.dealId,
+    quoteId:selection.quoteId,quoteRevision:selection.quoteRevision.toString(),quoteVersion:selection.quoteVersion.toString()}).toString();
 }
 export function automationHref(interactionId:string):string {
   return "#automation?"+new URLSearchParams({interactionId}).toString();

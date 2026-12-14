@@ -1152,6 +1152,21 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
         submitRequest=await clickRpc(author.page,author.section.getByRole("button",{name:"Отправить на согласование",exact:true}),"SubmitQuote");
         await author.section.getByRole("button",{name:new RegExp(quoteId+" · На согласовании")}).waitFor();
         assert.equal(await author.section.getByRole("button",{name:"Согласовать",exact:true}).count(),0);
+        const rulesBefore=await f.sql("SELECT COUNT(*) n FROM crm_activity_automation_rules WHERE tenant=?","tenant-a");
+        await author.section.getByRole("link",{name:"Настроить процесс согласования предложения",exact:true}).click();
+        const editor=author.page.getByRole("form",{name:"Новое правило",exact:true});
+        await editor.getByLabel("ID предложения",{exact:true}).waitFor();
+        assert.equal(await editor.getByLabel("ID предложения",{exact:true}).inputValue(),quoteId);
+        assert.equal(await editor.getByLabel("Редакция предложения",{exact:true}).inputValue(),"1");
+        assert.equal(await editor.getByLabel("Версия предложения",{exact:true}).inputValue(),"2");
+        assert.equal(await editor.getByLabel("Создавать основную задачу",{exact:true}).isChecked(),false);
+        await author.page.reload();
+        await editor.getByLabel("ID предложения",{exact:true}).waitFor();
+        assert.equal(await editor.getByLabel("ID предложения",{exact:true}).inputValue(),quoteId);
+        await author.page.getByRole("link",{name:"Вернуться к предложению",exact:true}).click();
+        await author.section.getByRole("heading",{name:"Предложение "+quoteId,exact:true}).waitFor();
+        assert.deepEqual(await f.sql("SELECT COUNT(*) n FROM crm_activity_automation_rules WHERE tenant=?","tenant-a"),rulesBefore);
+        console.log(JSON.stringify({event:"crm.browser.quote-review-selection",result:"PASS",exactRevision:true,reload:true,returnToQuote:true,zeroWrites:true}));
       } finally {await author.context.close();}
       const reviewer=await open(f.reviewer);
       let approveRequest:string;
