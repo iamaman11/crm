@@ -2441,7 +2441,8 @@ impl AutomationV2Service {
             action_evidence: {
                 use auto_wire::AutomationActionAdmissionOutcome as WireOutcome;
                 use auto_wire::AutomationActionPhase as WirePhase;
-                use automation::{ActionAdmissionOutcome, ActionPhase};
+                use auto_wire::AutomationActionStopReason as WireStopReason;
+                use automation::{ActionAdmissionOutcome, ActionPhase, ActionStopReason};
                 use crm_activities::TaskPriority;
                 use task_wire::TaskPriority as WirePriority;
                 let mut confirmed = std::collections::BTreeSet::new();
@@ -2451,7 +2452,8 @@ impl AutomationV2Service {
                         .depends_on_task_ids
                         .iter()
                         .all(|id| confirmed.contains(id));
-                    let phase = match row.action_phase(&action, dependencies_confirmed)? {
+                    let action_phase = row.action_phase(&action, dependencies_confirmed)?;
+                    let phase = match action_phase {
                         ActionPhase::Waiting => WirePhase::AUTOMATION_ACTION_PHASE_WAITING,
                         ActionPhase::WaitingDependency => {
                             WirePhase::AUTOMATION_ACTION_PHASE_WAITING_DEPENDENCY
@@ -2462,7 +2464,36 @@ impl AutomationV2Service {
                             WirePhase::AUTOMATION_ACTION_PHASE_RECONCILE_RECEIPT
                         }
                         ActionPhase::Confirmed => WirePhase::AUTOMATION_ACTION_PHASE_CONFIRMED,
-                        ActionPhase::Stopped => WirePhase::AUTOMATION_ACTION_PHASE_STOPPED,
+                        ActionPhase::Stopped(_) => WirePhase::AUTOMATION_ACTION_PHASE_STOPPED,
+                    };
+                    let stop_reason = match action_phase {
+                        ActionPhase::Stopped(reason) => match reason {
+                            ActionStopReason::OwnerRejected => {
+                                WireStopReason::AUTOMATION_ACTION_STOP_REASON_OWNER_REJECTED
+                            }
+                            ActionStopReason::ApprovalTerminal => {
+                                WireStopReason::AUTOMATION_ACTION_STOP_REASON_APPROVAL_TERMINAL
+                            }
+                            ActionStopReason::RunCancelled => {
+                                WireStopReason::AUTOMATION_ACTION_STOP_REASON_RUN_CANCELLED
+                            }
+                            ActionStopReason::RunFailed => {
+                                WireStopReason::AUTOMATION_ACTION_STOP_REASON_RUN_FAILED
+                            }
+                            ActionStopReason::RunBudgetExhausted => {
+                                WireStopReason::AUTOMATION_ACTION_STOP_REASON_RUN_BUDGET_EXHAUSTED
+                            }
+                            ActionStopReason::RuleSuperseded => {
+                                WireStopReason::AUTOMATION_ACTION_STOP_REASON_RULE_SUPERSEDED
+                            }
+                            ActionStopReason::SourceStale => {
+                                WireStopReason::AUTOMATION_ACTION_STOP_REASON_SOURCE_STALE
+                            }
+                            ActionStopReason::ActionBudgetExhausted => {
+                                WireStopReason::AUTOMATION_ACTION_STOP_REASON_ACTION_BUDGET_EXHAUSTED
+                            }
+                        },
+                        _ => WireStopReason::AUTOMATION_ACTION_STOP_REASON_UNSPECIFIED,
                     };
                     if phase == WirePhase::AUTOMATION_ACTION_PHASE_CONFIRMED {
                         confirmed.insert(action.effect_key.clone());
@@ -2568,6 +2599,7 @@ impl AutomationV2Service {
                         receipt_observed: action.receipt_request_id.is_some(),
                         confirmed_request_id: action.confirmed_request_id.unwrap_or_default(),
                         phase: phase.into(),
+                        stop_reason: stop_reason.into(),
                         admissions,
                         ..Default::default()
                     });

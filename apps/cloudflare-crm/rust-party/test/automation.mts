@@ -4,7 +4,7 @@ import {create,fromJsonString,toJsonString} from "@bufbuild/protobuf";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import {CustomerDataOperationsSourceService,CustomerDataOperationsService,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,ImportJobStatus} from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import type { ImportJob } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
-import { AutomationActionAdmissionOutcome, AutomationApprovalGateStatus, AutomationRunDisposition, AutomationConditionField, AutomationConditionOperator, AutomationConditionOutcome, AutomationRunStatus, AutomationService, AutomationTrigger, AutomationRuleLifecycle, AutomationDraftBaseState, AutomationMigrationProfileSchema } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import { AutomationActionAdmissionOutcome, AutomationActionStopReason, AutomationApprovalGateStatus, AutomationRunDisposition, AutomationConditionField, AutomationConditionOperator, AutomationConditionOutcome, AutomationRunStatus, AutomationService, AutomationTrigger, AutomationRuleLifecycle, AutomationDraftBaseState, AutomationMigrationProfileSchema } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService, TaskPriority, TaskStatus } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealEventKind, DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
@@ -3451,6 +3451,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      finally{await sql("DROP TRIGGER fixture_fail_independent_exhaustion");}
      const partial=(await read()).body.run;assert.ok(partial);
      assert.deepEqual(partial.actionEvidence.map(node=>node.phase),[5,6,1,2,2]);
+     assert.equal(partial.actionEvidence[1]?.stopReason,AutomationActionStopReason.ACTION_BUDGET_EXHAUSTED);
+     assert.equal(partial.actionEvidence[2]?.stopReason,AutomationActionStopReason.UNSPECIFIED);
      assert.deepEqual(partial.actionEvidence.map(node=>node.attemptCount),[1n,1n,1n,0n,0n]);
      assert.equal((await stopped()).body.summary?.total,0n);
      await awaitGraphRetry(ruleId);
@@ -3461,6 +3463,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal(final.attemptCount,2n);
      assert.deepEqual(final.actionEvidence.map(node=>node.attemptCount),[1n,1n,2n,1n,0n]);
      assert.deepEqual(final.actionEvidence.map(node=>Boolean(node.confirmedRequestId)),[true,false,true,true,false]);
+     assert.equal(final.actionEvidence[1]?.stopReason,AutomationActionStopReason.ACTION_BUDGET_EXHAUSTED);
+     assert.equal(final.actionEvidence[4]?.stopReason,AutomationActionStopReason.RUN_BUDGET_EXHAUSTED);
+     assert.equal(final.actionEvidence[3]?.stopReason,AutomationActionStopReason.UNSPECIFIED);
      assert.equal(final.actionEvidence[0]?.confirmedRequestId,partial.actionEvidence[0]?.confirmedRequestId);
      assert.deepEqual(final.actionEvidence[1]?.admissions,partial.actionEvidence[1]?.admissions);
      assert.equal((await stopped()).body.summary?.total,1n);

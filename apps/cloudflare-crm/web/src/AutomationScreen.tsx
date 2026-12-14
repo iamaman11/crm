@@ -1,5 +1,5 @@
 import {useCallback,useRef,useState} from "react";
-import {exportAutomationProfile,parseAutomationProfile,AutomationServiceScope,AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationActionAdmissionOutcome,AutomationStepKind,AutomationTrigger,AutomationRuleLifecycle,AutomationDraftBaseState,AutomationCalendarFrequency,MemberRole,
+import {exportAutomationProfile,parseAutomationProfile,AutomationServiceScope,AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationActionStopReason,AutomationActionAdmissionOutcome,AutomationStepKind,AutomationTrigger,AutomationRuleLifecycle,AutomationDraftBaseState,AutomationCalendarFrequency,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
   AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility,TaskPriority,TaskStatus} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
@@ -16,6 +16,14 @@ import {downloadCsv} from "./downloadCsv";
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Причина остановки действия":["Action stop reason","Przyczyna zatrzymania działania"],
+  "Владелец отклонил действие":["Owner rejected action","Właściciel odrzucił działanie"],
+  "Согласование завершено без допуска":["Approval ended without admission","Zatwierdzanie zakończone bez dopuszczenia"],
+  "Запуск остановлен после ошибки":["Run stopped after failure","Uruchomienie zatrzymane po błędzie"],
+  "Исчерпан бюджет запуска":["Run budget exhausted","Wyczerpano budżet uruchomienia"],
+  "Версия правила заменена":["Rule revision superseded","Wersja reguły zastąpiona"],
+  "Источник устарел":["Source stale","Źródło nieaktualne"],
+  "Исчерпан бюджет действия":["Action budget exhausted","Wyczerpano budżet działania"],
   "Время до подтверждения (мс)":["Time to confirmation (ms)","Czas do potwierdzenia (ms)"],
   "Не измерено":["Not measured","Nie zmierzono"],
   "Денежные затраты":["Monetary costs","Koszty pieniężne"],
@@ -3151,6 +3159,17 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
                 [AutomationActionPhase.STOPPED]:"Исполнение остановлено",
                 [AutomationActionPhase.UNSPECIFIED]:"Состояние неизвестно",
               } satisfies Record<AutomationActionPhase,string>)[action.phase]??"Состояние неизвестно")}</p>
+              {action.stopReason!==AutomationActionStopReason.UNSPECIFIED&&<p>{tr("Причина остановки действия")}: {tr(({
+                [AutomationActionStopReason.UNSPECIFIED]:"Состояние неизвестно",
+                [AutomationActionStopReason.OWNER_REJECTED]:"Владелец отклонил действие",
+                [AutomationActionStopReason.APPROVAL_TERMINAL]:"Согласование завершено без допуска",
+                [AutomationActionStopReason.RUN_CANCELLED]:"Запуск отменён",
+                [AutomationActionStopReason.RUN_FAILED]:"Запуск остановлен после ошибки",
+                [AutomationActionStopReason.RUN_BUDGET_EXHAUSTED]:"Исчерпан бюджет запуска",
+                [AutomationActionStopReason.RULE_SUPERSEDED]:"Версия правила заменена",
+                [AutomationActionStopReason.SOURCE_STALE]:"Источник устарел",
+                [AutomationActionStopReason.ACTION_BUDGET_EXHAUSTED]:"Исчерпан бюджет действия",
+              } satisfies Record<AutomationActionStopReason,string>)[action.stopReason]??"Состояние неизвестно")}</p>}
               {action.actionApprovalGate?(()=>{
                 const own=action.actionApprovalGate;
                 const canVote=isAdmin&&humanMember(email)&&own.status===AutomationApprovalGateStatus.WAITING_APPROVAL&&(

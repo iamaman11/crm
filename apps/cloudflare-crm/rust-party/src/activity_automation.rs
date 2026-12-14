@@ -370,7 +370,19 @@ pub(super) enum ActionPhase {
     Admitted,
     ReconcileReceipt,
     Confirmed,
-    Stopped,
+    Stopped(ActionStopReason),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ActionStopReason {
+    OwnerRejected,
+    ApprovalTerminal,
+    RunCancelled,
+    RunFailed,
+    RunBudgetExhausted,
+    RuleSuperseded,
+    SourceStale,
+    ActionBudgetExhausted,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -775,18 +787,29 @@ impl RunRow {
             return Ok(ActionPhase::ReconcileReceipt);
         }
         let disposition = self.disposition()?;
-        if action.rejected() || action.approval_terminal() {
-            return Ok(ActionPhase::Stopped);
+        if action.rejected() {
+            return Ok(ActionPhase::Stopped(ActionStopReason::OwnerRejected));
         }
-        if matches!(
-            disposition,
-            RunDisposition::Cancelled
-                | RunDisposition::Failed
-                | RunDisposition::AttemptsExhausted
-                | RunDisposition::RuleSuperseded
-                | RunDisposition::SourceStale
-        ) {
-            return Ok(ActionPhase::Stopped);
+        if action.approval_terminal() {
+            return Ok(ActionPhase::Stopped(ActionStopReason::ApprovalTerminal));
+        }
+        let run_stop = match disposition {
+            RunDisposition::Cancelled => Some(ActionStopReason::RunCancelled),
+            RunDisposition::Failed => Some(ActionStopReason::RunFailed),
+            RunDisposition::AttemptsExhausted => Some(ActionStopReason::RunBudgetExhausted),
+            RunDisposition::RuleSuperseded => Some(ActionStopReason::RuleSuperseded),
+            RunDisposition::SourceStale => Some(ActionStopReason::SourceStale),
+            _ => None,
+        };
+        if let Some(reason) = run_stop {
+            // Distinguish the effect that exhausted its own budget from
+            // other effects stopped by the coordination disposition.
+            if reason == ActionStopReason::RunBudgetExhausted
+                && action.effect_attempt_count >= action.attempt_limit
+            {
+                return Ok(ActionPhase::Stopped(ActionStopReason::ActionBudgetExhausted));
+            }
+            return Ok(ActionPhase::Stopped(reason));
         }
         if self.graph_task_intents_json != "[]"
             && action.effect_attempt_count >= action.attempt_limit
@@ -796,7 +819,7 @@ impl RunRow {
                         && admission.outcome == ActionAdmissionOutcome::InFlight
                 }))
         {
-            return Ok(ActionPhase::Stopped);
+            return Ok(ActionPhase::Stopped(ActionStopReason::ActionBudgetExhausted));
         }
         if !dependencies_confirmed || action.completion_pending == 1 {
             return Ok(ActionPhase::WaitingDependency);

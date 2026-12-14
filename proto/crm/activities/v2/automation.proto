@@ -532,6 +532,19 @@ enum AutomationActionKind {
   AUTOMATION_ACTION_KIND_COMPLETE_TASK = 4;
 }
 // Current action-level readback; not a separate scheduler or lease.
+// Why an unconfirmed action is stopped in the current authoritative state.
+enum AutomationActionStopReason {
+  AUTOMATION_ACTION_STOP_REASON_UNSPECIFIED = 0;
+  AUTOMATION_ACTION_STOP_REASON_OWNER_REJECTED = 1;
+  AUTOMATION_ACTION_STOP_REASON_APPROVAL_TERMINAL = 2;
+  AUTOMATION_ACTION_STOP_REASON_RUN_CANCELLED = 3;
+  AUTOMATION_ACTION_STOP_REASON_RUN_FAILED = 4;
+  AUTOMATION_ACTION_STOP_REASON_RUN_BUDGET_EXHAUSTED = 5;
+  AUTOMATION_ACTION_STOP_REASON_RULE_SUPERSEDED = 6;
+  AUTOMATION_ACTION_STOP_REASON_SOURCE_STALE = 7;
+  AUTOMATION_ACTION_STOP_REASON_ACTION_BUDGET_EXHAUSTED = 8;
+}
+
 enum AutomationActionPhase {
   AUTOMATION_ACTION_PHASE_UNSPECIFIED = 0;
   AUTOMATION_ACTION_PHASE_WAITING = 1;
@@ -638,6 +651,8 @@ message AutomationActionEvidence {
   int64 expected_resource_version = 33;
   optional string description_patch = 34;
   bool clear_due = 35;
+  // Present for stopped actions; not an authorization to recover.
+  AutomationActionStopReason stop_reason = 36;
 }
 // Current admission counters from the same authorized run projection as
 // its disposition. These are not immutable execution evidence or billing.
