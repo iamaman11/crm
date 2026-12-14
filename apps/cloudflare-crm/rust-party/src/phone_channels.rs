@@ -634,6 +634,29 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, input: Observation) ->
     }) {
         return Err(Error::Conflict);
     }
+    if channel == Channel::Sms
+        && input.group_conversation
+        && statement(
+            &db,
+            "SELECT reply_id FROM crm_sms_replies WHERE tenant=?1 AND source_id=?2 AND thread_id=?3 \
+             AND provider_message_id=?4 AND participant_source_id IS NOT NULL \
+             AND (?5<>'outbound' OR participant_source_id<>?6)",
+            &[
+                j(&op.actor.tenant),
+                j(&input.source_id),
+                j(&thread_id),
+                j(&input.provider_record_id),
+                j(input.direction.name()),
+                j(&input.participant_source_id),
+            ],
+        )?
+        .first::<String>(Some("reply_id"))
+        .await
+        .map_err(|_| Error::Storage)?
+        .is_some()
+    {
+        return Err(Error::Conflict);
+    }
     let previous = current(&db, op.actor, &record_id).await?;
     if previous.as_ref().map(|r| parse(&r.revision)).transpose()? != input.expected {
         return Err(Error::Conflict);
@@ -863,6 +886,7 @@ pub(super) struct Record {
     pub linked_party_id: Option<String>,
     pub linked_contact_point_id: Option<String>,
     pub linked_case_id: Option<String>,
+    pub can_queue_addressed_reply: bool,
     pub direction: Direction,
     pub status: Status,
     pub revision: i64,
@@ -938,6 +962,12 @@ pub(super) async fn list_records(
             (None, None, None) => None,
             _ => return Err(Error::Storage),
         };
+        let can_queue_addressed_reply = if selected.group_conversation() && r.linked_party_id.is_some() {
+            replies::can_queue_for(env, actor, &selected, Some(&r.observed_participant_source_id))
+                .await?
+        } else {
+            false
+        };
         items.push(Record {
             record_id: r.record_id,
             thread_id: thread_id.to_owned(),
@@ -946,6 +976,7 @@ pub(super) async fn list_records(
             linked_party_id: r.linked_party_id,
             linked_contact_point_id: r.linked_contact_point_id,
             linked_case_id: r.linked_case_id,
+            can_queue_addressed_reply,
             direction: Direction::parse(&r.direction)?,
             status: Status::parse(Channel::parse(&r.channel)?, &r.status)?,
             revision: parse(&r.revision)?,

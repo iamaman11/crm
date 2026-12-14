@@ -275,21 +275,35 @@ struct Policy {
     party_id: String,
     contact_point_id: String,
 }
-async fn policy_snapshot(db: &D1Database, tenant: &str, thread_id: &str) -> Result<Policy> {
-    statement(db,"SELECT revision,party_id,contact_point_id FROM crm_sms_reply_policy WHERE tenant=? AND thread_id=?",
-        &[j(tenant),j(thread_id)])?.first::<Policy>(None).await.map_err(|_|Error::Storage)?.ok_or(Error::Forbidden)
+async fn policy_snapshot(
+    db: &D1Database,
+    tenant: &str,
+    thread_id: &str,
+    participant: Option<&str>,
+) -> Result<Policy> {
+    statement(db,"SELECT revision,party_id,contact_point_id FROM crm_sms_recipient_policy WHERE tenant=?1 AND thread_id=?2 AND participant_source_id IS ?3",
+        &[j(tenant),j(thread_id),optional(participant)])?.first::<Policy>(None).await.map_err(|_|Error::Storage)?.ok_or(Error::Forbidden)
 }
-async fn support_policy(db: &D1Database, tenant: &str, selected: &Thread) -> Result<String> {
-    let before = policy_snapshot(db, tenant, &selected.thread_id).await?;
-    if selected.party_id.as_deref() != Some(before.party_id.as_str())
-        || selected.contact_point_id.as_deref() != Some(before.contact_point_id.as_str())
+async fn support_policy(
+    db: &D1Database,
+    tenant: &str,
+    selected: &Thread,
+    participant: Option<&str>,
+) -> Result<String> {
+    if selected.group_conversation() != participant.is_some() {
+        return Err(Error::Forbidden);
+    }
+    let before = policy_snapshot(db, tenant, &selected.thread_id, participant).await?;
+    if participant.is_none()
+        && (selected.party_id.as_deref() != Some(before.party_id.as_str())
+            || selected.contact_point_id.as_deref() != Some(before.contact_point_id.as_str()))
     {
         return Err(Error::Conflict);
     }
-    verified_contact(
+    verified_participant_contact(
         db,
         tenant,
-        selected,
+        participant.unwrap_or(&selected.participant_source_id),
         &before.party_id,
         &before.contact_point_id,
     )
@@ -330,7 +344,7 @@ async fn support_policy(db: &D1Database, tenant: &str, selected: &Thread) -> Res
         crate::communication_preferences::SupportError::Storage => Error::Storage,
     })?;
     if before.revision
-        != policy_snapshot(db, tenant, &selected.thread_id)
+        != policy_snapshot(db, tenant, &selected.thread_id, participant)
             .await?
             .revision
     {
@@ -350,28 +364,45 @@ async fn authority(
     tenant: &str,
     thread_id: &str,
     employee: &str,
+    participant: Option<&str>,
 ) -> Result<Authority> {
     statement(db,"SELECT CAST(source_version AS TEXT) source_version,CAST(grant_version AS TEXT) grant_version,\
         CAST(membership_version AS TEXT) membership_version,CAST(assignment_version AS TEXT) assignment_version \
-        FROM crm_sms_reply_authority WHERE tenant=?1 AND thread_id=?3 AND employee_identity=?2",
-        &[j(tenant),j(employee),j(thread_id)])?.first::<Authority>(None).await.map_err(|_|Error::Storage)?.ok_or(Error::Forbidden)
+        FROM crm_sms_reply_authority WHERE tenant=?1 AND thread_id=?3 AND employee_identity=?2 AND participant_source_id IS ?4",
+        &[j(tenant),j(employee),j(thread_id),optional(participant)])?.first::<Authority>(None).await.map_err(|_|Error::Storage)?.ok_or(Error::Forbidden)
 }
 pub(crate) async fn can_queue(env: &Env, actor: &Actor, selected: &Thread) -> Result<bool> {
+    can_queue_for(env, actor, selected, None).await
+}
+pub(super) async fn can_queue_for(
+    env: &Env,
+    actor: &Actor,
+    selected: &Thread,
+    participant: Option<&str>,
+) -> Result<bool> {
     if actor.identity.starts_with("service:")
         || selected.channel()? != Channel::Sms
-        || selected.group_conversation()
+        || selected.group_conversation() != participant.is_some()
     {
         return Ok(false);
     }
     let db = db(env)?;
-    match authority(&db, &actor.tenant, &selected.thread_id, &actor.identity).await {
+    match authority(
+        &db,
+        &actor.tenant,
+        &selected.thread_id,
+        &actor.identity,
+        participant,
+    )
+    .await
+    {
         Ok(_) => {}
         Err(Error::Forbidden) => return Ok(false),
         Err(e) => return Err(e),
     }
     if statement(&db,"SELECT reply_id FROM crm_sms_replies WHERE tenant=? AND thread_id=? AND state IN ('queued','started','unknown') LIMIT 1",
         &[j(&actor.tenant),j(&selected.thread_id)])?.first::<String>(Some("reply_id")).await.map_err(|_|Error::Storage)?.is_some(){return Ok(false);}
-    match support_policy(&db, &actor.tenant, selected).await {
+    match support_policy(&db, &actor.tenant, selected, participant).await {
         Ok(_) => Ok(true),
         Err(
             Error::Forbidden | Error::PreferenceRestricted(_) | Error::NotFound | Error::Conflict,
@@ -386,6 +417,7 @@ pub(crate) async fn queue_reply(
     reply_id: &str,
     thread_version: i64,
     body: Zeroizing<String>,
+    participant: Option<&str>,
 ) -> Result<Receipt> {
     id(reply_id)?;
     if op.actor.identity.starts_with("service:") {
@@ -398,32 +430,33 @@ pub(crate) async fn queue_reply(
     let selected = thread(&db, op.actor, thread_id)
         .await?
         .ok_or(Error::NotFound)?;
-    let hash = telegram_messages::phone_digest(
-        env,
-        &op.actor.tenant,
-        &selected.source_id,
-        &[
-            "queue_reply",
-            reply_id,
-            thread_id,
-            &thread_version.to_string(),
-            &op.actor.identity,
-            body.as_str(),
-        ],
-    )
-    .await
-    .map_err(|_| Error::Storage)?;
+    let version = thread_version.to_string();
+    let mut fields = vec![
+        "queue_reply",
+        reply_id,
+        thread_id,
+        version.as_str(),
+        &op.actor.identity,
+        body.as_str(),
+    ];
+    if let Some(participant) = participant {
+        ProviderParticipantId::try_new(participant).map_err(|_| Error::Invalid)?;
+        fields.push(participant);
+    }
+    let hash = telegram_messages::phone_digest(env, &op.actor.tenant, &selected.source_id, &fields)
+        .await
+        .map_err(|_| Error::Storage)?;
     if let Some(saved) = receipt(&db, op.actor, op.key).await? {
         return saved.check(&hash);
     }
-    if selected.group_conversation() {
+    if selected.group_conversation() != participant.is_some() {
         return Err(Error::Forbidden);
     }
     if selected.version()? != thread_version {
         return Err(Error::Conflict);
     }
-    let grant = authority(&db, &op.actor.tenant, thread_id, &op.actor.identity).await?;
-    let policy = support_policy(&db, &op.actor.tenant, &selected).await?;
+    let grant = authority(&db, &op.actor.tenant, thread_id, &op.actor.identity, participant).await?;
+    let policy = support_policy(&db, &op.actor.tenant, &selected, participant).await?;
     let (ciphertext, nonce, key_version) = telegram_messages::encrypt_phone_body(
         env,
         &op.actor.tenant,
@@ -437,8 +470,8 @@ pub(crate) async fn queue_reply(
         &db,
         "INSERT INTO crm_sms_replies(tenant,source_id,thread_id,reply_id,employee_identity,source_version,grant_version,\
         membership_version,assignment_version,thread_version,policy_revision,body_ciphertext,nonce,key_version,state,version,queued_at,\
-        actor_identity,request_id,idem_key,command_digest) VALUES(?1,?2,?3,?4,?5,CAST(?6 AS INTEGER),CAST(?7 AS INTEGER),\
-        CAST(?8 AS INTEGER),CAST(?9 AS INTEGER),CAST(?10 AS INTEGER),?11,?12,?13,?14,'queued',1,CAST(?15 AS INTEGER),?5,?16,?17,?18) ON CONFLICT DO NOTHING",
+        actor_identity,request_id,idem_key,command_digest,participant_source_id) VALUES(?1,?2,?3,?4,?5,CAST(?6 AS INTEGER),CAST(?7 AS INTEGER),\
+        CAST(?8 AS INTEGER),CAST(?9 AS INTEGER),CAST(?10 AS INTEGER),?11,?12,?13,?14,'queued',1,CAST(?15 AS INTEGER),?5,?16,?17,?18,?19) ON CONFLICT DO NOTHING",
         &[
             j(&op.actor.tenant),
             j(&selected.source_id),
@@ -460,6 +493,7 @@ pub(crate) async fn queue_reply(
             j(op.request_id),
             j(op.key),
             j(&hash),
+            optional(participant),
         ],
     )?;
     commit(&db, op, &hash, stmt).await
@@ -467,6 +501,7 @@ pub(crate) async fn queue_reply(
 #[derive(Deserialize)]
 struct ReplyRow {
     reply_id: String,
+    participant_source_id: Option<String>,
     source_id: String,
     thread_id: String,
     employee_identity: String,
@@ -518,7 +553,7 @@ impl ReplyRow {
         .map_err(|_| Error::Storage)
     }
 }
-const REPLY_COLUMNS: &str = "r.reply_id,r.source_id,r.thread_id,r.employee_identity,r.state,CAST(r.version AS TEXT) version,\
+const REPLY_COLUMNS: &str = "r.reply_id,r.participant_source_id,r.source_id,r.thread_id,r.employee_identity,r.state,CAST(r.version AS TEXT) version,\
     CAST(r.source_version AS TEXT) source_version,CAST(r.grant_version AS TEXT) grant_version,CAST(r.membership_version AS TEXT) membership_version,\
     CAST(r.assignment_version AS TEXT) assignment_version,r.policy_revision,CAST(r.queued_at AS TEXT) queued_at,\
     r.provider_receipt_id,r.provider_message_id,r.body_ciphertext,r.nonce,r.key_version";
@@ -626,6 +661,7 @@ pub(crate) async fn transition_reply(
                 &op.actor.tenant,
                 &row.thread_id,
                 &row.employee_identity,
+                row.participant_source_id.as_deref(),
             )
             .await?;
             if grant.source_version != row.source_version
@@ -641,10 +677,15 @@ pub(crate) async fn transition_reply(
             let body = row.body(env, &op.actor.tenant).await?;
             // Evaluate current validity and Consent after decrypt, as close
             // as possible to the atomic version-fenced Begin.
-            let policy = support_policy(&db, &op.actor.tenant, &selected).await?;
+            let policy =
+                support_policy(&db, &op.actor.tenant, &selected, row.participant_source_id.as_deref())
+                    .await?;
             permit = Some(Permit {
                 reply_id: reply_id.to_owned(),
-                recipient: selected.participant_source_id,
+                recipient: row
+                    .participant_source_id
+                    .clone()
+                    .unwrap_or(selected.participant_source_id),
                 body,
             });
             policy
@@ -717,6 +758,7 @@ pub(crate) async fn transition_reply(
 }
 pub(crate) struct Reply {
     pub reply_id: String,
+    pub participant_source_id: Option<String>,
     pub thread_id: String,
     pub employee_identity: String,
     pub state: String,
@@ -771,6 +813,7 @@ pub(crate) async fn list_replies(
         let version = row.version()?;
         items.push(Reply {
             reply_id: row.reply_id,
+            participant_source_id: row.participant_source_id,
             thread_id: row.thread_id,
             employee_identity: row.employee_identity,
             state: row.state,

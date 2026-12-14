@@ -626,6 +626,50 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
     assert.equal((await fixtureRpc(dispatch,rpc.setPhoneCaseLink,admin,{...groupCase,target:{case:"clear",value:{}},precondition:pre(4n)})).body.receipt?.resourceVersion,5n);
     assert.equal((await fixtureRpc(dispatch,rpc.listPhoneRecords,viewer,{threadId:groupId,page:{pageSize:25}})).body.records.find(r=>r.recordId===b.body.recordId)?.linkedCaseId,undefined);
     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_phone_events WHERE tenant=? AND thread_id=?","tenant-a",groupId),[{n:2}]);
+    if(groupChannel===C.SMS){
+      await fixtureRpc(dispatch,rpc.setSmsReplyGrant,admin,{...grant,sourceId:groupSource,precondition:pre()});
+      await fixtureRpc(dispatch,rpc.assignPhoneThread,admin,{threadId:groupId,employeeIdentity,precondition:pre(await version(groupId))});
+      const authorized=(await fixtureRpc(dispatch,rpc.listPhoneRecords,viewer,{threadId:groupId,page:{pageSize:25}})).body.records;
+      assert.equal(authorized.find(r=>r.recordId===b.body.recordId)?.canQueueAddressedReply,true);
+      assert.equal(authorized.find(r=>r.recordId===a.body.recordId)?.canQueueAddressedReply,false);
+      assert.equal((await fixtureRpc(dispatch,rpc.getPhoneThread,viewer,{threadId:groupId})).body.thread?.canQueueSmsReply,false);
+      const addressed={threadId:groupId,participantSourceId:groupSecond.participantSourceId,replyId:"p379-addressed-sms",
+        threadVersion:await version(groupId),body:"P379 private group recipient",precondition:pre()};
+      assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,viewer,{...addressed,participantSourceId:groupFirst.participantSourceId})).status,403);
+      assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,viewer,{threadId:addressed.threadId,replyId:addressed.replyId,threadVersion:addressed.threadVersion,body:addressed.body,precondition:addressed.precondition})).status,403);
+      assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,admin,addressed)).status,403);
+      assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,tenantB,addressed)).status,404);
+      await fixtureRpc(dispatch,rpc.queueSmsReply,viewer,addressed);
+      assert.equal((await fixtureRpc(dispatch,rpc.queueSmsReply,viewer,addressed)).body.receipt?.replayed,true);
+      assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,viewer,{...addressed,participantSourceId:groupFirst.participantSourceId})).status,409);
+      const startGroup=begin(addressed.replyId);
+      const groupAttempts=await preferenceAttempts();
+      await fixtureRpc(dispatch,rpc.setSmsReplyGrant,admin,{...grant,sourceId:groupSource,enabled:false,precondition:pre(1n)});
+      assert.equal((await fixtureRpcError(dispatch,rpc.transitionSmsReply,knownService,startGroup)).status,403);
+      assert.equal(await preferenceAttempts(),groupAttempts);
+      await fixtureRpc(dispatch,rpc.transitionSmsReply,viewer,cancel(addressed.replyId));
+      await fixtureRpc(dispatch,rpc.setSmsReplyGrant,admin,{...grant,sourceId:groupSource,enabled:true,precondition:pre(2n)});
+      const nextAddressed={...addressed,replyId:"p379-addressed-sms-confirmed",threadVersion:await version(groupId),precondition:pre()};
+      await fixtureRpc(dispatch,rpc.queueSmsReply,viewer,nextAddressed);
+      const nextStart=begin(nextAddressed.replyId);
+      const groupPermit=await fixtureRpc(dispatch,rpc.transitionSmsReply,knownService,nextStart);
+      assert.equal(groupPermit.body.permit?.recipientE164,groupSecond.participantSourceId);
+      assert.equal(groupPermit.body.permit?.body,nextAddressed.body);
+      assert.equal((await fixtureRpc(dispatch,rpc.transitionSmsReply,knownService,nextStart)).body.permit,undefined);
+      assert.equal(await preferenceAttempts(),groupAttempts+1);
+      const groupConfirm={replyId:nextAddressed.replyId,transition:{case:"confirm" as const,value:{providerReceiptId:"p379-addressed-receipt",providerMessageId:"p379-addressed-message"}},precondition:pre(2n)};
+      await fixtureRpc(dispatch,rpc.transitionSmsReply,knownService,groupConfirm);
+      const groupDelivery={...groupSecond,direction:D.OUTBOUND,providerEventId:"p379-addressed-delivery",observation:groupObservation("p379-addressed-message"),precondition:pre()};
+      assert.equal((await fixtureRpcError(dispatch,rpc.observePhoneEvent,knownService,{...groupDelivery,participantSourceId:groupFirst.participantSourceId})).status,409);
+      const delivery=await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,groupDelivery);
+      const exact=(await fixtureRpc(dispatch,rpc.listPhoneTimeline,viewer,{threadId:groupId,entryId:delivery.body.recordId,page:{pageSize:1}})).body.entries[0];
+      assert.equal(exact?.value.case,"smsReply");
+      if(exact?.value.case!=="smsReply")throw new Error("Missing addressed reply");
+      assert.equal(exact.value.value.reply?.participantSourceId,groupSecond.participantSourceId);
+      assert.equal(exact.value.value.providerObservation?.recordId,delivery.body.recordId);
+      assert.equal((await fixtureRpc(dispatch,rpc.listSmsReplies,knownService,{threadId:groupId,page:{pageSize:25}})).body.replies.find(r=>r.replyId===nextAddressed.replyId)?.body,undefined);
+      console.log(JSON.stringify({event:"crm.wave10.p379-addressed-sms",result:"PASS",exact_recipient:true,grant_revoke_zero_begin:true,one_shot:true,provider_correlation:true,physical_provider:false}));
+    }
   }
   console.log(JSON.stringify({event:"crm.wave10.p379-phone-group",result:"PASS",sms:true,call_legs:true,immutable_participant:true,distinct_threads:true,scoped_read:true,individual_effects_denied:true,physical_provider:false}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);

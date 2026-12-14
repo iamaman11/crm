@@ -73,7 +73,7 @@ export function PhoneThreadControls({thread,admin,refresh}:{thread:PhoneThread;a
   const link=useMutation({storageKey:"crm.phone.link.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
   const assign=useMutation({storageKey:"crm.phone.assign.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
   return <section aria-label="Клиент и ответственный">
-    {thread.groupConversation?<p>Связи участников с клиентами указаны отдельно. Для отправки требуется адресная маршрутизация.</p>:thread.partyId&&thread.contactPointId?<p>Клиент: <PartyName partyId={thread.partyId}/> · <a href={contactHref(thread.contactPointId,thread.partyId)}>Подтверждённый контакт</a></p>:<>
+    {thread.groupConversation?<p>Связи участников с клиентами и возможность адресного ответа указаны отдельно.</p>:thread.partyId&&thread.contactPointId?<p>Клиент: <PartyName partyId={thread.partyId}/> · <a href={contactHref(thread.contactPointId,thread.partyId)}>Подтверждённый контакт</a></p>:<>
       <p>Участник не связан с подтверждённым контактом CRM.</p>
       {admin&&<details><summary>Связать с клиентом</summary>
         <p>Нужен подтверждённый номер, точно совпадающий с номером участника авторизованного источника.</p>
@@ -120,6 +120,7 @@ export function SmsReplyItem({item,identity,admin,refresh,children}:{item:SmsRep
   const cancel=item.state===S.QUEUED,unknown=item.state===S.STARTED;
   return <div className={styles.bubble}>
     <strong>{item.employeeIdentity}</strong>
+    {item.participantSourceId&&<p>Адресат: {item.participantSourceId}</p>}
     <p>{item.body??"Текст недоступен."}</p>
     <p role="status">{labels[item.state]??"Неизвестное состояние"}</p>
     <small>Поставлен в очередь: {new Date(Number(item.queuedAtUnixNanos/1000000n)).toLocaleString("ru")}</small>
@@ -134,16 +135,16 @@ export function SmsReplyItem({item,identity,admin,refresh,children}:{item:SmsRep
     <MutationNotice state={mutation}/>
   </div>;
 }
-export function SmsReplyComposer({thread,refresh}:{thread:PhoneThread;refresh:Refresh}){
+export function SmsReplyComposer({thread,refresh,participant}:{thread:Pick<PhoneThread,"threadId"|"version"|"canQueueSmsReply">;refresh:Refresh;participant?:string}){
   const [body,setBody]=useState("");
   const [replyId,setReplyId]=useState(newId);
-  const mutation=useMutation({storageKey:"crm.phone.reply.queue.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
+  const mutation=useMutation({storageKey:"crm.phone.reply.queue.v1:"+thread.threadId+(participant?":"+encodeURIComponent(participant):""),readOnlyRecovery:true,lookup,refresh});
   const disabled=mutation.busy||mutation.pending||!thread.canQueueSmsReply;
-  return <section aria-label="Ответ на SMS">
+  return <section aria-label={participant?"Ответ на SMS участнику "+participant:"Ответ на SMS"}>
     {thread.canQueueSmsReply?<form className={styles.settingsForm} onSubmit={event=>{
       event.preventDefault();if(disabled||!body.trim()||[...body].length>1600)return;
       void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.phoneChannels.queueSmsReply>[0])=>api.phoneChannels.queueSmsReply(input),{
-        replyId,threadId:thread.threadId,threadVersion:thread.version,body:body.trim(),precondition:{idempotencyKey:mutation.key},
+        replyId,threadId:thread.threadId,threadVersion:thread.version,...(participant?{participantSourceId:participant}:{}),body:body.trim(),precondition:{idempotencyKey:mutation.key},
       },replyId),async()=>{setBody("");setReplyId(newId());await refresh();});
     }}>
       <label>Ответ на SMS<textarea rows={4} maxLength={1600} value={body} disabled={disabled}

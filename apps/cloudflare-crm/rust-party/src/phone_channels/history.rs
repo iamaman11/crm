@@ -181,6 +181,7 @@ struct Row {
     sort_at: String,
     observation_id: Option<String>,
     reply_id: Option<String>,
+    reply_participant_source_id: Option<String>,
     provider_record_id: Option<String>,
     observed_participant_source_id: Option<String>,
     linked_party_id: Option<String>,
@@ -279,6 +280,17 @@ async fn decode_observation(
         linked_party_id: row.linked_party_id.clone(),
         linked_contact_point_id: row.linked_contact_point_id.clone(),
         linked_case_id: row.linked_case_id.clone(),
+        can_queue_addressed_reply: if selected.group_conversation() && row.linked_party_id.is_some() {
+            replies::can_queue_for(
+                env,
+                actor,
+                selected,
+                row.observed_participant_source_id.as_deref(),
+            )
+            .await?
+        } else {
+            false
+        },
         direction: Direction::parse(row.direction.as_deref().ok_or(Error::Storage)?)?,
         status: Status::parse(
             Channel::parse(row.channel.as_deref().ok_or(Error::Storage)?)?,
@@ -314,7 +326,7 @@ pub(crate) async fn timeline(
         r.provider_record_id,r.participant_source_id observed_participant_source_id,l.party_id linked_party_id,l.contact_point_id linked_contact_point_id,c.case_id linked_case_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
         CAST(r.occurred_at AS TEXT) observed_at,CAST(r.has_conflict AS INTEGER) has_conflict,\
         b.body_ciphertext observed_ciphertext,b.nonce observed_nonce,b.key_version observed_key_version,\
-        q.employee_identity,q.state reply_state,CAST(q.version AS TEXT) reply_version,CAST(q.queued_at AS TEXT) queued_at,\
+        q.participant_source_id reply_participant_source_id,q.employee_identity,q.state reply_state,CAST(q.version AS TEXT) reply_version,CAST(q.queued_at AS TEXT) queued_at,\
         q.provider_receipt_id,q.provider_message_id,q.body_ciphertext reply_ciphertext,q.nonce reply_nonce,q.key_version reply_key_version \
         FROM crm_phone_timeline h JOIN crm_phone_source_readers a ON a.tenant=h.tenant AND a.source_id=h.source_id AND a.identity=?2 \
         LEFT JOIN crm_phone_records r ON r.tenant=h.tenant AND r.record_id=h.observation_id \
@@ -356,6 +368,7 @@ pub(crate) async fn timeline(
             TimelineValue::Reply {
                 reply: Reply {
                     reply_id,
+                    participant_source_id: row.reply_participant_source_id,
                     thread_id: thread_id.to_owned(),
                     employee_identity: row.employee_identity.ok_or(Error::Storage)?,
                     state: row.reply_state.ok_or(Error::Storage)?,

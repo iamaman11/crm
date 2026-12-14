@@ -218,6 +218,7 @@ fn write_record(row: owner::Record) -> wire::PhoneRecord {
         linked_party_id: row.linked_party_id,
         linked_contact_point_id: row.linked_contact_point_id,
         linked_case_id: row.linked_case_id,
+        can_queue_addressed_reply: row.can_queue_addressed_reply,
         ..Default::default()
     }
 }
@@ -276,6 +277,7 @@ fn write_reply(row: owner::Reply) -> std::result::Result<wire::SmsReply, Connect
     };
     Ok(wire::SmsReply {
         reply_id: row.reply_id,
+        participant_source_id: row.participant_source_id,
         thread_id: row.thread_id,
         employee_identity: row.employee_identity,
         body: row.body.map(|b| b.to_string()),
@@ -648,6 +650,7 @@ impl wire::PhoneChannelsService for PhoneChannelsV2Service {
             &input.reply_id,
             input.thread_version,
             zeroize::Zeroizing::new(input.body),
+            input.participant_source_id.as_deref(),
         )
         .await
         .map_err(error)?;

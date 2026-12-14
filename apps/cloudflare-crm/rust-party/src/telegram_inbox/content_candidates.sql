@@ -73,7 +73,8 @@ SELECT 'sms_reply',q.reply_id,q.source_id,q.thread_id,s.label,l.party_id,q.queue
 FROM crm_sms_replies q JOIN crm_phone_threads t ON t.tenant=q.tenant AND t.thread_id=q.thread_id
 JOIN crm_phone_sources s ON s.tenant=q.tenant AND s.source_id=q.source_id
 JOIN crm_phone_source_readers a ON a.tenant=q.tenant AND a.source_id=q.source_id AND a.identity=?2
-LEFT JOIN crm_phone_participant_links l ON t.group_conversation=0 AND l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id
+LEFT JOIN crm_phone_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id
+AND l.participant_source_id=COALESCE(q.participant_source_id,t.participant_source_id)
 WHERE q.tenant=?1 AND a.identity NOT LIKE 'service:%' AND (?3 IS NULL OR l.party_id=?3)
 ),
 candidates AS (
