@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {AccountStatus} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
-import {AccountRecordLayout,AdministrativeAuditScope,CompiledPermission,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {AccountFieldKind,AccountRecordLayout,AdministrativeAuditScope,CompiledPermission,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {formatRpcFailure} from "../../scripts/rpc-error-response.mts";
@@ -13,8 +13,8 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   const service=MemberService.method;
   const suffix=randomUUID();
   const defaultValues={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard"};
-  const values={workspaceName:"Workspace "+suffix,formatLocale:"pl-PL",homeSection:"service",navigationProfile:"service",displayTimezone:"Europe/Warsaw",automationHistoryView:"pending",accountRecordLayout:AccountRecordLayout.COMMERCIAL_FIRST,accountListViewName:"Active customers",accountListViewSearch:"Example",accountListViewStatus:AccountStatus.ACTIVE};
-  const snapshots=()=>sql("SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,account_record_layout,account_list_view_name,account_list_view_search,account_list_view_status,idem_key,request_id FROM crm_access_workspace_versions WHERE tenant=? ORDER BY version","tenant-a");
+  const values={workspaceName:"Workspace "+suffix,formatLocale:"pl-PL",homeSection:"service",navigationProfile:"service",displayTimezone:"Europe/Warsaw",automationHistoryView:"pending",accountRecordLayout:AccountRecordLayout.COMMERCIAL_FIRST,accountListViewName:"Active customers",accountListViewSearch:"Example",accountListViewStatus:AccountStatus.ACTIVE,accountFields:[{key:"segment",label:"Segment",kind:AccountFieldKind.TEXT,required:true,textMaxLength:40},{key:"score",label:"Score",kind:AccountFieldKind.INTEGER,required:false,integerMin:-5,integerMax:100},{key:"priority",label:"Priority",kind:AccountFieldKind.BOOLEAN,required:false}]};
+  const snapshots=()=>sql("SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,account_record_layout,account_list_view_name,account_list_view_search,account_list_view_status,account_fields,idem_key,request_id FROM crm_access_workspace_versions WHERE tenant=? ORDER BY version","tenant-a");
   const audit=()=>sql("SELECT request_id FROM crm_audit WHERE tenant_id=? AND action='access.workspace.publish' ORDER BY created_at,request_id","tenant-a");
   const original=await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{});
   assert.equal(original.status,200);assert.equal(original.body.settings?.version,0n);
@@ -25,6 +25,8 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.equal(preview.body.brandingChanged,true);assert.equal(preview.body.dateFormatChanged,true);assert.equal(preview.body.homeChanged,true);assert.equal(preview.body.navigationChanged,true);assert.equal(preview.body.displayTimezoneChanged,true);assert.equal(preview.body.automationHistoryViewChanged,true);
   assert.equal(preview.body.accountRecordLayoutChanged,true);
   assert.equal(preview.body.accountListViewChanged,true);
+  assert.equal(preview.body.accountFieldsChanged,true);
+  assert.deepEqual(preview.body.candidate?.accountFields.map(f=>f.key),["segment","score","priority"]);
   assert.equal(preview.body.candidate?.accountListViewName,values.accountListViewName);
   assert.equal(preview.body.candidate?.accountListViewSearch,"Example");
   assert.equal(preview.body.candidate?.accountListViewStatus,AccountStatus.ACTIVE);
@@ -64,6 +66,20 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
     assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:0n,values:invalid})).status,400);
     assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,admin,{...put,values:invalid})).status,400);
   }
+  for(const fields of [
+    [{key:"BAD",label:"Bad",kind:AccountFieldKind.TEXT}],
+    [{key:"a",label:"Same",kind:AccountFieldKind.TEXT},{key:"a",label:"Other",kind:AccountFieldKind.BOOLEAN}],
+    [{key:"a",label:"Same",kind:AccountFieldKind.TEXT},{key:"b",label:"same",kind:AccountFieldKind.BOOLEAN}],
+    [{key:"a",label:"Bad",kind:99 as AccountFieldKind}],
+    [{key:"a",label:"Bad",kind:AccountFieldKind.TEXT,textMaxLength:241}],
+    [{key:"a",label:"Bad",kind:AccountFieldKind.INTEGER,integerMin:5,integerMax:4}],
+    [{key:"a",label:"Bad",kind:AccountFieldKind.BOOLEAN,textMaxLength:2}],
+    Array.from({length:33},(_,i)=>({key:"field_"+i,label:"Field "+i,kind:AccountFieldKind.TEXT}))
+  ]){
+    const invalid={...values,accountFields:fields};
+    assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:0n,values:invalid})).status,400);
+    assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,admin,{...put,values:invalid})).status,400);
+  }
   const activityLayout=await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{
     baseVersion:0n,values:{...values,accountRecordLayout:AccountRecordLayout.ACTIVITY_FIRST}
   });
@@ -84,6 +100,11 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.equal(saved.body.settings?.values?.accountRecordLayout,1);
   const viewerView=(await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{})).body.settings?.values;
   assert.equal(viewerView?.accountListViewName,"Active customers");
+  assert.equal(viewerView?.accountFields.length,3);
+  assert.equal(viewerView?.accountFields[0]?.textMaxLength,40);
+  assert.equal(viewerView?.accountFields[1]?.integerMin,-5);
+  assert.equal(viewerView?.accountFields[2]?.kind,AccountFieldKind.BOOLEAN);
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,tenantB,{})).body.settings?.values?.accountFields.length,0);
   assert.equal(viewerView?.accountListViewSearch,"Example");
   assert.equal(viewerView?.accountListViewStatus,AccountStatus.ACTIVE);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,tenantB,{})).body.settings?.values?.accountListViewName,"");
@@ -120,6 +141,8 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.equal(restored.body.settings?.values?.automationHistoryView,"");
   assert.equal(restored.body.settings?.values?.accountRecordLayout,0);
   assert.equal(restored.body.settings?.values?.accountListViewName,"");
+  assert.equal(restored.body.settings?.values?.accountFields.length,0);
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.accountFields.length,3);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.accountListViewSearch,"Example");
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.accountRecordLayout,1);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.automationHistoryView,"pending");

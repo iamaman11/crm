@@ -272,6 +272,7 @@ impl member_wire::MemberService for MemberV2Service {
             != candidate.account_list_view_name
             || current.values.account_list_view_search != candidate.account_list_view_search
             || current.values.account_list_view_status != candidate.account_list_view_status;
+        let account_fields_changed = current.values.account_fields != candidate.account_fields;
         let process_fields_changed = current.values.process_text_field
             != candidate.process_text_field
             || current.values.process_number_field != candidate.process_number_field
@@ -331,6 +332,7 @@ impl member_wire::MemberService for MemberV2Service {
             automation_execution_changed: current_paused != candidate_paused,
             account_record_layout_changed,
             account_list_view_changed,
+            account_fields_changed,
             process_fields_changed,
             incompatible_active_rule_count,
             incompatible_active_rules,
@@ -745,6 +747,31 @@ fn workspace_input(
             x if x == account_wire::AccountStatus::ACCOUNT_STATUS_INACTIVE => 2,
             _ => return Err(ConnectError::invalid_argument("ACCESS_ACCOUNT_LIST_VIEW_INVALID")),
         },
+        account_fields: input
+            .account_fields
+            .iter()
+            .map(|field| {
+                use access_workspace::AccountFieldKind as Kind;
+                use member_wire::AccountFieldKind as Wire;
+                let kind = match field.kind {
+                    x if x == Wire::ACCOUNT_FIELD_KIND_TEXT => Kind::Text,
+                    x if x == Wire::ACCOUNT_FIELD_KIND_INTEGER => Kind::Integer,
+                    x if x == Wire::ACCOUNT_FIELD_KIND_BOOLEAN => Kind::Boolean,
+                    _ => {
+                        return Err(ConnectError::invalid_argument("ACCESS_ACCOUNT_FIELD_KIND_INVALID"));
+                    }
+                };
+                Ok(access_workspace::AccountField {
+                    key: field.key.clone(),
+                    label: field.label.clone(),
+                    kind,
+                    required: field.required,
+                    text_max_length: field.text_max_length,
+                    integer_min: field.integer_min,
+                    integer_max: field.integer_max,
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?,
         process_text_field: input.process_text_field.clone(),
         process_number_field: input.process_number_field.clone(),
         process_number_min: input.process_number_min,
@@ -778,6 +805,29 @@ fn workspace_values(values: access_workspace::Values) -> member_wire::WorkspaceS
             _ => account_wire::AccountStatus::ACCOUNT_STATUS_UNSPECIFIED,
         }
         .into(),
+        account_fields: values
+            .account_fields
+            .into_iter()
+            .map(|field| {
+                use access_workspace::AccountFieldKind as Kind;
+                use member_wire::AccountFieldKind as Wire;
+                member_wire::AccountFieldDefinition {
+                    key: field.key,
+                    label: field.label,
+                    kind: match field.kind {
+                        Kind::Text => Wire::ACCOUNT_FIELD_KIND_TEXT,
+                        Kind::Integer => Wire::ACCOUNT_FIELD_KIND_INTEGER,
+                        Kind::Boolean => Wire::ACCOUNT_FIELD_KIND_BOOLEAN,
+                    }
+                    .into(),
+                    required: field.required,
+                    text_max_length: field.text_max_length,
+                    integer_min: field.integer_min,
+                    integer_max: field.integer_max,
+                    ..Default::default()
+                }
+            })
+            .collect(),
         process_text_field: values.process_text_field,
         process_number_field: values.process_number_field,
         process_number_min: values.process_number_min,

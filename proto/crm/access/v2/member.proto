@@ -143,6 +143,22 @@ enum AccountRecordLayout {
   ACCOUNT_RECORD_LAYOUT_COMMERCIAL_FIRST = 1;
   ACCOUNT_RECORD_LAYOUT_ACTIVITY_FIRST = 2;
 }
+// Schema only; Account values and record validation belong to the original Account owner.
+enum AccountFieldKind {
+  ACCOUNT_FIELD_KIND_UNSPECIFIED = 0;
+  ACCOUNT_FIELD_KIND_TEXT = 1;
+  ACCOUNT_FIELD_KIND_INTEGER = 2;
+  ACCOUNT_FIELD_KIND_BOOLEAN = 3;
+}
+message AccountFieldDefinition {
+  string key = 1;
+  string label = 2;
+  AccountFieldKind kind = 3;
+  bool required = 4;
+  optional int32 text_max_length = 5;
+  optional int32 integer_min = 6;
+  optional int32 integer_max = 7;
+}
 message WorkspaceSettingsInput {
   string workspace_name = 1;
   string format_locale = 2;
@@ -170,6 +186,8 @@ message WorkspaceSettingsInput {
   string account_list_view_name = 14;
   string account_list_view_search = 15;
   crm.accounts.v2.AccountStatus account_list_view_status = 16;
+  // Ordered, unique stable keys, at most 32 definitions.
+  repeated AccountFieldDefinition account_fields = 17;
 }
 message WorkspaceSettings {
   int64 version = 1;
@@ -232,6 +250,7 @@ message PreviewWorkspaceSettingsResponse {
   bool automation_execution_changed = 13;
   bool account_record_layout_changed = 14;
   bool account_list_view_changed = 15;
+  bool account_fields_changed = 16;
 }
 message PublishWorkspaceSettingsRequest {
   WorkspaceSettingsInput values = 1;

@@ -1377,6 +1377,7 @@ CREATE TABLE crm_access_workspace_versions (
  account_list_view_name TEXT NOT NULL DEFAULT '' CHECK(length(account_list_view_name)<=80 AND trim(account_list_view_name)=account_list_view_name),
  account_list_view_search TEXT NOT NULL DEFAULT '' CHECK(length(account_list_view_search)<=200 AND trim(account_list_view_search)=account_list_view_search AND (account_list_view_name<>'' OR account_list_view_search='')),
  account_list_view_status INTEGER NOT NULL DEFAULT 0 CHECK(account_list_view_status IN (0,1,2) AND (account_list_view_name<>'' OR account_list_view_status=0)),
+ account_fields TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(account_fields) AND json_type(account_fields)='array' AND json_array_length(account_fields)<=32),
  process_text_field TEXT NOT NULL DEFAULT '' CHECK(length(process_text_field)<=60 AND trim(process_text_field)=process_text_field),
  process_number_field TEXT NOT NULL DEFAULT '' CHECK(length(process_number_field)<=60 AND trim(process_number_field)=process_number_field AND (process_number_field='' OR lower(process_number_field)<>lower(process_text_field))),
  process_number_min INTEGER CHECK(process_number_min IS NULL OR (typeof(process_number_min)='integer' AND process_number_min BETWEEN 0 AND 1000000 AND process_number_field<>'')),

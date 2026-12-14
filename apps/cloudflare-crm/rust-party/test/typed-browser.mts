@@ -4335,6 +4335,12 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Название общего списка клиентов").fill("Клиенты Wave 10");
        await workspaceForm.getByLabel("Поиск общего списка клиентов").fill(accountId);
        await workspaceForm.getByLabel("Статус общего списка клиентов").selectOption("1");
+       await workspaceForm.getByRole("button",{name:"Добавить атрибут",exact:true}).click();
+       await workspaceForm.getByLabel("Ключ атрибута 1").fill("customer_score");
+       await workspaceForm.getByLabel("Название атрибута 1").fill("Оценка клиента");
+       await workspaceForm.getByLabel("Тип атрибута 1").selectOption("2");
+       await workspaceForm.getByLabel("Минимум атрибута 1").fill("0");
+       await workspaceForm.getByLabel("Максимум атрибута 1").fill("100");
        await workspaceForm.getByLabel("Название текстового поля процесса").fill("Kod procesu");
        await workspaceForm.getByLabel("Максимальная длина текста (символов)").fill("10");
        await workspaceForm.getByLabel("Название числового поля процесса").fill("Minuty");
@@ -4355,6 +4361,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(workspaceForm.getByLabel("Максимальное число (включительно)")).toHaveValue("120");
        await expect(page.locator("[data-workspace-timezone]")).toHaveAttribute("data-workspace-timezone","Europe/Warsaw");
        await expect(workspaceForm.getByLabel("Представление карточки клиента")).toHaveValue("1");
+       await expect(workspaceForm.getByLabel("Ключ атрибута 1")).toHaveValue("customer_score");
+       await expect(workspaceForm.getByLabel("Максимум атрибута 1")).toHaveValue("100");
        const layoutVersion=String((await sql("SELECT MAX(version) AS version FROM crm_access_workspace_versions WHERE tenant=?",tenantA))[0]?.version);
        const layoutViewer=await emailViewer.newPage();
        try{

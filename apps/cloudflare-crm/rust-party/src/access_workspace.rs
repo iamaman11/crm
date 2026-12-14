@@ -10,6 +10,77 @@ use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum AccountFieldKind {
+    Text,
+    Integer,
+    Boolean,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AccountField {
+    pub key: String,
+    pub label: String,
+    pub kind: AccountFieldKind,
+    pub required: bool,
+    pub text_max_length: Option<i32>,
+    pub integer_min: Option<i32>,
+    pub integer_max: Option<i32>,
+}
+
+fn decode_account_fields<'de, D>(deserializer: D) -> std::result::Result<Vec<AccountField>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let encoded = String::deserialize(deserializer)?;
+    serde_json::from_str(&encoded).map_err(serde::de::Error::custom)
+}
+
+fn validate_account_fields(fields: &[AccountField]) -> std::result::Result<(), &'static str> {
+    if fields.len() > 32 {
+        return Err("ACCESS_ACCOUNT_FIELD_LIMIT");
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    let mut labels = std::collections::BTreeSet::new();
+    for field in fields {
+        if field.key.len() > 48
+            || !field.key.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            || !field.key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            || field.label.is_empty()
+            || field.label.trim() != field.label
+            || field.label.chars().count() > 80
+            || field.label.chars().any(char::is_control)
+        {
+            return Err("ACCESS_ACCOUNT_FIELD_INVALID");
+        }
+        if !keys.insert(field.key.as_str()) || !labels.insert(field.label.to_lowercase()) {
+            return Err("ACCESS_ACCOUNT_FIELD_DUPLICATE");
+        }
+        let valid = match field.kind {
+            AccountFieldKind::Text => {
+                field.integer_min.is_none()
+                    && field.integer_max.is_none()
+                    && field.text_max_length.is_none_or(|v| (1..=240).contains(&v))
+            }
+            AccountFieldKind::Integer => {
+                field.text_max_length.is_none()
+                    && field.integer_min.unwrap_or(i32::MIN) <= field.integer_max.unwrap_or(i32::MAX)
+            }
+            AccountFieldKind::Boolean => {
+                field.text_max_length.is_none()
+                    && field.integer_min.is_none()
+                    && field.integer_max.is_none()
+            }
+        };
+        if !valid {
+            return Err("ACCESS_ACCOUNT_FIELD_CONSTRAINT_INVALID");
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Values {
     pub workspace_name: String,
@@ -30,6 +101,8 @@ pub(super) struct Values {
     pub account_list_view_search: String,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub account_list_view_status: i32,
+    #[serde(default, deserialize_with = "decode_account_fields", skip_serializing_if = "Vec::is_empty")]
+    pub account_fields: Vec<AccountField>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub process_text_field: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -107,6 +180,7 @@ impl Values {
         {
             return Err("ACCESS_ACCOUNT_LIST_VIEW_INVALID");
         }
+        validate_account_fields(&self.account_fields)?;
         for label in [&self.process_text_field, &self.process_number_field] {
             if label.trim() != label
                 || label.chars().count() > 60
@@ -176,6 +250,7 @@ fn defaults() -> Publication {
             account_list_view_name: String::new(),
             account_list_view_search: String::new(),
             account_list_view_status: 0,
+            account_fields: Vec::new(),
             process_text_field: String::new(),
             process_number_field: String::new(),
             process_number_min: None,
@@ -198,7 +273,7 @@ pub(super) async fn read(
     }
     let row = bind(
         db,
-        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_view_name,account_list_view_search,account_list_view_status,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version=?2) ORDER BY version DESC LIMIT 1",
+        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_view_name,account_list_view_search,account_list_view_status,account_fields,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version=?2) ORDER BY version DESC LIMIT 1",
         &[
             JsValue::from_str(tenant),
             version.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
@@ -221,7 +296,7 @@ pub(super) async fn list(
 ) -> Result<(Vec<Publication>, Option<i64>)> {
     let rows = bind(
         db,
-        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_view_name,account_list_view_search,account_list_view_status,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version<?2) ORDER BY version DESC LIMIT ?3",
+        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_view_name,account_list_view_search,account_list_view_status,account_fields,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version<?2) ORDER BY version DESC LIMIT ?3",
         &[
             JsValue::from_str(tenant),
             before.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
@@ -362,7 +437,7 @@ pub(super) async fn receipt(
 ) -> Result<Option<Publication>> {
     bind(
         db,
-        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_view_name,account_list_view_search,account_list_view_status,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=? AND idem_key=?",
+        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_view_name,account_list_view_search,account_list_view_status,account_fields,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=? AND idem_key=?",
         &[JsValue::from_str(tenant), JsValue::from_str(key)],
     )?
     .first::<Publication>(None)
@@ -432,11 +507,13 @@ pub(super) async fn publish(
     {
         return Ok((check_receipt(prior, &digest, None)?, true));
     }
+    let account_fields = serde_json::to_string(&values.account_fields)
+        .map_err(|_| unconfirmed(ReceiptUncertainty::AdapterFailed))?;
     let write = bind(
         ctx.db,
         concat!(
-            "INSERT INTO crm_access_workspace_versions(tenant,version,workspace_name,format_locale,home_section,actor,request_id,idem_key,idem_digest,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_view_name,account_list_view_search,account_list_view_status,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length)",
-            " SELECT ?1,?2+1,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22",
+            "INSERT INTO crm_access_workspace_versions(tenant,version,workspace_name,format_locale,home_section,actor,request_id,idem_key,idem_digest,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_view_name,account_list_view_search,account_list_view_status,account_fields,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length)",
+            " SELECT ?1,?2+1,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23",
             " WHERE COALESCE((SELECT MAX(version) FROM crm_access_workspace_versions WHERE tenant=?1),0)=?2",
             " AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?6 AND active=1 AND role='admin')",
             " ON CONFLICT DO NOTHING"
@@ -459,6 +536,7 @@ pub(super) async fn publish(
             JsValue::from_str(&values.account_list_view_name),
             JsValue::from_str(&values.account_list_view_search),
             JsValue::from_f64(f64::from(values.account_list_view_status)),
+            JsValue::from_str(&account_fields),
             JsValue::from_str(&values.process_text_field),
             JsValue::from_str(&values.process_number_field),
             values
