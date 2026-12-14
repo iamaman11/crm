@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {create,fromJsonString,toJsonString} from "@bufbuild/protobuf";
 import {AccountStatus} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
-import {AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import {AutomationMigrationProfileSchema,AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {AccountFieldKind,AccountFormFieldKind,AccountSectionKind,AdministrativeAuditScope,CompiledPermission,MemberService,WorkspaceMigrationProfileSchema} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -508,5 +508,92 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jw
   assert.deepEqual(await snapshots(),sourceBefore);
   assert.deepEqual(await audit(),sourceAuditBefore);
   console.log(JSON.stringify({event:"crm.native-w10-workspace-profile-target",result:"PASS",typed_package_roundtrip:true,signed_destination_admin:true,distinct_target_version:true,exact_digest:true,preview_no_effect:true,tampering_denied:true,cas_denied:true,receipt_replay:true,source_unchanged:true,physical_environment:false}));
+  // P269: promote an actual active source rule, not just its JSON codec.
+  // Stable team IDs are resolved in each tenant by the original Access owner.
+  const destinationTenant="w10-rule-destination-"+suffix,destinationEmail=destinationTenant+"@example.test";
+  await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)",destinationTenant,"Isolated rule promotion");
+  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",destinationEmail,destinationTenant,"admin");
+  const destination=jwt(destinationEmail);
+  const promotionTeam="w10-rule-team-"+suffix,promotionRule="w10-rule-promotion-"+suffix;
+  const sourceTeam=await fixtureRpc(dispatch,service.createTeam,target,{
+    teamId:promotionTeam,name:"Promotion team",roster:{memberEmails:[targetEmail]},
+    precondition:{idempotencyKey:"promotion-source-team-"+suffix}
+  });
+  assert.equal(sourceTeam.status,200,formatRpcFailure(sourceTeam));
+  const sourceRulePublication=await fixtureRpc(dispatch,auto.putAutomationRule,target,{
+    ruleId:promotionRule,trigger:AutomationTrigger.INTERACTION_CREATED,enabled:true,
+    taskSubject:"Verified process "+suffix,ownerTeamId:promotionTeam,dueAfterSeconds:600n,
+    reminderAfterSeconds:60n,retryAttemptLimit:2n,retryDelaySeconds:3n,
+    precondition:{idempotencyKey:"promotion-source-rule-"+suffix}
+  });
+  assert.equal(sourceRulePublication.status,200,formatRpcFailure(sourceRulePublication));
+  const sourceRule=(await fixtureRpc(dispatch,auto.getAutomationRule,target,{ruleId:promotionRule,version:1n})).body.rule;
+  assert.ok(sourceRule?.enabled);
+  const rulePackage=fromJsonString(AutomationMigrationProfileSchema,toJsonString(AutomationMigrationProfileSchema,
+    create(AutomationMigrationProfileSchema,{profileVersion:1,sourceRule})));
+  assert.ok(rulePackage.sourceRule);
+  const exported=rulePackage.sourceRule;
+  assert.match(exported.definitionDigest,/^[0-9a-f]{64}$/);
+  const ruleCandidate={ruleId:exported.ruleId,trigger:exported.trigger,enabled:exported.enabled,
+    taskSubject:exported.taskSubject,taskPriority:exported.taskPriority,ownerTeamId:exported.ownerTeamId,
+    dueAfterSeconds:exported.dueAfterSeconds,reminderAfterSeconds:exported.reminderAfterSeconds,
+    retryAttemptLimit:exported.retryAttemptLimit,retryDelaySeconds:exported.retryDelaySeconds};
+  const rulePreview={candidate:ruleCandidate,baseVersion:0n,expectedDefinitionDigest:exported.definitionDigest};
+  const ruleSnapshot=(tenant:string)=>sql("SELECT id,version,enabled,owner_team_id FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenant,promotionRule);
+  const draftSnapshot=(tenant:string)=>sql("SELECT draft_version,state,request_id FROM crm_activity_automation_draft_versions WHERE tenant=? AND rule_id=? ORDER BY draft_version",tenant,promotionRule);
+  const ruleAudit=(tenant:string)=>sql("SELECT id,action,request_id,actor FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY id",tenant,promotionRule);
+  const originalRule=await ruleSnapshot(targetTenant),originalRuleAudit=await ruleAudit(targetTenant);
+  assert.deepEqual(await ruleSnapshot(destinationTenant),[]);
+  assert.equal((await fixtureRpcError(dispatch,auto.previewAutomationDraft,destination,rulePreview)).status,400);
+  assert.deepEqual(await draftSnapshot(destinationTenant),[]);
+  assert.deepEqual(await ruleAudit(destinationTenant),[]);
+  const destinationTeam=await fixtureRpc(dispatch,service.createTeam,destination,{
+    teamId:promotionTeam,name:"Promotion team",roster:{memberEmails:[destinationEmail]},
+    precondition:{idempotencyKey:"promotion-destination-team-"+suffix}
+  });
+  assert.equal(destinationTeam.status,200,formatRpcFailure(destinationTeam));
+  const exactPreview=await fixtureRpc(dispatch,auto.previewAutomationDraft,destination,rulePreview);
+  assert.equal(exactPreview.status,200,formatRpcFailure(exactPreview));
+  assert.equal(exactPreview.body.candidate?.definitionDigest,exported.definitionDigest);
+  const alteredRule={...ruleCandidate,taskSubject:"Altered definition "+suffix};
+  assert.equal((await fixtureRpcError(dispatch,auto.previewAutomationDraft,destination,{...rulePreview,candidate:alteredRule})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,auto.previewAutomationDraft,destination,{...rulePreview,baseVersion:1n})).status,409);
+  assert.deepEqual(await ruleSnapshot(destinationTenant),[]);
+  assert.deepEqual(await draftSnapshot(destinationTenant),[]);
+  assert.deepEqual(await ruleAudit(destinationTenant),[]);
+  const saveRule={...rulePreview,precondition:{idempotencyKey:"promotion-rule-draft-"+suffix}};
+  const destinationDraft=await fixtureRpc(dispatch,auto.saveAutomationDraft,destination,saveRule);
+  assert.equal(destinationDraft.status,200,formatRpcFailure(destinationDraft));
+  assert.equal(destinationDraft.body.draft?.candidate?.definitionDigest,exported.definitionDigest);
+  assert.equal(destinationDraft.body.draft?.draftVersion,1n);
+  assert.equal((await fixtureRpc(dispatch,auto.saveAutomationDraft,destination,saveRule)).body.receipt?.replayed,true);
+  assert.deepEqual(await ruleSnapshot(destinationTenant),[]);
+  const publishRule={ruleId:promotionRule,draftVersion:1n,expectedDefinitionDigest:exported.definitionDigest,
+    precondition:{idempotencyKey:"promotion-destination-rule-"+suffix}};
+  const beforeRulePublish=await ruleAudit(destinationTenant);
+  assert.equal((await fixtureRpcError(dispatch,auto.publishAutomationDraft,destination,{
+    ...publishRule,expectedDefinitionDigest:"0".repeat(64)
+  })).status,400);
+  assert.deepEqual(await ruleSnapshot(destinationTenant),[]);
+  assert.deepEqual(await ruleAudit(destinationTenant),beforeRulePublish);
+  const destinationRule=await fixtureRpc(dispatch,auto.publishAutomationDraft,destination,publishRule);
+  assert.equal(destinationRule.status,200,formatRpcFailure(destinationRule));
+  assert.equal(destinationRule.body.rule?.definitionDigest,exported.definitionDigest);
+  assert.equal(destinationRule.body.rule?.enabled,true);
+  assert.equal(destinationRule.body.rule?.ownerTeamId,promotionTeam);
+  assert.equal(destinationRule.body.rule?.version,1n);
+  assert.ok(destinationRule.body.receipt);
+  assert.equal((await fixtureRpc(dispatch,auto.publishAutomationDraft,destination,publishRule)).body.receipt?.replayed,true);
+  assert.deepEqual((await fixtureRpc(dispatch,auto.getAutomationRule,destination,{ruleId:promotionRule})).body.rule,destinationRule.body.rule);
+  assert.equal((await ruleSnapshot(destinationTenant)).length,1);
+  assert.equal((await draftSnapshot(destinationTenant)).length,1);
+  const afterRulePublish=await ruleAudit(destinationTenant);
+  assert.equal(afterRulePublish.length,beforeRulePublish.length+1);
+  assert.equal(afterRulePublish.find(row=>row.request_id===destinationRule.body.receipt?.requestId)?.actor,destinationEmail);
+  assert.deepEqual(await ruleSnapshot(targetTenant),originalRule);
+  assert.deepEqual(await ruleAudit(targetTenant),originalRuleAudit);
+  assert.deepEqual((await fixtureRpc(dispatch,auto.getAutomationRule,target,{ruleId:promotionRule})).body.rule,sourceRule);
+  assert.equal((await fixtureRpcError(dispatch,auto.getAutomationRule,admin,{ruleId:promotionRule})).status,404);
+  console.log(JSON.stringify({event:"crm.native-w10-rule-profile-target",result:"PASS",exact_digest:true,missing_dependency_denied:true,destination_team:true,preview_no_effect:true,tampering_denied:true,cas_denied:true,draft_receipt_replay:true,active_publication:true,publication_receipt_replay:true,source_unchanged:true,physical_environment:false}));
   console.log(JSON.stringify({event:"crm.native-w10-workspace",result:"PASS",preview_no_effects:true,tenant_isolation:true,immutable_restore:true,receipt_replay:true,viewer_denial:true,stable_history_pagination:true,account_sections:true,invalid_layout_denied:true}));
 }

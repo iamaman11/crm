@@ -17,6 +17,7 @@ import {downloadCsv} from "./downloadCsv";
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Проверьте сроки, напоминание, лимиты попыток и исполнителя правила.":["Check rule deadlines, reminder, attempt limits and assignee.","Sprawdź terminy, przypomnienie, limity prób i wykonawcę reguły."],
+  "Содержимое определения не совпадает с проверенной контрольной суммой.":["Definition content does not match the verified digest.","Treść definicji nie odpowiada zweryfikowanej sumie kontrolnej."],
   "Шаблон действия недоступен или несовместим с закреплённой версией.":["Action template is unavailable or incompatible with the pinned revision.","Szablon działania jest niedostępny lub niezgodny z przypiętą wersją."],
   "Закреплённый рабочий календарь не найден.":["Pinned working calendar not found.","Nie znaleziono przypiętego kalendarza roboczego."],
   "Конфликт изменения. Обновите запись и проверьте данные.":["Concurrent change. Refresh the record and check the data.","Konflikt zmiany. Odśwież rekord i sprawdź dane."],

@@ -408,6 +408,8 @@ export function decodeCrmError(error: unknown): CrmFailure {
     ACTIVITIES_AUTOMATION_GROUP_SOURCE_INVALID: "Исходная группа недоступна, несовместима или отличается от закреплённой версии.",
     AUTOMATION_ACTION_SOURCE_INVALID: "Шаблон действия недоступен или несовместим с закреплённой версией.",
     ACTIVITIES_ASSIGNEE_NOT_ENROLLED: "Исполнитель больше не активен или не имеет доступа.",
+    ACTIVITIES_AUTOMATION_ASSIGNEE_NOT_ACTIVE: "Исполнитель больше не активен или не имеет доступа.",
+    AUTOMATION_DEFINITION_DIGEST_MISMATCH: "Содержимое определения не совпадает с проверенной контрольной суммой.",
     AUTOMATION_WAIT_CALENDAR_NOT_FOUND: "Закреплённый рабочий календарь не найден.",
     ACTIVITIES_AUTOMATION_RULE_VERSION_CONFLICT: "Конфликт изменения. Обновите запись и проверьте данные.",
     AUTOMATION_PROCESS_TEXT_LENGTH_INVALID: "Текст процесса нарушает опубликованный предел длины.",
