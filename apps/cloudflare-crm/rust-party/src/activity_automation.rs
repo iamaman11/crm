@@ -1307,8 +1307,8 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
     }
 }
 pub(super) fn definition_digest(row: &RuleRow) -> Result<String, ConnectError> {
-    let bytes =
-        serde_json::to_vec(&("crm.automation.definition/v1", wire_input(row))).map_err(|_| storage())?;
+    let bytes = serde_json::to_vec(&("crm.automation.definition/v1", wire_input(row)))
+        .map_err(|_| storage())?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
