@@ -1043,7 +1043,7 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.equal(placed.body.restriction?.status,"active");
   assert.ok(placed.body.receipt);
   const [firstOutbound,firstDownload]=await Promise.all([
-    fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})
+    fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,...pin,page:{pageSize:25}})
       .then(response=>({response,observedAt:performance.now()})),
     fixtureRpcError(dispatch,ordinaryExportMethods.getPartyExportArtifactChunk,admin,ordinaryDownload)
       .then(response=>({response,observedAt:performance.now()})),
