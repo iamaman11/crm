@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {create,fromJsonString,toJsonString} from "@bufbuild/protobuf";
 import {AccountStatus} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
-import {AccountFieldKind,AccountFormFieldKind,AccountSectionKind,AdministrativeAuditScope,CompiledPermission,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {AccountFieldKind,AccountFormFieldKind,AccountSectionKind,AdministrativeAuditScope,CompiledPermission,MemberService,WorkspaceMigrationProfileSchema} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {formatRpcFailure} from "../../scripts/rpc-error-response.mts";
 
 type Fixture={dispatch:RpcDispatch;sql:(query:string,...params:(string|number)[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string};
-export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:Fixture) {
+  admin:string;viewer:string;tenantB:string;jwt:(email:string)=>string};
+export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jwt}:Fixture) {
   const service=MemberService.method;
   const suffix=randomUUID();
   const defaultValues={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard"};
@@ -448,5 +449,64 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.equal(disabledImpact.status,200,formatRpcFailure(disabledImpact));
   assert.ok(!disabledImpact.body.incompatibleActiveRules.some(rule=>rule.ruleId===ruleId));
   console.log(JSON.stringify({event:"crm.native-w10-process-metadata",result:"PASS",typed_values:true,zero_integer:true,configured_bounds:true,current_range_revalidation:true,invalid_no_write:true,immutable_schema:true,tenant_isolation:true,viewer_denial:true,disable_old_schema:true}));
+  // Independent destination tenant with its own signed administrator and
+  // publication head. Both tenants are in this isolated workerd fixture;
+  // this is not physical promotion between deployed environments.
+  const source=(await fixtureRpc(dispatch,service.getWorkspaceSettings,admin,{version:1n})).body.settings;
+  assert.ok(source?.values);
+  assert.equal(source.contentDigest,digest);
+  const packageText=toJsonString(WorkspaceMigrationProfileSchema,create(WorkspaceMigrationProfileSchema,{
+    profileVersion:1,values:source.values,contentDigest:source.contentDigest
+  }));
+  const profile=fromJsonString(WorkspaceMigrationProfileSchema,packageText);
+  assert.ok(profile.values);
+  const targetTenant="w10-promotion-"+suffix,targetEmail=targetTenant+"@example.test";
+  await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)",targetTenant,"Isolated workspace promotion");
+  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",targetEmail,targetTenant,"admin");
+  const target=jwt(targetEmail);
+  const targetRows=()=>sql("SELECT version,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=? ORDER BY version",targetTenant);
+  const targetAudit=()=>sql("SELECT request_id,actor FROM crm_audit WHERE tenant_id=? AND action='access.workspace.publish' ORDER BY created_at,request_id",targetTenant);
+  const sourceBefore=await snapshots(),sourceAuditBefore=await audit();
+  const seed=await fixtureRpc(dispatch,service.publishWorkspaceSettings,target,{
+    values:{...defaultValues,workspaceName:"Destination baseline"},precondition:{idempotencyKey:"promotion-target-seed-"+suffix}
+  });
+  assert.equal(seed.status,200,formatRpcFailure(seed));
+  assert.equal(seed.body.settings?.version,1n);
+  assert.notEqual(seed.body.settings?.contentDigest,profile.contentDigest);
+  const targetBefore=await targetRows(),targetAuditBefore=await targetAudit();
+  const promotion={baseVersion:1n,values:profile.values,expectedContentDigest:profile.contentDigest};
+  const promotionPreview=await fixtureRpc(dispatch,service.previewWorkspaceSettings,target,promotion);
+  assert.equal(promotionPreview.status,200,formatRpcFailure(promotionPreview));
+  assert.equal(promotionPreview.body.candidateContentDigest,source.contentDigest);
+  assert.equal(promotionPreview.body.current?.contentDigest,seed.body.settings?.contentDigest);
+  assert.deepEqual(await targetRows(),targetBefore);
+  assert.deepEqual(await targetAudit(),targetAuditBefore);
+  const promote={values:profile.values,expectedContentDigest:profile.contentDigest,
+    precondition:{idempotencyKey:"promotion-exact-"+suffix,expectedVersion:1n}};
+  assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,target,{
+    ...promote,values:{...profile.values,workspaceName:"Altered package"}
+  })).status,400);
+  assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,target,{
+    ...promote,precondition:{...promote.precondition,expectedVersion:2n}
+  })).status,409);
+  assert.deepEqual(await targetRows(),targetBefore);
+  assert.deepEqual(await targetAudit(),targetAuditBefore);
+  const promoted=await fixtureRpc(dispatch,service.publishWorkspaceSettings,target,promote);
+  assert.equal(promoted.status,200,formatRpcFailure(promoted));
+  assert.equal(promoted.body.settings?.version,2n);
+  assert.equal(promoted.body.settings?.contentDigest,source.contentDigest);
+  assert.equal(promoted.body.settings?.publishedBy,targetEmail);
+  const targetRead=(await fixtureRpc(dispatch,service.getWorkspaceSettings,target,{})).body.settings;
+  assert.deepEqual(targetRead,promoted.body.settings);
+  assert.deepEqual(targetRead?.values,source.values);
+  assert.equal((await fixtureRpc(dispatch,service.publishWorkspaceSettings,target,promote)).body.receipt?.replayed,true);
+  assert.equal((await targetRows()).length,targetBefore.length+1);
+  assert.deepEqual((await targetRows()).slice(0,1),targetBefore);
+  assert.equal((await targetAudit()).length,targetAuditBefore.length+1);
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,target,{receiptIdempotencyKey:promote.precondition.idempotencyKey})).body.confirmedMutation?.originalRequestId,promoted.body.receipt?.originalRequestId);
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,admin,{receiptIdempotencyKey:promote.precondition.idempotencyKey})).body.confirmedMutation,undefined);
+  assert.deepEqual(await snapshots(),sourceBefore);
+  assert.deepEqual(await audit(),sourceAuditBefore);
+  console.log(JSON.stringify({event:"crm.native-w10-workspace-profile-target",result:"PASS",typed_package_roundtrip:true,signed_destination_admin:true,distinct_target_version:true,exact_digest:true,preview_no_effect:true,tampering_denied:true,cas_denied:true,receipt_replay:true,source_unchanged:true,physical_environment:false}));
   console.log(JSON.stringify({event:"crm.native-w10-workspace",result:"PASS",preview_no_effects:true,tenant_isolation:true,immutable_restore:true,receipt_replay:true,viewer_denial:true,stable_history_pagination:true,account_sections:true,invalid_layout_denied:true}));
 }
