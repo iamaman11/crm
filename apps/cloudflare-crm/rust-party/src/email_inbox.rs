@@ -140,6 +140,7 @@ pub struct CreateAccount {
     pub owner: ActorIdentity,
     pub address: EmailAddress,
     pub mode: AccountMode,
+    pub ingress_adapter: Option<ActorIdentity>,
 }
 
 pub async fn create_account(
@@ -155,12 +156,17 @@ pub async fn create_account(
     let id = input.id.as_str();
     let owner = input.owner.as_str();
     let address = input.address.as_str();
-    let hash = digest(&["account.create", id, owner, address, mode]);
+    let adapter = input.ingress_adapter.as_ref().map(ActorIdentity::as_str);
+    let hash = if let Some(adapter) = adapter {
+        digest(&["account.create", id, owner, address, mode, adapter])
+    } else {
+        digest(&["account.create", id, owner, address, mode])
+    };
     let stmt = bind(
         &db,
         "INSERT INTO crm_email_accounts(tenant,account_id,owner_identity,address,mode,created_at,\
-         actor_identity,request_id,idempotency_key,payload_digest) \
-         SELECT ?1,?2,?3,?4,?5,CAST(?6 AS INTEGER),?7,?8,?9,?10 \
+         actor_identity,request_id,idempotency_key,payload_digest,ingress_adapter_identity) \
+         SELECT ?1,?2,?3,?4,?5,CAST(?6 AS INTEGER),?7,?8,?9,?10,?11 \
          WHERE EXISTS (SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?3 AND active=1 AND email NOT LIKE 'service:%') \
          AND EXISTS (SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?7 AND active=1 AND role='admin') \
          ON CONFLICT DO NOTHING",
@@ -175,6 +181,7 @@ pub async fn create_account(
             j(op.request_id),
             j(op.key),
             j(&hash),
+            adapter.map_or(JsValue::NULL, j),
         ],
     )
     .map_err(|_| Error::Storage)?;
@@ -274,6 +281,7 @@ pub struct AccountView {
     pub mode: String,
     pub can_read: u32,
     pub can_reply: u32,
+    pub ingress_adapter_identity: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -326,7 +334,7 @@ pub async fn list_accounts(
     }
     let items = bind(
         &db,
-        "SELECT a.account_id,a.owner_identity,a.address,a.mode,\
+        "SELECT a.account_id,a.owner_identity,a.address,a.mode,CASE WHEN ?5=1 THEN a.ingress_adapter_identity ELSE NULL END ingress_adapter_identity,\
          EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=a.tenant AND x.account_id=a.account_id AND x.identity=?2) AS can_read,\
          EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=a.tenant AND x.account_id=a.account_id AND x.identity=?2 AND x.can_reply=1) AS can_reply \
          FROM crm_email_accounts a WHERE a.tenant=?1 AND a.account_id>?3 \
@@ -944,7 +952,7 @@ struct EmailThreadRow {
     key_version: u32,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 pub struct ObservationPayload {
     pub message_id: String,
     pub source_id: String,
@@ -955,7 +963,7 @@ pub struct ObservationPayload {
     pub in_reply_to: Vec<String>,
     pub references: Vec<String>,
     // Absent means the adapter did not observe attachment metadata.
-    attachments: Option<Vec<ObservationAttachmentPayload>>,
+    pub attachments: Option<Vec<ObservationAttachmentPayload>>,
 }
 
 impl ObservationPayload {
@@ -967,11 +975,11 @@ impl ObservationPayload {
     }
 }
 
-#[derive(Clone, Deserialize)]
-struct ObservationAttachmentPayload {
-    source_reference: String,
-    media_type: String,
-    size_bytes: Option<String>,
+#[derive(Clone, Deserialize, serde::Serialize)]
+pub struct ObservationAttachmentPayload {
+    pub source_reference: String,
+    pub media_type: String,
+    pub size_bytes: Option<String>,
 }
 
 #[derive(Clone)]
@@ -1175,6 +1183,196 @@ pub(super) async fn decode_observation(
         root_message_id: None,
         read_by_me: false,
     })
+}
+
+/// Only the explicitly configured, currently active signed adapter can submit
+/// an inbound observation. An RFC From header is not a verified CRM contact.
+async fn ingress_address(
+    db: &D1Database,
+    actor: &Actor,
+    account: &EmailAccountId,
+) -> Result<String> {
+    admin(db, actor).await?;
+    bind(
+        db,
+        "SELECT a.address FROM crm_email_accounts a JOIN crm_users u ON u.tenant_id=a.tenant \
+         AND u.email=a.ingress_adapter_identity AND u.active=1 AND u.role='admin' \
+         WHERE a.tenant=? AND a.account_id=? AND u.email=?",
+        &[j(&actor.tenant), j(account.as_str()), j(&actor.identity)],
+    )
+    .map_err(|_| Error::Storage)?
+    .first::<String>(Some("address"))
+    .await
+    .map_err(|_| Error::Storage)?
+    .ok_or(Error::Forbidden)
+}
+
+pub async fn ingest_observation(
+    env: &Env,
+    op: &Mutation<'_>,
+    account: &EmailAccountId,
+    mut payload: ObservationPayload,
+    occurred_at: i64,
+) -> Result<StoredReceipt> {
+    use super::telegram_messages::{email_observation_fingerprint, encrypt_email_observation};
+    let db = human_db(env, op.actor)?;
+    let address = ingress_address(&db, op.actor, account).await?;
+    let now = now_nanos();
+    if !(8..=120).contains(&op.key.len())
+        || occurred_at < 0
+        || occurred_at > now
+        || payload.subject.len() > 4096
+        || payload.body.len() > 262_144
+        || payload.recipients.is_empty()
+        || payload.recipients.len() > 100
+        || payload.references.len() + payload.in_reply_to.len() > 100
+        || payload.attachments.as_ref().is_some_and(|items| items.len() > 100)
+    {
+        return Err(Error::Invalid);
+    }
+    let normalize = |value: &str| {
+        EmailAddress::try_new(value)
+            .map(|address| address.as_str().to_owned())
+            .map_err(|_| Error::Invalid)
+    };
+    payload.sender = normalize(&payload.sender)?;
+    payload.recipients = payload
+        .recipients
+        .iter()
+        .map(|value| normalize(value))
+        .collect::<Result<Vec<_>>>()?;
+    if !payload.recipients.contains(&address) {
+        return Err(Error::Invalid);
+    }
+    let (identity, _) = observation_headers(op.actor, account, &payload)
+        .map_err(|_| Error::Invalid)?;
+    let source = EmailSourceId::try_new(&payload.source_id).map_err(|_| Error::Invalid)?;
+    let message_identity = crm_communications::ChannelMessageIdentity::Email(identity);
+    if let Some(items) = &payload.attachments {
+        let mut seen = std::collections::BTreeSet::new();
+        for item in items {
+            if !seen.insert(item.source_reference.as_str()) {
+                return Err(Error::Invalid);
+            }
+            let size = item
+                .size_bytes
+                .as_deref()
+                .map(str::parse::<u64>)
+                .transpose()
+                .map_err(|_| Error::Invalid)?;
+            crm_communications::UnavailableAttachment::try_new(
+                message_identity.clone(),
+                &item.source_reference,
+                &item.media_type,
+                size,
+                i64::MAX as u64,
+            )
+            .map_err(|_| Error::Invalid)?;
+        }
+    }
+    let tenant = &op.actor.tenant;
+    let account = account.as_str();
+    let message_key = email_observation_fingerprint(
+        env,
+        tenant,
+        account,
+        "message",
+        &payload.message_id,
+    )
+    .await
+    .map_err(|_| Error::Storage)?;
+    let source_key =
+        email_observation_fingerprint(env, tenant, account, "source", source.as_str())
+            .await
+            .map_err(|_| Error::Storage)?;
+    let mut references = Vec::new();
+    for reference in payload.references.iter().chain(&payload.in_reply_to) {
+        let key = email_observation_fingerprint(env, tenant, account, "message", reference)
+            .await
+            .map_err(|_| Error::Storage)?;
+        if key == message_key {
+            return Err(Error::Invalid);
+        }
+        references.push(key);
+    }
+    let reference_keys = serde_json::to_string(&references).map_err(|_| Error::Storage)?;
+    let plaintext = Zeroizing::new(serde_json::to_string(&payload).map_err(|_| Error::Storage)?);
+    let intent = Zeroizing::new(
+        serde_json::to_string(&(occurred_at, plaintext.as_str())).map_err(|_| Error::Storage)?,
+    );
+    let hash = email_observation_fingerprint(env, tenant, account, "ingress-intent", &intent)
+        .await
+        .map_err(|_| Error::Storage)?;
+    let validate = |saved: StoredReceipt| {
+        if saved.operation == "observation.ingest"
+            && saved.resource_id == message_key
+            && saved.payload_digest == hash
+        {
+            Ok(saved)
+        } else {
+            Err(Error::Conflict)
+        }
+    };
+    if let Some(saved) = lookup(&db, op.actor, op.key).await? {
+        return validate(saved);
+    }
+    let (ciphertext, nonce, key_version) =
+        encrypt_email_observation(env, tenant, account, &message_key, &plaintext)
+            .await
+            .map_err(|_| Error::Storage)?;
+    let result = bind(
+        &db,
+        "INSERT INTO crm_email_observations(tenant,account_id,message_key,source_key,direction,occurred_at,observed_at,\
+         reference_keys,ciphertext,nonce,key_version,ingress_actor_identity,ingress_key,ingress_digest,ingress_request_id) \
+         SELECT ?1,?2,?3,?4,'inbound',CAST(?5 AS INTEGER),CAST(?6 AS INTEGER),?7,?8,?9,?10,?11,?12,?13,?14 \
+         WHERE EXISTS(SELECT 1 FROM crm_email_accounts a JOIN crm_users u ON u.tenant_id=a.tenant \
+         AND u.email=a.ingress_adapter_identity AND u.active=1 AND u.role='admin' \
+         WHERE a.tenant=?1 AND a.account_id=?2 AND u.email=?11) ON CONFLICT DO NOTHING",
+        &[
+            j(tenant),
+            j(account),
+            j(&message_key),
+            j(&source_key),
+            j(&occurred_at.to_string()),
+            j(&now.to_string()),
+            j(&reference_keys),
+            js_sys::Uint8Array::from(ciphertext.as_slice()).buffer().into(),
+            js_sys::Uint8Array::from(nonce.as_slice()).buffer().into(),
+            JsValue::from_f64(f64::from(key_version)),
+            j(&op.actor.identity),
+            j(op.key),
+            j(&hash),
+            j(op.request_id),
+        ],
+    )
+    .map_err(|_| Error::Storage)?
+    .run()
+    .await;
+    ingress_address(&db, op.actor, &EmailAccountId::try_new(account).map_err(|_| Error::Invalid)?)
+        .await?;
+    if let Some(saved) = lookup(&db, op.actor, op.key).await? {
+        return validate(saved);
+    }
+    // A provider replay with another command key still returns the exact
+    // immutable original receipt; a changed payload or reused source conflicts.
+    let saved = bind(
+        &db,
+        "SELECT message_key resource_id,'1' resource_version,'observation.ingest' operation,\
+         ingress_digest payload_digest,ingress_request_id original_request_id FROM crm_email_observations \
+         WHERE tenant=? AND account_id=? AND message_key=? AND source_key=? AND ingress_actor_identity=?",
+        &[j(tenant), j(account), j(&message_key), j(&source_key), j(&op.actor.identity)],
+    )
+    .map_err(|_| Error::Storage)?
+    .first::<StoredReceipt>(None)
+    .await
+    .map_err(|_| Error::Storage)?;
+    if let Some(saved) = saved {
+        return validate(saved);
+    }
+    match result {
+        Ok(_) => Err(Error::Conflict),
+        Err(_) => Err(Error::Unconfirmed),
+    }
 }
 
 /// Read-only batch lookup of local reader marks. The live account access

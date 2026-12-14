@@ -670,6 +670,8 @@ message EmailAccount {
   bool can_read = 6;
   bool can_reply = 7;
   int64 version = 8;
+  // Management metadata only. No provider connection is implied.
+  optional string ingress_adapter_identity = 9;
 }
 
 message EmailAccountGrant {
@@ -687,6 +689,8 @@ message CreateEmailAccountRequest {
   string address = 3;
   EmailAccountMode mode = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+  // Absent means the mailbox has no authorized inbound adapter.
+  optional string ingress_adapter_identity = 6;
 }
 
 message CreateEmailAccountResponse {
@@ -949,6 +953,33 @@ message GetEmailObservationResponse {
   crm.core.v2.PageInfo page_info = 10;
 }
 
+message IngestEmailAttachmentMetadata {
+  string source_reference = 1;
+  string media_type = 2;
+  optional uint64 size_bytes = 3;
+}
+
+// Signed adapter observation, not a proof of external transport or sender identity.
+message IngestEmailObservationRequest {
+  string account_id = 1;
+  string source_id = 2;
+  string message_id = 3;
+  string sender = 4;
+  repeated string recipients = 5;
+  string subject = 6;
+  string body = 7;
+  repeated string in_reply_to = 8;
+  repeated string references = 9;
+  int64 occurred_at_unix_nanos = 10;
+  bool attachment_metadata_observed = 11;
+  repeated IngestEmailAttachmentMetadata attachments = 12;
+  crm.core.v2.MutationPrecondition precondition = 13;
+}
+message IngestEmailObservationResponse {
+  string observation_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
 message MarkEmailObservationReadRequest {
   string account_id = 1;
   string observation_id = 2;
@@ -961,6 +992,9 @@ message MarkEmailObservationReadResponse {
 }
 
 service EmailInboxService {
+  rpc IngestEmailObservation(IngestEmailObservationRequest) returns (IngestEmailObservationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc MarkEmailObservationRead(MarkEmailObservationReadRequest) returns (MarkEmailObservationReadResponse) {
     option idempotency_level = IDEMPOTENT;
   }

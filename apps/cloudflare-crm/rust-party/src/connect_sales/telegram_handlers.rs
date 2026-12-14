@@ -1599,6 +1599,7 @@ fn email_account(
                 .into(),
         can_read: row.can_read == 1,
         can_reply: row.can_reply == 1,
+        ingress_adapter_identity: row.ingress_adapter_identity,
         version: 1,
         ..Default::default()
     })
@@ -1768,6 +1769,55 @@ fn email_thread_message(
 }
 
 impl telegram_wire::EmailInboxService for EmailInboxV2Service {
+    #[worker::send]
+    async fn ingest_email_observation(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::IngestEmailObservationRequest>,
+    ) -> ServiceResult<telegram_wire::IngestEmailObservationResponse> {
+        use crate::email_inbox::{ObservationAttachmentPayload, ObservationPayload};
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        if !input.attachment_metadata_observed && !input.attachments.is_empty() {
+            return Err(email_error(crate::email_inbox::Error::Invalid));
+        }
+        let payload = ObservationPayload {
+            message_id: input.message_id,
+            source_id: input.source_id,
+            sender: input.sender,
+            recipients: input.recipients,
+            subject: input.subject,
+            body: input.body,
+            in_reply_to: input.in_reply_to,
+            references: input.references,
+            attachments: input.attachment_metadata_observed.then(|| {
+                input
+                    .attachments
+                    .into_iter()
+                    .map(|item| ObservationAttachmentPayload {
+                        source_reference: item.source_reference,
+                        media_type: item.media_type,
+                        size_bytes: item.size_bytes.map(|size| size.to_string()),
+                    })
+                    .collect()
+            }),
+        };
+        let saved = crate::email_inbox::ingest_observation(
+            &self.env,
+            &self.email_op(&key),
+            &email_id(&input.account_id)?,
+            payload,
+            input.occurred_at_unix_nanos,
+        )
+        .await
+        .map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::IngestEmailObservationResponse {
+            observation_id: saved.resource_id.clone(),
+            receipt: Some(self.email_receipt(&saved)?).into(),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn mark_email_observation_read(
         &self,
@@ -2107,6 +2157,11 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
                 address: EmailAddress::try_new(&input.address)
                     .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?,
                 mode,
+                ingress_adapter: input
+                    .ingress_adapter_identity
+                    .map(ActorIdentity::try_new)
+                    .transpose()
+                    .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?,
             },
         )
         .await

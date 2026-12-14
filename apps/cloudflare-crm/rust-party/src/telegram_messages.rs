@@ -436,6 +436,27 @@ pub(crate) async fn email_draft_digest(
 
 const EMAIL_OBSERVATION_DOMAIN: &str = "crm-email-observation-v1";
 
+pub(crate) async fn encrypt_email_observation(
+    env: &Env,
+    tenant: &str,
+    account: &str,
+    message_key: &str,
+    payload: &str,
+) -> Result<(Vec<u8>, Vec<u8>, u32), OwnerConnectionError> {
+    let key = message_key_for(
+        env,
+        tenant,
+        account,
+        MESSAGE_KEY_VERSION,
+        EMAIL_OBSERVATION_DOMAIN,
+    )
+    .await?;
+    let nonce = random_nonce()?;
+    let aad = format!("{EMAIL_OBSERVATION_DOMAIN}\0{tenant}\0{account}\0{message_key}");
+    let ciphertext = aes_gcm_encrypt(&key, &nonce, aad.as_bytes(), payload.as_bytes()).await?;
+    Ok((ciphertext, nonce.to_vec(), MESSAGE_KEY_VERSION))
+}
+
 pub(crate) async fn decrypt_email_observation(
     env: &Env,
     tenant: &str,

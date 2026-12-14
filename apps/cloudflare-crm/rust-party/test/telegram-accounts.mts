@@ -1511,6 +1511,41 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
 
   const finalStatus = await fixtureRpcError(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId });
   assert.equal(finalStatus.status, 403);
+  // Exercise the real signed Email ingress, not a SQL-seeded observation.
+  const ingressAccount="email-ingress-"+randomUUID();
+  const ingressAddress=ingressAccount+"@example.test";
+  await fixtureRpc(dispatch,emailRpc.createEmailAccount,admin,{
+    accountId:ingressAccount,ownerIdentity:ownerEmail,address:ingressAddress,
+    mode:EmailAccountMode.SHARED,ingressAdapterIdentity:"native-a@example.test",
+    precondition:{idempotencyKey:randomUUID()},
+  });
+  const ingest={
+    accountId:ingressAccount,sourceId:"source-"+randomUUID(),
+    messageId:"<"+randomUUID()+"@example.test>",sender:"sender@example.test",recipients:[ingressAddress],
+    subject:"Signed ingress fixture",body:"Encrypted incoming message",
+    occurredAtUnixNanos:BigInt(Date.now())*1_000_000n,
+    attachmentMetadataObserved:true,attachments:[{sourceReference:"part-1",mediaType:"application/pdf",sizeBytes:12n}],
+    precondition:{idempotencyKey:randomUUID()},
+  };
+  for(const token of [owner,viewer,tenantB]){
+    assert.equal((await fixtureRpcError(dispatch,emailRpc.ingestEmailObservation,token,ingest)).status,403);
+  }
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.ingestEmailObservation,admin,{...ingest,accountId:emailId})).status,403);
+  const ingested=await fixtureRpc(dispatch,emailRpc.ingestEmailObservation,admin,ingest);
+  receipt(ingested.body.receipt,ingested,1n);
+  const repeat=await fixtureRpc(dispatch,emailRpc.ingestEmailObservation,admin,{...ingest,precondition:{idempotencyKey:randomUUID()}});
+  assert.equal(repeat.body.observationId,ingested.body.observationId);
+  assert.equal(repeat.body.receipt?.originalRequestId,ingested.body.receipt?.requestId);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.ingestEmailObservation,admin,{...ingest,body:"changed"})).status,400);
+  const observed=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{accountId:ingressAccount,observationId:ingested.body.observationId});
+  assert.equal(observed.body.body,ingest.body);
+  assert.equal(observed.body.attachments[0]?.sizeBytes,12n);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,admin,{accountId:ingressAccount,observationId:ingested.body.observationId})).status,403);
+  const ingressReceipt=await fixtureRpc(dispatch,emailRpc.getEmailMutationReceipt,admin,{receiptIdempotencyKey:ingest.precondition.idempotencyKey});
+  assert.equal(ingressReceipt.body.resourceId,ingested.body.observationId);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_email_observations WHERE tenant='tenant-a' AND account_id=?",ingressAccount),[{n:1}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a' AND action='communications.email.observation.ingest' AND subject_id=? AND request_id=?",ingested.body.observationId,ingested.body.receipt!.requestId),[{n:1}]);
+  console.log(JSON.stringify({event:"crm.wave10.email-signed-ingress",result:"PASS",provider:false,receipt:true,replay:true,encrypted_observation:true}));
   console.log(JSON.stringify({
     event: "crm.native-g3-telegram-account-rpc",
     result: "PASS",
