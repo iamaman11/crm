@@ -1601,7 +1601,7 @@ fn email_account(
         can_reply: row.can_reply == 1,
         ingress_adapter_identity: row.ingress_adapter_identity,
         auto_case_queue_id: row.auto_case_queue_id,
-        version: 1,
+        version: row.version.parse().map_err(|_| email_error(crate::email_inbox::Error::Storage))?,
         ..Default::default()
     })
 }
@@ -2175,6 +2175,37 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
         .await
         .map_err(email_error)?;
         RpcResponse::ok(telegram_wire::CreateEmailAccountResponse {
+            account_id: saved.resource_id.clone(),
+            receipt: Some(self.email_receipt(&saved)?).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn configure_email_intake(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::ConfigureEmailIntakeRequest>,
+    ) -> ServiceResult<telegram_wire::ConfigureEmailIntakeResponse> {
+        let input = req.to_owned_message();
+        let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        let saved = crate::email_inbox::configure_intake(
+            &self.env,
+            &self.email_op(&key),
+            crate::email_inbox::ConfigureIntake {
+                account: email_id(&input.account_id)?,
+                adapter: input
+                    .ingress_adapter_identity
+                    .map(ActorIdentity::try_new)
+                    .transpose()
+                    .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?,
+                queue: input.auto_case_queue_id,
+                expected: version.unwrap_or_default(),
+            },
+        )
+        .await
+        .map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::ConfigureEmailIntakeResponse {
             account_id: saved.resource_id.clone(),
             receipt: Some(self.email_receipt(&saved)?).into(),
             ..Default::default()

@@ -7,6 +7,7 @@ import {EmailAccountMode,EmailDraftState,EmailGrantPermission,EmailObservationDi
 import {api,dateText,newId} from "./api";
 import {allMembers,humanMember} from "./memberCatalog";
 import {allOwners,ownerLabel,ownerWire} from "./ownerCatalog";
+import {allQueues} from "./supportQueueCatalog";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {navigateTo} from "./navigation";
 import {AccountPicker,PartyName,PartyPicker} from "./Pickers";
@@ -51,6 +52,48 @@ function AccountEditor({refresh}:{refresh:Refresh}){
         <option value={EmailAccountMode.PERSONAL}>Персональный</option>
       </select></label>
       <Button type="submit" disabled={disabled||!owner||!address.trim()}>Создать Email-аккаунт</Button>
+    </form>
+    <MutationNotice state={mutation}/>
+  </Card>;
+}
+
+function IntakeSettings({account,refresh}:{account:EmailAccount;refresh:Refresh}){
+  const members=useQuery(useCallback(allMembers,[]));
+  const queues=useQuery(useCallback(allQueues,[]));
+  const [edit,setEdit]=useState<{adapter:string;queue:string}>();
+  const current={adapter:account.ingressAdapterIdentity??"",queue:account.autoCaseQueueId??""};
+  const {adapter,queue}=edit??current;
+  const mutation=useMutation({storageKey:"crm.email.intake.v1:"+account.accountId,readOnlyRecovery:true,lookup:lookupEmailReceipt,refresh});
+  const busy=mutation.busy||mutation.pending;
+  const admins=members.data?.filter(item=>item.active&&item.role===MemberRole.ADMIN&&humanMember(item.email))??[];
+  const activeQueues=queues.data?.filter(item=>item.active)??[];
+  const valid=(!adapter||(!members.busy&&!members.stale&&!members.error&&admins.some(item=>item.email===adapter)))&&
+    (!queue||(!!adapter&&!queues.busy&&!queues.stale&&!queues.error&&activeQueues.some(item=>item.queueId===queue)));
+  const changed=adapter!==current.adapter||queue!==current.queue;
+  return <Card title="Входящие письма и обращения">
+    <p>Разрешённый источник: {current.adapter||"не настроен"}. Автоматические обращения: {current.queue||"отключены"}.</p>
+    <p>Настройка разрешает подписанный входящий контракт CRM, но не подключает почтового провайдера.</p>
+    <QueryNotice query={members}/><QueryNotice query={queues}/>
+    <form className={styles.settingsForm} onSubmit={event=>{
+      event.preventDefault();if(busy||!valid||!changed)return;
+      void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.emailInbox.configureEmailIntake>[0])=>api.emailInbox.configureEmailIntake(input),{
+        accountId:account.accountId,...(adapter?{ingressAdapterIdentity:adapter}:{}),...(queue?{autoCaseQueueId:queue}:{}),
+        precondition:{idempotencyKey:mutation.key,expectedVersion:account.version}
+      },account.accountId),async()=>{await refresh();setEdit(undefined);});
+    }}>
+      <label>Авторизованный источник Email<select value={adapter} disabled={busy}
+        onChange={event=>{const next=event.target.value;setEdit({adapter:next,queue:next?queue:""});mutation.changed();}}>
+        <option value="">Отключить приём</option>
+        {current.adapter&&!admins.some(item=>item.email===current.adapter)&&<option value={current.adapter} disabled>{current.adapter}</option>}
+        {admins.map(item=><option key={item.email} value={item.email}>{item.email}</option>)}
+      </select></label>
+      <label>Очередь автоматических обращений<select value={queue} disabled={busy||!adapter}
+        onChange={event=>{setEdit({adapter,queue:event.target.value});mutation.changed();}}>
+        <option value="">Не создавать автоматически</option>
+        {current.queue&&!activeQueues.some(item=>item.queueId===current.queue)&&<option value={current.queue} disabled>{current.queue}</option>}
+        {activeQueues.map(item=><option key={item.queueId} value={item.queueId}>{item.name}</option>)}
+      </select></label>
+      <Button type="submit" disabled={busy||!valid||!changed}>Сохранить настройки приёма Email</Button>
     </form>
     <MutationNotice state={mutation}/>
   </Card>;
@@ -439,7 +482,7 @@ export function EmailScreen({selection}:{selection:EmailSelection}){
   },[refresh]);
   return <>
     <FeedbackPanel tone="warning" title="Почтовый транспорт недоступен">
-      Здесь сохраняются локальные черновики. Приём, отправка и доставка писем не подтверждаются.
+      CRM хранит локальные черновики и наблюдения от авторизованного источника. Подключение провайдера, внешняя отправка и доставка не подтверждены.
     </FeedbackPanel>
     <QueryNotice query={me}/>
     {admin&&<Button variant="secondary" onClick={()=>{setCursor("");navigateTo(emailHref({manage:!manage}));}}>
@@ -469,7 +512,10 @@ export function EmailScreen({selection}:{selection:EmailSelection}){
         <QueryNotice query={selected}/>
         {!accountId&&<FeedbackPanel tone="warning" title="Выберите Email-аккаунт"/>}
         {accountId&&!selected.busy&&!account&&<FeedbackPanel tone="warning" title="Аккаунт недоступен по текущим правам"/>}
-        {account&&manage&&<GrantCatalog key={account.accountId} account={account} refresh={accounts.reload}/>}
+        {account&&manage&&<div key={account.accountId}>
+          <IntakeSettings account={account} refresh={refresh}/>
+          <GrantCatalog account={account} refresh={accounts.reload}/>
+        </div>}
         {account&&!manage&&account.canRead&&<div key={account.accountId}>
           <ObservedEmail account={account} selected={observationId} admin={!!admin}/>
           <DraftInbox key={observationId} account={account} draftId={draftId} admin={!!admin} identity={me.data?.active&&!me.stale&&!me.error?me.data.email:""} showComposer={!observationId}/>

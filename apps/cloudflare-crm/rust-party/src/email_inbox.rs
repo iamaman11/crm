@@ -217,6 +217,95 @@ pub async fn create_account(
     commit(&db, op, "account.create", &hash, stmt).await
 }
 
+pub struct ConfigureIntake {
+    pub account: EmailAccountId,
+    pub adapter: Option<ActorIdentity>,
+    pub queue: Option<String>,
+    pub expected: i64,
+}
+
+pub async fn configure_intake(
+    env: &Env,
+    op: &Mutation<'_>,
+    input: ConfigureIntake,
+) -> Result<StoredReceipt> {
+    let db = human_db(env, op.actor)?;
+    admin(&db, op.actor).await?;
+    if input.expected <= 0 || !(8..=120).contains(&op.key.len()) {
+        return Err(Error::Invalid);
+    }
+    let adapter = input.adapter.as_ref().map(ActorIdentity::as_str);
+    let queue = input.queue.as_deref();
+    if queue.is_some() && adapter.is_none() {
+        return Err(Error::Invalid);
+    }
+    let account = input.account.as_str();
+    let hash = digest(&[
+        "account.configure_intake",
+        account,
+        &input.expected.to_string(),
+        adapter.unwrap_or(""),
+        queue.unwrap_or(""),
+    ]);
+    if let Some(saved) = lookup(&db, op.actor, op.key).await? {
+        return if saved.operation == "account.configure_intake" && saved.payload_digest == hash {
+            Ok(saved)
+        } else {
+            Err(Error::Conflict)
+        };
+    }
+    if let Some(adapter) = adapter {
+        let active = bind(
+            &db,
+            "SELECT email FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND role='admin'",
+            &[j(&op.actor.tenant), j(adapter)],
+        )
+        .map_err(|_| Error::Storage)?
+        .first::<String>(Some("email"))
+        .await
+        .map_err(|_| Error::Storage)?;
+        if active.is_none() {
+            return Err(Error::Invalid);
+        }
+    }
+    if let Some(queue) = queue {
+        let ctx = crate::support_cases::Context {
+            db: &db,
+            tenant: &op.actor.tenant,
+            actor: &op.actor.identity,
+            request_id: op.request_id,
+            key: op.key,
+        };
+        crate::support_cases::assignment(&ctx, queue, None)
+            .await
+            .map_err(|_| Error::Storage)?
+            .map_err(|_| Error::Invalid)?;
+    }
+    let stmt = bind(
+        &db,
+        "UPDATE crm_email_accounts SET ingress_adapter_identity=?1,auto_case_queue_id=?2,\
+         intake_config_version=intake_config_version+1,intake_actor_identity=?3,\
+         intake_request_id=?4,intake_idempotency_key=?5,intake_payload_digest=?6 \
+         WHERE tenant=?7 AND account_id=?8 AND intake_config_version=CAST(?9 AS INTEGER) \
+         AND (ingress_adapter_identity IS NOT ?1 OR auto_case_queue_id IS NOT ?2) \
+         AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=?7 AND u.email=?3 \
+         AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')",
+        &[
+            adapter.map_or(JsValue::NULL, j),
+            queue.map_or(JsValue::NULL, j),
+            j(&op.actor.identity),
+            j(op.request_id),
+            j(op.key),
+            j(&hash),
+            j(&op.actor.tenant),
+            j(account),
+            j(&input.expected.to_string()),
+        ],
+    )
+    .map_err(|_| Error::Storage)?;
+    commit(&db, op, "account.configure_intake", &hash, stmt).await
+}
+
 pub struct CreateGrant {
     pub id: GrantId,
     pub account: EmailAccountId,
@@ -312,6 +401,7 @@ pub struct AccountView {
     pub can_reply: u32,
     pub ingress_adapter_identity: Option<String>,
     pub auto_case_queue_id: Option<String>,
+    pub version: String,
 }
 
 #[derive(Deserialize)]
@@ -364,7 +454,7 @@ pub async fn list_accounts(
     }
     let items = bind(
         &db,
-        "SELECT a.account_id,a.owner_identity,a.address,a.mode,CASE WHEN ?5=1 THEN a.ingress_adapter_identity ELSE NULL END ingress_adapter_identity,CASE WHEN ?5=1 THEN a.auto_case_queue_id ELSE NULL END auto_case_queue_id,\
+        "SELECT a.account_id,a.owner_identity,a.address,a.mode,CAST(a.intake_config_version AS TEXT) version,CASE WHEN ?5=1 THEN a.ingress_adapter_identity ELSE NULL END ingress_adapter_identity,CASE WHEN ?5=1 THEN a.auto_case_queue_id ELSE NULL END auto_case_queue_id,\
          EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=a.tenant AND x.account_id=a.account_id AND x.identity=?2) AS can_read,\
          EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=a.tenant AND x.account_id=a.account_id AND x.identity=?2 AND x.can_reply=1) AS can_reply \
          FROM crm_email_accounts a WHERE a.tenant=?1 AND a.account_id>?3 \
@@ -1229,21 +1319,28 @@ pub(super) async fn decode_observation(
 
 /// Only the explicitly configured, currently active signed adapter can submit
 /// an inbound observation. An RFC From header is not a verified CRM contact.
-async fn ingress_address(
+#[derive(Deserialize)]
+struct IngressAuthority {
+    address: String,
+    config_version: String,
+    adapter_version: String,
+}
+
+async fn ingress_authority(
     db: &D1Database,
     actor: &Actor,
     account: &EmailAccountId,
-) -> Result<String> {
+) -> Result<IngressAuthority> {
     admin(db, actor).await?;
     bind(
         db,
-        "SELECT a.address FROM crm_email_accounts a JOIN crm_users u ON u.tenant_id=a.tenant \
+        "SELECT a.address,CAST(a.intake_config_version AS TEXT) config_version,CAST(u.version AS TEXT) adapter_version FROM crm_email_accounts a JOIN crm_users u ON u.tenant_id=a.tenant \
          AND u.email=a.ingress_adapter_identity AND u.active=1 AND u.role='admin' \
          WHERE a.tenant=? AND a.account_id=? AND u.email=?",
         &[j(&actor.tenant), j(account.as_str()), j(&actor.identity)],
     )
     .map_err(|_| Error::Storage)?
-    .first::<String>(Some("address"))
+    .first::<IngressAuthority>(None)
     .await
     .map_err(|_| Error::Storage)?
     .ok_or(Error::Forbidden)
@@ -1258,7 +1355,7 @@ pub async fn ingest_observation(
 ) -> Result<StoredReceipt> {
     use super::telegram_messages::{email_observation_fingerprint, encrypt_email_observation};
     let db = human_db(env, op.actor)?;
-    let address = ingress_address(&db, op.actor, account).await?;
+    let authority = ingress_authority(&db, op.actor, account).await?;
     let now = now_nanos();
     if !(8..=120).contains(&op.key.len())
         || occurred_at < 0
@@ -1283,7 +1380,7 @@ pub async fn ingest_observation(
         .iter()
         .map(|value| normalize(value))
         .collect::<Result<Vec<_>>>()?;
-    if !payload.recipients.contains(&address) {
+    if !payload.recipients.contains(&authority.address) {
         return Err(Error::Invalid);
     }
     if let Some(evidence) = &mut payload.sender_evidence {
@@ -1394,6 +1491,7 @@ pub async fn ingest_observation(
          AND (json_extract(cp.state,'$.valid_from_unix_nanos') IS NULL OR CAST(json_extract(cp.state,'$.valid_from_unix_nanos') AS INTEGER)<=CAST(?6 AS INTEGER)) \
          AND (json_extract(cp.state,'$.valid_until_unix_nanos') IS NULL OR CAST(json_extract(cp.state,'$.valid_until_unix_nanos') AS INTEGER)>CAST(?6 AS INTEGER)) \
          WHERE a.tenant=?1 AND a.account_id=?2 AND u.email=?11 AND (?15 IS NULL OR cp.id IS NOT NULL) \
+         AND a.intake_config_version=CAST(?18 AS INTEGER) AND u.version=CAST(?19 AS INTEGER) \
          ON CONFLICT DO NOTHING",
         &[
             j(tenant),
@@ -1413,13 +1511,19 @@ pub async fn ingest_observation(
             sender_evidence.map_or(JsValue::NULL, |e| j(&e.contact_point_id)),
             sender_evidence.map_or(JsValue::NULL, |e| j(&e.contact_version.to_string())),
             j(&payload.sender),
+            j(&authority.config_version),
+            j(&authority.adapter_version),
         ],
     )
     .map_err(|_| Error::Storage)?
     .run()
     .await;
-    ingress_address(&db, op.actor, &EmailAccountId::try_new(account).map_err(|_| Error::Invalid)?)
-        .await?;
+    let _current = ingress_authority(
+        &db,
+        op.actor,
+        &EmailAccountId::try_new(account).map_err(|_| Error::Invalid)?,
+    )
+    .await?;
     if let Some(saved) = lookup(&db, op.actor, op.key).await? {
         return validate(saved);
     }

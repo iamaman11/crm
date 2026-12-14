@@ -700,6 +700,19 @@ message CreateEmailAccountResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+// Replace the inbound policy on the existing mailbox; absent adapter disables
+// ingress, absent queue disables automatic Case creation.
+message ConfigureEmailIntakeRequest {
+  string account_id = 1;
+  optional string ingress_adapter_identity = 2;
+  optional string auto_case_queue_id = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message ConfigureEmailIntakeResponse {
+  string account_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
 message CreateEmailGrantRequest {
   string grant_id = 1;
   string account_id = 2;
@@ -1036,6 +1049,9 @@ service EmailInboxService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc CreateEmailAccount(CreateEmailAccountRequest) returns (CreateEmailAccountResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ConfigureEmailIntake(ConfigureEmailIntakeRequest) returns (ConfigureEmailIntakeResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc CreateEmailGrant(CreateEmailGrantRequest) returns (CreateEmailGrantResponse) {

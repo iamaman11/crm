@@ -4014,6 +4014,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.communications.v2.EmailInboxService/ConfigureEmailIntake",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.communications.v2.EmailInboxService/CreateEmailGrant",
         RpcPolicy {
             permission: RpcPermission::Write,
