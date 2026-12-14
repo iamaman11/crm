@@ -199,13 +199,15 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB,runSch
   // instead of sleeping or changing immutable rows. The scheduler and every
   // escalation/receipt below execute through the actual owner.
   const automation=AutomationService.method;
-  const autoCalendar=randomUUID(),autoQueue=randomUUID(),autoAccount=randomUUID();
+  const autoCalendar=randomUUID(),autoQueue=randomUUID(),autoNextQueue=randomUUID(),autoAccount=randomUUID();
   await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId:autoAccount,primaryPartyId:partyId,name:"SLA automation account",precondition:pre()});
   await fixtureRpc(dispatch,c.createQueue,admin,{queueId:autoQueue,name:"SLA automation",teamId,precondition:pre()});
+  await fixtureRpc(dispatch,c.createQueue,admin,{queueId:autoNextQueue,name:"SLA automation destination",teamId,precondition:pre()});
   await fixtureRpc(dispatch,s.saveBusinessCalendar,admin,{calendarId:autoCalendar,active:true,timezone:"UTC",weekly:Array.from({length:7},(_,i)=>({weekday:i+1,windows:[{startMinute:0,endMinute:1440}]})),precondition:pre()});
   const autoNormal={policyId:randomUUID(),active:true,queueId:autoQueue,priority:CasePriority.NORMAL,calendarId:autoCalendar,calendarVersion:1n,firstResponseSeconds:3600n,resolutionSeconds:7200n,precondition:pre()};
   const autoUrgent={...autoNormal,policyId:randomUUID(),priority:CasePriority.URGENT,precondition:pre()};
-  for(const policy of [autoNormal,autoUrgent])await fixtureRpc(dispatch,s.saveSlaPolicy,admin,policy);
+  const autoDestination={...autoNormal,policyId:randomUUID(),queueId:autoNextQueue,precondition:pre()};
+  for(const policy of [autoNormal,autoUrgent,autoDestination])await fixtureRpc(dispatch,s.saveSlaPolicy,admin,policy);
   const fresh=randomUUID();
   await fixtureRpc(dispatch,c.createCase,admin,{caseId:fresh,partyId,accountId:autoAccount,subject:"SLA not due",description:"",priority:CasePriority.NORMAL,queueId:autoQueue,precondition:pre()});
   const historic=async(label:string)=>{
@@ -218,6 +220,7 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB,runSch
     return id;
   };
   const automaticCase=await historic("SLA automatic overdue"),raceCase=await historic("SLA manual versus automation");
+  const resolutionCase=await historic("SLA automatic resolution transfer"),assigneeCase=await historic("SLA automatic assignment");
   const start=Date.now()+120000;
   const ruleFor=(id:string)=>({
     ruleId:"sla-automation-"+randomUUID(),trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,
@@ -228,10 +231,20 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB,runSch
         calendarId:autoCalendar,calendarVersion:1n,clock:AutomationSlaClock.FIRST_RESPONSE,priority:CasePriority.URGENT,reason:"Overdue original SLA"}}]
   });
   const autoRule=ruleFor(automaticCase),raceRule=ruleFor(raceCase),freshRule=ruleFor(fresh);
+  const resolutionBase=ruleFor(resolutionCase),assigneeBase=ruleFor(assigneeCase);
+  const resolutionRule={...resolutionBase,draftActions:resolutionBase.draftActions.map(node=>({
+    ...node,escalateSla:{...node.escalateSla,clock:AutomationSlaClock.RESOLUTION,priority:undefined,
+      queueId:autoNextQueue,reason:"Overdue resolution transfer"}
+  }))};
+  const assigneeRule={...assigneeBase,draftActions:assigneeBase.draftActions.map(node=>({
+    ...node,escalateSla:{...node.escalateSla,priority:undefined,assigneeIdentity:identity,
+      reason:"Overdue first response assignment"}
+  }))};
+  const automaticRules=[autoRule,raceRule,freshRule,resolutionRule,assigneeRule];
   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...autoRule,precondition:pre()})).status,403);
   const invalidRule={...autoRule,ruleId:"sla-invalid-"+randomUUID(),draftActions:[{...autoRule.draftActions[0]!,escalateSla:{...autoRule.draftActions[0]!.escalateSla,policyVersion:99n}}]};
   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...invalidRule,precondition:pre()})).status,400);
-  for(const rule of [autoRule,raceRule,freshRule]){
+  for(const rule of automaticRules){
     const published=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,precondition:pre()})).body.rule;
     assert.equal(published?.draftActions[0]?.escalateSla?.policyVersion,1n);
   }
@@ -262,13 +275,41 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB,runSch
     assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId:id})).body.case?.version,2n);
     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='support.sla.escalate'",tenant,id),[{n:1}]);
   }
+  for(const [rule,id] of [[resolutionRule,resolutionCase],[assigneeRule,assigneeCase]] as const){
+    const committed=(await runs(rule.ruleId)).filter(run=>run.status===AutomationRunStatus.COMMITTED);
+    assert.equal(committed.length,1);
+    const confirmedEffect=committed[0]!.actionEvidence[0];
+    assert.ok(confirmedEffect?.confirmedRequestId);
+    assert.equal(confirmedEffect.resourceId,id);
+    const current=(await fixtureRpc(dispatch,c.getCase,viewer,{caseId:id})).body.case;
+    assert.equal(current?.version,2n);
+    assert.equal(current?.priority,CasePriority.NORMAL);
+    if(id===resolutionCase){
+      assert.equal(current?.queueId,autoNextQueue);
+      assert.equal(confirmedEffect.escalateSla?.clock,AutomationSlaClock.RESOLUTION);
+    }else{
+      assert.equal(current?.queueId,autoQueue);
+      assert.equal(current?.assigneeIdentity,identity);
+      assert.equal(confirmedEffect.escalateSla?.clock,AutomationSlaClock.FIRST_RESPONSE);
+    }
+    const proof=(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:id,receiptIdempotencyKey:confirmedEffect.taskId})).body;
+    assert.equal(proof.snapshot?.version,2n);
+    assert.equal(proof.confirmedMutation?.originalRequestId,confirmedEffect.confirmedRequestId);
+    assert.equal(proof.snapshot?.policy?.policyId,id===resolutionCase?autoDestination.policyId:autoNormal.policyId);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_case_sla_events WHERE tenant=? AND case_id=? AND kind='escalate'",tenant,id),[{n:1}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='support.sla.escalate'",tenant,id),[{n:1}]);
+  }
   assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId:fresh})).body.case?.version,1n);
   assert.equal((await runs(freshRule.ruleId)).some(run=>run.status===AutomationRunStatus.COMMITTED),false);
   assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id IN (?,?)",tenant,done[0]!.taskId,effect.taskId),[]);
   assert.equal((await fixtureRpcError(dispatch,s.getCaseSla,tenantB,{caseId:automaticCase})).status,404);
   await runScheduled(300001);assert.deepEqual(await ownerRows(),before);
-  for(const rule of [autoRule,raceRule,freshRule])await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:pre(1n)});
-  console.log(JSON.stringify({event:"crm.wave10.c106-p376-sla-owner",result:"PASS",source_sha:sourceSha,original_calendar_policy:true,historical_fixture_inputs:true,actual_scheduler:true,manual_cas_race:true,original_linked_receipts:true,one_escalation_per_case:true,not_due_denied:true}));
+  for(const id of [resolutionCase,assigneeCase]){
+    assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId:id})).body.case?.version,2n);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_case_sla_events WHERE tenant=? AND case_id=? AND kind='escalate'",tenant,id),[{n:1}]);
+  }
+  for(const rule of automaticRules)await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:pre(1n)});
+  console.log(JSON.stringify({event:"crm.wave10.c106-p376-sla-owner",result:"PASS",source_sha:sourceSha,original_calendar_policy:true,historical_fixture_inputs:true,actual_scheduler:true,manual_cas_race:true,original_linked_receipts:true,one_escalation_per_case:true,not_due_denied:true,both_clocks:true,all_escalation_targets:true}));
 
   // Calendar revisions must never rewrite existing snapshots. A policy pointing
   // at an obsolete calendar revision cannot silently start a new SLA.
