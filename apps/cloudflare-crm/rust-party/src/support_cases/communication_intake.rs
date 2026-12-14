@@ -179,6 +179,7 @@ async fn recover_telegram(
         },
     )
     .await?;
-    let saved = result.map_err(|_| worker::Error::RustError("TELEGRAM_INTAKE_UNCONFIRMED".to_owned()))?;
+    let saved =
+        result.map_err(|_| worker::Error::RustError("TELEGRAM_INTAKE_UNCONFIRMED".to_owned()))?;
     Ok(Some((saved.record.id, saved.original_request_id)))
 }
