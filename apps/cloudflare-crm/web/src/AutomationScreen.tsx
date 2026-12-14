@@ -16,6 +16,32 @@ import {downloadCsv} from "./downloadCsv";
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Повторно использовать опубликованную группу":["Reuse published group","Użyj ponownie opublikowanej grupy"],
+  "ID исходного правила":["Source rule ID","ID reguły źródłowej"],
+  "Версия исходного правила":["Source rule revision","Wersja reguły źródłowej"],
+  "Загрузить группы":["Load groups","Wczytaj grupy"],
+  "Событие запуска не совпадает.":["Trigger does not match.","Zdarzenie uruchamiające nie jest zgodne."],
+  "Использовать группу {number}":["Use group {number}","Użyj grupy {number}"],
+  "В этой версии нет групп.":["This revision has no groups.","Ta wersja nie zawiera grup."],
+  "Условия закрепляются по опубликованной версии. Действие ветви можно настроить отдельно. Вложенные ссылки не поддерживаются.":["Predicates are pinned to the published revision. The branch action can be configured separately. Nested references are not supported.","Warunki są przypięte do opublikowanej wersji. Działanie gałęzi można skonfigurować osobno. Zagnieżdżone odwołania nie są obsługiwane."],
+  "Закреплённый источник":["Pinned source","Przypięte źródło"],
+  "Один итог на импорт: завершён полностью, частично, все строки отклонены или отменён. Клиент — явно выбранное место назначения задачи, не каждый импортированный Party.":["One outcome per import: completed, partial, all rows rejected or cancelled. The account is the explicitly chosen task destination, not every imported party.","Jeden wynik na import: zakończony, częściowy, wszystkie wiersze odrzucone lub anulowany. Klient to jawnie wybrane miejsce docelowe zadania, a nie każda importowana strona."],
+  "Такты до первой публикации версии не запускаются; пропущенные в период действия версии догоняются по очереди даже после редактирования. Календарная серия сохраняет время суток выбранного часового пояса и исходный день месяца.":["Occurrences before first publication are not executed; those missed during the active revision are caught up in order even after editing. Calendar series preserve local time and the original day of the month.","Terminy sprzed pierwszej publikacji nie są wykonywane; pominięte w okresie obowiązywania wersji są uzupełniane po kolei nawet po edycji. Seria kalendarzowa zachowuje lokalną godzinę i pierwotny dzień miesiąca."],
+  "Закреплённая версия":["Pinned revision","Przypięta wersja"],
+  "Лимит новой версии: 16 групп, 16 условий в группе и 64 всего. Сейчас: {groups} групп, {conditions} условий.":["Revision limit: 16 groups, 16 predicates per group and 64 total. Current: {groups} groups, {conditions} predicates.","Limit wersji: 16 grup, 16 warunków w grupie i 64 łącznie. Obecnie: {groups} grup, {conditions} warunków."],
+  "Срок задачи отсчитывается от первой попытки создания после ожидания и согласования. Повтор не переносит уже зафиксированный срок. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока согласования.":["The task deadline starts from the first creation attempt after waiting and approval. A retry does not move the pinned deadline. Execution is at the next Cron after approval and minimum wait, before approval expiry.","Termin zadania jest liczony od pierwszej próby utworzenia po oczekiwaniu i zatwierdzeniu. Ponowienie nie zmienia utrwalonego terminu. Wykonanie następuje przy najbliższym Cron po zatwierdzeniu i minimalnym oczekiwaniu, przed wygaśnięciem zgody."],
+  "Импорт":["Import","Import"],
+  "Успешно":["Completed","Zakończony"],
+  "Частично":["Partial","Częściowy"],
+  "Все строки отклонены":["All rows rejected","Wszystkie wiersze odrzucone"],
+  "Неизвестный итог импорта":["Unknown import outcome","Nieznany wynik importu"],
+  "успешно":["succeeded","udane"],
+  "отклонено":["rejected","odrzucone"],
+  "всего":["total","łącznie"],
+  "обработано":["processed","przetworzone"],
+  "Такт UTC":["UTC occurrence","Termin UTC"],
+  "Эскалация: шаг {step}":["Escalation: step {step}","Eskalacja: krok {step}"],
+  "передано":["delegated","przekazano"],
   "Определения различаются. Сравнение полей показывает только отображаемые изменения.":["Definitions differ. The field comparison shows only displayed changes.","Definicje różnią się. Porównanie pól pokazuje tylko wyświetlane zmiany."],
   "Точное совпадение не подтверждено: контрольная сумма недоступна.":["Exact equality is unconfirmed: the digest is unavailable.","Dokładna zgodność niepotwierdzona: suma kontrolna jest niedostępna."],
   "Контрольная сумма определения":["Definition digest","Suma kontrolna definicji"],
@@ -1089,7 +1115,8 @@ function conditionDescription(field:Field,operator:Op,value:string,negate:boolea
 
 // Read the exact published group via the original typed owner. No form
 // submission or external effect occurs until the caller is explicitly saved.
-function ImportConditionGroup({ruleId,trigger,pending,onImport}:{ruleId:string;trigger:AutomationTrigger;pending:boolean;onImport:(group:GroupDraft)=>void}){
+function ImportConditionGroup({ruleId,trigger,pending,onImport,locale}:{ruleId:string;trigger:AutomationTrigger;pending:boolean;locale:string;onImport:(group:GroupDraft)=>void}){
+  const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const [id,setId]=useState(""),[version,setVersion]=useState("1");
   const [lookup,setLookup]=useState<{ruleId:string;version:bigint}>();
   const valid=id.trim()!==""&&id.trim()!==ruleId&&/^[1-9][0-9]{0,15}$/.test(version)&&BigInt(version)<=9_007_199_254_740_991n;
@@ -1099,20 +1126,20 @@ function ImportConditionGroup({ruleId,trigger,pending,onImport}:{ruleId:string;t
   },[lookup]));
   const source=query.data?.ruleId===lookup?.ruleId&&query.data?.version===lookup?.version?query.data:undefined;
   return <details>
-    <summary>Повторно использовать опубликованную группу</summary>
-    <TextField label="ID исходного правила" value={id} onChange={event=>{setId(event.target.value);setLookup(undefined);}}/>
-    <TextField label="Версия исходного правила" type="number" value={version} onChange={event=>{setVersion(event.target.value);setLookup(undefined);}}/>
+    <summary>{tr("Повторно использовать опубликованную группу")}</summary>
+    <TextField label={tr("ID исходного правила")} value={id} onChange={event=>{setId(event.target.value);setLookup(undefined);}}/>
+    <TextField label={tr("Версия исходного правила")} type="number" value={version} onChange={event=>{setVersion(event.target.value);setLookup(undefined);}}/>
     <Button type="button" variant="secondary" disabled={!valid||pending||query.busy}
-      onClick={()=>setLookup({ruleId:id.trim(),version:BigInt(version)})}>Загрузить группы</Button>
+      onClick={()=>setLookup({ruleId:id.trim(),version:BigInt(version)})}>{tr("Загрузить группы")}</Button>
     <QueryNotice query={query}/>
-    {source&&source.trigger!==trigger&&<p role="alert">Событие запуска не совпадает.</p>}
+    {source&&source.trigger!==trigger&&<p role="alert">{tr("Событие запуска не совпадает.")}</p>}
     {source&&source.trigger===trigger&&<>
-      {source.conditions?.anyOf.map((group,index)=><div key={index}>
-        <p>Группа {index+1}: {group.allOf.map(p=>conditionDescription(p.field,p.operator,p.textOperand??p.integerOperand?.toString()??"",p.negate)).join(" И ")}</p>
+      {source.conditions?.anyOf.length?source.conditions.anyOf.map((group,index)=><div key={index}>
+        <p>{tr("Группа")} {index+1}: {group.allOf.map(p=>conditionDescription(p.field,p.operator,p.textOperand??p.integerOperand?.toString()??"",p.negate,locale)).join(" "+tr("И")+" ")}</p>
         <Button type="button" variant="secondary" disabled={pending||!!group.source}
-          onClick={()=>onImport({...groupDraft(group),source:{ruleId:source.ruleId,version:source.version,groupNumber:index+1}})}>Использовать группу {index+1}</Button>
-      </div>)??<p>В этой версии нет групп.</p>}
-      <p>Группа сохраняется как точный снимок опубликованной версии. Вложенные ссылки не поддерживаются.</p>
+          onClick={()=>onImport({...groupDraft(group),source:{ruleId:source.ruleId,version:source.version,groupNumber:index+1}})}>{tr("Использовать группу {number}",{number:String(index+1)})}</Button>
+      </div>):<p>{tr("В этой версии нет групп.")}</p>}
+      <p>{tr("Условия закрепляются по опубликованной версии. Действие ветви можно настроить отдельно. Вложенные ссылки не поддерживаются.")}</p>
     </>}
   </details>;
 }
@@ -1137,7 +1164,7 @@ function ImportActionTemplate({ruleId,pending,onImport,locale}:{ruleId:string;pe
     <QueryNotice query={query}/>
     {source&&<>
       <p>{source.ruleId} · v{source.version.toString()} · {source.taskSubject} · {source.ownerTeamId||source.assigneeEmail} · {tr(actionPriorityLabel(source.taskPriority))} · {source.dueAfterSeconds.toString()} / {source.reminderAfterSeconds.toString()}</p>
-      <p>{tr("Действия шаблона")}: {1+source.draftActions.length}</p>
+      <p>{tr("Действия шаблона")}: {(source.omitPrimaryTask?0:1)+source.draftActions.length}</p>
       {source.draftActions.map(node=><p key={node.key}>{node.key} · {node.subject} · {node.dependsOn.join(", ")}</p>)}
       {source.actionSourceRuleId?<p>{tr("Вложенные шаблоны не поддерживаются.")}</p>:
         <Button type="button" variant="secondary" disabled={pending||query.busy} onClick={()=>onImport(source)}>{tr("Использовать действие")}</Button>}
@@ -2255,7 +2282,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           {" "}{rule.approvalPolicy.firstApprover}{rule.approvalPolicy.secondApprover&&" / "+rule.approvalPolicy.secondApprover}
           {" · "}Ожидание {rule.approvalPolicy.delaySeconds.toString()} сек.;
           срок согласования {rule.approvalPolicy.expirySeconds.toString()} сек.</p>}
-        {rule.approvalPolicy&&rule.approvalPolicy.escalationSlot>0n&&<p>Эскалация шага {rule.approvalPolicy.escalationSlot.toString()} через {rule.approvalPolicy.escalationAfterSeconds.toString()} сек. → {rule.approvalPolicy.escalationApprover}</p>}
+        {rule.approvalPolicy&&rule.approvalPolicy.escalationSlot>0n&&<p>{tr("Эскалация шага {step} через {seconds} сек.",{step:rule.approvalPolicy.escalationSlot.toString(),seconds:rule.approvalPolicy.escalationAfterSeconds.toString()})} → {rule.approvalPolicy.escalationApprover}</p>}
         {isAdmin&&<>
           {!rule.retired&&<Button variant="secondary" disabled={pending}
             onClick={()=>beginEdit(rule)}>{tr("Редактировать")}</Button>}{" "}
@@ -2648,10 +2675,10 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           {trigger===AutomationTrigger.TASK_OVERDUE&&<p>{tr("Одна задача на каждый эпизод просрочки. Перенос срока создаёт новый эпизод; редактирование правила само по себе не повторяет запуск. Завершённые задачи не запускают правило.")}</p>}
           {trigger===AutomationTrigger.IMPORT_FINISHED&&<>
             <AccountPicker label={tr("Клиент для задачи по импорту")} value={scheduleAccount} onSelect={id=>{setScheduleAccount(id);changedRule();}}/>
-            <p>Один итог на импорт: завершён полностью, частично, все строки отклонены или отменён. Клиент — явно выбранное место назначения задачи, не каждый импортированный Party.</p>
+            <p>{tr("Один итог на импорт: завершён полностью, частично, все строки отклонены или отменён. Клиент — явно выбранное место назначения задачи, не каждый импортированный Party.")}</p>
           </>}
           {trigger===AutomationTrigger.SCHEDULE_DUE&&<>
-            <p>Такты до первой публикации версии не запускаются; пропущенные в период действия версии догоняются по очереди даже после редактирования. Календарная серия сохраняет время суток выбранного часового пояса и исходный день месяца.</p>
+            <p>{tr("Такты до первой публикации версии не запускаются; пропущенные в период действия версии догоняются по очереди даже после редактирования. Календарная серия сохраняет время суток выбранного часового пояса и исходный день месяца.")}</p>
             <AccountPicker label={tr("Клиент для расписания")} value={scheduleAccount}
               onSelect={id=>{setScheduleAccount(id);changedRule();}}/>
             {(calendarFrequency===AutomationCalendarFrequency.UNSPECIFIED||!scheduleTimezone.trim())&&
@@ -2693,7 +2720,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
               }}>
               <option value="">{tr("Обычные секунды (UTC)")}</option>
               {waitCalendar&&!calendarOptions.some(calendar=>calendarKey(calendar.calendarId,calendar.version)===selectedCalendar)&&
-                <option value={selectedCalendar}>Закреплённая версия: {waitCalendar.id} · {waitCalendar.version.toString()}</option>}
+                <option value={selectedCalendar}>{tr("Закреплённая версия")}: {waitCalendar.id} · {waitCalendar.version.toString()}</option>}
               {calendarOptions.map(calendar=><option key={calendarKey(calendar.calendarId,calendar.version)}
                 value={calendarKey(calendar.calendarId,calendar.version)}>{calendar.calendarId} · {calendar.timezone} · v{calendar.version.toString()}</option>)}
             </SelectField>
@@ -2712,9 +2739,9 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           <fieldset id="automation-edit-conditions" tabIndex={-1} style={{minInlineSize:0}}>
             <legend>{tr("Условия выполнения")}</legend>
             <p>{tr("Группы объединяются через ИЛИ, условия внутри группы — через И. Неизвестный факт не разрешает действие.")}</p>
-            <p>Лимит новой версии: 16 групп, 16 условий в группе и 64 всего. Сейчас: {conditions.length} групп, {conditions.reduce((sum,group)=>sum+group.predicates.length,0)} условий.</p>
+            <p>{tr("Лимит новой версии: 16 групп, 16 условий в группе и 64 всего. Сейчас: {groups} групп, {conditions} условий.",{groups:String(conditions.length),conditions:String(conditions.reduce((sum,group)=>sum+group.predicates.length,0))})}</p>
             {trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>{tr("Условия по числовому баллу проверяются только при изменении категории здоровья; изменение балла внутри одной категории не является событием.")}</p>}
-            <ImportConditionGroup key={(editing?.ruleId??draftId)+":"+trigger} ruleId={editing?.ruleId??draftId} trigger={trigger} pending={pending}
+            <ImportConditionGroup key={(editing?.ruleId??draftId)+":"+trigger} ruleId={editing?.ruleId??draftId} trigger={trigger} pending={pending} locale={locale}
               onImport={group=>{setConditions(old=>[...old,group]);changedRule();}}/>
             {conditions.map((group,groupIndex)=><fieldset key={groupIndex} style={{minInlineSize:0}}>
               <legend>{tr("Группа")} {groupIndex+1}</legend>
@@ -2729,7 +2756,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
               </SelectField>
               <TextField label={tr("Срок задачи ветви (секунды)")} value={group.taskDue??""}
                 onChange={event=>{setConditions(old=>old.map((g,i)=>i===groupIndex?{...g,taskDue:event.target.value}:g));changedRule();}}/>
-              {group.source?<><p>Закреплённый источник: {sourceLabel(group.source)}</p>
+              {group.source?<><p>{tr("Закреплённый источник")}: {sourceLabel(group.source,locale)}</p>
                 <ul>{group.predicates.map((predicate,index)=><li key={index}>{conditionDescription(predicate.field,predicate.operator,predicate.value,predicate.negate,locale)}</li>)}</ul>
                 <Button type="button" variant="secondary" disabled={pending} onClick={()=>{
                   setConditions(old=>old.map((g,i)=>i===groupIndex?{predicates:g.predicates,...(g.taskSubject!==undefined?{taskSubject:g.taskSubject}:{}),...(g.taskPriority!==undefined?{taskPriority:g.taskPriority}:{}),...(g.taskDue!==undefined?{taskDue:g.taskDue}:{})}:g));changedRule();
@@ -2854,7 +2881,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           </fieldset>
           <fieldset id="automation-edit-approval" tabIndex={-1} style={{minInlineSize:0}}>
             <legend>{tr("Согласование запуска")}</legend>
-            <p>Срок задачи отсчитывается от первой попытки создания после ожидания и согласования. Повтор не переносит уже зафиксированный срок. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока согласования.</p>
+            <p>{tr("Срок задачи отсчитывается от первой попытки создания после ожидания и согласования. Повтор не переносит уже зафиксированный срок. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока согласования.")}</p>
             <SelectField label={tr("Режим согласования")} value={String(approvalMode)}
               onChange={e=>{const next=Number(e.target.value) as AutomationApprovalMode;setApprovalMode(next);
                 if(next===AutomationApprovalMode.SINGLE){setSecondApprover("");if(escalationSlot==="2")setEscalationSlot("0");}if(next!==AutomationApprovalMode.PARALLEL)setJoinAny(false);changedRule();}}>
@@ -3041,8 +3068,8 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
         {run.sourceType===AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&<p>{tr("Обращение")}: {run.sourceRecordId}</p>}
         {run.sourceType===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>{tr("Снимки здоровья")}: {run.sourcePreviousRecordId} → {run.sourceRecordId}</p>}
         {(run.sourceType===AutomationTrigger.TASK_ASSIGNMENT_CHANGED||run.sourceType===AutomationTrigger.TASK_OVERDUE)&&run.sourceRecordId&&<p>{tr("Исходная задача")}: {run.sourceRecordId}</p>}
-        {run.importResult&&<p>Импорт {run.sourceRecordId}: {run.importResult.outcome==="completed"?"Успешно":run.importResult.outcome==="partial"?"Частично":run.importResult.outcome==="rejected"?"Все строки отклонены":"Отменён"} · успешно {run.importResult.succeededRows.toString()} · отклонено {run.importResult.invalidRows.toString()} · всего {run.importResult.totalRows.toString()} · обработано {run.importResult.checkpoint.toString()}</p>}
-        {run.sourceType===AutomationTrigger.SCHEDULE_DUE&&<p>Такт UTC: {new Date(Number(run.sourceVersion)).toISOString()}</p>}
+        {run.importResult&&<p>{tr("Импорт")} {run.sourceRecordId}: {tr(run.importResult.outcome==="completed"?"Успешно":run.importResult.outcome==="partial"?"Частично":run.importResult.outcome==="rejected"?"Все строки отклонены":run.importResult.outcome==="cancelled"?"Отменён":"Неизвестный итог импорта")} · {tr("успешно")} {run.importResult.succeededRows.toString()} · {tr("отклонено")} {run.importResult.invalidRows.toString()} · {tr("всего")} {run.importResult.totalRows.toString()} · {tr("обработано")} {run.importResult.checkpoint.toString()}</p>}
+        {run.sourceType===AutomationTrigger.SCHEDULE_DUE&&<p>{tr("Такт UTC")}: {new Date(Number(run.sourceVersion)).toISOString()}</p>}
         <p>{tr("Оригинальный запрос")}: {run.originalRequestId}</p>
         <details>
           <summary>{tr("Доказательства исходного запуска")}</summary>
@@ -3070,11 +3097,11 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           {gate.mode===AutomationApprovalMode.PARALLEL&&<p>{tr("Объединение")}: {tr(gate.joinAny?"достаточно одного одобрения":"требуются оба одобрения")}</p>}
           <p>{gate.firstApprover}{gate.firstDelegate&&" → "+gate.firstDelegate}: {tr(decisionLabel(gate.firstDecision))}</p>
           {gate.secondApprover&&<p>{gate.secondApprover}{gate.secondDelegate&&" → "+gate.secondDelegate}: {tr(decisionLabel(gate.secondDecision))}</p>}
-          <p>Не ранее: {dateMillisText(Number(gate.notBeforeUnixMillis))} ·
+          <p>{tr("Не ранее")}: {dateMillisText(Number(gate.notBeforeUnixMillis))} ·
             {tr("Истекает")}: {dateMillisText(Number(gate.expiresAtUnixMillis))}</p>
-          {gate.escalationSlot>0n&&<p>Эскалация: шаг {gate.escalationSlot.toString()} → {gate.escalationApprover} ·
-            {gate.escalatedAtUnixMillis>0n?" передано "+new Date(Number(gate.escalatedAtUnixMillis)).toISOString():
-              " срок "+new Date(Number(gate.escalationDueUnixMillis)).toISOString()}</p>}
+          {gate.escalationSlot>0n&&<p>{tr("Эскалация: шаг {step}",{step:gate.escalationSlot.toString()})} → {gate.escalationApprover} ·
+            {gate.escalatedAtUnixMillis>0n?" "+tr("передано")+" "+new Date(Number(gate.escalatedAtUnixMillis)).toISOString():
+              " "+tr("срок")+" "+new Date(Number(gate.escalationDueUnixMillis)).toISOString()}</p>}
           {canDecide&&<>
             <Button disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.APPROVE)}>{tr("Одобрить запуск")}</Button>{" "}
             <Button variant="secondary" disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.REJECT)}>{tr("Отклонить запуск")}</Button>

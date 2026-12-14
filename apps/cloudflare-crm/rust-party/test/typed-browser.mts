@@ -4605,6 +4605,15 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(localizedRule.getByText("Wysoki priorytet → Niski priorytet",{exact:true})).toBeVisible();
        await expect(localizedRule.getByText("Suma kontrolna definicji",{exact:true})).toBeVisible();
        await expect(localizedRule.getByText("Ustawienia są zgodne.",{exact:true})).toHaveCount(0);
+       const localizedReuse=page.getByRole("form",{name:"Nowa reguła",exact:true});
+       const reuseSummary=localizedReuse.getByText("Użyj ponownie opublikowanej grupy",{exact:true});
+       await reuseSummary.focus();
+       await reuseSummary.press("Enter");
+       await localizedReuse.getByLabel("ID reguły źródłowej",{exact:true}).fill(localizedRuleId);
+       const reuseBefore=await sql("SELECT (SELECT COUNT(*) FROM crm_activity_automation_rules WHERE tenant=?) rules,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id=?) audit",tenantA,tenantA);
+       await localizedReuse.getByRole("button",{name:"Wczytaj grupy",exact:true}).click();
+       await expect(localizedReuse.getByText("Ta wersja nie zawiera grup.",{exact:true})).toBeVisible();
+       assert.deepEqual(await sql("SELECT (SELECT COUNT(*) FROM crm_activity_automation_rules WHERE tenant=?) rules,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id=?) audit",tenantA,tenantA),reuseBefore);
        assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?",tenantA,localizedRuleId))[0]?.n,0);
        await page.goto(base+"/#automation?"+new URLSearchParams({ruleId:localizedRuleId}));
        await expect(page.getByRole("region",{name:"Reguła "+localizedRuleId,exact:true})).toContainText("Kod procesu: BROWSER-42");
