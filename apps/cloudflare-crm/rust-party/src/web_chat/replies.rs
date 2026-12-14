@@ -265,7 +265,8 @@ async fn support_policy(
     }
     let before = policy_revision(db, tenant, &selected.thread_id, participant).await?;
     if participant.is_none()
-        && (before.party_id != selected.party_id || before.contact_point_id != selected.contact_point_id)
+        && (before.party_id != selected.party_id
+            || before.contact_point_id != selected.contact_point_id)
     {
         return Err(Error::Conflict);
     }
@@ -356,7 +357,9 @@ pub(super) async fn can_queue_for(
     selected: &Thread,
     participant: Option<&str>,
 ) -> Result<bool> {
-    if actor.identity.starts_with("service:") || selected.group_conversation() != participant.is_some() {
+    if actor.identity.starts_with("service:")
+        || selected.group_conversation() != participant.is_some()
+    {
         return Ok(false);
     }
     let db = db(env)?;
@@ -428,9 +431,10 @@ pub(crate) async fn queue_reply(
         ProviderParticipantId::try_new(participant).map_err(|_| Error::Invalid)?;
         fields.push(participant);
     }
-    let hash = telegram_messages::web_chat_digest(env, &op.actor.tenant, &selected.source_id, &fields)
-    .await
-    .map_err(|_| Error::Storage)?;
+    let hash =
+        telegram_messages::web_chat_digest(env, &op.actor.tenant, &selected.source_id, &fields)
+            .await
+            .map_err(|_| Error::Storage)?;
     if let Some(saved) = receipt(&db, op.actor, op.key).await? {
         return saved.check(&hash);
     }
@@ -440,7 +444,14 @@ pub(crate) async fn queue_reply(
     if selected.version()? != thread_version {
         return Err(Error::Conflict);
     }
-    let grant = authority(&db, &op.actor.tenant, thread_id, &op.actor.identity, participant).await?;
+    let grant = authority(
+        &db,
+        &op.actor.tenant,
+        thread_id,
+        &op.actor.identity,
+        participant,
+    )
+    .await?;
     let policy = support_policy(&db, &op.actor.tenant, &selected, participant).await?;
     let (ciphertext, nonce, key_version) = telegram_messages::encrypt_web_chat_body(
         env,
@@ -648,7 +659,13 @@ pub(crate) async fn transition_reply(
             let selected = thread(&db, op.actor, &row.thread_id)
                 .await?
                 .ok_or(Error::Forbidden)?;
-            support_policy(&db, &op.actor.tenant, &selected, row.participant_source_id.as_deref()).await?
+            support_policy(
+                &db,
+                &op.actor.tenant,
+                &selected,
+                row.participant_source_id.as_deref(),
+            )
+            .await?
         }
         Transition::Unknown => {
             if row.state != "started" {

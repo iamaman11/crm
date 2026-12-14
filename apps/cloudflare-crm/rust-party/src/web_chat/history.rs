@@ -325,12 +325,18 @@ pub(crate) async fn timeline(
                 canonical_attachments(values).map_err(|_| Error::Storage)
             })
             .transpose()?;
-        let can_queue_addressed_reply = if selected.group_conversation() && row.linked_party_id.is_some() {
-            replies::can_queue_for(env, actor, &selected, row.observed_participant_source_id.as_deref())
+        let can_queue_addressed_reply =
+            if selected.group_conversation() && row.linked_party_id.is_some() {
+                replies::can_queue_for(
+                    env,
+                    actor,
+                    &selected,
+                    row.observed_participant_source_id.as_deref(),
+                )
                 .await?
-        } else {
-            false
-        };
+            } else {
+                false
+            };
         items.push(Timeline {
             entry_id: row.entry_id,
             provider_event_id: row.provider_event_id,

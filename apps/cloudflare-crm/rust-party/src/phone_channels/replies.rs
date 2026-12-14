@@ -455,7 +455,14 @@ pub(crate) async fn queue_reply(
     if selected.version()? != thread_version {
         return Err(Error::Conflict);
     }
-    let grant = authority(&db, &op.actor.tenant, thread_id, &op.actor.identity, participant).await?;
+    let grant = authority(
+        &db,
+        &op.actor.tenant,
+        thread_id,
+        &op.actor.identity,
+        participant,
+    )
+    .await?;
     let policy = support_policy(&db, &op.actor.tenant, &selected, participant).await?;
     let (ciphertext, nonce, key_version) = telegram_messages::encrypt_phone_body(
         env,
@@ -677,9 +684,13 @@ pub(crate) async fn transition_reply(
             let body = row.body(env, &op.actor.tenant).await?;
             // Evaluate current validity and Consent after decrypt, as close
             // as possible to the atomic version-fenced Begin.
-            let policy =
-                support_policy(&db, &op.actor.tenant, &selected, row.participant_source_id.as_deref())
-                    .await?;
+            let policy = support_policy(
+                &db,
+                &op.actor.tenant,
+                &selected,
+                row.participant_source_id.as_deref(),
+            )
+            .await?;
             permit = Some(Permit {
                 reply_id: reply_id.to_owned(),
                 recipient: row

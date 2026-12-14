@@ -962,12 +962,18 @@ pub(super) async fn list_records(
             (None, None, None) => None,
             _ => return Err(Error::Storage),
         };
-        let can_queue_addressed_reply = if selected.group_conversation() && r.linked_party_id.is_some() {
-            replies::can_queue_for(env, actor, &selected, Some(&r.observed_participant_source_id))
+        let can_queue_addressed_reply =
+            if selected.group_conversation() && r.linked_party_id.is_some() {
+                replies::can_queue_for(
+                    env,
+                    actor,
+                    &selected,
+                    Some(&r.observed_participant_source_id),
+                )
                 .await?
-        } else {
-            false
-        };
+            } else {
+                false
+            };
         items.push(Record {
             record_id: r.record_id,
             thread_id: thread_id.to_owned(),

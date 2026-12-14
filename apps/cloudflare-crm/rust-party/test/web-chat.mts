@@ -485,13 +485,14 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   // even when different visitors send identical content. It must not
   // inherit the individual Party link or private reply authority.
   const groupSource="w10-p379-web-group";
+  const groupOrigin="https://web-chat-group-fixture.example.test";
   const intakeQueue=(await fixtureRpc(dispatch,CaseService.method.getCase,viewer,{caseId})).body.case!.queueId;
   assert.equal((await fixtureRpcError(dispatch,rpc.registerWebChatSource,admin,{...register,sourceId:"p378-bad-queue",autoCaseQueueId:"missing-queue",precondition:{idempotencyKey:randomUUID()}})).status,400);
-  const groupRegistration={...register,sourceId:groupSource,label:"P379 group fixture",autoCaseQueueId:intakeQueue,precondition:{idempotencyKey:randomUUID()}};
+  const groupRegistration={...register,sourceId:groupSource,siteOrigin:groupOrigin,label:"P379 group fixture",autoCaseQueueId:intakeQueue,precondition:{idempotencyKey:randomUUID()}};
   await fixtureRpc(dispatch,rpc.registerWebChatSource,admin,groupRegistration);
   assert.equal((await fixtureRpc(dispatch,rpc.registerWebChatSource,admin,groupRegistration)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpc(dispatch,rpc.listWebChatSources,viewer,{page:{pageSize:100}})).body.sources.find(s=>s.sourceId===groupSource)?.autoCaseQueueId,intakeQueue);
-  const groupFirst={...first,sourceId:groupSource,groupConversation:true,providerThreadId:"group-1",
+  const groupFirst={...first,sourceId:groupSource,siteOrigin:groupOrigin,groupConversation:true,providerThreadId:"group-1",
     providerEventId:"group-event-1",event:message("group-message-1",O.VISITOR,"Same group display text"),
     precondition:{idempotencyKey:randomUUID()}};
   const groupCreated=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,groupFirst);

@@ -280,7 +280,8 @@ async fn decode_observation(
         linked_party_id: row.linked_party_id.clone(),
         linked_contact_point_id: row.linked_contact_point_id.clone(),
         linked_case_id: row.linked_case_id.clone(),
-        can_queue_addressed_reply: if selected.group_conversation() && row.linked_party_id.is_some() {
+        can_queue_addressed_reply: if selected.group_conversation() && row.linked_party_id.is_some()
+        {
             replies::can_queue_for(
                 env,
                 actor,
