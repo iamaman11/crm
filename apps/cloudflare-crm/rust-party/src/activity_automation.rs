@@ -1306,6 +1306,22 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         schedule_local_start: row.schedule_local_start.clone(),
     }
 }
+pub(super) fn definition_digest(row: &RuleRow) -> Result<String, ConnectError> {
+    let bytes = serde_json::to_vec(&("crm.automation.definition/v1", wire_input(row)))
+        .map_err(|_| storage())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+pub(super) fn verify_definition_digest(
+    row: &RuleRow,
+    expected: &str,
+) -> Result<(), ConnectError> {
+    if !expected.is_empty() && definition_digest(row)? != expected {
+        return Err(invalid("AUTOMATION_DEFINITION_DIGEST_MISMATCH"));
+    }
+    Ok(())
+}
+
 fn digest(
     input: &RuleInput,
     version: Option<i64>,
@@ -1929,6 +1945,7 @@ pub(super) async fn save_draft(
     expected: Option<i64>,
     key: &str,
     request_id: &str,
+    expected_definition_digest: &str,
 ) -> Result<(DraftRow, bool), ConnectError> {
     if !(0..9_007_199_254_740_991).contains(&base)
         || expected.is_some_and(|v| !(1..9_007_199_254_740_991).contains(&v))
@@ -1940,6 +1957,7 @@ pub(super) async fn save_draft(
     normalize_rule(&mut input, base + 1)?;
     let rule = input.rule_id.clone();
     let candidate = draft_candidate(input, base + 1);
+    verify_definition_digest(&candidate, expected_definition_digest)?;
     let state = serde_json::to_string(&candidate).map_err(|_| storage())?;
     let encoded = serde_json::to_vec(&json!([
         "save_automation_draft",

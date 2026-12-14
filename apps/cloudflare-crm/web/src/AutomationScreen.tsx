@@ -1,5 +1,5 @@
 import {useCallback,useRef,useState} from "react";
-import {AutomationServiceScope,AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationActionAdmissionOutcome,AutomationStepKind,AutomationTrigger,AutomationRuleLifecycle,AutomationDraftBaseState,AutomationCalendarFrequency,MemberRole,
+import {exportAutomationProfile,parseAutomationProfile,AutomationServiceScope,AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationActionAdmissionOutcome,AutomationStepKind,AutomationTrigger,AutomationRuleLifecycle,AutomationDraftBaseState,AutomationCalendarFrequency,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
   AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility,TaskPriority,TaskStatus} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
@@ -11,10 +11,24 @@ import {allMembers,humanMember} from "./memberCatalog";
 import {allTeams} from "./teamCatalog";
 import {AccountPicker} from "./Pickers";
 import {SearchField} from "./SearchField";
+import {downloadCsv} from "./downloadCsv";
 
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Скачать определение правила":["Download rule definition","Pobierz definicję reguły"],
+  "Перенос определения правила":["Rule definition transfer","Przenoszenie definicji reguły"],
+  "Файл определения правила":["Rule definition file","Plik definicji reguły"],
+  "Пакет содержит ссылки на сотрудников, записи и версии зависимостей. Используйте только разрешённую целевую среду. ID и содержимое не переназначаются автоматически.":["The profile contains staff, record and dependency revision references. Use only an authorized destination. IDs and content are not remapped automatically.","Pakiet zawiera odwołania do pracowników, rekordów i wersji zależności. Używaj tylko autoryzowanego środowiska docelowego. Identyfikatory i treść nie są automatycznie mapowane."],
+  "Версия публикации в целевой организации (0 — новое правило)":["Destination publication revision (0 — new rule)","Wersja publikacji w organizacji docelowej (0 — nowa reguła)"],
+  "Последний черновик в целевой организации (0 — нет)":["Latest destination draft (0 — none)","Ostatnia wersja robocza w organizacji docelowej (0 — brak)"],
+  "Проверить точное определение":["Validate exact definition","Sprawdź dokładną definicję"],
+  "Сохранить проверенное определение в черновик":["Save verified definition as a draft","Zapisz zweryfikowaną definicję jako wersję roboczą"],
+  "Публикация не выполнена. Для активации используйте сохранённый черновик.":["Not published. Use the saved draft to publish or activate.","Nie opublikowano. Użyj zapisanej wersji roboczej do publikacji lub aktywacji."],
+  "При публикации правило будет активным.":["The rule will be active when published.","Reguła będzie aktywna po publikacji."],
+  "При публикации правило останется отключённым.":["The rule will remain disabled when published.","Reguła pozostanie wyłączona po publikacji."],
+  "Определение проверено без записи.":["Definition validated without writes.","Definicja zweryfikowana bez zapisu."],
+  "Неверная версия или файл определения.":["Invalid revision or definition file.","Nieprawidłowa wersja lub plik definicji."],
   "Связанная сделка изменилась во время запуска. Повторите проверку правила.":["The linked deal changed during initiation. Check the rule again.","Powiązana transakcja zmieniła się podczas uruchamiania. Sprawdź regułę ponownie."],
   "Текущий статус связанной сделки":["Current linked deal status","Bieżący stan powiązanej transakcji"],
   "Открыта":["Open","Otwarta"],
@@ -1233,6 +1247,7 @@ function RuleRevisionPicker({current,canWrite,pending,onRestore,onClone,locale}:
           onClick={()=>onClone(comparable)}>{tr("Клонировать версию")}</Button>{" "}
         {!current.retired&&comparable.version!==current.version&&<Button variant="secondary" disabled={pending||query.busy}
           onClick={()=>onRestore(comparable)}>{tr("Восстановить в редакторе")}</Button>}
+        <RuleProfileDownload rule={comparable} locale={locale} pending={pending}/>
         <p>{tr("Клон отключён до явной активации. Восстановление создаёт новую версию после проверки и публикации.")}</p>
       </>}
     </>}
@@ -1436,9 +1451,9 @@ type RuleDraftInput=Parameters<typeof api.automations.putAutomationRule>[0];
 // Publish a status-only revision from the exact readback, not from editor
 // state or reconstructed condition labels. The original owner validates CAS,
 // authority, references and receipts as for any other publication.
-function lifecycleInput(rule:AutomationRule,key:string,retire=false):RuleDraftInput {
+function ruleDefinitionInput(rule:AutomationRule):RuleDraftInput {
   return {
-    ruleId:rule.ruleId,trigger:rule.trigger,enabled:!retire&&!rule.enabled,retired:retire,
+    ruleId:rule.ruleId,trigger:rule.trigger,enabled:rule.enabled,retired:rule.retired,
     taskSubject:rule.taskSubject,taskPriority:rule.taskPriority,assigneeEmail:rule.assigneeEmail,ownerTeamId:rule.ownerTeamId,dueAfterSeconds:rule.dueAfterSeconds,reminderAfterSeconds:rule.reminderAfterSeconds,
     actionSourceRuleId:rule.actionSourceRuleId,actionSourceVersion:rule.actionSourceVersion,draftActions:rule.draftActions,omitPrimaryTask:rule.omitPrimaryTask,
     ...(rule.processMetadata?{processMetadata:rule.processMetadata}:{}),
@@ -1450,9 +1465,81 @@ function lifecycleInput(rule:AutomationRule,key:string,retire=false):RuleDraftIn
     scheduleStartMillis:rule.scheduleStartMillis,scheduleIntervalSeconds:rule.scheduleIntervalSeconds,
     scheduleCalendarFrequency:rule.scheduleCalendarFrequency,scheduleCalendarInterval:rule.scheduleCalendarInterval,
     scheduleCalendarCount:rule.scheduleCalendarCount,scheduleTimezone:rule.scheduleTimezone,
-    scheduleLocalStart:rule.scheduleLocalStart,importAccountId:rule.importAccountId,
-    precondition:{idempotencyKey:key,expectedVersion:rule.version}
+    scheduleLocalStart:rule.scheduleLocalStart,importAccountId:rule.importAccountId
   };
+}
+function lifecycleInput(rule:AutomationRule,key:string,retire=false):RuleDraftInput {
+  return {...ruleDefinitionInput(rule),enabled:!retire&&!rule.enabled,retired:retire,
+    precondition:{idempotencyKey:key,expectedVersion:rule.version}};
+}
+
+function RuleProfileDownload({rule,locale,pending}:{rule:AutomationRule;locale:string;pending:boolean}){
+  const [error,setError]=useState("");
+  return <><Button type="button" variant="secondary" disabled={pending||!rule.definitionDigest}
+    onClick={()=>{try{
+      downloadCsv(new TextEncoder().encode(exportAutomationProfile(rule)),"crm-automation-"+rule.ruleId+"-"+rule.version.toString()+".json","application/json;charset=utf-8");
+      setError("");
+    }catch(cause){setError(api.describeError(cause));}}}>{processText(locale,"Скачать определение правила")}</Button>
+    {error&&<p role="alert">{error}</p>}</>;
+}
+
+function PortableRuleImport({locale,pending,onSave}:{locale:string;pending:boolean;
+  onSave:(candidate:RuleDraftInput,base:bigint,draftVersion:bigint|undefined,digest:string)=>void}){
+  const tr=(source:string)=>processText(locale,source);
+  const [rule,setRule]=useState<AutomationRule>();
+  const [base,setBase]=useState("0"),[draft,setDraft]=useState("0");
+  const [verified,setVerified]=useState<AutomationRule>();
+  const [error,setError]=useState(""),[busy,setBusy]=useState(false);
+  const generation=useRef(0);
+  const versionValid=(value:string)=>/^(0|[1-9][0-9]{0,15})$/.test(value)&&BigInt(value)<=9_007_199_254_740_990n;
+  const clear=()=>{generation.current++;setVerified(undefined);setError("");setBusy(false);};
+  const load=async(file:File)=>{
+    clear();const request=generation.current;setRule(undefined);setBusy(true);
+    try{
+      if(file.size>256*1024)throw Error(tr("Неверная версия или файл определения."));
+      const profile=parseAutomationProfile(await file.text());
+      if(request===generation.current)setRule(profile.sourceRule);
+    }catch(cause){if(request===generation.current)setError(api.describeError(cause));}
+    finally{if(request===generation.current)setBusy(false);}
+  };
+  const validate=async()=>{
+    if(!rule||!versionValid(base)||!versionValid(draft))return;
+    clear();const request=generation.current;setBusy(true);
+    try{
+      const result=await api.automations.previewAutomationDraft({
+        candidate:ruleDefinitionInput(rule),baseVersion:BigInt(base),expectedDefinitionDigest:rule.definitionDigest
+      });
+      if(request!==generation.current)return;
+      if(!result.candidate||result.candidate.definitionDigest!==rule.definitionDigest)
+        throw Error(tr("Неверная версия или файл определения."));
+      setVerified(result.candidate);
+    }catch(cause){if(request===generation.current)setError(api.describeError(cause));}
+    finally{if(request===generation.current)setBusy(false);}
+  };
+  return <section aria-label={tr("Перенос определения правила")}>
+    <h3>{tr("Перенос определения правила")}</h3>
+    <p>{tr("Пакет содержит ссылки на сотрудников, записи и версии зависимостей. Используйте только разрешённую целевую среду. ID и содержимое не переназначаются автоматически.")}</p>
+    <label>{tr("Файл определения правила")} <input type="file" accept=".json,application/json" disabled={pending||busy}
+      onChange={event=>{const file=event.target.files?.[0];event.target.value="";if(file)void load(file);}}/></label>
+    {rule&&<>
+      <p>{rule.ruleId} · {rule.taskSubject} · {rule.version.toString()}</p>
+      <p><code>{rule.definitionDigest}</code></p>
+      <p>{tr(rule.enabled?"При публикации правило будет активным.":"При публикации правило останется отключённым.")}</p>
+      <TextField type="number" label={tr("Версия публикации в целевой организации (0 — новое правило)")} value={base} disabled={pending||busy}
+        onChange={event=>{clear();setBase(event.target.value);}}/>
+      <TextField type="number" label={tr("Последний черновик в целевой организации (0 — нет)")} value={draft} disabled={pending||busy}
+        onChange={event=>{clear();setDraft(event.target.value);}}/>
+      <Button type="button" variant="secondary" disabled={pending||busy||!versionValid(base)||!versionValid(draft)} onClick={()=>void validate()}>{tr("Проверить точное определение")}</Button>
+      {verified&&<><p role="status" data-automation-profile-digest={verified.definitionDigest}>{tr("Определение проверено без записи.")}</p>
+        <DefinitionDependencies rule={verified} locale={locale}/>
+        <Button type="button" disabled={pending||busy} onClick={()=>{
+          onSave(ruleDefinitionInput(verified),BigInt(base),draft==="0"?undefined:BigInt(draft),verified.definitionDigest);
+          setVerified(undefined);
+        }}>{tr("Сохранить проверенное определение в черновик")}</Button>
+        <p>{tr("Публикация не выполнена. Для активации используйте сохранённый черновик.")}</p></>}
+    </>}
+    {error&&<p role="alert">{error}</p>}
+  </section>;
 }
 
 function RuleLifecycle({rule,pending,onPublish,locale}:{rule:AutomationRule;pending:boolean;onPublish:(retire:boolean)=>void;locale:string}) {
@@ -2123,6 +2210,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
         {isAdmin&&<>
           {!rule.retired&&<Button variant="secondary" disabled={pending}
             onClick={()=>beginEdit(rule)}>{tr("Редактировать")}</Button>}{" "}
+          <RuleProfileDownload rule={rule} locale={locale} pending={pending}/>{" "}
           <RuleLifecycle key={rule.ruleId+":"+rule.version.toString()} rule={rule} locale={locale} pending={pending||rules.busy}
             onPublish={retire=>void ruleMutation.runIntent(()=>prepareMutation(
               api.automations.putAutomationRule,lifecycleInput(rule,ruleMutation.key,retire),rule.ruleId
@@ -2164,6 +2252,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
             const stale=draft.baseVersion!==draft.currentPublishedVersion;
             return <section key={candidate.ruleId} aria-label={tr("Черновик правила")+" "+candidate.ruleId}>
             <Card title={tr("Черновик")+": "+candidate.taskSubject}>
+              <p><code>{candidate.definitionDigest}</code></p>
               <p>{tr("Черновик")} {draft.draftVersion.toString()} · {tr("Основа")} {draft.baseVersion.toString()} · {draft.currentRetired?tr("Архив черновиков выведенного правила"):stale?tr("Основа изменилась"):tr("Основа не изменилась")} · {draft.savedBy}</p>
               <DraftHistory locale={locale} key={draft.draftVersion.toString()} latest={draft} pending={pending} onRestore={historical=>{
                 beginEdit(historical,draft.currentPublishedVersion===0n?"clone":"edit",{...candidate,version:draft.currentPublishedVersion});
@@ -2181,6 +2270,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
               {candidate.draftActions.length>0&&<p>{tr("Публикация поддерживает до 16 задач с зависимостями для всех поддерживаемых событий. Для отдельного срока задайте положительный основной срок.")}</p>}
               <Button disabled={pending||stale} onClick={()=>void ruleMutation.runIntent(()=>prepareMutation(
                 api.automations.publishAutomationDraft,{ruleId:candidate.ruleId,draftVersion:draft.draftVersion,
+                  expectedDefinitionDigest:candidate.definitionDigest,
                   precondition:{idempotencyKey:ruleMutation.key,...(draft.baseVersion>0n?{expectedVersion:draft.baseVersion}:{})}},
                 candidate.ruleId),async()=>{reset();await rules.reload();await drafts.reload();})}>
                 {tr("Опубликовать сохранённый черновик")}
@@ -2190,6 +2280,13 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           <Paging next={drafts.data?.pageInfo?.nextPageToken??""} busy={drafts.busy}
             onFirst={()=>setDraftCursor("")} onNext={()=>setDraftCursor(drafts.data?.pageInfo?.nextPageToken??"")}/>
         </section>
+        <PortableRuleImport locale={locale} pending={pending} onSave={(candidate,base,draftVersion,digest)=>{
+          draftMutation.changed();
+          void draftMutation.runIntent(()=>prepareMutation(api.automations.saveAutomationDraft,{
+            candidate,baseVersion:base,expectedDefinitionDigest:digest,
+            precondition:{idempotencyKey:draftMutation.key,...(draftVersion===undefined?{}:{expectedVersion:draftVersion})}
+          },candidate.ruleId??""),async()=>{if(draftCursor==="")await drafts.reload();else setDraftCursor("");});
+        }}/>
         <form aria-label={tr(editing?"Редактирование правила":"Новое правило")}
           onChange={changedRule} onSubmit={event=>{
           event.preventDefault();
@@ -2768,6 +2865,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           {validationError&&<p role="alert">{validationError}</p>}
           {validation?.candidate&&<section aria-label={tr("Результат проверки структуры")} role="status">
             <p>Проверено без записи: версия {validation.candidate.version.toString()}.</p>
+            <p><code>{validation.candidate.definitionDigest}</code></p>
             <p>{tr(validation.candidate.enabled?"Проверены зависимости активного правила.":"Правило будет отключено; права исполнителя и согласующих повторно проверяются при активации.")}</p>
             <p>{validation.candidate.omitPrimaryTask?tr("Процесс без создания основной задачи"):"Действие: создать задачу"} · {validation.candidate.taskSubject}{!validation.candidate.omitPrimaryTask&&" · "+(validation.candidate.ownerTeamId?tr("Команда")+": "+validation.candidate.ownerTeamId:validation.candidate.assigneeEmail)}</p>
             <p>Групп условий: {validation.candidate.conditions?.anyOf.length??0} · Ожидание: {validation.candidate.waitAfterSeconds.toString()} сек.</p>

@@ -72,6 +72,18 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(checked.status,200,formatRpcFailure(checked));
    assert.equal(checked.body.candidate?.version,1n);assert.equal(checked.body.current,undefined);
    assert.equal(checked.body.candidate?.taskSubject,candidate.taskSubject);
+   const checkedDigest=checked.body.candidate!.definitionDigest;
+   assert.match(checkedDigest,/^[0-9a-f]{64}$/);
+   assert.equal((await fixtureRpc(dispatch,automation.previewAutomationDraft,admin,{
+     candidate,baseVersion:0n,expectedDefinitionDigest:checkedDigest
+   })).body.candidate?.definitionDigest,checkedDigest);
+   const altered={...candidate,taskSubject:"Altered definition "+suffix};
+   assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{
+     candidate:altered,baseVersion:0n,expectedDefinitionDigest:checkedDigest
+   })).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.saveAutomationDraft,admin,{
+     ...save,candidate:altered,expectedDefinitionDigest:checkedDigest
+   })).status,400);
    assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,viewer,{candidate,baseVersion:0n})).status,403);
    assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate,baseVersion:1n})).status,409);
    assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{
@@ -107,10 +119,15 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await published(),[]);
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationDraft,viewer,{ruleId})).status,403);
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationDraft,tenantB,{ruleId})).status>=400,true);
+   const secondCandidate={...candidate,taskSubject:"Second "+suffix};
+   const secondPreview=await fixtureRpc(dispatch,automation.previewAutomationDraft,admin,{candidate:secondCandidate,baseVersion:0n});
+   const secondDigest=secondPreview.body.candidate!.definitionDigest;
+   assert.notEqual(secondDigest,checkedDigest);
    const v2=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{
-     ...save,candidate:{...candidate,taskSubject:"Second "+suffix},precondition:{idempotencyKey:"draft-v2-"+suffix,expectedVersion:1n}
+     ...save,candidate:secondCandidate,expectedDefinitionDigest:secondDigest,precondition:{idempotencyKey:"draft-v2-"+suffix,expectedVersion:1n}
    });
    assert.equal(v2.status,200,formatRpcFailure(v2));assert.equal(v2.body.draft?.draftVersion,2n);
+   assert.equal(v2.body.draft?.candidate?.definitionDigest,secondDigest);
    const historical=await fixtureRpc(dispatch,automation.getAutomationDraft,admin,{ruleId,draftVersion:1n});
    assert.equal(historical.body.draft?.candidate?.taskSubject,candidate.taskSubject);
    assert.deepEqual(historical.body.draft?.candidate?.draftActions,v1.body.draft?.candidate?.draftActions);
@@ -155,8 +172,15 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(beforePublication.slice(0,2),beforeFault);
    const publish={ruleId,draftVersion:2n,precondition:{idempotencyKey:"draft-publish-"+suffix}};
    assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,viewer,publish)).status,403);
-   const p=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,publish);
+   assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,admin,{...publish,expectedDefinitionDigest:checkedDigest})).status,400);
+   assert.deepEqual(await published(),[]);
+   assert.deepEqual(await draftRows(),beforePublication);
+   assert.deepEqual(await auditCount(),auditBeforePublication);
+   const p=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{...publish,expectedDefinitionDigest:secondDigest});
    assert.equal(p.status,200,formatRpcFailure(p));assert.equal(p.body.rule?.taskSubject,"Second "+suffix);
+   assert.equal(p.body.rule?.definitionDigest,secondDigest);
+   assert.equal((await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId,version:1n})).body.rule?.definitionDigest,secondDigest);
+   assert.equal((await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{...publish,expectedDefinitionDigest:secondDigest})).body.receipt?.replayed,true);
    assert.equal((await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,publish)).body.receipt?.replayed,true);
    assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,admin,{...publish,draftVersion:3n})).status,409);
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{

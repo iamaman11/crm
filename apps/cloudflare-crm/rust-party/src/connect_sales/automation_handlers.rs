@@ -33,6 +33,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             input.base_version,
         )
         .await?;
+        automation::verify_definition_digest(&candidate, &input.expected_definition_digest)?;
         RpcResponse::ok(auto_wire::PreviewAutomationDraftResponse {
             candidate: Some(Self::rule(&candidate)?).into(),
             current: current.as_ref().map(Self::rule).transpose()?.into(),
@@ -70,6 +71,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             expected,
             &key,
             &self.request_id,
+            &input.expected_definition_digest,
         )
         .await?;
         RpcResponse::ok(auto_wire::SaveAutomationDraftResponse {
@@ -216,10 +218,12 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 "ACTIVITIES_AUTOMATION_RULE_VERSION_CONFLICT",
             ));
         }
+        let candidate = draft.candidate()?;
+        automation::verify_definition_digest(&candidate, &input.expected_definition_digest)?;
         let saved = automation::put(
             &db,
             &self.actor,
-            automation::wire_input(&draft.candidate()?),
+            automation::wire_input(&candidate),
             &key,
             expected,
             &self.request_id,
@@ -2007,6 +2011,7 @@ impl AutomationV2Service {
         Ok(auto_wire::AutomationRule {
             rule_id: row.rule_id.clone(),
             version: row.version,
+            definition_digest: automation::definition_digest(row)?,
             trigger: trigger.into(),
             enabled: row.enabled == 1,
             retired: row.retired == 1,

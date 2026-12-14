@@ -12,7 +12,8 @@ import { TaskService } from "../gen/crm/activities/v2/task_pb.js";
 import { MemberService, WorkspaceMigrationProfileSchema } from "../gen/crm/access/v2/member_pb.js";
 import type { WorkspaceSettings as PublishedWorkspace, WorkspaceMigrationProfile } from "../gen/crm/access/v2/member_pb.js";
 import { InteractionService } from "../gen/crm/activities/v2/interaction_pb.js";
-import { AutomationService } from "../gen/crm/activities/v2/automation_pb.js";
+import { AutomationService, AutomationMigrationProfileSchema } from "../gen/crm/activities/v2/automation_pb.js";
+import type { AutomationRule as PublishedAutomation, AutomationMigrationProfile } from "../gen/crm/activities/v2/automation_pb.js";
 import { DataQualityService } from "../gen/crm/data_quality/v2/quality_pb.js";
 import { DataQualityDefinitionService, DataQualityEvaluationService, DataQualityFindingService } from "../gen/crm/data_quality/v3/quality_pb.js";
 import { KnowledgeService } from "../gen/crm/knowledge/v2/article_pb.js";
@@ -125,6 +126,28 @@ export {
 export { PrivacyCaseKind, PrivacyCaseStatus, PrivacyScopeAdvisoryAction, PrivacyRestrictionScope } from "../gen/crm/customer_privacy/v2/case_pb.js";
 export { RawPayloadPolicy, EnrichmentDraftStatusFilter, EnrichmentAuthorizationStatus, EnrichmentResponseClass, EnrichmentReviewKind } from "../gen/crm/customer_enrichment/v2/config_pb.js";
 export { CatalogItemKind, CatalogLifecycle } from "../gen/crm/catalog/v2/catalog_pb.js";
+export function exportAutomationProfile(rule: PublishedAutomation): string {
+  if (!rule.ruleId || rule.version < 1n || !/^[0-9a-f]{64}$/.test(rule.definitionDigest)) {
+    throw new Error("Missing published automation definition identity");
+  }
+  return toJsonString(AutomationMigrationProfileSchema, create(AutomationMigrationProfileSchema, {
+    profileVersion: 1, sourceRule: rule,
+  }), { prettySpaces: 2 });
+}
+
+export function parseAutomationProfile(source: string): AutomationMigrationProfile {
+  if (new TextEncoder().encode(source).length > 256 * 1024) {
+    throw new Error("Automation profile exceeds size limit");
+  }
+  const profile = fromJsonString(AutomationMigrationProfileSchema, source);
+  const rule = profile.sourceRule;
+  if (profile.profileVersion !== 1 || !rule?.ruleId || rule.version < 1n ||
+      rule.retired || !/^[0-9a-f]{64}$/.test(rule.definitionDigest)) {
+    throw new Error("Invalid or retired automation migration profile");
+  }
+  return profile;
+}
+
 export function exportWorkspaceProfile(settings: PublishedWorkspace): string {
   if (!settings.values || !/^[0-9a-f]{64}$/.test(settings.contentDigest)) {
     throw new Error("Missing published workspace content digest");

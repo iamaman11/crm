@@ -267,6 +267,14 @@ message AutomationRule {
   bool omit_primary_task = 32;
   // Elapsed UTC seconds after the original Task deadline before claiming its overdue episode.
   int64 overdue_grace_seconds = 33;
+  // Versioned SHA-256 of exact typed definition, not the publication identity.
+  string definition_digest = 34;
+}
+// Portable definition with original ID and exact dependency references.
+// No execution state, owner receipts, tenant or publication authority.
+message AutomationMigrationProfile {
+  uint32 profile_version = 1;
+  AutomationRule source_rule = 2;
 }
 
 message PutAutomationRuleRequest {
@@ -344,6 +352,7 @@ message SaveAutomationDraftRequest {
   PutAutomationRuleRequest candidate = 1;
   int64 base_version = 2;
   crm.core.v2.MutationPrecondition precondition = 3;
+  string expected_definition_digest = 4;
 }
 message SaveAutomationDraftResponse {
   AutomationDraft draft = 1;
@@ -386,6 +395,7 @@ message PublishAutomationDraftRequest {
   int64 draft_version = 2;
   // Expected version must match the pinned publication base (absent for new).
   crm.core.v2.MutationPrecondition precondition = 3;
+  string expected_definition_digest = 4;
 }
 
 message GetAutomationRuleRequest {
@@ -1027,6 +1037,7 @@ message SimulateAutomationRuleResponse {
 message PreviewAutomationDraftRequest {
   PutAutomationRuleRequest candidate = 1;
   int64 base_version = 2;
+  string expected_definition_digest = 3;
 }
 message PreviewAutomationDraftResponse {
   AutomationRule candidate = 1;
