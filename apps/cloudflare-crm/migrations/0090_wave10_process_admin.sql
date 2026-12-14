@@ -4177,7 +4177,10 @@ BEGIN
  OR json_extract(v.state,'$.trigger') IS NOT 'schedule_due'
  OR json_type(i.value,'$.id') IS NOT 'text' OR json_extract(i.value,'$.id') IN ('',NEW.task_id)
  OR (SELECT COUNT(*) FROM json_each(NEW.graph_task_intents_json) j WHERE json_extract(j.value,'$.id')=json_extract(i.value,'$.id'))<>1
- OR json_extract(i.value,'$.apply_project_template.target') IS NOT json_extract(n.value,'$.apply_project_template')
+ OR json_extract(i.value,'$.apply_project_template.target.account_id') IS NOT json_extract(n.value,'$.apply_project_template.account_id')
+ OR json_extract(i.value,'$.apply_project_template.target.project_id') IS NOT json_extract(n.value,'$.apply_project_template.project_id')
+ OR json_extract(i.value,'$.apply_project_template.target.template_id') IS NOT json_extract(n.value,'$.apply_project_template.template_id')
+ OR json_extract(i.value,'$.apply_project_template.target.template_version') IS NOT json_extract(n.value,'$.apply_project_template.template_version')
  OR json_extract(i.value,'$.resource_id') IS NOT json_extract(n.value,'$.apply_project_template.project_id')
  OR json_extract(i.value,'$.account_id') IS NOT json_extract(n.value,'$.apply_project_template.account_id')
  OR json_extract(i.value,'$.account_id') IS NOT json_extract(NEW.task_intent,'$.account_id')

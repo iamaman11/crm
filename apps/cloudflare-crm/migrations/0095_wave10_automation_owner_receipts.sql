@@ -552,45 +552,79 @@ CREATE VIEW crm_activity_automation_live_owner_admission AS
  JOIN crm_activity_automation_action_execution e ON e.tenant=i.tenant AND e.run_seq=i.run_seq AND e.action_number=i.action_number
  JOIN crm_activity_automation_action_admissions d ON d.tenant=i.tenant AND d.run_seq=i.run_seq
  AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count AND d.run_attempt=e.attempt_count
- WHERE i.capability_version=2 AND a.manual_initiator_version=0
- AND a.status='pending' AND a.cancel_request_id IS NULL AND a.source_stale=0 AND a.condition_outcome='matched'
- AND a.wait_released_at_unix_millis>=a.wait_until_unix_millis
- AND a.lease_actor='service:crm-automation' AND a.lease_request_id=d.request_id
- AND e.lease_actor=a.lease_actor AND e.lease_request_id=d.request_id AND d.actor=a.lease_actor
- AND a.lease_until_unix_millis>(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) AND e.lease_until_unix_millis>(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))
- AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v
+ WHERE ((((i.capability_version=2
+ AND a.manual_initiator_version=0)
+ AND (a.status='pending'
+ AND a.cancel_request_id IS NULL))
+ AND ((a.source_stale=0
+ AND a.condition_outcome='matched')
+ AND (a.wait_released_at_unix_millis>=a.wait_until_unix_millis
+ AND (a.lease_actor='service:crm-automation'
+ AND a.lease_request_id=d.request_id))))
+ AND (((e.lease_actor=a.lease_actor
+ AND e.lease_request_id=d.request_id)
+ AND (d.actor=a.lease_actor
+ AND (a.lease_until_unix_millis>(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))
+ AND e.lease_until_unix_millis>(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)))))
+ AND ((EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v
  WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version v
- WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version)
- AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g
+ WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version))
+ AND (NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g
  WHERE g.tenant=i.tenant AND g.run_seq=i.run_seq AND g.action_number IN (0,i.action_number) AND g.gate_status<>'ready')
- AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f
+ AND (NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f
  WHERE f.tenant=i.tenant AND f.run_seq=i.run_seq AND f.action_number=i.action_number AND f.run_attempt=a.attempt_count)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies_ready g
- WHERE g.tenant=i.tenant AND g.run_seq=i.run_seq AND g.action_number=i.action_number);
+ WHERE g.tenant=i.tenant AND g.run_seq=i.run_seq AND g.action_number=i.action_number))))));
 
 -- Retain all original lifecycle, assignment, policy, calendar and breach
 -- history guards; only the narrow admitted service mutation is authorized.
 DROP TRIGGER crm_support_case_update_guard;
 CREATE TRIGGER crm_support_case_update_guard BEFORE UPDATE ON crm_support_cases BEGIN
- SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.id<>OLD.id OR NEW.party_id IS NOT OLD.party_id OR NEW.account_id IS NOT OLD.account_id OR NEW.subject<>OLD.subject OR NEW.description<>OLD.description OR NEW.created_at<>OLD.created_at OR NEW.updated_at<OLD.updated_at OR NEW.version<>OLD.version+1 OR (NEW.actor<>'service:crm-automation' AND NOT EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'))
- OR ((NEW.actor='service:crm-automation' OR (length(NEW.idem_key)=75 AND substr(NEW.idem_key,1,11)='automation-' AND substr(NEW.idem_key,12) NOT GLOB '*[^0-9a-f]*')
+ SELECT CASE WHEN NEW.tenant<>OLD.tenant
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN NEW.id<>OLD.id
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN NEW.party_id IS NOT OLD.party_id
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN NEW.account_id IS NOT OLD.account_id
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN NEW.subject<>OLD.subject
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN NEW.description<>OLD.description
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN NEW.created_at<>OLD.created_at
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN NEW.updated_at<OLD.updated_at
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN NEW.version<>OLD.version+1
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN (NEW.actor<>'service:crm-automation' AND NOT EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'))
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN ((NEW.actor='service:crm-automation' OR (length(NEW.idem_key)=75 AND substr(NEW.idem_key,1,11)='automation-' AND substr(NEW.idem_key,12) NOT GLOB '*[^0-9a-f]*')
  OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key))
  AND NOT EXISTS(
  SELECT 1 FROM crm_activity_automation_live_owner_admission i
  JOIN crm_support_case_sla_current s ON s.tenant=i.tenant AND s.case_id=OLD.id
- WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='escalate_sla'
- AND i.source_schedule_millis>0 AND i.actor=NEW.actor AND NEW.actor='service:crm-automation'
- AND i.request_id=NEW.request_id AND OLD.status<>'resolved' AND NEW.status=OLD.status
- AND OLD.id=json_extract(i.intent_json,'$.escalate_sla.case_id')
- AND OLD.account_id=json_extract(i.intent_json,'$.escalate_sla.account_id')
- AND OLD.version=json_extract(i.intent_json,'$.escalate_sla.case_version')
- AND NEW.version=OLD.version+1 AND s.version=json_extract(i.intent_json,'$.escalate_sla.sla_version')
- AND s.policy_id=json_extract(i.intent_json,'$.escalate_sla.policy_id')
- AND s.policy_version=json_extract(i.intent_json,'$.escalate_sla.policy_version')
- AND s.calendar_id=json_extract(i.intent_json,'$.escalate_sla.calendar_id')
- AND s.calendar_version=json_extract(i.intent_json,'$.escalate_sla.calendar_version')
- AND CASE json_extract(i.intent_json,'$.escalate_sla.clock')
+ WHERE ((((i.tenant=NEW.tenant
+ AND i.effect_key=NEW.idem_key)
+ AND (i.action_kind='escalate_sla'
+ AND (i.source_schedule_millis>0
+ AND i.actor=NEW.actor)))
+ AND ((NEW.actor='service:crm-automation'
+ AND i.request_id=NEW.request_id)
+ AND (OLD.status<>'resolved'
+ AND (NEW.status=OLD.status
+ AND OLD.id=json_extract(i.intent_json,'$.escalate_sla.case_id')))))
+ AND (((OLD.account_id=json_extract(i.intent_json,'$.escalate_sla.account_id')
+ AND OLD.version=json_extract(i.intent_json,'$.escalate_sla.case_version'))
+ AND (NEW.version=OLD.version+1
+ AND (s.version=json_extract(i.intent_json,'$.escalate_sla.sla_version')
+ AND s.policy_id=json_extract(i.intent_json,'$.escalate_sla.policy_id'))))
+ AND ((s.policy_version=json_extract(i.intent_json,'$.escalate_sla.policy_version')
+ AND s.calendar_id=json_extract(i.intent_json,'$.escalate_sla.calendar_id'))
+ AND (s.calendar_version=json_extract(i.intent_json,'$.escalate_sla.calendar_version')
+ AND (CASE json_extract(i.intent_json,'$.escalate_sla.clock')
  WHEN 'first_response' THEN json_type(s.snapshot,'$.snapshot.first_response.running_since')='integer'
  AND json_extract(s.snapshot,'$.snapshot.first_response.completed_at') IS NULL
  AND json_extract(s.snapshot,'$.snapshot.first_response.paused_at') IS NULL
@@ -607,57 +641,39 @@ CREATE TRIGGER crm_support_case_update_guard BEFORE UPDATE ON crm_support_cases 
  OR (NEW.event_kind='assign' AND NEW.queue_id=json_extract(i.intent_json,'$.escalate_sla.target.queue')
  AND NEW.queue_id<>OLD.queue_id AND NEW.assignee IS NULL)
  OR (NEW.event_kind='assign' AND NEW.assignee=json_extract(i.intent_json,'$.escalate_sla.target.assignee')
- AND NEW.assignee IS NOT OLD.assignee AND NEW.queue_id=OLD.queue_id AND NEW.team_id=OLD.team_id))))
- OR NOT ((NEW.event_kind='start' AND OLD.status='open' AND NEW.status='in_progress' AND NEW.reason='')
+ AND NEW.assignee IS NOT OLD.assignee AND NEW.queue_id=OLD.queue_id AND NEW.team_id=OLD.team_id)))))))))
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN NOT ((NEW.event_kind='start' AND OLD.status='open' AND NEW.status='in_progress' AND NEW.reason='')
  OR (NEW.event_kind='resolve' AND OLD.status IN ('open','in_progress') AND NEW.status='resolved' AND length(trim(NEW.reason))>0)
  OR (NEW.event_kind='reopen' AND OLD.status='resolved' AND NEW.status='open' AND length(trim(NEW.reason))>0)
  OR (NEW.event_kind IN ('assign','priority','note') AND NEW.status=OLD.status AND NEW.reason=''))
- OR (NEW.event_kind<>'assign' AND (NEW.queue_id<>OLD.queue_id OR NEW.team_id<>OLD.team_id OR NEW.assignee IS NOT OLD.assignee))
- OR (NEW.event_kind<>'priority' AND NEW.priority<>OLD.priority)
- OR (NEW.event_kind='priority' AND NEW.priority=OLD.priority)
- OR (NEW.event_kind='note' AND length(trim(NEW.note_text))=0)
- OR (NEW.event_kind<>'note' AND NEW.note_text<>'')
- OR (NEW.event_kind='assign' AND NOT EXISTS (SELECT 1 FROM crm_support_queues q JOIN crm_access_teams t ON t.tenant=q.tenant AND t.id=q.team_id WHERE q.tenant=NEW.tenant AND q.id=NEW.queue_id AND q.active=1 AND q.team_id=NEW.team_id AND json_extract(t.state,'$.active')=1 AND (NEW.assignee IS NULL OR EXISTS (SELECT 1 FROM json_each(t.state,'$.member_emails') r JOIN crm_users u ON u.email=r.value AND u.tenant_id=t.tenant WHERE u.email=NEW.assignee AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')))) THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN (NEW.event_kind<>'assign' AND (NEW.queue_id<>OLD.queue_id OR NEW.team_id<>OLD.team_id OR NEW.assignee IS NOT OLD.assignee))
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN (NEW.event_kind<>'priority' AND NEW.priority<>OLD.priority)
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN (NEW.event_kind='priority' AND NEW.priority=OLD.priority)
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN (NEW.event_kind='note' AND length(trim(NEW.note_text))=0)
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN (NEW.event_kind<>'note' AND NEW.note_text<>'')
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
+ SELECT CASE WHEN (NEW.event_kind='assign' AND NOT EXISTS (SELECT 1 FROM crm_support_queues q JOIN crm_access_teams t ON t.tenant=q.tenant AND t.id=q.team_id WHERE q.tenant=NEW.tenant AND q.id=NEW.queue_id AND q.active=1 AND q.team_id=NEW.team_id AND json_extract(t.state,'$.active')=1 AND (NEW.assignee IS NULL OR EXISTS (SELECT 1 FROM json_each(t.state,'$.member_emails') r JOIN crm_users u ON u.email=r.value AND u.tenant_id=t.tenant WHERE u.email=NEW.assignee AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'))))
+ THEN RAISE(ABORT,'SUPPORT_CASE_UPDATE_INVALID') END;
 END;
 
 DROP TRIGGER crm_support_case_sla_event_guard;
 CREATE TRIGGER crm_support_case_sla_event_guard BEFORE INSERT ON crm_support_case_sla_events BEGIN
  SELECT CASE WHEN NEW.version<>COALESCE((SELECT MAX(version)+1 FROM crm_support_case_sla_events WHERE tenant=NEW.tenant AND case_id=NEW.case_id),1)
- OR NOT EXISTS (SELECT 1 FROM crm_support_cases c WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.case_version)
- OR (NOT EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin') AND NOT EXISTS (SELECT 1 FROM crm_support_cases c JOIN crm_support_portal_case_authority g ON g.tenant=c.tenant AND g.case_id=c.id AND g.grant_id=c.portal_intake_grant_id
+ THEN RAISE(ABORT,'SUPPORT_CASE_SLA_CONFLICT') END;
+ SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM crm_support_cases c WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.case_version)
+ THEN RAISE(ABORT,'SUPPORT_CASE_SLA_CONFLICT') END;
+ SELECT CASE WHEN (NEW.actor<>'service:crm-automation' AND NOT EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin') AND NOT EXISTS (SELECT 1 FROM crm_support_cases c JOIN crm_support_portal_case_authority g ON g.tenant=c.tenant AND g.case_id=c.id AND g.grant_id=c.portal_intake_grant_id
  WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=1 AND c.event_kind='create' AND NEW.kind='create'
  AND c.actor=NEW.actor AND c.request_id=NEW.request_id AND g.subject=NEW.actor AND g.allow_intake=1
- AND g.expires_at>NEW.occurred_at AND EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.active=1))
- AND NOT EXISTS(
- SELECT 1 FROM crm_activity_automation_live_owner_admission i
- JOIN crm_support_case_sla_current s ON s.tenant=i.tenant AND s.case_id=NEW.case_id
- JOIN crm_support_cases c ON c.tenant=s.tenant AND c.id=s.case_id
- JOIN crm_support_receipts r ON r.tenant=c.tenant AND r.resource_id=c.id AND r.resource_kind='case'
- AND r.key=c.idem_key AND r.version=c.version AND r.digest=c.idem_digest AND r.original_request_id=c.request_id
- WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='escalate_sla'
- AND i.source_schedule_millis>0 AND i.actor=NEW.actor AND NEW.actor='service:crm-automation'
- AND i.request_id=NEW.request_id AND NEW.kind='escalate' AND NEW.reason=json_extract(i.intent_json,'$.escalate_sla.reason')
- AND NEW.case_id=json_extract(i.intent_json,'$.escalate_sla.case_id')
- AND c.account_id=json_extract(i.intent_json,'$.escalate_sla.account_id')
- AND c.version=1+json_extract(i.intent_json,'$.escalate_sla.case_version') AND NEW.case_version=c.version
- AND NEW.version=1+json_extract(i.intent_json,'$.escalate_sla.sla_version')
- AND c.actor=NEW.actor AND c.request_id=NEW.request_id AND c.idem_key=NEW.idem_key AND c.idem_digest=NEW.idem_digest
- AND s.version=json_extract(i.intent_json,'$.escalate_sla.sla_version')
- AND s.policy_id=json_extract(i.intent_json,'$.escalate_sla.policy_id')
- AND s.policy_version=json_extract(i.intent_json,'$.escalate_sla.policy_version')
- AND s.calendar_id=json_extract(i.intent_json,'$.escalate_sla.calendar_id')
- AND s.calendar_version=json_extract(i.intent_json,'$.escalate_sla.calendar_version')
- AND CASE json_extract(i.intent_json,'$.escalate_sla.clock')
- WHEN 'first_response' THEN json_type(s.snapshot,'$.snapshot.first_response.running_since')='integer'
- AND json_extract(s.snapshot,'$.snapshot.first_response.completed_at') IS NULL
- AND json_extract(s.snapshot,'$.snapshot.first_response.paused_at') IS NULL
- AND s.first_response_due<unixepoch('now')
- WHEN 'resolution' THEN json_type(s.snapshot,'$.snapshot.resolution.running_since')='integer'
- AND json_extract(s.snapshot,'$.snapshot.resolution.completed_at') IS NULL
- AND json_extract(s.snapshot,'$.snapshot.resolution.paused_at') IS NULL
- AND s.resolution_due<unixepoch('now')
- ELSE 0 END))
- OR ((NEW.actor='service:crm-automation' OR (length(NEW.idem_key)=75 AND substr(NEW.idem_key,1,11)='automation-' AND substr(NEW.idem_key,12) NOT GLOB '*[^0-9a-f]*')
+ AND g.expires_at>NEW.occurred_at AND EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.active=1)))
+ THEN RAISE(ABORT,'SUPPORT_CASE_SLA_CONFLICT') END;
+ SELECT CASE WHEN ((NEW.actor='service:crm-automation' OR (length(NEW.idem_key)=75 AND substr(NEW.idem_key,1,11)='automation-' AND substr(NEW.idem_key,12) NOT GLOB '*[^0-9a-f]*')
  OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key))
  AND NOT EXISTS(
  SELECT 1 FROM crm_activity_automation_live_owner_admission i
@@ -665,19 +681,29 @@ CREATE TRIGGER crm_support_case_sla_event_guard BEFORE INSERT ON crm_support_cas
  JOIN crm_support_cases c ON c.tenant=s.tenant AND c.id=s.case_id
  JOIN crm_support_receipts r ON r.tenant=c.tenant AND r.resource_id=c.id AND r.resource_kind='case'
  AND r.key=c.idem_key AND r.version=c.version AND r.digest=c.idem_digest AND r.original_request_id=c.request_id
- WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='escalate_sla'
- AND i.source_schedule_millis>0 AND i.actor=NEW.actor AND NEW.actor='service:crm-automation'
- AND i.request_id=NEW.request_id AND NEW.kind='escalate' AND NEW.reason=json_extract(i.intent_json,'$.escalate_sla.reason')
- AND NEW.case_id=json_extract(i.intent_json,'$.escalate_sla.case_id')
- AND c.account_id=json_extract(i.intent_json,'$.escalate_sla.account_id')
- AND c.version=1+json_extract(i.intent_json,'$.escalate_sla.case_version') AND NEW.case_version=c.version
- AND NEW.version=1+json_extract(i.intent_json,'$.escalate_sla.sla_version')
- AND c.actor=NEW.actor AND c.request_id=NEW.request_id AND c.idem_key=NEW.idem_key AND c.idem_digest=NEW.idem_digest
- AND s.version=json_extract(i.intent_json,'$.escalate_sla.sla_version')
- AND s.policy_id=json_extract(i.intent_json,'$.escalate_sla.policy_id')
- AND s.policy_version=json_extract(i.intent_json,'$.escalate_sla.policy_version')
- AND s.calendar_id=json_extract(i.intent_json,'$.escalate_sla.calendar_id')
- AND s.calendar_version=json_extract(i.intent_json,'$.escalate_sla.calendar_version')
+ WHERE ((((i.tenant=NEW.tenant
+ AND (i.effect_key=NEW.idem_key
+ AND i.action_kind='escalate_sla'))
+ AND (i.source_schedule_millis>0
+ AND (i.actor=NEW.actor
+ AND NEW.actor='service:crm-automation')))
+ AND ((i.request_id=NEW.request_id
+ AND (NEW.kind='escalate'
+ AND NEW.reason=json_extract(i.intent_json,'$.escalate_sla.reason')))
+ AND (NEW.case_id=json_extract(i.intent_json,'$.escalate_sla.case_id')
+ AND (c.account_id=json_extract(i.intent_json,'$.escalate_sla.account_id')
+ AND c.version=1+json_extract(i.intent_json,'$.escalate_sla.case_version')))))
+ AND (((NEW.case_version=c.version
+ AND (NEW.version=1+json_extract(i.intent_json,'$.escalate_sla.sla_version')
+ AND c.actor=NEW.actor))
+ AND (c.request_id=NEW.request_id
+ AND (c.idem_key=NEW.idem_key
+ AND c.idem_digest=NEW.idem_digest)))
+ AND ((s.version=json_extract(i.intent_json,'$.escalate_sla.sla_version')
+ AND (s.policy_id=json_extract(i.intent_json,'$.escalate_sla.policy_id')
+ AND s.policy_version=json_extract(i.intent_json,'$.escalate_sla.policy_version')))
+ AND (s.calendar_id=json_extract(i.intent_json,'$.escalate_sla.calendar_id')
+ AND (s.calendar_version=json_extract(i.intent_json,'$.escalate_sla.calendar_version')
  AND CASE json_extract(i.intent_json,'$.escalate_sla.clock')
  WHEN 'first_response' THEN json_type(s.snapshot,'$.snapshot.first_response.running_since')='integer'
  AND json_extract(s.snapshot,'$.snapshot.first_response.completed_at') IS NULL
@@ -687,14 +713,17 @@ CREATE TRIGGER crm_support_case_sla_event_guard BEFORE INSERT ON crm_support_cas
  AND json_extract(s.snapshot,'$.snapshot.resolution.completed_at') IS NULL
  AND json_extract(s.snapshot,'$.snapshot.resolution.paused_at') IS NULL
  AND s.resolution_due<unixepoch('now')
- ELSE 0 END))
- OR NOT EXISTS (SELECT 1 FROM crm_support_sla_policy_versions p JOIN crm_support_calendar_versions c
+ ELSE 0 END)))))))
+ THEN RAISE(ABORT,'SUPPORT_CASE_SLA_CONFLICT') END;
+ SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM crm_support_sla_policy_versions p JOIN crm_support_calendar_versions c
     ON c.tenant=p.tenant AND c.id=p.calendar_id AND c.version=p.calendar_version
     WHERE p.tenant=NEW.tenant AND p.id=NEW.policy_id AND p.version=NEW.policy_version
     AND p.calendar_id=NEW.calendar_id AND p.calendar_version=NEW.calendar_version AND c.calculation_version=NEW.calculation_version)
- OR EXISTS (SELECT 1 FROM crm_support_case_sla_current e WHERE e.tenant=NEW.tenant AND e.case_id=NEW.case_id AND
+ THEN RAISE(ABORT,'SUPPORT_CASE_SLA_CONFLICT') END;
+ SELECT CASE WHEN EXISTS (SELECT 1 FROM crm_support_case_sla_current e WHERE e.tenant=NEW.tenant AND e.case_id=NEW.case_id AND
     (e.case_version>NEW.case_version OR e.occurred_at>NEW.occurred_at))
- OR (EXISTS (SELECT 1 FROM crm_support_cases sc WHERE sc.tenant=NEW.tenant
+ THEN RAISE(ABORT,'SUPPORT_CASE_SLA_CONFLICT') END;
+ SELECT CASE WHEN (EXISTS (SELECT 1 FROM crm_support_cases sc WHERE sc.tenant=NEW.tenant
        AND sc.id=NEW.case_id AND json_type(sc.commercial_scope,'$.sla')='object')
     AND NOT EXISTS (SELECT 1 FROM crm_support_sla_policy_versions p
       JOIN crm_support_calendar_versions c ON c.tenant=p.tenant AND c.id=p.calendar_id AND c.version=p.calendar_version
@@ -704,7 +733,8 @@ CREATE TRIGGER crm_support_case_sla_event_guard BEFORE INSERT ON crm_support_cas
         AND p.priority=sc.priority
         AND p.id=json_extract(sc.commercial_scope,'$.sla.'||sc.priority||'.policy_id')
         AND p.version=json_extract(sc.commercial_scope,'$.sla.'||sc.priority||'.version')))
- OR (NOT EXISTS (SELECT 1 FROM crm_support_cases sc WHERE sc.tenant=NEW.tenant
+ THEN RAISE(ABORT,'SUPPORT_CASE_SLA_CONFLICT') END;
+ SELECT CASE WHEN (NOT EXISTS (SELECT 1 FROM crm_support_cases sc WHERE sc.tenant=NEW.tenant
        AND sc.id=NEW.case_id AND json_type(sc.commercial_scope,'$.sla')='object')
     AND (NEW.kind IN ('create','attach') OR NOT EXISTS (SELECT 1 FROM crm_support_case_sla_current e WHERE e.tenant=NEW.tenant AND e.case_id=NEW.case_id AND e.policy_id=NEW.policy_id AND e.policy_version=NEW.policy_version))
     AND NOT EXISTS (SELECT 1 FROM crm_support_sla_policies_current p JOIN crm_support_calendars_current c
@@ -712,12 +742,14 @@ CREATE TRIGGER crm_support_case_sla_event_guard BEFORE INSERT ON crm_support_cas
       JOIN crm_support_cases sc ON sc.tenant=p.tenant AND sc.id=NEW.case_id
       WHERE p.tenant=NEW.tenant AND p.id=NEW.policy_id AND p.version=NEW.policy_version AND p.active=1 AND c.active=1
       AND p.queue_id=sc.queue_id AND p.priority=sc.priority AND p.contractual_only=0))
- OR (NEW.kind IN ('create','assign','priority','start','resolve','reopen','escalate') AND NOT EXISTS (
+ THEN RAISE(ABORT,'SUPPORT_CASE_SLA_CONFLICT') END;
+ SELECT CASE WHEN (NEW.kind IN ('create','assign','priority','start','resolve','reopen','escalate') AND NOT EXISTS (
     SELECT 1 FROM crm_support_cases sc WHERE sc.tenant=NEW.tenant AND sc.id=NEW.case_id AND sc.version=NEW.case_version
       AND sc.actor=NEW.actor AND sc.request_id=NEW.request_id
       AND (sc.event_kind=NEW.kind OR (NEW.kind='escalate' AND sc.event_kind IN ('assign','priority')))
       AND (NEW.kind<>'escalate' OR (sc.idem_key=NEW.idem_key AND sc.idem_digest=NEW.idem_digest))))
- OR (NEW.kind IN ('attach','pause','resume') AND EXISTS (
+ THEN RAISE(ABORT,'SUPPORT_CASE_SLA_CONFLICT') END;
+ SELECT CASE WHEN (NEW.kind IN ('attach','pause','resume') AND EXISTS (
     SELECT 1 FROM crm_support_receipts r WHERE r.tenant=NEW.tenant AND r.key=NEW.idem_key)
     AND NOT (NEW.kind='attach' AND EXISTS (SELECT 1 FROM crm_support_cases sc
       JOIN crm_support_case_events e ON e.tenant=sc.tenant AND e.case_id=sc.id AND e.version=sc.version
@@ -725,7 +757,8 @@ CREATE TRIGGER crm_support_case_sla_event_guard BEFORE INSERT ON crm_support_cas
         AND sc.actor=NEW.actor AND sc.request_id=NEW.request_id
         AND sc.idem_key=NEW.idem_key AND sc.idem_digest=NEW.idem_digest
         AND e.kind='commercial_correction' AND e.reason=NEW.reason)))
- OR (NEW.kind='attach' AND EXISTS (SELECT 1 FROM crm_support_case_sla_events p
+ THEN RAISE(ABORT,'SUPPORT_CASE_SLA_CONFLICT') END;
+ SELECT CASE WHEN (NEW.kind='attach' AND EXISTS (SELECT 1 FROM crm_support_case_sla_events p
     WHERE p.tenant=NEW.tenant AND p.case_id=NEW.case_id)
     AND NOT EXISTS (SELECT 1 FROM crm_support_cases sc
       JOIN crm_support_case_events e ON e.tenant=sc.tenant AND e.case_id=sc.id AND e.version=sc.version
@@ -766,11 +799,17 @@ WHEN ((length(NEW.key)=75 AND substr(NEW.key,1,11)='automation-' AND substr(NEW.
  OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key))
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_live_owner_admission i
  JOIN crm_support_cases c ON c.tenant=i.tenant AND c.id=NEW.resource_id
- WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key AND i.action_kind='escalate_sla'
- AND NEW.resource_kind='case' AND NEW.resource_id=json_extract(i.intent_json,'$.escalate_sla.case_id')
- AND NEW.version=1+json_extract(i.intent_json,'$.escalate_sla.case_version')
- AND c.actor='service:crm-automation' AND c.request_id=NEW.original_request_id
- AND c.request_id=i.request_id AND c.idem_key=NEW.key AND c.idem_digest=NEW.digest)
+ WHERE (((i.tenant=NEW.tenant
+ AND i.effect_key=NEW.key)
+ AND (i.action_kind='escalate_sla'
+ AND (NEW.resource_kind='case'
+ AND NEW.resource_id=json_extract(i.intent_json,'$.escalate_sla.case_id'))))
+ AND ((NEW.version=1+json_extract(i.intent_json,'$.escalate_sla.case_version')
+ AND (c.actor='service:crm-automation'
+ AND c.request_id=NEW.original_request_id))
+ AND (c.request_id=i.request_id
+ AND (c.idem_key=NEW.key
+ AND c.idem_digest=NEW.digest)))))
 BEGIN SELECT RAISE(ABORT,'SUPPORT_SLA_AUTOMATION_EFFECT_FENCE'); END;
 
 CREATE TRIGGER crm_support_automation_sla_receipt_guard
@@ -779,11 +818,18 @@ WHEN ((length(NEW.key)=75 AND substr(NEW.key,1,11)='automation-' AND substr(NEW.
  OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key))
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_live_owner_admission i
  JOIN crm_support_case_sla_events e ON e.tenant=i.tenant AND e.case_id=NEW.resource_id AND e.version=NEW.version
- WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key AND i.action_kind='escalate_sla'
- AND NEW.resource_kind='case_sla' AND NEW.resource_id=json_extract(i.intent_json,'$.escalate_sla.case_id')
- AND NEW.version=1+json_extract(i.intent_json,'$.escalate_sla.sla_version')
- AND e.actor='service:crm-automation' AND e.kind='escalate' AND e.request_id=NEW.original_request_id
- AND e.request_id=i.request_id AND e.idem_key=NEW.key AND e.idem_digest=NEW.digest)
+ WHERE (((i.tenant=NEW.tenant
+ AND (i.effect_key=NEW.key
+ AND i.action_kind='escalate_sla'))
+ AND (NEW.resource_kind='case_sla'
+ AND (NEW.resource_id=json_extract(i.intent_json,'$.escalate_sla.case_id')
+ AND NEW.version=1+json_extract(i.intent_json,'$.escalate_sla.sla_version'))))
+ AND ((e.actor='service:crm-automation'
+ AND (e.kind='escalate'
+ AND e.request_id=NEW.original_request_id))
+ AND (e.request_id=i.request_id
+ AND (e.idem_key=NEW.key
+ AND e.idem_digest=NEW.digest)))))
 BEGIN SELECT RAISE(ABORT,'SUPPORT_SLA_AUTOMATION_EFFECT_FENCE'); END;
 
 -- Project retains the original append-only write, receipt and audit. Only an
@@ -801,29 +847,35 @@ CREATE TRIGGER crm_projects_project_versions_guard BEFORE INSERT ON crm_projects
  JOIN crm_projects_template_versions t ON t.tenant=i.tenant
  AND t.id=json_extract(i.intent_json,'$.apply_project_template.target.template_id')
  AND t.version=json_extract(i.intent_json,'$.apply_project_template.target.template_version')
- WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='apply_project_template'
- AND i.source_schedule_millis>0 AND i.actor=NEW.actor AND NEW.actor='service:crm-automation'
- AND i.request_id=NEW.request_id AND NEW.action='apply_template'
- AND NEW.id=json_extract(i.intent_json,'$.resource_id')
- AND p.version=json_extract(i.intent_json,'$.expected_resource_version') AND NEW.version=p.version+1
- AND json_extract(p.state,'$.account_id')=json_extract(i.intent_json,'$.account_id')
- AND COALESCE(json_array_length(t.state,'$.case_fields'),0)=0
- AND json_remove(NEW.state,'$.version','$.updated_at','$.applications','$.workstreams','$.milestones')=
+ WHERE ((((i.tenant=NEW.tenant
+ AND (i.effect_key=NEW.idem_key
+ AND i.action_kind='apply_project_template'))
+ AND (i.source_schedule_millis>0
+ AND (i.actor=NEW.actor
+ AND NEW.actor='service:crm-automation')))
+ AND ((i.request_id=NEW.request_id
+ AND (NEW.action='apply_template'
+ AND NEW.id=json_extract(i.intent_json,'$.resource_id')))
+ AND (p.version=json_extract(i.intent_json,'$.expected_resource_version')
+ AND (NEW.version=p.version+1
+ AND json_extract(p.state,'$.account_id')=json_extract(i.intent_json,'$.account_id')))))
+ AND (((COALESCE(json_array_length(t.state,'$.case_fields'),0)=0
+ AND (json_remove(NEW.state,'$.version','$.updated_at','$.applications','$.workstreams','$.milestones')=
      json_remove(p.state,'$.version','$.updated_at','$.applications','$.workstreams','$.milestones')
- AND json_extract(NEW.state,'$.updated_at')=NEW.occurred_at
- AND json_array_length(NEW.state,'$.applications')=1+json_array_length(p.state,'$.applications')
- AND json_array_length(NEW.state,'$.workstreams')=json_array_length(p.state,'$.workstreams')+json_array_length(t.state,'$.workstreams')
- AND json_array_length(NEW.state,'$.milestones')=json_array_length(p.state,'$.milestones')+json_array_length(t.state,'$.milestones')
- AND NOT EXISTS(SELECT 1 FROM json_each(p.state,'$.applications') a
+ AND json_extract(NEW.state,'$.updated_at')=NEW.occurred_at))
+ AND (json_array_length(NEW.state,'$.applications')=1+json_array_length(p.state,'$.applications')
+ AND (json_array_length(NEW.state,'$.workstreams')=json_array_length(p.state,'$.workstreams')+json_array_length(t.state,'$.workstreams')
+ AND json_array_length(NEW.state,'$.milestones')=json_array_length(p.state,'$.milestones')+json_array_length(t.state,'$.milestones'))))
+ AND ((NOT EXISTS(SELECT 1 FROM json_each(p.state,'$.applications') a
  WHERE a.value IS NOT json_extract(NEW.state,'$.applications['||a.key||']')
  OR (json_extract(a.value,'$.template_id')=t.id AND json_extract(a.value,'$.period_key')=json_extract(i.intent_json,'$.apply_project_template.period_key')))
- AND NOT EXISTS(SELECT 1 FROM json_each(p.state,'$.workstreams') a WHERE a.value IS NOT json_extract(NEW.state,'$.workstreams['||a.key||']'))
- AND NOT EXISTS(SELECT 1 FROM json_each(p.state,'$.milestones') a WHERE a.value IS NOT json_extract(NEW.state,'$.milestones['||a.key||']'))
- AND EXISTS(SELECT 1 FROM json_each(NEW.state,'$.applications') a WHERE a.key=json_array_length(p.state,'$.applications')
+ AND (NOT EXISTS(SELECT 1 FROM json_each(p.state,'$.workstreams') a WHERE a.value IS NOT json_extract(NEW.state,'$.workstreams['||a.key||']'))
+ AND NOT EXISTS(SELECT 1 FROM json_each(p.state,'$.milestones') a WHERE a.value IS NOT json_extract(NEW.state,'$.milestones['||a.key||']'))))
+ AND (EXISTS(SELECT 1 FROM json_each(NEW.state,'$.applications') a WHERE a.key=json_array_length(p.state,'$.applications')
  AND json_extract(a.value,'$.template_id')=t.id AND json_extract(a.value,'$.template_version')=t.version
  AND json_extract(a.value,'$.period_key')=json_extract(i.intent_json,'$.apply_project_template.period_key')
  AND json_extract(a.value,'$.application_id')=json_extract(i.intent_json,'$.apply_project_template.application_id'))
- AND NOT EXISTS(SELECT 1 FROM json_each(t.state,'$.workstreams') a
+ AND (NOT EXISTS(SELECT 1 FROM json_each(t.state,'$.workstreams') a
  JOIN json_each(NEW.state,'$.workstreams') b ON b.key=a.key+json_array_length(p.state,'$.workstreams')
  WHERE json_extract(b.value,'$.id') IS NOT (json_extract(i.intent_json,'$.apply_project_template.application_id')||'.'||json_extract(a.value,'$.id'))
  OR json_extract(b.value,'$.title') IS NOT json_extract(a.value,'$.title'))
@@ -839,7 +891,7 @@ CREATE TRIGGER crm_projects_project_versions_guard BEFORE INSERT ON crm_projects
  OR json_array_length(b.value,'$.dependencies') IS NOT json_array_length(a.value,'$.dependencies')
  OR EXISTS(SELECT 1 FROM json_each(a.value,'$.dependencies') d
  WHERE json_extract(b.value,'$.dependencies['||d.key||']') IS NOT
- (json_extract(i.intent_json,'$.apply_project_template.application_id')||'.'||d.value))))
+ (json_extract(i.intent_json,'$.apply_project_template.application_id')||'.'||d.value)))))))))
  THEN RAISE(ABORT,'PROJECTS_AUTOMATION_EFFECT_FENCE') END;
  SELECT CASE WHEN NEW.actor<>'service:crm-automation' AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
    AND u.email=NEW.actor AND u.active=1 AND (u.role='admin'))
@@ -905,12 +957,19 @@ BEFORE INSERT ON crm_projects_receipts
 WHEN length(NEW.key)=75 AND substr(NEW.key,1,11)='automation-' AND substr(NEW.key,12) NOT GLOB '*[^0-9a-f]*'
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_live_owner_admission i
  JOIN crm_projects_project_versions p ON p.tenant=i.tenant AND p.id=NEW.resource_id AND p.version=NEW.version
- WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key AND i.action_kind='apply_project_template'
- AND i.request_id=NEW.original_request_id AND NEW.resource_kind='project'
- AND NEW.resource_id=json_extract(i.intent_json,'$.resource_id')
- AND NEW.version=1+json_extract(i.intent_json,'$.expected_resource_version')
- AND p.actor='service:crm-automation' AND p.action='apply_template'
- AND p.idem_key=NEW.key AND p.idem_digest=NEW.digest AND p.request_id=NEW.original_request_id AND p.state=NEW.state)
+ WHERE (((i.tenant=NEW.tenant
+ AND (i.effect_key=NEW.key
+ AND i.action_kind='apply_project_template'))
+ AND (i.request_id=NEW.original_request_id
+ AND (NEW.resource_kind='project'
+ AND NEW.resource_id=json_extract(i.intent_json,'$.resource_id'))))
+ AND ((NEW.version=1+json_extract(i.intent_json,'$.expected_resource_version')
+ AND (p.actor='service:crm-automation'
+ AND p.action='apply_template'))
+ AND ((p.idem_key=NEW.key
+ AND p.idem_digest=NEW.digest)
+ AND (p.request_id=NEW.original_request_id
+ AND p.state=NEW.state)))))
 BEGIN SELECT RAISE(ABORT,'PROJECTS_AUTOMATION_EFFECT_FENCE'); END;
 
 -- P348: original Case / risk evaluation / Task receipts are read-only source evidence.
