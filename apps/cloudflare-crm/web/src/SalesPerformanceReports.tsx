@@ -161,7 +161,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
   const delta=comparison?.delta;
   const bridge=comparison?.forecastBridge;
   const snapshotSource=(s:SalesForecastSource|undefined)=>s?<>
-    v{s.dealVersion.toString()} · Этап: {s.stageId??"Не зафиксирован"} · {inputDate(s.expectedCloseDate)||"Нет даты"} · {s.amount?money(s.amount.minorUnits.toString(),s.amount.currencyCode,currencies):"Нет суммы"} · {percent(s.probabilityBasisPoints)}% · {forecastCategoryText(s.category)} · {disposition(s.disposition)} · {s.creditedActor??"—"} / {s.creditedTeam?.name??"—"} / {s.creditedTerritory?.name??"—"}
+    v{s.dealVersion.toString()} · Этап: {s.stageId??"Не зафиксирован"} · {inputDate(s.expectedCloseDate)||"Нет даты"} · {s.amount?money(s.amount.minorUnits.toString(),s.amount.currencyCode,currencies):"Нет суммы"} · {percentText(s.probabilityBasisPoints)}% · {forecastCategoryText(s.category)} · {disposition(s.disposition)} · {s.creditedActor??"—"} / {s.creditedTeam?.name??"—"} / {s.creditedTerritory?.name??"—"}
   </>:<>Нет в снимке — причина неизвестна</>;
   const signed=(value:string,format:(v:string)=>string)=>value.startsWith("-")?"−"+format(value.slice(1)):value==="0"?format(value):"+"+format(value);
   const pp=(value:string|undefined)=>value===undefined?"Не применимо":signed(value,v=>ratio(v).replace("%"," п. п."));
