@@ -226,12 +226,21 @@ pub(super) async fn queue(db: &D1Database, op: &Mutation<'_>, input: Input) -> R
         .map_err(|_| storage())?
         .filter(|m| m.active == 1)
         .ok_or_else(forbidden)?;
+    let revision = grant_revision(
+        db,
+        &op.actor.tenant,
+        &input.account_id,
+        &input.party_id,
+        &input.contact_point_id,
+    )
+    .await?;
     if !grant(db, &op.actor.tenant, &input).await? {
         return Err(forbidden());
     }
     let task_id = format!("purpose-contact-{}", hash(&(&op.actor.tenant, &input.id))?);
-    let result=stmt(db,"INSERT INTO crm_purpose_contact_intents(tenant,id,party_id,contact_point_id,account_id,purpose,subject,assignee_identity,assignee_version,publisher_identity,publisher_version,task_id,due_at,next_check_at,state,version,outcome_code,actor_identity,request_id,idem_key,command_digest) VALUES(?,?,?,?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),CAST(? AS INTEGER),'queued',1,'',?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
-        &[j(&op.actor.tenant),j(&input.id),j(&input.party_id),j(&input.contact_point_id),j(&input.account_id),j(&input.purpose),j(&input.subject),j(&assignee),number(member.version),j(&op.actor.identity),number(publisher_version),j(&task_id),number(input.due_at),number(input.due_at),j(&op.actor.identity),j(op.request_id),j(op.key),j(&digest)])?.run().await;
+    let sql = format!("INSERT INTO crm_purpose_contact_intents(tenant,id,party_id,contact_point_id,account_id,purpose,subject,assignee_identity,assignee_version,publisher_identity,publisher_version,task_id,due_at,next_check_at,state,version,outcome_code,actor_identity,request_id,idem_key,command_digest) SELECT ?,?,?,?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),CAST(? AS INTEGER),'queued',1,'',?,?,?,? WHERE {}=? ON CONFLICT(tenant,id) DO NOTHING", grant_revision_sql("?1", "?5", "?3", "?4"));
+    let result=stmt(db,&sql,
+        &[j(&op.actor.tenant),j(&input.id),j(&input.party_id),j(&input.contact_point_id),j(&input.account_id),j(&input.purpose),j(&input.subject),j(&assignee),number(member.version),j(&op.actor.identity),number(publisher_version),j(&task_id),number(input.due_at),number(input.due_at),j(&op.actor.identity),j(op.request_id),j(op.key),j(&digest),j(&revision)])?.run().await;
     confirm(db, &op.actor.tenant, op.key, &digest, result.is_ok()).await
 }
 /// Scheduled internal seam: no synthesized human Actor. SQL binds the
@@ -256,13 +265,22 @@ pub(super) async fn queue_cadence(
     if let Some(saved) = receipt(db, authority.tenant, &input.id).await? {
         return saved.check(&digest);
     }
+    let revision = grant_revision(
+        db,
+        authority.tenant,
+        &input.account_id,
+        &input.party_id,
+        &input.contact_point_id,
+    )
+    .await?;
     if !grant(db, authority.tenant, &input).await? {
         return Err(forbidden());
     }
     let task_id = format!("purpose-contact-{}", hash(&(authority.tenant, &input.id))?);
     let trace = super::native_request_id().map_err(|_| storage())?;
-    let result=stmt(db,"INSERT INTO crm_purpose_contact_intents(tenant,id,party_id,contact_point_id,account_id,purpose,subject,assignee_identity,assignee_version,publisher_identity,publisher_version,task_id,cadence_enrollment_id,due_at,next_check_at,state,version,outcome_code,actor_identity,request_id,idem_key,command_digest) VALUES(?,?,?,?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,?,CAST(? AS INTEGER),CAST(? AS INTEGER),'queued',1,'','service:crm-automation',?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
-        &[j(authority.tenant),j(&input.id),j(&input.party_id),j(&input.contact_point_id),j(&input.account_id),j(&input.purpose),j(&input.subject),j(&input.assignee_identity),number(authority.assignee_version),j(authority.publisher),number(authority.publisher_version),j(&task_id),j(authority.enrollment_id),number(input.due_at),number(input.due_at),j(&trace),j(&input.id),j(&digest)])?.run().await;
+    let sql = format!("INSERT INTO crm_purpose_contact_intents(tenant,id,party_id,contact_point_id,account_id,purpose,subject,assignee_identity,assignee_version,publisher_identity,publisher_version,task_id,cadence_enrollment_id,due_at,next_check_at,state,version,outcome_code,actor_identity,request_id,idem_key,command_digest ) SELECT ?,?,?,?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,?,CAST(? AS INTEGER),CAST(? AS INTEGER),'queued',1,'','service:crm-automation',?,?,? WHERE {}=? ON CONFLICT(tenant,id) DO NOTHING", grant_revision_sql("?1", "?5", "?3", "?4"));
+    let result=stmt(db,&sql,
+        &[j(authority.tenant),j(&input.id),j(&input.party_id),j(&input.contact_point_id),j(&input.account_id),j(&input.purpose),j(&input.subject),j(&input.assignee_identity),number(authority.assignee_version),j(authority.publisher),number(authority.publisher_version),j(&task_id),j(authority.enrollment_id),number(input.due_at),number(input.due_at),j(&trace),j(&input.id),j(&digest),j(&revision)])?.run().await;
     confirm(db, authority.tenant, &input.id, &digest, result.is_ok()).await
 }
 pub(super) async fn find_cadence(

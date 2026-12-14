@@ -26,9 +26,11 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
     await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{partyId,contactPointId,kind:1,value:"native-a@example.test",preferred:false,precondition:key()});
     await fixtureRpc(dispatch,ContactPointService.method.verifyOwnEmailContactPoint,admin,{contactPointId,precondition:{...key(),expectedVersion:1n}});
     const purpose="marketing.p204";
-    const grant=await fixtureRpc(dispatch,consent.grantVerifiedEmailConsent,admin,{authorizationId,partyId,contactPointId,purpose,jurisdiction:"eu",precondition:key()});
+    const grantInput={authorizationId,partyId,contactPointId,purpose,jurisdiction:"eu",precondition:key()};
+    const grant=await fixtureRpc(dispatch,consent.grantVerifiedEmailConsent,admin,grantInput);
     assert.equal(grant.body.receipt?.resourceVersion,1n);
-    return {partyId,accountId,contactPointId,purpose,authorizationId};
+    assert.ok(grant.body.receipt?.requestId);
+    return {partyId,accountId,contactPointId,purpose,authorizationId,grantInput,grantRequestId:grant.body.receipt.requestId};
   };
   const denied=await create("P204 withdrawn"),allowed=await create("P204 independent party");
   const input=(target:typeof denied)=>({intentId:"p204-intent-"+randomUUID(),partyId:target.partyId,accountId:target.accountId,
@@ -70,6 +72,54 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   const list=(await fixtureRpc(dispatch,rpc.listPurposeContacts,viewer,{partyId:denied.partyId,page:{pageSize:1}})).body;
   assert.deepEqual(list.intents.map(i=>i.intentId),[first.intentId]);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='communications.purpose_contact.denied'","tenant-a",first.intentId),[{n:1}]);
+  // P204: also revoke after the scheduler has claimed but before any Task
+  // has committed. The fixture injects a failed original INSERT, not an effect.
+  const late=await create("P204 withdrawn after claim");
+  const lateInput=input(late);
+  const lateQueued=(await fixtureRpc(dispatch,rpc.queuePurposeContact,admin,lateInput)).body.receipt;
+  assert.ok(lateQueued?.requestId);
+  const [reserved]=await sql("SELECT task_id FROM crm_purpose_contact_intents WHERE tenant=? AND id=?","tenant-a",lateInput.intentId);
+  assert.equal(typeof reserved?.task_id,"string");
+  const reservedTask=String(reserved.task_id);
+  const noEffects=async()=>{
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects WHERE tenant=? AND intent_id=?","tenant-a",lateInput.intentId),[{n:0}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",reservedTask),[{n:0}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",reservedTask),[{n:0}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",reservedTask),[{n:0}]);
+  };
+  await sql("CREATE TRIGGER fixture_p204_late BEFORE INSERT ON crm_activity_task_records WHEN NEW.id='"+reservedTask+"' BEGIN SELECT RAISE(ABORT,'FIXTURE_P204_LATE'); END");
+  const lateWithdrawal={authorizationId:late.authorizationId,precondition:{...key(),expectedVersion:1n}};
+  let withdrawalRequestId="";
+  try{
+    await runScheduled();
+    const claimed=(await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,{intentId:lateInput.intentId})).body.intent;
+    assert.equal(claimed?.status,PurposeContactStatus.CLAIMED);
+    await noEffects();
+    const revoked=(await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,lateWithdrawal)).body.receipt;
+    assert.equal(revoked?.resourceVersion,2n);
+    assert.ok(revoked?.requestId);
+    withdrawalRequestId=revoked.requestId;
+    const replay=(await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,lateWithdrawal)).body.receipt;
+    assert.equal(replay?.replayed,true);
+    assert.equal(replay?.originalRequestId,withdrawalRequestId);
+  }finally{await sql("DROP TRIGGER fixture_p204_late");}
+  await runScheduled();await runScheduled();
+  const lateRead=(await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,{intentId:lateInput.intentId,receiptIdempotencyKey:lateInput.precondition.idempotencyKey})).body;
+  assert.equal(lateRead.intent?.status,PurposeContactStatus.DENIED);
+  assert.equal(lateRead.intent?.outcomeCode,"CONSENT_DENIED");
+  assert.equal(lateRead.confirmedMutation?.originalRequestId,lateQueued.requestId);
+  for(const [receiptKey,version,requestId] of [[late.grantInput.precondition.idempotencyKey,1n,late.grantRequestId],[lateWithdrawal.precondition.idempotencyKey,2n,withdrawalRequestId]] as const){
+    const original=(await fixtureRpc(dispatch,consent.getConsentAuthorization,viewer,{authorizationId:late.authorizationId,receiptIdempotencyKey:receiptKey})).body;
+    assert.equal(original.confirmedMutation?.resourceVersion,version);
+    assert.equal(original.confirmedMutation?.originalRequestId,requestId);
+  }
+  await noEffects();
+  assert.deepEqual(await sql("SELECT state FROM crm_purpose_contact_events WHERE tenant=? AND intent_id=? ORDER BY version","tenant-a",lateInput.intentId),[{state:"queued"},{state:"claimed"},{state:"denied"}]);
+  assert.equal((await fixtureRpc(dispatch,rpc.queuePurposeContact,admin,lateInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queuePurposeContact,admin,input(late))).status,403);
+  await runScheduled();
+  await noEffects();
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,{intentId:lateInput.intentId})).body.intent,lateRead.intent);
   // A real, independently saved preference is applied at execution, even
   // if it was added after the intent was queued. Use a wide local window
   // around actual wall time so the native SQL clock remains inside it.
@@ -108,5 +158,5 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   for(const record of [quietRead,excessRead])await fixtureRpc(dispatch,rpc.cancelPurposeContact,admin,{intentId:record.intentId,precondition:{...key(),expectedVersion:record.version}});
   console.log(JSON.stringify({event:"crm.native.purpose-contact-preferences",result:"PASS",source_sha:sourceSha,late_preference:true,iana_timezone:true,quiet_zero_effects:true,rolling_daily_cap:true,independent_party:true,viewer_denial:true}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
-  console.log(JSON.stringify({event:"crm.native.p204-purpose-contact",result:"PASS",source_sha:sourceSha,grant_queue_withdraw:true,scheduled:true,zero_prohibited_tasks:true,independent_party:true,replay:true,original_task_receipt:true,role_tenant:true}));
+  console.log(JSON.stringify({event:"crm.native.p204-purpose-contact",result:"PASS",source_sha:sourceSha,grant_queue_withdraw:true,scheduled:true,zero_prohibited_tasks:true,late_claim_withdrawal:true,zero_task_receipts:true,original_grant_withdrawal_receipts:true,independent_party:true,replay:true,original_task_receipt:true,role_tenant:true}));
 }
