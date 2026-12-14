@@ -804,6 +804,7 @@ async fn append(
 }
 pub(super) struct Filter<'a> {
     pub account: &'a str,
+    pub attachment_deal: Option<&'a str>,
     pub kind: Option<Kind>,
     pub status: Option<Status>,
     pub source: &'a str,
@@ -827,6 +828,10 @@ pub(super) fn document_cursor(doc: &Document, newest_first: bool) -> String {
 }
 pub(super) async fn list(db: &D1Database, tenant: &str, f: Filter<'_>) -> Result<Vec<Document>> {
     optional_id(f.account)?;
+    if let Some(deal) = f.attachment_deal {
+        id(f.account)?;
+        optional_id(deal)?;
+    }
     optional_id(f.source)?;
     optional_id(f.replaces_document_id)?;
     page_size(f.size)?;
@@ -869,6 +874,7 @@ pub(super) async fn list(db: &D1Database, tenant: &str, f: Filter<'_>) -> Result
         "SELECT state FROM (SELECT h.*, COALESCE(CAST(json_extract(h.state,'$.issued_at_ms') AS INTEGER),0) issue_ms FROM crm_document_heads h WHERE tenant=?) d",
         " WHERE ((?='0' AND document_id>?) OR (?='1' AND (issue_ms<CAST(? AS INTEGER) OR (issue_ms=CAST(? AS INTEGER) AND document_id>?))))",
         " AND (?='' OR account_id=?) AND (?='' OR kind=?) AND (?='' OR status=?) AND (?='' OR source_id=?)",
+        " AND (?='0' OR (status='issued' AND EXISTS(SELECT 1 FROM crm_activity_document_sources a WHERE a.tenant=d.tenant AND a.account_id=d.account_id AND a.document_id=d.document_id AND a.version=d.version AND (?='' OR a.deal_id=?)) AND NOT EXISTS(SELECT 1 FROM crm_document_artifact_policy_heads p WHERE p.tenant=d.tenant AND p.document_id=d.document_id AND (json_extract(p.state,'$.quarantined')=1 OR COALESCE(json_extract(p.state,'$.retain_until_ms'),9223372036854775807)<=CAST(? AS INTEGER)))))",
         " AND (?='' OR replaces_id=?) AND (?='0' OR status<>'cancelled')",
         " AND (?='' OR instr(lower(COALESCE(number,'')),lower(?))>0)",
         " AND (?='' OR instr(lower(COALESCE(number,'')),lower(?))>0 OR instr(lower(document_id),lower(?))>0 OR instr(lower(json_extract(state,'$.template.title')),lower(?))>0 OR (status IN ('issued','void') AND NOT EXISTS(SELECT 1 FROM crm_document_artifact_policy_heads p WHERE p.tenant=d.tenant AND p.document_id=d.document_id AND (json_extract(p.state,'$.quarantined')=1 OR COALESCE(json_extract(p.state,'$.retain_until_ms'),9223372036854775807)<=CAST(? AS INTEGER))) AND instr(lower(COALESCE(json_extract(state,'$.issued_html'),'')),lower(?))>0))",
@@ -876,6 +882,7 @@ pub(super) async fn list(db: &D1Database, tenant: &str, f: Filter<'_>) -> Result
         " ORDER BY CASE WHEN ?='1' THEN issue_ms ELSE 0 END DESC, document_id LIMIT CAST(? AS INTEGER)"),
         &[text(tenant),text(sort),text(cursor_id),text(sort),number(cursor_date),number(cursor_date),text(cursor_id),
         text(f.account),text(f.account),text(kind),text(kind),text(status),text(status),text(f.source),text(f.source),
+        text(if f.attachment_deal.is_some() {"1"} else {"0"}),text(f.attachment_deal.unwrap_or("")),text(f.attachment_deal.unwrap_or("")),number(now()),
         text(f.replaces_document_id),text(f.replaces_document_id),text(if f.exclude_cancelled {"1"} else {"0"}),text(f.number_query),text(f.number_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),number(now()),text(f.discovery_query),number(f.issued_from.unwrap_or(0)),number(f.issued_from.unwrap_or(0)),
         number(f.issued_until.unwrap_or(0)),number(f.issued_until.unwrap_or(0)),text(sort),number(i64::from(f.size)+1)])
         .map_err(|_| storage())?.all().await.map_err(|_| storage())?;

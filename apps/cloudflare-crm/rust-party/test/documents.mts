@@ -134,9 +134,16 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.ok(typeof otherAccount==="string");
   assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,{...attach,accountId:otherAccount,dealId:""})).status,404);
   const otherDeal=(await sql("SELECT id FROM crm_sales_deal_records WHERE tenant=? AND account_id=? AND id<>? ORDER BY id LIMIT 1","tenant-a",accountId,buyerSource.dealId))[0]?.id;
-  if(typeof otherDeal==="string"){
-    assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,{...attach,dealId:otherDeal})).status,404);
-  }
+  assert.ok(typeof otherDeal==="string","C61 fixture must contain a second Deal of the same Account");
+  assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,{...attach,dealId:otherDeal})).status,404);
+  const attachmentChoices=async(dealId:string,selectedAccount=accountId)=>(await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
+    accountId:selectedAccount,attachmentDealId:dealId,discoveryQuery:winner.documentId,page:{pageSize:10}
+  })).body.documents.map(d=>d.documentId);
+  assert.deepEqual(await attachmentChoices(buyerSource.dealId),[winner.documentId]);
+  assert.deepEqual(await attachmentChoices(""),[winner.documentId]);
+  assert.deepEqual(await attachmentChoices(otherDeal),[]);
+  assert.deepEqual(await attachmentChoices("",otherAccount),[]);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listDocuments,viewer,{attachmentDealId:"",page:{pageSize:10}})).status,400);
   await sql("CREATE TRIGGER fixture_interaction_document_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.subject_id='"+attachedId+"' AND NEW.action='activities.interaction.recorded' BEGIN SELECT RAISE(ABORT,'FIXTURE_INTERACTION_DOCUMENT_AUDIT_ABORT'); END");
   try{
     assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,attach)).status,503);
@@ -163,6 +170,47 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{...linkedDownload,version:1n})).status,404);
   assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{...linkedDownload,interactionId:randomUUID()})).status,404);
   const freshAttachment=()=>({...attach,interactionId:"document-interaction-"+randomUUID(),precondition:key()});
+  // Actual browser creation via the server-filtered selector, followed by
+  // independent Viewer reloads and hashing the downloaded file bytes.
+  const attachmentBrowser=await chromium.launch({headless:true});
+  try{
+    const author=await attachmentBrowser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":admin},timezoneId:"UTC"});
+    const reader=await attachmentBrowser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},acceptDownloads:true});
+    try{
+      const page=await author.newPage(),readPage=await reader.newPage();
+      const browserText="C61 browser attachment "+randomUUID();
+      await page.goto(f.base+"/#sales/"+encodeURIComponent(buyerSource.dealId));
+      const form=page.getByRole("form",{name:"Записать взаимодействие "+buyerSource.dealId,exact:true});
+      await form.getByLabel("Вид взаимодействия",{exact:true}).selectOption(String(InteractionKind.NOTE));
+      await form.getByLabel("Что произошло",{exact:true}).fill(browserText);
+      await form.getByRole("button",{name:"Прикрепить документ",exact:true}).click();
+      const picker=form.getByRole("region",{name:"Выбор выпущенного документа",exact:true});
+      await picker.locator("p").filter({hasText:issued.number}).getByRole("button",{name:"Выбрать документ",exact:true}).click();
+      const created=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(interactions.createInteraction)&&response.status()===200);
+      await form.getByRole("button",{name:"Добавить в историю",exact:true}).click();await created;
+      const ids=await sql("SELECT id FROM crm_activity_interactions WHERE tenant=? AND account_id=? AND json_extract(state,'$.text')=?","tenant-a",accountId,browserText);
+      assert.equal(ids.length,1);
+      const browserId=String(ids[0]?.id);
+      const saved=(await fixtureRpc(dispatch,interactions.getInteraction,viewer,{interactionId:browserId})).body.interaction;
+      assert.deepEqual(saved?.documents.map(v=>[v.documentId,v.version,v.sha256]),[[winner.documentId,issued.version,initialFile.sha256]]);
+      for(const [route,scope] of [["#accounts/"+encodeURIComponent(accountId),accountId],["#sales/"+encodeURIComponent(buyerSource.dealId),buyerSource.dealId]]){
+        await readPage.goto(f.base+"/"+route);
+        const history=readPage.getByRole("region",{name:"История взаимодействий "+scope,exact:true});
+        await history.getByText(browserText,{exact:true}).waitFor();
+        await readPage.reload();
+        const row=history.locator("ol > li").filter({hasText:browserText});
+        await row.getByText(winner.documentId+" · v"+issued.version.toString()+" · SHA-256 "+initialFile.sha256,{exact:true}).waitFor();
+        const download=readPage.waitForEvent("download");
+        await row.getByRole("button",{name:"Скачать документ",exact:true}).click();
+        const file=await download;
+        const path=await file.path();assert.ok(path);
+        assert.equal(file.suggestedFilename(),initialFile.filename);
+        assert.equal(hash(readFileSync(path)),initialFile.sha256);
+        assert.deepEqual(new Uint8Array(readFileSync(path)),initialFile.content);
+      }
+      console.log(JSON.stringify({event:"crm.wave10.c61-browser",result:"PASS",source_sha:f.sourceSha,created_via_selector:true,account_reload:true,deal_reload:true,downloaded_bytes:true}));
+    }finally{await author.close();await reader.close();}
+  }finally{await attachmentBrowser.close();}
   // A delivery binds the actual issued bytes, signed identity and exact version.
   const deliveryId="delivery-"+randomUUID();
   const requestDelivery={deliveryId,documentId:winner.documentId,documentVersion:issued.version,
@@ -265,6 +313,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     assert.ok(policy?.quarantined&&policy.legalHold);
     assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).status,404,
       "Quarantine blocks staff artifact reads as well as buyer reads");
+    assert.deepEqual(await attachmentChoices(buyerSource.dealId),[]);
     assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,linkedDownload)).status,404);
     assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,freshAttachment())).status,404);
     assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
@@ -307,6 +356,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     });
     assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).status,404,
       "Retention expiry blocks staff artifact reads as well as buyer reads");
+    assert.deepEqual(await attachmentChoices(buyerSource.dealId),[]);
     assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,linkedDownload)).status,404);
     assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,freshAttachment())).status,404);
     assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{

@@ -65,8 +65,8 @@ export function InteractionTimeline({accountId,dealId="",threadRootId=""}:{accou
   const members=useQuery(useCallback((signal:AbortSignal)=>admin&&mentionOpen?allMembers(signal):Promise.resolve([]),[admin,mentionOpen]));
   const eligible=!members.busy&&!members.error&&!members.stale?members.data?.filter(member=>member.active&&humanMember(member.email))??[]:[];
   const documentChoices=useQuery(useCallback((signal:AbortSignal)=>admin&&documentOpen?
-    api.documents.listDocuments({accountId,status:DocumentStatus.ISSUED,page:{pageSize:25,pageToken:documentCursor}},{signal}):Promise.resolve(undefined),
-    [admin,documentOpen,accountId,documentCursor]));
+    api.documents.listDocuments({accountId,attachmentDealId:dealId,status:DocumentStatus.ISSUED,page:{pageSize:25,pageToken:documentCursor}},{signal}):Promise.resolve(undefined),
+    [admin,documentOpen,accountId,dealId,documentCursor]));
   const choices=!documentChoices.busy&&!documentChoices.error&&!documentChoices.stale?documentChoices.data:undefined;
   const history=useQuery(useCallback(
     (signal:AbortSignal)=>api.interactions.listInteractions({
@@ -152,7 +152,7 @@ export function InteractionTimeline({accountId,dealId="",threadRootId=""}:{accou
         </li>)}</ul>}
         {documentOpen&&<section aria-label="Выбор выпущенного документа">
           <QueryNotice query={documentChoices}/>
-          {dealId&&<p>Доступны документы клиента; соответствие конкретной сделке проверяет сервер.</p>}
+          {choices&&choices.documents.length===0&&<p>Нет доступных выпущенных документов.</p>}
           {choices?.documents.map(value=><p key={value.documentId}>
             {value.number??value.documentId} · v{value.version.toString()}{" "}
             <Button type="button" variant="secondary" disabled={mutation.busy||mutation.pending||documents.length>=8||documents.some(v=>v.documentId===value.documentId&&v.version===value.version)}

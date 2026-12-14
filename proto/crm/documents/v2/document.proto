@@ -195,6 +195,9 @@ message ListDocumentsRequest {
   bool exclude_cancelled = 11;
   // Literal number, document identity or authoritative template title lookup.
   string discovery_query = 12;
+  // Present: only attachable issued artifacts of account_id, with live policy.
+  // Empty value selects Account scope; nonempty value selects the exact Deal.
+  optional string attachment_deal_id = 13;
 }
 message ListDocumentsResponse {
   repeated CommercialDocument documents = 1;

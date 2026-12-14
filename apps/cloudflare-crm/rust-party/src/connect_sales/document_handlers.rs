@@ -830,6 +830,7 @@ impl wire::DocumentService for DocumentsV2Service {
             &self.actor.tenant,
             owner::Filter {
                 account: &input.account_id,
+                attachment_deal: input.attachment_deal_id.as_deref(),
                 kind: kind(input.kind)?,
                 status: status(input.status)?,
                 source: &input.source_id,
