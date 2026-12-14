@@ -129,7 +129,7 @@ pub(super) async fn verified_contact(
 ) -> Result<i64> {
     verified_participant_contact(db, tenant, &selected.participant_source_id, party, contact).await
 }
-async fn verified_participant_contact(
+pub(super) async fn verified_participant_contact(
     db: &D1Database,
     tenant: &str,
     participant: &str,

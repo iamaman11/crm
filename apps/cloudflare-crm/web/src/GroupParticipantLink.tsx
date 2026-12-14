@@ -5,9 +5,11 @@ import {api} from "./api";
 import {useMutation,prepareMutation,MutationNotice} from "./hooks";
 import {PartyPicker,ContactPointPicker,PartyName} from "./Pickers";
 import {contactHref} from "./routes";
+import {WebChatCaseLink} from "./WebChatReplies";
+import {PhoneCaseLink} from "./SmsReplies";
 
-type Props={channel:"webChat"|"phone";threadId:string;version:bigint;participant:string;partyId:string|undefined;contactPointId:string|undefined;admin:boolean;refresh:()=>Promise<unknown>};
-export function GroupParticipantLink({channel,threadId,version,participant,partyId,contactPointId,admin,refresh}:Props){
+type Props={channel:"webChat"|"phone";threadId:string;version:bigint;participant:string;partyId:string|undefined;contactPointId:string|undefined;caseId:string|undefined;admin:boolean;refresh:()=>Promise<unknown>};
+export function GroupParticipantLink({channel,threadId,version,participant,partyId,contactPointId,caseId,admin,refresh}:Props){
   const [party,setParty]=useState("");
   const [contact,setContact]=useState("");
   const mutation=useMutation({storageKey:"crm.group.link.v1:"+channel+":"+threadId+":"+encodeURIComponent(participant),readOnlyRecovery:true,refresh,
@@ -31,6 +33,8 @@ export function GroupParticipantLink({channel,threadId,version,participant,party
         }}>Подтвердить связь</Button>
       </details>}
     </>}
+    {partyId&&contactPointId&&(channel==="webChat"?<WebChatCaseLink thread={{threadId,version,partyId,...(caseId?{caseId}:{})}} participant={participant} admin={admin} refresh={refresh}/>:
+      <PhoneCaseLink thread={{threadId,version,partyId,...(caseId?{caseId}:{})}} participant={participant} admin={admin} refresh={refresh}/>)}
     <MutationNotice state={mutation}/>
   </section>;
 }

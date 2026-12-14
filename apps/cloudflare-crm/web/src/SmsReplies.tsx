@@ -157,7 +157,7 @@ export function SmsReplyComposer({thread,refresh}:{thread:PhoneThread;refresh:Re
   </section>;
 }
 
-export function PhoneCaseLink({thread,admin,refresh}:{thread:PhoneThread;admin:boolean;refresh:Refresh}){
+export function PhoneCaseLink({thread,admin,refresh,participant}:{thread:Pick<PhoneThread,"threadId"|"partyId"|"caseId"|"version">;admin:boolean;refresh:Refresh;participant?:string}){
   const [open,setOpen]=useState(false);
   const [cursor,setCursor]=useState("");
   const [selected,setSelected]=useState("");
@@ -167,12 +167,12 @@ export function PhoneCaseLink({thread,admin,refresh}:{thread:PhoneThread;admin:b
   [admin,open,partyId,cursor]));
   const linked=useQuery(useCallback((signal:AbortSignal)=>thread.caseId?
     api.support.getCase({caseId:thread.caseId},{signal}):Promise.resolve(undefined),[thread.caseId]));
-  const mutation=useMutation({storageKey:"crm.phone.case.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
+  const mutation=useMutation({storageKey:"crm.phone.case.v1:"+thread.threadId+(participant?":"+encodeURIComponent(participant):""),readOnlyRecovery:true,lookup,refresh});
   const pending=mutation.busy||mutation.pending;
   const setLink=(caseId:string)=>{
     if(pending)return;
     void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.phoneChannels.setPhoneCaseLink>[0])=>api.phoneChannels.setPhoneCaseLink(input),{
-      threadId:thread.threadId,target:caseId?{case:"caseId",value:caseId}:{case:"clear",value:{}},
+      threadId:thread.threadId,...(participant?{participantSourceId:participant}:{}),target:caseId?{case:"caseId",value:caseId}:{case:"clear",value:{}},
       precondition:{idempotencyKey:mutation.key,expectedVersion:thread.version},
     },thread.threadId),async()=>{setSelected("");setOpen(false);await refresh();});
   };

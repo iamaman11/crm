@@ -194,6 +194,7 @@ fn timeline(row: owner::Timeline) -> std::result::Result<wire::WebChatTimelineEn
         observed_participant_source_id: row.observed_participant_source_id,
         linked_party_id: row.linked_party_id,
         linked_contact_point_id: row.linked_contact_point_id,
+        linked_case_id: row.linked_case_id,
         provider_sequence: row.sequence,
         occurred_at_unix_nanos: row.occurred_at,
         entry: Some(entry),
@@ -243,6 +244,7 @@ impl wire::WebChatService for WebChatV2Service {
             &self.op(&key),
             &input.thread_id,
             case_id,
+            input.participant_source_id.as_deref(),
             expected.ok_or_else(|| error(owner::Error::Invalid))?,
         )
         .await

@@ -134,7 +134,7 @@ pub(super) async fn verified_contact(
     )
     .await
 }
-async fn verified_participant_contact(
+pub(super) async fn verified_participant_contact(
     db: &D1Database,
     tenant: &str,
     source: &str,

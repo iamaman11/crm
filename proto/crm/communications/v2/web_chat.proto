@@ -166,6 +166,7 @@ message WebChatTimelineEntry {
   optional string observed_participant_source_id = 10;
   optional string linked_party_id = 11;
   optional string linked_contact_point_id = 12;
+  optional string linked_case_id = 13;
 }
 message ListWebChatTimelineRequest {
   string thread_id = 1;
@@ -310,6 +311,8 @@ message SetWebChatCaseLinkRequest {
     WebChatClearCaseLink clear = 3;
   }
   crm.core.v2.MutationPrecondition precondition = 4;
+  // Required for group conversations; absent for direct conversations.
+  optional string participant_source_id = 5;
 }
 message SetWebChatCaseLinkResponse {
   crm.core.v2.MutationReceipt receipt = 1;

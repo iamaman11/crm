@@ -156,6 +156,7 @@ message PhoneRecord {
   string observed_participant_source_id = 9;
   optional string linked_party_id = 10;
   optional string linked_contact_point_id = 11;
+  optional string linked_case_id = 12;
 }
 message ListPhoneRecordsRequest {
   string thread_id = 1;
@@ -318,6 +319,8 @@ message SetPhoneCaseLinkRequest {
     PhoneClearCaseLink clear = 3;
   }
   crm.core.v2.MutationPrecondition precondition = 4;
+  // Required for group conversations; absent for direct conversations.
+  optional string participant_source_id = 5;
 }
 message SetPhoneCaseLinkResponse {
   crm.core.v2.MutationReceipt receipt = 1;

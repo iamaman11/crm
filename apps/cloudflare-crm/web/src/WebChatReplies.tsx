@@ -141,7 +141,7 @@ export function WebChatReplyComposer({thread,refresh}:{thread:WebChatThread;refr
   </section>;
 }
 
-export function WebChatCaseLink({thread,admin,refresh}:{thread:WebChatThread;admin:boolean;refresh:Refresh}){
+export function WebChatCaseLink({thread,admin,refresh,participant}:{thread:Pick<WebChatThread,"threadId"|"partyId"|"caseId"|"version">;admin:boolean;refresh:Refresh;participant?:string}){
   const [open,setOpen]=useState(false);
   const [cursor,setCursor]=useState("");
   const [selected,setSelected]=useState("");
@@ -151,12 +151,12 @@ export function WebChatCaseLink({thread,admin,refresh}:{thread:WebChatThread;adm
   [admin,open,partyId,cursor]));
   const linked=useQuery(useCallback((signal:AbortSignal)=>thread.caseId?
     api.support.getCase({caseId:thread.caseId},{signal}):Promise.resolve(undefined),[thread.caseId]));
-  const mutation=useMutation({storageKey:"crm.webchat.case.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
+  const mutation=useMutation({storageKey:"crm.webchat.case.v1:"+thread.threadId+(participant?":"+encodeURIComponent(participant):""),readOnlyRecovery:true,lookup,refresh});
   const pending=mutation.busy||mutation.pending;
   const setLink=(caseId:string)=>{
     if(pending)return;
     void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.webChat.setWebChatCaseLink>[0])=>api.webChat.setWebChatCaseLink(input),{
-      threadId:thread.threadId,target:caseId?{case:"caseId",value:caseId}:{case:"clear",value:{}},
+      threadId:thread.threadId,...(participant?{participantSourceId:participant}:{}),target:caseId?{case:"caseId",value:caseId}:{case:"clear",value:{}},
       precondition:{idempotencyKey:mutation.key,expectedVersion:thread.version},
     },thread.threadId),async()=>{setSelected("");setOpen(false);await refresh();});
   };

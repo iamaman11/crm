@@ -6,6 +6,7 @@ pub(crate) async fn set_case_link(
     op: &Mutation<'_>,
     thread_id: &str,
     case_id: Option<&str>,
+    participant: Option<&str>,
     expected: i64,
 ) -> Result<Receipt> {
     id(thread_id)?;
@@ -14,31 +15,76 @@ pub(crate) async fn set_case_link(
     }
     let db = db(env)?;
     human_admin(&db, op.actor).await?;
-    let hash = digest(&[
+    let version = expected.to_string();
+    let mut fields = vec![
         "case_link",
         thread_id,
         case_id.unwrap_or_default(),
-        &expected.to_string(),
-    ]);
+        version.as_str(),
+    ];
+    if let Some(participant) = participant {
+        ProviderParticipantId::try_new(participant).map_err(|_| Error::Invalid)?;
+        fields.push(participant);
+    }
+    let hash = digest(&fields);
     let selected = thread(&db, op.actor, thread_id)
         .await?
         .ok_or(Error::NotFound)?;
     if let Some(saved) = receipt(&db, op.actor, op.key).await? {
         return saved.check(&hash);
     }
-    if selected.group_conversation() {
+    if selected.group_conversation() != participant.is_some() {
         return Err(Error::Forbidden);
     }
-    if selected.version()? != expected || selected.case_id.as_deref() == case_id {
+    if selected.version()? != expected
+        || (participant.is_none() && selected.case_id.as_deref() == case_id)
+    {
         return Err(Error::Conflict);
     }
-    let party = selected.party_id.as_deref().ok_or(Error::Forbidden)?;
-    let contact = selected
-        .contact_point_id
-        .as_deref()
-        .ok_or(Error::Forbidden)?;
-    let contact_version =
-        replies::verified_contact(&db, &op.actor.tenant, &selected, party, contact).await?;
+    #[derive(Deserialize)]
+    struct Association {
+        party_id: String,
+        contact_point_id: String,
+        case_id: Option<String>,
+    }
+    let association = if let Some(participant) = participant {
+        statement(
+            &db,
+            "SELECT l.party_id,l.contact_point_id,c.case_id FROM crm_phone_participant_links l \
+             LEFT JOIN crm_phone_participant_case_links c ON c.tenant=l.tenant AND c.thread_id=?3 \
+             AND c.participant_source_id=l.participant_source_id \
+             WHERE l.tenant=?1 AND l.source_id=?2 AND l.participant_source_id=?4 AND EXISTS(\
+               SELECT 1 FROM crm_phone_events e WHERE e.tenant=l.tenant AND e.source_id=l.source_id \
+               AND e.thread_id=?3 AND e.participant_source_id=l.participant_source_id AND e.disposition='advance')",
+            &[
+                j(&op.actor.tenant),
+                j(&selected.source_id),
+                j(thread_id),
+                j(participant),
+            ],
+        )?
+        .first::<Association>(None)
+        .await
+        .map_err(|_| Error::Storage)?
+        .ok_or(Error::Forbidden)?
+    } else {
+        Association {
+            party_id: selected.party_id.clone().ok_or(Error::Forbidden)?,
+            contact_point_id: selected.contact_point_id.clone().ok_or(Error::Forbidden)?,
+            case_id: selected.case_id.clone(),
+        }
+    };
+    if association.case_id.as_deref() == case_id {
+        return Err(Error::Conflict);
+    }
+    let party = association.party_id.as_str();
+    let contact = association.contact_point_id.as_str();
+    let contact_version = if let Some(participant) = participant {
+        replies::verified_participant_contact(&db, &op.actor.tenant, participant, party, contact)
+            .await?
+    } else {
+        replies::verified_contact(&db, &op.actor.tenant, &selected, party, contact).await?
+    };
     let case_version = if let Some(case_id) = case_id {
         let case = crate::support_cases::get_case(&db, &op.actor.tenant, case_id)
             .await
@@ -54,8 +100,8 @@ pub(crate) async fn set_case_link(
     let stmt = statement(
         &db,
         "INSERT INTO crm_phone_case_links(tenant,source_id,thread_id,base_version,case_id,case_version,party_id,\
-          contact_version,actor_identity,request_id,idem_key,command_digest) \
-         SELECT ?1,?2,?3,CAST(?4 AS INTEGER),?5,CAST(?6 AS INTEGER),?7,CAST(?8 AS INTEGER),?9,?10,?11,?12 \
+          contact_version,actor_identity,request_id,idem_key,command_digest,participant_source_id) \
+         SELECT ?1,?2,?3,CAST(?4 AS INTEGER),?5,CAST(?6 AS INTEGER),?7,CAST(?8 AS INTEGER),?9,?10,?11,?12,?13 \
          WHERE EXISTS(SELECT 1 FROM crm_phone_threads WHERE tenant=?1 AND thread_id=?3 AND version=CAST(?4 AS INTEGER)) \
          ON CONFLICT DO NOTHING",
         &[
@@ -71,6 +117,7 @@ pub(crate) async fn set_case_link(
             j(op.request_id),
             j(op.key),
             j(&hash),
+            optional(participant),
         ],
     )?;
     commit(&db, op, &hash, stmt).await
@@ -138,6 +185,7 @@ struct Row {
     observed_participant_source_id: Option<String>,
     linked_party_id: Option<String>,
     linked_contact_point_id: Option<String>,
+    linked_case_id: Option<String>,
     direction: Option<String>,
     channel: Option<String>,
     status: Option<String>,
@@ -230,6 +278,7 @@ async fn decode_observation(
             .ok_or(Error::Storage)?,
         linked_party_id: row.linked_party_id.clone(),
         linked_contact_point_id: row.linked_contact_point_id.clone(),
+        linked_case_id: row.linked_case_id.clone(),
         direction: Direction::parse(row.direction.as_deref().ok_or(Error::Storage)?)?,
         status: Status::parse(
             Channel::parse(row.channel.as_deref().ok_or(Error::Storage)?)?,
@@ -262,7 +311,7 @@ pub(crate) async fn timeline(
         .await?
         .ok_or(Error::NotFound)?;
     let rows=statement(&db,"SELECT h.entry_id,CAST(h.sort_at AS TEXT) sort_at,h.observation_id,h.reply_id,\
-        r.provider_record_id,r.participant_source_id observed_participant_source_id,l.party_id linked_party_id,l.contact_point_id linked_contact_point_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
+        r.provider_record_id,r.participant_source_id observed_participant_source_id,l.party_id linked_party_id,l.contact_point_id linked_contact_point_id,c.case_id linked_case_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
         CAST(r.occurred_at AS TEXT) observed_at,CAST(r.has_conflict AS INTEGER) has_conflict,\
         b.body_ciphertext observed_ciphertext,b.nonce observed_nonce,b.key_version observed_key_version,\
         q.employee_identity,q.state reply_state,CAST(q.version AS TEXT) reply_version,CAST(q.queued_at AS TEXT) queued_at,\
@@ -271,6 +320,8 @@ pub(crate) async fn timeline(
         LEFT JOIN crm_phone_records r ON r.tenant=h.tenant AND r.record_id=h.observation_id \
         LEFT JOIN crm_phone_record_bodies b ON b.tenant=h.tenant AND b.record_id=h.observation_id \
         LEFT JOIN crm_phone_participant_links l ON r.group_conversation=1 AND l.tenant=r.tenant AND l.source_id=r.source_id AND l.participant_source_id=r.participant_source_id \
+        LEFT JOIN crm_phone_participant_case_links c ON c.tenant=r.tenant AND c.thread_id=r.thread_id AND c.participant_source_id=r.participant_source_id AND c.party_id=l.party_id \
+        AND EXISTS(SELECT 1 FROM crm_support_cases sc WHERE sc.tenant=c.tenant AND sc.id=c.case_id AND sc.party_id=c.party_id) \
         LEFT JOIN crm_sms_replies q ON q.tenant=h.tenant AND q.reply_id=h.reply_id \
         WHERE h.tenant=?1 AND h.thread_id=?3 AND (?7 IS NULL OR h.entry_id=?7 OR h.observation_id=?7) \
         AND (h.sort_at>CAST(?4 AS INTEGER) OR (h.sort_at=CAST(?4 AS INTEGER) AND h.entry_id>?5)) \

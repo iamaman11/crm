@@ -614,6 +614,17 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
       assert.equal(groupHits[0]?.phoneRecordId,b.body.recordId);
       assert.equal(groupHits[0]?.partyId,partyId);
     }
+    const groupCase={threadId:groupId,participantSourceId:groupSecond.participantSourceId,target:{case:"caseId" as const,value:caseId},precondition:pre(3n)};
+    assert.equal((await fixtureRpcError(dispatch,rpc.setPhoneCaseLink,viewer,groupCase)).status,403);
+    assert.equal((await fixtureRpcError(dispatch,rpc.setPhoneCaseLink,admin,{...groupCase,participantSourceId:groupFirst.participantSourceId})).status,403);
+    assert.equal((await fixtureRpc(dispatch,rpc.setPhoneCaseLink,admin,groupCase)).body.receipt?.resourceVersion,4n);
+    assert.equal((await fixtureRpc(dispatch,rpc.setPhoneCaseLink,admin,groupCase)).body.receipt?.replayed,true);
+    const caseRecords=(await fixtureRpc(dispatch,rpc.listPhoneRecords,viewer,{threadId:groupId,page:{pageSize:25}})).body.records;
+    assert.equal(caseRecords.find(r=>r.recordId===b.body.recordId)?.linkedCaseId,caseId);
+    assert.equal(caseRecords.find(r=>r.recordId===a.body.recordId)?.linkedCaseId,undefined);
+    assert.equal((await fixtureRpc(dispatch,rpc.getPhoneThread,viewer,{threadId:groupId})).body.thread?.caseId,undefined);
+    assert.equal((await fixtureRpc(dispatch,rpc.setPhoneCaseLink,admin,{...groupCase,target:{case:"clear",value:{}},precondition:pre(4n)})).body.receipt?.resourceVersion,5n);
+    assert.equal((await fixtureRpc(dispatch,rpc.listPhoneRecords,viewer,{threadId:groupId,page:{pageSize:25}})).body.records.find(r=>r.recordId===b.body.recordId)?.linkedCaseId,undefined);
     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_phone_events WHERE tenant=? AND thread_id=?","tenant-a",groupId),[{n:2}]);
   }
   console.log(JSON.stringify({event:"crm.wave10.p379-phone-group",result:"PASS",sms:true,call_legs:true,immutable_participant:true,distinct_threads:true,scoped_read:true,individual_effects_denied:true,physical_provider:false}));
