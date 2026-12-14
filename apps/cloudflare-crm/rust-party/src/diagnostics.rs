@@ -405,6 +405,48 @@ pub(super) fn wire_write_error(
     ))
 }
 
+/// Read-only automation validation exposes only known owner codes, never raw
+/// error text or a mutation outcome. The client correlates the detail to the
+/// same signed request header before localizing it.
+pub(super) fn wire_automation_read_error(error: ConnectError, request_id: &str) -> ConnectError {
+    if error
+        .details
+        .iter()
+        .any(|d| d.type_url == core_v2::DomainErrorDetail::FULL_NAME)
+    {
+        return error;
+    }
+    let Some(code) = error.message.as_deref() else {
+        return error;
+    };
+    if !matches!(
+        code,
+        "ACTIVITIES_AUTOMATION_RULE_INVALID"
+            | "ACTIVITIES_AUTOMATION_ACTION_CYCLE"
+            | "ACTIVITIES_AUTOMATION_ACTION_DUPLICATE"
+            | "ACTIVITIES_AUTOMATION_ACTION_DEPENDENCY_INVALID"
+            | "ACTIVITIES_AUTOMATION_ACTION_INVALID"
+            | "ACTIVITIES_AUTOMATION_GROUP_SOURCE_INVALID"
+            | "AUTOMATION_ACTION_SOURCE_INVALID"
+            | "ACTIVITIES_ASSIGNEE_NOT_ENROLLED"
+            | "AUTOMATION_WAIT_CALENDAR_NOT_FOUND"
+            | "ACTIVITIES_AUTOMATION_RULE_VERSION_CONFLICT"
+            | "AUTOMATION_PROCESS_TEXT_LENGTH_INVALID"
+            | "AUTOMATION_PROCESS_NUMBER_RANGE_INVALID"
+    ) {
+        return error;
+    }
+    let detail = core_v2::DomainErrorDetail {
+        request_id: request_id.to_owned(),
+        domain_code: code.to_owned(),
+        ..Default::default()
+    };
+    error.with_detail(connectrpc::ErrorDetail::from_message(
+        core_v2::DomainErrorDetail::FULL_NAME,
+        &detail,
+    ))
+}
+
 /// Build a single read-only tenant probe statement from identifiers discovered
 /// in the live CRM schema. Only the two supported tenant keys and the global
 /// tenant root are allowed; caller-controlled SQL identifiers are never accepted.
@@ -578,6 +620,29 @@ mod tests {
                 "reason": "INTERNAL_READ_ERROR"
             })
         );
+    }
+
+    #[test]
+    fn automation_read_detail_is_correlated_and_has_no_mutation_outcome() {
+        let error = wire_automation_read_error(
+            ConnectError::invalid_argument("ACTIVITIES_AUTOMATION_RULE_INVALID"),
+            "request-1",
+        );
+        let expected = connectrpc::ErrorDetail::from_message(
+            core_v2::DomainErrorDetail::FULL_NAME,
+            &core_v2::DomainErrorDetail {
+                request_id: "request-1".into(),
+                domain_code: "ACTIVITIES_AUTOMATION_RULE_INVALID".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert_eq!(error.details.len(), 1);
+        assert_eq!(error.details[0].value, expected.value);
+        assert!(error.details[0].debug.is_none());
+        let unknown =
+            wire_automation_read_error(ConnectError::invalid_argument("PRIVATE"), "request-1");
+        assert!(unknown.details.is_empty());
     }
 
     #[test]

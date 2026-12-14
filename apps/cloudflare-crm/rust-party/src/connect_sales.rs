@@ -2244,6 +2244,11 @@ pub(super) async fn route(
 ) -> Result<Response> {
     // Preserve the typed Connect code for the existing request log; never log payloads.
     let correlation = request_id.to_owned();
+    let automation_preview = matches!(
+        req.path().as_str(),
+        "/crm.activities.v2.AutomationService/PreviewAutomationDraft"
+            | "/crm.activities.v2.AutomationService/SimulateAutomationRule"
+    );
     let service = router(env, actor, request_id, None)
         .into_axum_service()
         .with_interceptor(connectrpc::unary_interceptor(move |req, next| {
@@ -2251,6 +2256,9 @@ pub(super) async fn route(
             Box::pin(async move {
                 next.run(req).await.map_err(|error| {
                     let mut error = policy.wire_error(error, &correlation, false);
+                    if automation_preview {
+                        error = crate::diagnostics::wire_automation_read_error(error, &correlation);
+                    }
                     let code = axum::http::HeaderValue::from_static(error.code.as_str());
                     error
                         .response_headers_mut()

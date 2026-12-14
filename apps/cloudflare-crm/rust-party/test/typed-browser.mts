@@ -4599,9 +4599,16 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        const invalidReminder=localizedEditor.getByLabel("Przypomnienie po rozpoczęciu tworzenia zadania (sekundy; 0 — brak)",{exact:true});
        const originalReminder=await invalidReminder.inputValue();
        await invalidReminder.fill("31536001");
+       const invalidPreviewResponse=page.waitForResponse(response=>matchesRpcPath(response,fixtureRpcPath(AutomationService.method.previewAutomationDraft))&&response.request().method()==="POST");
        await validationButton.focus();
        await validationButton.press("Enter");
+       const invalidPreview=await invalidPreviewResponse;
+       assert.equal(invalidPreview.status(),400);
+       const invalidPreviewId=invalidPreview.headers()["x-request-id"]??"";
+       assert.match(invalidPreviewId,/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
        await expect(localizedEditor.getByRole("alert")).toContainText("Sprawdź terminy, przypomnienie, limity prób i wykonawcę reguły.");
+       await expect(localizedEditor.getByRole("alert")).toContainText(invalidPreviewId);
+       checkpoint("W10 automation rejected preview localized from correlated Rust detail");
        assert.deepEqual(await sql("SELECT (SELECT COUNT(*) FROM crm_activity_automation_rules WHERE tenant=?) rules,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id=?) audit",tenantA,tenantA),validationWritesBefore);
        await invalidReminder.fill(originalReminder);
        await validationButton.focus();

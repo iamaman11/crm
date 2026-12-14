@@ -135,6 +135,15 @@ describe("S1 generated mutation outcomes and correlation",()=>{
    expect(unrelated.domainCode).toBeUndefined();
    expect(unrelated.text).not.toContain("циклическая");
  });
+ it("explains read-only validation without inventing a mutation outcome",()=>{
+   const detail=create(DomainErrorDetailSchema,{
+     domainCode:"ACTIVITIES_AUTOMATION_RULE_INVALID",requestId:"attempt-id"});
+   const failure=decodeCrmError(new ConnectError("private source",Code.InvalidArgument,meta,
+     [{desc:DomainErrorDetailSchema,value:detail}]));
+   expect(failure).toMatchObject({outcome:"unconfirmed",domainCode:"ACTIVITIES_AUTOMATION_RULE_INVALID"});
+   expect(failure.text).toContain("Проверьте сроки, напоминание");
+   expect(failure.text).not.toContain("private source");
+ });
  it("does not expose untrusted messages or field details",()=>{
    const detail=create(DomainErrorDetailSchema,{domainCode:"PRIVATE_VALUE",requestId:"attempt-id",
      commitOutcome:MutationCommitOutcome.REJECTED,
