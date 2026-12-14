@@ -575,11 +575,34 @@ impl wire::MarketingCampaignService for MarketingCampaignV2Service {
                 if p.page_size == 0 { 25 } else { p.page_size },
             )
         });
+        use buffa::EnumValue::Known;
+        use wire::{CampaignCohort as C, CampaignLineageKind as K};
+        let cohort = match input.cohort {
+            None => None,
+            Some(Known(C::CAMPAIGN_COHORT_CONTROL)) => Some("control"),
+            Some(Known(C::CAMPAIGN_COHORT_TREATMENT)) => Some("treatment"),
+            Some(Known(C::CAMPAIGN_COHORT_SUPPRESSED)) => Some("suppressed"),
+            _ => return Err(invalid()),
+        };
+        let kind = match input.kind {
+            None => None,
+            Some(Known(K::CAMPAIGN_LINEAGE_KIND_REGISTERED)) => Some("registered"),
+            Some(Known(K::CAMPAIGN_LINEAGE_KIND_ATTENDED)) => Some("attended"),
+            Some(Known(K::CAMPAIGN_LINEAGE_KIND_ENROLLED)) => Some("enrolled"),
+            Some(Known(K::CAMPAIGN_LINEAGE_KIND_TASK_PREPARED)) => Some("task_prepared"),
+            Some(Known(K::CAMPAIGN_LINEAGE_KIND_DEAL_WON)) => Some("deal_won"),
+            _ => return Err(invalid()),
+        };
         let (v, next) = owner::lineage(
             &self.db()?,
             &self.actor.tenant,
-            &input.campaign_id,
-            input.party_id.as_deref(),
+            owner::LineageScope {
+                campaign: &input.campaign_id,
+                party: input.party_id.as_deref(),
+                version: input.campaign_version,
+                cohort,
+                kind,
+            },
             cursor,
             size,
         )

@@ -326,6 +326,41 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   }
   assert.equal((await summary(childId,3n)).find(c=>c.cohort===H.TREATMENT)?.registeredAccounts,1);
   assert.equal((await fixtureRpc(dispatch,rpc.getCampaignDealAttribution,viewer,attributionRequest)).body.observedTouchCount,3);
+  // Drill-down is the exact original selection, even after edition changes
+  // and multiple Party observations on the same Account.
+  const auditBeforeDrill=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  for(const [id,version] of [[childId,1n],[childId,3n],[campaignId,2n]] as const){
+    const groups=await summary(id,version);
+    for(const group of groups){
+      const selection={campaignId:id,campaignVersion:version,cohort:group.cohort};
+      const read=async(token:string)=>{
+        const collected=[];
+        let cursor="";
+        do{
+          const page=(await fixtureRpc(dispatch,rpc.listCampaignLineage,token,{...selection,page:{pageSize:1,pageToken:cursor}})).body;
+          collected.push(...page.facts);
+          cursor=page.pageInfo?.nextPageToken??"";
+        }while(cursor);
+        return collected;
+      };
+      const rows=await read(viewer);
+      assert.deepEqual(await read(admin),rows);
+      assert.equal(new Set(rows.map(f=>f.factId)).size,rows.length);
+      assert.ok(rows.every(f=>f.campaignId===id&&f.campaignVersion===version));
+      for(const [kind,count] of [[L.REGISTERED,group.registeredAccounts],[L.ATTENDED,group.attendedAccounts],[L.ENROLLED,group.enrolledAccounts],[L.TASK_PREPARED,group.taskPreparedAccounts],[L.DEAL_WON,group.linkedWonAccounts]] as const){
+        const matching=rows.filter(f=>f.kind===kind);
+        assert.equal(new Set(matching.map(f=>f.accountId)).size,count);
+        const filtered=(await fixtureRpc(dispatch,rpc.listCampaignLineage,viewer,{...selection,kind,page:{pageSize:100}})).body.facts;
+        assert.deepEqual(filtered,matching);
+      }
+    }
+  }
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCampaignLineage,tenantB,{campaignId:childId,campaignVersion:1n,cohort:H.TREATMENT})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCampaignLineage,viewer,{campaignId:childId,cohort:H.TREATMENT})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCampaignLineage,viewer,{campaignId:childId,campaignVersion:0n})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCampaignLineage,viewer,{campaignId:childId,campaignVersion:1n,kind:L.UNSPECIFIED})).status,400);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),auditBeforeDrill);
+  console.log(JSON.stringify({event:"crm.native.w10-campaign-cohort-drilldown",result:"PASS",exactEdition:true,cohortParity:true,kindParity:true,pagination:true,viewerParity:true,tenantIsolation:true,readOnly:true}));
   assert.deepEqual(await sql("SELECT COUNT(DISTINCT party_id) n FROM crm_sales_campaign_events WHERE tenant=? AND campaign_id=? AND account_id=? AND buying_group_id IS NOT NULL","tenant-a",childId,b.accountId),[{n:2}]);
   console.log(JSON.stringify({event:"crm.native.campaign-buying-group",result:"PASS",source_sha:sourceSha,two_buyers:true,same_account:true,source_version:true,inactive_denial:true,distinct_account:true,replay:true}));
   const adsId=prefix+"-ads";

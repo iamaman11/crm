@@ -1,6 +1,6 @@
 import {useCallback,useState} from "react";
 import {Button,FormGrid,TextField,SelectField} from "@ultimate-crm/ui";
-import {CampaignEventKind as E,CampaignLineageKind as L,AccountPartyRole,RelationshipStatus,RelationshipDirectionality} from "@ultimate-crm/client/cloudflare";
+import {CampaignEventKind as E,CampaignLineageKind as L,CampaignCohort as H,AccountPartyRole,RelationshipStatus,RelationshipDirectionality} from "@ultimate-crm/client/cloudflare";
 import {api,field} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {enumValue} from "./enumFields";
@@ -16,7 +16,7 @@ function Attribution({campaignId,factId}:{campaignId:string;factId:string}){
     {open&&<><QueryNotice query={q}/>{q.data&&<p>Фактов регистрации и посещения до выигрыша: {q.data.observedTouchCount}. {first?"Первое: "+first.campaignId+" v"+String(first.campaignVersion)+" · "+labels[first.kind]+" · "+first.sourceSystem+"/"+first.sourceRecordId+". ":"Первое неизвестно. "}{last?"Последнее: "+last.campaignId+" v"+String(last.campaignVersion)+" · "+labels[last.kind]+" · "+last.sourceSystem+"/"+last.sourceRecordId+".":"Последнее неизвестно."} Это наблюдаемая хронология, не доказанная причинная атрибуция.</p>}</>}
   </details>;
 }
-export function CampaignLineagePanel({campaignId,admin}:{campaignId:string;admin:boolean}){
+export function CampaignLineagePanel({campaignId,admin,campaignVersion,cohort,kind}:{campaignId:string;admin:boolean;campaignVersion?:bigint;cohort?:H;kind?:L}){
   const [cursor,setCursor]=useState("");
   const [party,setParty]=useState("");
   const [draft,setDraft]=useState(false);
@@ -28,19 +28,19 @@ export function CampaignLineagePanel({campaignId,admin}:{campaignId:string;admin
   const primary=account.data?.account?.parties.find(p=>p.role===AccountPartyRole.PRIMARY)?.partyId;
   const relations=useQuery(useCallback((signal:AbortSignal)=>draft&&eventParty&&primary&&primary!==eventParty?api.relationships.listPartyRelationships({partyId:eventParty,status:RelationshipStatus.ACTIVE,page:{pageSize:50,pageToken:groupCursor}},{signal}):Promise.resolve(undefined),[draft,eventParty,primary,groupCursor]));
   const groups=relations.data?.relationships.filter(r=>r.fromPartyId===primary&&r.toPartyId===eventParty&&r.type?.code==="buying_group"&&r.type.directionality===RelationshipDirectionality.DIRECTIONAL&&r.type.fromRole==="account"&&r.type.toRole==="buyer")??[];
-  const query=useQuery(useCallback((signal:AbortSignal)=>api.marketingCampaigns.listCampaignLineage({campaignId,...(party?{partyId:party}:{}),page:{pageSize:20,pageToken:cursor}},{signal}),[campaignId,party,cursor]));
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.marketingCampaigns.listCampaignLineage({campaignId,...(party?{partyId:party}:{}),...(campaignVersion!==undefined?{campaignVersion}:{}),...(cohort!==undefined?{cohort}:{}),...(kind!==undefined?{kind}:{}),page:{pageSize:20,pageToken:cursor}},{signal}),[campaignId,party,cursor,campaignVersion,cohort,kind]));
   const mutation=useMutation({storageKey:"crm.campaign.event."+campaignId,lookup:async({resourceId,key},signal)=>{
     const [sourceSystem,sourceRecordId]=resourceId.split(":");
     if(!sourceSystem||!sourceRecordId)return undefined;
     return (await api.marketingCampaigns.getCampaignEvent({sourceSystem,sourceRecordId,receiptIdempotencyKey:key},{signal})).confirmedMutation;
   },refresh:query.reload});
   return <section>
-    <h3>История источников и участия</h3>
+    <h3>История источников и участия{campaignVersion!==undefined?" · редакция "+String(campaignVersion):""}</h3>
     <p>Регистрация и посещение фиксируются по первичным данным сотрудником. Задачи и выигранные сделки — исходные записи CRM, не доказательство доставки или причинной атрибуции.</p>
     <PartyPicker value={party} required={false} onSelect={v=>{setParty(v);setCursor("");}}/>
     <Button variant="secondary" onClick={()=>{setParty("");setCursor("");}}>Все участники</Button>
     <QueryNotice query={query}/>
-    {admin&&<Button disabled={mutation.busy||mutation.pending} onClick={()=>{mutation.changed();setEventParty("");setEventAccount("");setGroup(undefined);setGroupCursor("");setDraft(true);}}>Добавить регистрацию / посещение</Button>}
+    {admin&&campaignVersion===undefined&&<Button disabled={mutation.busy||mutation.pending} onClick={()=>{mutation.changed();setEventParty("");setEventAccount("");setGroup(undefined);setGroupCursor("");setDraft(true);}}>Добавить регистрацию / посещение</Button>}
     {draft&&admin&&<form onChange={mutation.changed} onSubmit={event=>{
       event.preventDefault();const d=new FormData(event.currentTarget);
       void mutation.runIntent(()=>{

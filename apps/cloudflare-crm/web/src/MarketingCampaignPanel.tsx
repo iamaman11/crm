@@ -1,6 +1,6 @@
 import {useCallback,useState} from "react";
 import {Button,Card,FormGrid,TextField,SelectField} from "@ultimate-crm/ui";
-import {CampaignStatus as S,CampaignCohort as H,CampaignAdDesiredStatus as Ad,MemberRole} from "@ultimate-crm/client/cloudflare";
+import {CampaignStatus as S,CampaignCohort as H,CampaignLineageKind as L,CampaignAdDesiredStatus as Ad,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {MarketingCampaignVersion,CampaignAdPlan,CampaignAdCreative} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
@@ -58,6 +58,21 @@ function AdPlanEditor({plan,disabled,onChange}:{plan:AdDraft;disabled:boolean;on
 function AdPlanRead({plan,currency}:{plan:CampaignAdPlan;currency:string}){
   return <section><h3>Реклама · Meta / Instagram</h3><p>Кабинет (введённая ссылка): {plan.accountRef} · {adLabels[plan.desiredStatus]}. Эффективный статус не подтверждён площадкой.</p><p>Период: {new Date(Number(plan.startsAtUnixNanos/1000000n)).toLocaleString("ru-RU")} — {new Date(Number(plan.endsAtUnixNanos/1000000n)).toLocaleString("ru-RU")}. Дневной лимит: {String(plan.dailyLimitMinorUnits)} {currency} (мин. единицы).</p>{plan.creatives.map((c:CampaignAdCreative)=><details key={c.creativeId}><summary>{c.title} · v{String(c.version)}</summary><p>{c.creativeId}</p><p>{c.body}</p></details>)}</section>;
 }
+function CohortFacts({id,version,cohort}:{id:string;version:bigint;cohort:H}){
+  const [open,setOpen]=useState(false);
+  const [kind,setKind]=useState<L|undefined>();
+  const kinds=[L.REGISTERED,L.ATTENDED,L.ENROLLED,L.TASK_PREPARED,L.DEAL_WON] as const;
+  const labels:Record<number,string>={[L.REGISTERED]:"Регистрация",[L.ATTENDED]:"Посещение",[L.ENROLLED]:"Зачисление в сценарий",[L.TASK_PREPARED]:"Задача подготовлена",[L.DEAL_WON]:"Связанная сделка выиграна"};
+  return <details onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary>Исходные факты группы</summary>
+    {open&&<>
+      <SelectField label="Показатель группы" value={kind??""} onChange={event=>setKind(kinds.find(value=>String(value)===event.target.value))}>
+        <option value="">Все факты</option>{kinds.map(value=><option key={value} value={value}>{labels[value]}</option>)}
+      </SelectField>
+      <CampaignLineagePanel key={String(version)+":"+String(cohort)+":"+String(kind)} campaignId={id} campaignVersion={version} cohort={cohort} {...(kind!==undefined?{kind}:{})} admin={false}/>
+    </>}
+  </details>;
+}
 function CohortSummary({id,version}:{id:string;version:bigint}){
   const q=useQuery(useCallback((signal:AbortSignal)=>api.marketingCampaigns.getCampaignCohortSummary({campaignId:id,campaignVersion:version},{signal}),[id,version]));
   return <section><h3>Результаты редакции {String(version)}</h3>
@@ -65,6 +80,7 @@ function CohortSummary({id,version}:{id:string;version:bigint}){
     <QueryNotice query={q}/><Button variant="secondary" onClick={()=>void q.reload().catch(()=>{})}>Обновить показатели</Button>
     {q.data?.cohorts.map(c=><Card key={c.cohort} title={cohortNames[c.cohort]??"Неизвестная группа"}>
       <p>Аккаунты: {c.accounts} · зарегистрированы: {c.registeredAccounts} · посетили: {c.attendedAccounts} · зачислены: {c.enrolledAccounts} · задачи подготовлены: {c.taskPreparedAccounts} · связанные выигранные сделки: {c.linkedWonAccounts}</p>
+      <CohortFacts id={id} version={version} cohort={c.cohort}/>
     </Card>)}
   </section>;
 }

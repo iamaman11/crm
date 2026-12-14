@@ -614,15 +614,40 @@ impl Lineage {
         self.occurred_at.parse().map_err(|_| storage())
     }
 }
+pub(super) struct LineageScope<'a> {
+    pub campaign: &'a str,
+    pub party: Option<&'a str>,
+    pub version: Option<i64>,
+    pub cohort: Option<&'a str>,
+    pub kind: Option<&'a str>,
+}
+
 pub(super) async fn lineage(
     db: &D1Database,
     tenant: &str,
-    campaign: &str,
-    party: Option<&str>,
+    scope: LineageScope<'_>,
     cursor: &str,
     size: u32,
 ) -> Result<(Vec<Lineage>, String)> {
+    let LineageScope {
+        campaign,
+        party,
+        version,
+        cohort,
+        kind,
+    } = scope;
     id(campaign)?;
+    if cohort.is_some() && version.is_none() {
+        return Err(invalid());
+    }
+    if let Some(version) = version {
+        if version <= 0 {
+            return Err(invalid());
+        }
+        get(db, tenant, campaign, Some(version))
+            .await?
+            .ok_or_else(missing)?;
+    }
     if let Some(party) = party {
         id(party)?;
     }
@@ -639,8 +664,43 @@ pub(super) async fn lineage(
         }
         (at, fact)
     };
-    let mut values=bind(db,"SELECT fact_id,campaign_id,CAST(campaign_version AS TEXT) campaign_version,party_id,account_id,kind,CAST(occurred_at AS TEXT) occurred_at,source_system,source_record_id,request_id,enrollment_id,task_id,deal_id,buying_group_id,CAST(buying_group_version AS TEXT) buying_group_version FROM crm_sales_campaign_lineage WHERE tenant=?1 AND campaign_id=?2 AND (?3 IS NULL OR party_id=?3) AND (occurred_at>CAST(?4 AS INTEGER) OR (occurred_at=CAST(?4 AS INTEGER) AND fact_id>?5)) ORDER BY occurred_at,fact_id LIMIT ?6",
-        &[j(tenant),j(campaign),opt(party),n(at),j(fact),JsValue::from_f64(f64::from(size+1))]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Lineage>().map_err(|_|storage())?;
+    // The cohort predicate is the same immutable account assignment used
+    // by cohort_summary; buying-group contacts retain their own Party facts.
+    let query = format!(
+        "SELECT {LINEAGE_FIELDS} FROM crm_sales_campaign_lineage l
+         WHERE l.tenant=?1 AND l.campaign_id=?2
+         AND (?3 IS NULL OR l.party_id=?3)
+         AND (?4 IS NULL OR l.campaign_version=CAST(?4 AS INTEGER))
+         AND (?5 IS NULL OR EXISTS(
+           SELECT 1 FROM crm_sales_marketing_campaigns c,json_each(c.state,'$.members') m
+           WHERE c.tenant=l.tenant AND c.campaign_id=l.campaign_id AND c.version=l.campaign_version
+           AND json_extract(m.value,'$.source.account_id')=l.account_id
+           AND json_extract(m.value,'$.cohort')=?5))
+         AND (?6 IS NULL OR l.kind=?6)
+         AND (l.occurred_at>CAST(?7 AS INTEGER) OR (l.occurred_at=CAST(?7 AS INTEGER) AND l.fact_id>?8))
+         ORDER BY l.occurred_at,l.fact_id LIMIT ?9"
+    );
+    let mut values = bind(
+        db,
+        &query,
+        &[
+            j(tenant),
+            j(campaign),
+            opt(party),
+            version.map_or(JsValue::NULL, n),
+            opt(cohort),
+            opt(kind),
+            n(at),
+            j(fact),
+            JsValue::from_f64(f64::from(size + 1)),
+        ],
+    )
+    .map_err(|_| storage())?
+    .all()
+    .await
+    .map_err(|_| storage())?
+    .results::<Lineage>()
+    .map_err(|_| storage())?;
     let more = values.len() > size as usize;
     values.truncate(size as usize);
     let next = if more {

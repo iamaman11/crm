@@ -243,6 +243,11 @@ message ListCampaignLineageRequest {
   string campaign_id = 1;
   optional string party_id = 2;
   crm.core.v2.PageRequest page = 3;
+  // Exact historical edition; omitted means the complete campaign history.
+  optional int64 campaign_version = 4;
+  // Cohort uses the immutable account assignment of the selected edition.
+  optional CampaignCohort cohort = 5;
+  optional CampaignLineageKind kind = 6;
 }
 message ListCampaignLineageResponse {
   repeated CampaignLineageFact facts = 1;
