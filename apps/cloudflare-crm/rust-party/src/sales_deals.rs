@@ -1658,7 +1658,9 @@ pub(super) async fn advance_automation_typed(
     // when the publication was revoked after the write. No second effect.
     let digest = hash("advance", id, &input)?;
     match prior(db, tenant, key).await {
-        Ok(Some(receipt)) => return Ok(replay(receipt, &digest).map(|saved| AdvanceSaved { saved, link: None })),
+        Ok(Some(receipt)) => {
+            return Ok(replay(receipt, &digest).map(|saved| AdvanceSaved { saved, link: None }));
+        }
         Ok(None) => (),
         Err(_) => return Ok(Err(unconfirmed(ReceiptUncertainty::ReadFailed))),
     }
@@ -1686,9 +1688,19 @@ pub(super) async fn advance_automation_typed(
     }
     // The D1 trigger repeats exact live admission and authority checks in
     // the same Sales CAS transaction, including approval and payload.
-    advance_typed(input, key, db, tenant, id, DealMutationContext {
-        actor, trace, admin: true,
-    }).await
+    advance_typed(
+        input,
+        key,
+        db,
+        tenant,
+        id,
+        DealMutationContext {
+            actor,
+            trace,
+            admin: true,
+        },
+    )
+    .await
 }
 
 pub(super) async fn close_typed(

@@ -591,17 +591,23 @@ impl RunRow {
                             }
                             ActionKind::AdvanceStage => {
                                 action.action_number > 1
-                                    && matches!(self.source_type.as_str(), "deal_created" | "deal_changed")
+                                    && matches!(
+                                        self.source_type.as_str(),
+                                        "deal_created" | "deal_changed"
+                                    )
                                     && action.effect_key != action.resource_id
-                                    && action.resource_id == if self.source_type == "deal_changed" {
-                                        self.source_deal_id.as_str()
-                                    } else {
-                                        self.source_id.as_str()
-                                    }
+                                    && action.resource_id
+                                        == if self.source_type == "deal_changed" {
+                                            self.source_deal_id.as_str()
+                                        } else {
+                                            self.source_id.as_str()
+                                        }
                                     && action.expected_resource_version == self.source_version
                                     && action.due_delay_seconds == 0
                                     && action.reminder_after_seconds == 0
-                                    && action.advance_stage().is_ok_and(|value| value.is_some_and(|value| value.validate().is_ok()))
+                                    && action.advance_stage().is_ok_and(|value| {
+                                        value.is_some_and(|value| value.validate().is_ok())
+                                    })
                             }
                             ActionKind::EnrollCadence => {
                                 action.action_number > 1
@@ -625,7 +631,8 @@ impl RunRow {
                                         value.is_some_and(|value| {
                                             value.validate().is_ok()
                                                 && value.case_id == action.resource_id
-                                                && value.case_version == action.expected_resource_version
+                                                && value.case_version
+                                                    == action.expected_resource_version
                                         })
                                     })
                             }
@@ -668,8 +675,12 @@ impl RunRow {
                                             == 1 + actions[..index]
                                                 .iter()
                                                 .filter(|prior| {
-                                                    matches!(prior.action_kind, ActionKind::UpdateTask | ActionKind::ScheduleReminder | ActionKind::CompleteTask)
-                                                        && prior.resource_id == action.resource_id
+                                                    matches!(
+                                                        prior.action_kind,
+                                                        ActionKind::UpdateTask
+                                                            | ActionKind::ScheduleReminder
+                                                            | ActionKind::CompleteTask
+                                                    ) && prior.resource_id == action.resource_id
                                                 })
                                                 .count()
                                                 as i64
@@ -1563,14 +1574,22 @@ pub(super) fn normalize_task_nodes(
             .collect::<Vec<_>>();
     for node in &mut ordered {
         node.depends_on.sort_unstable();
-        if node.kind == ActionKind::AdvanceStage && !matches!(input.trigger.as_str(), "deal_created" | "deal_changed") {
-            return Err(invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_SOURCE_REQUIRED"));
+        if node.kind == ActionKind::AdvanceStage
+            && !matches!(input.trigger.as_str(), "deal_created" | "deal_changed")
+        {
+            return Err(invalid(
+                "ACTIVITIES_AUTOMATION_ADVANCE_STAGE_SOURCE_REQUIRED",
+            ));
         }
         if node.kind == ActionKind::EscalateSla && input.trigger != "schedule_due" {
-            return Err(invalid("ACTIVITIES_AUTOMATION_ESCALATE_SLA_SOURCE_REQUIRED"));
+            return Err(invalid(
+                "ACTIVITIES_AUTOMATION_ESCALATE_SLA_SOURCE_REQUIRED",
+            ));
         }
         if node.kind == ActionKind::EnrollCadence && input.trigger == "interaction_created" {
-            return Err(invalid("ACTIVITIES_AUTOMATION_ENROLL_CADENCE_SOURCE_REQUIRED"));
+            return Err(invalid(
+                "ACTIVITIES_AUTOMATION_ENROLL_CADENCE_SOURCE_REQUIRED",
+            ));
         }
         if let Some(email) = &node.assignee_email {
             let canonical = super::access_members::email(email)
@@ -3149,11 +3168,12 @@ async fn validate_existing_targets(
     for node in draft_actions(&input.draft_actions_json)? {
         if let Some(escalate) = &node.escalate_sla {
             if input.trigger != "schedule_due" || input.schedule_account_id != escalate.account_id {
-                return Err(invalid("ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED"));
+                return Err(invalid(
+                    "ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED",
+                ));
             }
             if input.enabled {
-                super::support_sla::validate_automation_target(db, tenant, escalate)
-                    .await?;
+                super::support_sla::validate_automation_target(db, tenant, escalate).await?;
             }
         }
         if let Some(enroll) = &node.enroll_cadence {
@@ -3174,21 +3194,30 @@ async fn validate_existing_targets(
                 }),
             };
             if !scoped {
-                return Err(invalid("ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED"));
+                return Err(invalid(
+                    "ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED",
+                ));
             }
             if input.enabled {
-                super::cadence_enrollments::validate_automation_target(db, tenant, enroll)
-                    .await?;
+                super::cadence_enrollments::validate_automation_target(db, tenant, enroll).await?;
             }
         }
         if let Some(advance) = &node.advance_stage {
             if input.enabled {
                 let pipeline = super::sales_pipelines::get(db, tenant, &advance.pipeline_id)
-                    .await.map_err(|_| storage())?
+                    .await
+                    .map_err(|_| storage())?
                     .filter(|pipeline| !pipeline.archived)
-                    .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_TARGET_NOT_FOUND"))?;
-                if !pipeline.stage(&advance.stage_id).is_some_and(|stage| !stage.archived) {
-                    return Err(invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_TARGET_NOT_FOUND"));
+                    .ok_or_else(|| {
+                        invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_TARGET_NOT_FOUND")
+                    })?;
+                if !pipeline
+                    .stage(&advance.stage_id)
+                    .is_some_and(|stage| !stage.archived)
+                {
+                    return Err(invalid(
+                        "ACTIVITIES_AUTOMATION_ADVANCE_STAGE_TARGET_NOT_FOUND",
+                    ));
                 }
             }
         }
@@ -4509,7 +4538,9 @@ async fn execute_graph_action(
         .map(|saved| (saved.enrollment_id, Some(saved.request_id)))
         .map_err(|error| {
             activity_tasks::MutationFailure::domain(
-                error.message.unwrap_or_else(|| "AUTOMATION_CADENCE_OWNER_FAILED".into()),
+                error
+                    .message
+                    .unwrap_or_else(|| "AUTOMATION_CADENCE_OWNER_FAILED".into()),
                 error.code,
             )
         }))
@@ -5094,7 +5125,8 @@ fn graph_intents(
                 value["expected_resource_version"] = json!(0);
                 value["description"] = json!(null);
             } else if let Some(advance_stage) = &effect.advance_stage {
-                value["advance_stage"] = serde_json::to_value(advance_stage).map_err(|_| storage())?;
+                value["advance_stage"] =
+                    serde_json::to_value(advance_stage).map_err(|_| storage())?;
                 value["resource_id"] = json!(effect.resource_id.as_str());
                 value["expected_resource_version"] = json!(effect.expected_resource_version);
                 value["description"] = json!(null);

@@ -457,9 +457,21 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .map(|id| id.as_str().to_owned())
                                 .collect(),
                             subject: effect.subject,
-                            advance_stage: effect.advance_stage.as_ref().map(Self::advance_stage_wire).into(),
-                            enroll_cadence: effect.enroll_cadence.as_ref().map(Self::enroll_cadence_wire).into(),
-                            escalate_sla: effect.escalate_sla.as_ref().map(Self::escalate_sla_wire).into(),
+                            advance_stage: effect
+                                .advance_stage
+                                .as_ref()
+                                .map(Self::advance_stage_wire)
+                                .into(),
+                            enroll_cadence: effect
+                                .enroll_cadence
+                                .as_ref()
+                                .map(Self::enroll_cadence_wire)
+                                .into(),
+                            escalate_sla: effect
+                                .escalate_sla
+                                .as_ref()
+                                .map(Self::escalate_sla_wire)
+                                .into(),
                             description_patch: effect.description_patch,
                             clear_due: effect.clear_due,
                             wait_for_completion: effect.wait_for_completion,
@@ -1223,15 +1235,24 @@ impl AutomationV2Service {
     fn escalate_sla_wire(
         value: &crm_activities::automation::EscalateSlaAction,
     ) -> auto_wire::AutomationEscalateSla {
-        use crm_activities::automation::{SlaEscalationClock as C, SlaEscalationPriority as P, SlaEscalationTarget as T};
+        use crm_activities::automation::{
+            SlaEscalationClock as C, SlaEscalationPriority as P, SlaEscalationTarget as T,
+        };
         use proto::crm::support::v2::CasePriority as W;
         let (priority, queue_id, assignee_identity) = match &value.target {
-            T::Priority(priority) => (Some(match priority {
-                P::Low => W::CASE_PRIORITY_LOW,
-                P::Normal => W::CASE_PRIORITY_NORMAL,
-                P::High => W::CASE_PRIORITY_HIGH,
-                P::Urgent => W::CASE_PRIORITY_URGENT,
-            }.into()), None, None),
+            T::Priority(priority) => (
+                Some(
+                    match priority {
+                        P::Low => W::CASE_PRIORITY_LOW,
+                        P::Normal => W::CASE_PRIORITY_NORMAL,
+                        P::High => W::CASE_PRIORITY_HIGH,
+                        P::Urgent => W::CASE_PRIORITY_URGENT,
+                    }
+                    .into(),
+                ),
+                None,
+                None,
+            ),
             T::Queue(queue) => (None, Some(queue.clone()), None),
             T::Assignee(email) => (None, None, Some(email.clone())),
         };
@@ -1245,9 +1266,12 @@ impl AutomationV2Service {
             calendar_id: value.calendar_id.clone(),
             calendar_version: value.calendar_version,
             clock: match value.clock {
-                C::FirstResponse => auto_wire::AutomationSlaClock::AUTOMATION_SLA_CLOCK_FIRST_RESPONSE,
+                C::FirstResponse => {
+                    auto_wire::AutomationSlaClock::AUTOMATION_SLA_CLOCK_FIRST_RESPONSE
+                }
                 C::Resolution => auto_wire::AutomationSlaClock::AUTOMATION_SLA_CLOCK_RESOLUTION,
-            }.into(),
+            }
+            .into(),
             priority,
             queue_id,
             assignee_identity,
@@ -1260,10 +1284,18 @@ impl AutomationV2Service {
         value: &auto_wire::AutomationEscalateSla,
     ) -> Result<crm_activities::automation::EscalateSlaAction, ConnectError> {
         use buffa::EnumValue::Known;
-        use crm_activities::automation::{EscalateSlaAction, SlaEscalationClock as C, SlaEscalationPriority as P, SlaEscalationTarget as T};
+        use crm_activities::automation::{
+            EscalateSlaAction, SlaEscalationClock as C, SlaEscalationPriority as P,
+            SlaEscalationTarget as T,
+        };
         use proto::crm::support::v2::CasePriority as W;
-        let invalid = || ConnectError::invalid_argument("ACTIVITIES_AUTOMATION_ESCALATE_SLA_INVALID");
-        let target = match (value.priority, value.queue_id.as_ref(), value.assignee_identity.as_ref()) {
+        let invalid =
+            || ConnectError::invalid_argument("ACTIVITIES_AUTOMATION_ESCALATE_SLA_INVALID");
+        let target = match (
+            value.priority,
+            value.queue_id.as_ref(),
+            value.assignee_identity.as_ref(),
+        ) {
             (Some(Known(priority)), None, None) => T::Priority(match priority {
                 W::CASE_PRIORITY_LOW => P::Low,
                 W::CASE_PRIORITY_NORMAL => P::Normal,
@@ -1276,7 +1308,9 @@ impl AutomationV2Service {
             _ => return Err(invalid()),
         };
         let clock = match value.clock {
-            Known(auto_wire::AutomationSlaClock::AUTOMATION_SLA_CLOCK_FIRST_RESPONSE) => C::FirstResponse,
+            Known(auto_wire::AutomationSlaClock::AUTOMATION_SLA_CLOCK_FIRST_RESPONSE) => {
+                C::FirstResponse
+            }
             Known(auto_wire::AutomationSlaClock::AUTOMATION_SLA_CLOCK_RESOLUTION) => C::Resolution,
             _ => return Err(invalid()),
         };
@@ -1293,7 +1327,9 @@ impl AutomationV2Service {
             target,
             reason: value.reason.clone(),
         };
-        result.validate().map_err(|error| ConnectError::invalid_argument(error.code))?;
+        result
+            .validate()
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
         Ok(result)
     }
 
@@ -1332,12 +1368,12 @@ impl AutomationV2Service {
                     Known(
                         auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_COMPLETE_TASK,
                     ) => automation::ActionKind::CompleteTask,
-                    Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ADVANCE_STAGE) => {
-                        automation::ActionKind::AdvanceStage
-                    }
-                    Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ENROLL_CADENCE) => {
-                        automation::ActionKind::EnrollCadence
-                    }
+                    Known(
+                        auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ADVANCE_STAGE,
+                    ) => automation::ActionKind::AdvanceStage,
+                    Known(
+                        auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ENROLL_CADENCE,
+                    ) => automation::ActionKind::EnrollCadence,
                     Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ESCALATE_SLA) => {
                         automation::ActionKind::EscalateSla
                     }
@@ -1380,7 +1416,11 @@ impl AutomationV2Service {
                             timezone: value.timezone.clone(),
                         }
                     }),
-                    escalate_sla: node.escalate_sla.as_option().map(Self::parse_escalate_sla).transpose()?,
+                    escalate_sla: node
+                        .escalate_sla
+                        .as_option()
+                        .map(Self::parse_escalate_sla)
+                        .transpose()?,
                     description_patch: node.description_patch.clone(),
                     clear_due: node.clear_due,
                     priority,
@@ -2703,9 +2743,21 @@ impl AutomationV2Service {
                         .or(approval_gate.as_ref())
                         .map_or_else(Default::default, |gate| gate.status);
                     evidence.push(auto_wire::AutomationActionEvidence {
-                        advance_stage: action.advance_stage()?.as_ref().map(Self::advance_stage_wire).into(),
-                        enroll_cadence: action.enroll_cadence()?.as_ref().map(Self::enroll_cadence_wire).into(),
-                        escalate_sla: action.escalate_sla()?.as_ref().map(Self::escalate_sla_wire).into(),
+                        advance_stage: action
+                            .advance_stage()?
+                            .as_ref()
+                            .map(Self::advance_stage_wire)
+                            .into(),
+                        enroll_cadence: action
+                            .enroll_cadence()?
+                            .as_ref()
+                            .map(Self::enroll_cadence_wire)
+                            .into(),
+                        escalate_sla: action
+                            .escalate_sla()?
+                            .as_ref()
+                            .map(Self::escalate_sla_wire)
+                            .into(),
                         action_number: action.action_number,
                         kind: Self::action_kind_wire(action.action_kind).into(),
                         resource_id: action.resource_id,

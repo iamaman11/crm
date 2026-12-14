@@ -61,7 +61,8 @@ impl interaction_wire::InteractionService for InteractionV2Service {
                 occurred_at_nanos: ContactPointV2Service::nanos(occurred)?,
             },
             collaboration,
-            input.documents
+            input
+                .documents
                 .into_iter()
                 .map(|value| crm_activities::interactions::DocumentSelection {
                     document_id: value.document_id,

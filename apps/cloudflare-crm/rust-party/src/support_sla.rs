@@ -1051,7 +1051,8 @@ pub(super) async fn validate_automation_target(
     tenant: &str,
     action: &crm_activities::automation::EscalateSlaAction,
 ) -> std::result::Result<(), connectrpc::ConnectError> {
-    let invalid = || connectrpc::ConnectError::invalid_argument("SUPPORT_SLA_AUTOMATION_TARGET_INVALID");
+    let invalid =
+        || connectrpc::ConnectError::invalid_argument("SUPPORT_SLA_AUTOMATION_TARGET_INVALID");
     action.validate().map_err(|_| invalid())?;
     let case = support_cases::get_case(db, tenant, &action.case_id)
         .await
@@ -1109,7 +1110,9 @@ pub(super) async fn escalate_automation(
     key: &str,
     trace: &str,
 ) -> Result<WriteResult<(Case, Saved<StoredSnapshot>)>> {
-    use crm_activities::automation::{EscalateSlaAction, SlaEscalationPriority as P, SlaEscalationTarget as T};
+    use crm_activities::automation::{
+        EscalateSlaAction, SlaEscalationPriority as P, SlaEscalationTarget as T,
+    };
     #[derive(Deserialize)]
     struct PinnedRow {
         intent_json: String,
@@ -1131,9 +1134,14 @@ pub(super) async fn escalate_automation(
             " AND a.source_schedule_millis>0"
         ),
         &[text(tenant), text(key)],
-    )?.first::<PinnedRow>(None).await?;
+    )?
+    .first::<PinnedRow>(None)
+    .await?;
     let Some(pinned) = pinned else {
-        return Ok(Err(rejected("SUPPORT_SLA_AUTOMATION_EFFECT_FENCE", ErrorCategory::Authorization)));
+        return Ok(Err(rejected(
+            "SUPPORT_SLA_AUTOMATION_EFFECT_FENCE",
+            ErrorCategory::Authorization,
+        )));
     };
     let pinned: PinnedIntent = decode(&pinned.intent_json)?;
     let action = pinned.escalate_sla;
@@ -1141,7 +1149,10 @@ pub(super) async fn escalate_automation(
         || pinned.expected_resource_version != action.case_version
         || pinned.account_id != action.account_id
     {
-        return Ok(Err(rejected("SUPPORT_SLA_AUTOMATION_EFFECT_FENCE", ErrorCategory::Authorization)));
+        return Ok(Err(rejected(
+            "SUPPORT_SLA_AUTOMATION_EFFECT_FENCE",
+            ErrorCategory::Authorization,
+        )));
     }
     if let Err(error) = action.validate() {
         return Ok(Err(MutationFailure::Rejected(Box::new(error))));
@@ -1242,7 +1253,10 @@ async fn escalate_inner(
             &[text(ctx.tenant), text(ctx.key), text(ctx.request_id)],
         )?.first::<serde_json::Value>(None).await?.is_some();
         if !admitted {
-            return Ok(Err(rejected("SUPPORT_SLA_AUTOMATION_EFFECT_FENCE", ErrorCategory::Authorization)));
+            return Ok(Err(rejected(
+                "SUPPORT_SLA_AUTOMATION_EFFECT_FENCE",
+                ErrorCategory::Authorization,
+            )));
         }
     }
     let mut case = previous.clone();

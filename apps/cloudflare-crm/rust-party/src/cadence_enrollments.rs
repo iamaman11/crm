@@ -384,7 +384,11 @@ async fn member(db: &D1Database, tenant: &str, identity: &str) -> Result<access_
 }
 async fn admin(db: &D1Database, actor: &Actor) -> Result<i64> {
     let m = member(db, &actor.tenant, &actor.identity).await?;
-    if actor.role != "admin" || m.role != "admin" || actor.identity.starts_with("service:") || actor.scope_grant_id.is_some() {
+    if actor.role != "admin"
+        || m.role != "admin"
+        || actor.identity.starts_with("service:")
+        || actor.scope_grant_id.is_some()
+    {
         return Err(forbidden());
     }
     Ok(m.version)
@@ -458,7 +462,9 @@ pub(super) async fn validate_automation_target(
     tenant: &str,
     target: &crm_activities::automation::EnrollCadenceAction,
 ) -> Result<()> {
-    target.validate().map_err(|e| ConnectError::invalid_argument(e.code))?;
+    target
+        .validate()
+        .map_err(|e| ConnectError::invalid_argument(e.code))?;
     if crm_communications::QuietHours::try_new(&target.timezone, 0, 1).is_err() {
         return Err(invalid());
     }
@@ -518,7 +524,9 @@ pub(super) async fn enroll_automation(
         return Err(forbidden());
     }
     let target = intent.enroll_cadence;
-    target.validate().map_err(|e| ConnectError::invalid_argument(e.code))?;
+    target
+        .validate()
+        .map_err(|e| ConnectError::invalid_argument(e.code))?;
     enroll_with_authority(
         db,
         EnrollmentAuthority {
@@ -713,8 +721,40 @@ async fn enroll_with_authority(
         "INSERT INTO crm_sales_cadence_enrollments(tenant,id,cadence_id,cadence_version,account_id,party_id,contact_point_id,deal_id,campaign_id,campaign_version,segment_id,segment_version,publisher_identity,publisher_version,assignee_identity,assignee_version,timezone,started_at,version,state,status,next_check_at,outcome_code,actor_identity,request_id,idem_key,command_digest) SELECT ?,?,?,CAST(? AS INTEGER),?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),1,?,'active',CAST(? AS INTEGER),'',?,?,?,? WHERE {}=? ON CONFLICT DO NOTHING",
         purpose_contact::grant_revision_sql("?1", "?5", "?6", "?7"),
     );
-    let write=bind(db,&sql,
-        &[j(tenant),j(&input.enrollment_id),j(&input.cadence_id),n(input.cadence_version),j(&input.account_id),j(&input.party_id),j(&input.contact_point_id),opt(input.deal_id.as_deref()),opt(input.campaign_id.as_deref()),input.campaign_version.map_or(JsValue::NULL,n),opt(input.segment_id.as_deref()),input.segment_version.map_or(JsValue::NULL,n),j(op.publisher),n(publisher_version),j(&assignee.email),n(assignee.version),j(&input.timezone),n(now),j(&state),n(check_time(&value,now)?),j(op.actor),j(op.request_id),j(op.key),j(&d),j(&grant_revision)]).map_err(|_|storage())?.run().await;
+    let write = bind(
+        db,
+        &sql,
+        &[
+            j(tenant),
+            j(&input.enrollment_id),
+            j(&input.cadence_id),
+            n(input.cadence_version),
+            j(&input.account_id),
+            j(&input.party_id),
+            j(&input.contact_point_id),
+            opt(input.deal_id.as_deref()),
+            opt(input.campaign_id.as_deref()),
+            input.campaign_version.map_or(JsValue::NULL, n),
+            opt(input.segment_id.as_deref()),
+            input.segment_version.map_or(JsValue::NULL, n),
+            j(op.publisher),
+            n(publisher_version),
+            j(&assignee.email),
+            n(assignee.version),
+            j(&input.timezone),
+            n(now),
+            j(&state),
+            n(check_time(&value, now)?),
+            j(op.actor),
+            j(op.request_id),
+            j(op.key),
+            j(&d),
+            j(&grant_revision),
+        ],
+    )
+    .map_err(|_| storage())?
+    .run()
+    .await;
     if let Some(saved) = receipt(db, tenant, op.key).await? {
         return saved.check(&d);
     }
@@ -726,7 +766,8 @@ async fn enroll_with_authority(
         &input.party_id,
         &input.contact_point_id,
     )
-    .await? != grant_revision
+    .await?
+        != grant_revision
     {
         if !purpose_contact::grant(db, tenant, &grant_input).await? {
             return Err(forbidden());

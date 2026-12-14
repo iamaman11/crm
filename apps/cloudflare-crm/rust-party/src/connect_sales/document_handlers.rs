@@ -922,7 +922,9 @@ impl wire::DocumentService for DocumentsV2Service {
             )
             .await?;
             if file.digest != attachment.sha256 {
-                return Err(ConnectError::unavailable("INTERACTION_DOCUMENT_DIGEST_MISMATCH"));
+                return Err(ConnectError::unavailable(
+                    "INTERACTION_DOCUMENT_DIGEST_MISMATCH",
+                ));
             }
             file
         } else {

@@ -166,7 +166,10 @@ pub(super) async fn grant_revision(
     party: &str,
     contact: &str,
 ) -> Result<String> {
-    let sql = format!("SELECT {} AS revision", grant_revision_sql("?1", "?2", "?3", "?4"));
+    let sql = format!(
+        "SELECT {} AS revision",
+        grant_revision_sql("?1", "?2", "?3", "?4")
+    );
     stmt(db, &sql, &[j(tenant), j(account), j(party), j(contact)])?
         .first::<String>(Some("revision"))
         .await
