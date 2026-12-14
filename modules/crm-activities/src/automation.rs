@@ -1300,7 +1300,9 @@ pub fn ordered_task_nodes(
         }
         if matches!(
             node.kind,
-            TaskActionKind::AdvanceStage | TaskActionKind::EnrollCadence | TaskActionKind::EscalateSla
+            TaskActionKind::AdvanceStage
+                | TaskActionKind::EnrollCadence
+                | TaskActionKind::EscalateSla
         ) {
             if !node.subject.is_empty()
                 || node.target_action_key.is_some()
@@ -1432,7 +1434,9 @@ pub fn ordered_task_nodes(
     for node in &ordered {
         if matches!(
             node.kind,
-            TaskActionKind::AdvanceStage | TaskActionKind::EnrollCadence | TaskActionKind::EscalateSla
+            TaskActionKind::AdvanceStage
+                | TaskActionKind::EnrollCadence
+                | TaskActionKind::EscalateSla
         ) {
             continue;
         }
@@ -1647,7 +1651,9 @@ impl PlannedAutomationTask {
                 if self.source_trigger != AutomationTrigger::ScheduleDue
                     || escalate_sla.account_id != self.account_id
                 {
-                    return Err(invalid("ACTIVITIES_AUTOMATION_ESCALATE_SLA_SOURCE_REQUIRED"));
+                    return Err(invalid(
+                        "ACTIVITIES_AUTOMATION_ESCALATE_SLA_SOURCE_REQUIRED",
+                    ));
                 }
                 let resource_id = RecordId::try_new(escalate_sla.case_id.as_str())
                     .map_err(|_| invalid("ACTIVITIES_AUTOMATION_ESCALATE_SLA_INVALID"))?;
