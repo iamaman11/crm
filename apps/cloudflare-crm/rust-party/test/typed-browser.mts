@@ -4331,7 +4331,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Формат дат").selectOption("pl-PL");
        await workspaceForm.getByLabel("Часовой пояс отображения").selectOption("Europe/Warsaw");
        await workspaceForm.getByLabel("Представление журнала процессов").selectOption("pending");
-       await workspaceForm.getByLabel("Представление карточки клиента").selectOption("1");
+       await workspaceForm.getByRole("button",{name:"Поднять раздел Коммерческие данные",exact:true}).click();
+       await workspaceForm.getByRole("button",{name:"Поднять раздел Коммерческие данные",exact:true}).click();
+       await workspaceForm.getByRole("button",{name:"Поднять раздел Сделки и задачи",exact:true}).click();
+       await workspaceForm.getByLabel("Свернуть пустой раздел Сделки и задачи",{exact:true}).check();
        await workspaceForm.getByRole("button",{name:"Добавить общий список",exact:true}).click();
        await workspaceForm.getByLabel("Ключ общего списка 1").fill("active");
        await workspaceForm.getByLabel("Название общего списка клиентов 1").fill("Клиенты Wave 10");
@@ -4368,7 +4371,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(workspaceForm.getByLabel("Минимальное число (включительно)")).toHaveValue("0");
        await expect(workspaceForm.getByLabel("Максимальное число (включительно)")).toHaveValue("120");
        await expect(page.locator("[data-workspace-timezone]")).toHaveAttribute("data-workspace-timezone","Europe/Warsaw");
-       await expect(workspaceForm.getByLabel("Представление карточки клиента")).toHaveValue("1");
+       await expect(workspaceForm.getByLabel("Свернуть пустой раздел Сделки и задачи",{exact:true})).toBeChecked();
        await expect(workspaceForm.getByLabel("Ключ атрибута 1")).toHaveValue("customer_score");
        await expect(workspaceForm.getByLabel("Максимум атрибута 1")).toHaveValue("100");
        const layoutVersion=String((await sql("SELECT MAX(version) AS version FROM crm_access_workspace_versions WHERE tenant=?",tenantA))[0]?.version);
@@ -4376,13 +4379,14 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        try{
          await layoutViewer.goto(base+"/#accounts/"+encodeURIComponent(accountId));
          const layout=layoutViewer.locator("[data-account-layout]");
-         await expect(layout).toHaveAttribute("data-account-layout","1");
+         await expect(layout).toBeVisible();
          await expect(layout).toHaveAttribute("data-account-layout-version",layoutVersion);
          const sections=layout.locator(":scope > [data-account-related-section]");
          const order=()=>sections.evaluateAll(items=>items.map(item=>item.getAttribute("data-account-related-section")));
          assert.deepEqual(await order(),["commercial","work","relations","timeline"]);
          await expect(layout.getByRole("heading",{name:"Контакты",exact:true})).toBeVisible();
          await expect(layout.getByRole("heading",{name:"Сделки",exact:true})).toBeVisible();
+         await expect(layout.locator('[data-account-related-section="work"] details')).toHaveAttribute("open","");
          await layoutViewer.reload();
          await expect(layout).toHaveAttribute("data-account-layout-version",layoutVersion);
          assert.deepEqual(await order(),["commercial","work","relations","timeline"]);
@@ -4603,7 +4607,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Формат дат").selectOption("ru-RU");
        await workspaceForm.getByLabel("Часовой пояс отображения").selectOption("");
        await workspaceForm.getByLabel("Представление журнала процессов").selectOption("");
-       await workspaceForm.getByLabel("Представление карточки клиента").selectOption("0");
+       await workspaceForm.getByRole("button",{name:"Стандартный порядок карточки",exact:true}).click();
        await workspaceForm.getByLabel("Название текстового поля процесса").fill("");
        await workspaceForm.getByLabel("Название числового поля процесса").fill("");
        await workspaceForm.getByLabel("Профиль навигации").selectOption("standard");

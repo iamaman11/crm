@@ -267,7 +267,7 @@ impl member_wire::MemberService for MemberV2Service {
         let automation_history_view_changed =
             current.values.automation_history_view != candidate.automation_history_view;
         let account_record_layout_changed =
-            current.values.account_record_layout != candidate.account_record_layout;
+            current.values.account_sections != candidate.account_sections;
         let account_list_view_changed =
             current.values.account_list_views != candidate.account_list_views;
         let account_fields_changed = current.values.account_fields != candidate.account_fields;
@@ -721,22 +721,31 @@ fn workspace_input(
         display_timezone: input.display_timezone.clone(),
         automation_history_view: input.automation_history_view.clone(),
         automation_paused: i32::from(input.automation_paused),
-        account_record_layout: match input.account_record_layout {
-            buffa::EnumValue::Known(
-                member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_UNSPECIFIED,
-            ) => 0,
-            buffa::EnumValue::Known(
-                member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_COMMERCIAL_FIRST,
-            ) => 1,
-            buffa::EnumValue::Known(
-                member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_ACTIVITY_FIRST,
-            ) => 2,
-            _ => {
-                return Err(ConnectError::invalid_argument(
-                    "ACCESS_ACCOUNT_RECORD_LAYOUT_INVALID",
-                ));
-            }
-        },
+        account_sections: input
+            .account_sections
+            .iter()
+            .map(|section| {
+                use access_workspace::AccountSectionKind as Kind;
+                use member_wire::AccountSectionKind as Wire;
+                let kind = match section.kind {
+                    buffa::EnumValue::Known(Wire::ACCOUNT_SECTION_KIND_RELATIONS) => Kind::Relations,
+                    buffa::EnumValue::Known(Wire::ACCOUNT_SECTION_KIND_WORK) => Kind::Work,
+                    buffa::EnumValue::Known(Wire::ACCOUNT_SECTION_KIND_COMMERCIAL) => {
+                        Kind::Commercial
+                    }
+                    buffa::EnumValue::Known(Wire::ACCOUNT_SECTION_KIND_TIMELINE) => Kind::Timeline,
+                    _ => {
+                        return Err(ConnectError::invalid_argument(
+                            "ACCESS_ACCOUNT_SECTION_LAYOUT_INVALID",
+                        ));
+                    }
+                };
+                Ok(access_workspace::AccountSection {
+                    kind,
+                    collapse_when_empty: section.collapse_when_empty,
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?,
         account_list_views: input
             .account_list_views
             .iter()
@@ -807,12 +816,25 @@ fn workspace_values(values: access_workspace::Values) -> member_wire::WorkspaceS
         display_timezone: values.display_timezone,
         automation_history_view: values.automation_history_view,
         automation_paused: values.automation_paused != 0,
-        account_record_layout: match values.account_record_layout {
-            1 => member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_COMMERCIAL_FIRST,
-            2 => member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_ACTIVITY_FIRST,
-            _ => member_wire::AccountRecordLayout::ACCOUNT_RECORD_LAYOUT_UNSPECIFIED,
-        }
-        .into(),
+        account_sections: values
+            .account_sections
+            .into_iter()
+            .map(|section| {
+                use access_workspace::AccountSectionKind as Kind;
+                use member_wire::AccountSectionKind as Wire;
+                member_wire::AccountSection {
+                    kind: match section.kind {
+                        Kind::Relations => Wire::ACCOUNT_SECTION_KIND_RELATIONS,
+                        Kind::Work => Wire::ACCOUNT_SECTION_KIND_WORK,
+                        Kind::Commercial => Wire::ACCOUNT_SECTION_KIND_COMMERCIAL,
+                        Kind::Timeline => Wire::ACCOUNT_SECTION_KIND_TIMELINE,
+                    }
+                    .into(),
+                    collapse_when_empty: section.collapse_when_empty,
+                    ..Default::default()
+                }
+            })
+            .collect(),
         account_list_views: values
             .account_list_views
             .into_iter()

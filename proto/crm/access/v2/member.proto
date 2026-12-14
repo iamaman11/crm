@@ -138,10 +138,17 @@ message UpdateTeamResponse {
 // Workspace settings are presentation and bounded process-record configuration. No security policy,
 // arbitrary metadata scripts or tenant selector can be supplied here.
 // Presentation only: all authorized sections and original owner links remain visible.
-enum AccountRecordLayout {
-  ACCOUNT_RECORD_LAYOUT_UNSPECIFIED = 0;
-  ACCOUNT_RECORD_LAYOUT_COMMERCIAL_FIRST = 1;
-  ACCOUNT_RECORD_LAYOUT_ACTIVITY_FIRST = 2;
+enum AccountSectionKind {
+  ACCOUNT_SECTION_KIND_UNSPECIFIED = 0;
+  ACCOUNT_SECTION_KIND_RELATIONS = 1;
+  ACCOUNT_SECTION_KIND_WORK = 2;
+  ACCOUNT_SECTION_KIND_COMMERCIAL = 3;
+  ACCOUNT_SECTION_KIND_TIMELINE = 4;
+}
+message AccountSection {
+  AccountSectionKind kind = 1;
+  // Only for relations/work when neither collection has records or is truncated.
+  bool collapse_when_empty = 2;
 }
 // Schema only; Account values and record validation belong to the original Account owner.
 enum AccountFieldKind {
@@ -187,8 +194,8 @@ message WorkspaceSettingsInput {
   optional int32 process_text_max_length = 11;
   // Pauses new Automation effects in this tenant, not reads or authoring.
   bool automation_paused = 12;
-  // Unspecified retains the standard related-section order.
-  AccountRecordLayout account_record_layout = 13;
+  // Empty selects standard order; otherwise all four sections, once each.
+  repeated AccountSection account_sections = 13;
   // Empty list disables shared views; ordered, unique stable keys, at most 32.
   repeated AccountListView account_list_views = 14;
   reserved 15, 16;

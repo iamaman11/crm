@@ -1,9 +1,11 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import {AccountFieldKind,AccountRecordLayout,AccountStatus,AdministrativeAuditScope,CompiledPermission,MemberRole} from "@ultimate-crm/client/cloudflare";
+import {AccountFieldKind,AccountStatus,AdministrativeAuditScope,CompiledPermission,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
 import {api,dateMillisText,workspaceDisplayTimezones} from "./api";
 import {automationRuleHref} from "./routes";
+import {accountSections,accountSectionLabel,canCollapseSection,describeSections,sameSections} from "./accountLayout";
+import type {SectionLayout} from "./accountLayout";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 
 type FieldDefinition={key:string;label:string;kind:AccountFieldKind;required:boolean;textMaxLength:number|undefined;integerMin:number|undefined;integerMax:number|undefined};
@@ -13,34 +15,27 @@ const fieldKinds:Record<AccountFieldKind,string>={
 const fieldDescription=(f:FieldDefinition)=>`${f.key}: ${f.label} · ${fieldKinds[f.kind]} · ${f.required?"обязательное":"необязательное"}${f.kind===AccountFieldKind.TEXT?" · до "+(f.textMaxLength??240):f.kind===AccountFieldKind.INTEGER?" · "+(f.integerMin??-2147483648)+"…"+(f.integerMax??2147483647):""}`;
 const describeFields=(fields:readonly FieldDefinition[])=>fields.map(fieldDescription).join("; ")||"Нет полей";
 type ListView={key:string;name:string;search:string;status:AccountStatus};
-type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string;automationPaused:boolean;accountRecordLayout:AccountRecordLayout;accountListViews:ListView[];accountFields:FieldDefinition[];processTextField:string;processNumberField:string;processNumberMin:number|undefined;processNumberMax:number|undefined;processTextMaxLength:number|undefined};
-const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:"",automationHistoryView:"",automationPaused:false,accountRecordLayout:AccountRecordLayout.UNSPECIFIED,accountListViews:[],accountFields:[],processTextField:"",processNumberField:"",processNumberMin:undefined,processNumberMax:undefined,processTextMaxLength:undefined};
+type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string;automationPaused:boolean;accountSections:SectionLayout[];accountListViews:ListView[];accountFields:FieldDefinition[];processTextField:string;processNumberField:string;processNumberMin:number|undefined;processNumberMax:number|undefined;processTextMaxLength:number|undefined};
+const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:"",automationHistoryView:"",automationPaused:false,accountSections:[],accountListViews:[],accountFields:[],processTextField:"",processNumberField:"",processNumberMin:undefined,processNumberMax:undefined,processTextMaxLength:undefined};
 const homeLabels:Record<string,string>={accounts:"Клиенты",workday:"Рабочий день",sales:"Сделки",tasks:"Задачи",service:"Обращения",projects:"Проекты","customer-success":"Успех клиентов",insights:"Аналитика бизнеса"};
 const navigationLabels:Record<string,string>={standard:"Стандартный",sales:"Продажи",service:"Сервис",operations:"Операции"};
-const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard",displayTimezone:settings.values.displayTimezone??"",automationHistoryView:settings.values.automationHistoryView??"",automationPaused:settings.values.automationPaused??false,accountRecordLayout:settings.values.accountRecordLayout,accountFields:settings.values.accountFields.map(f=>({key:f.key,label:f.label,kind:f.kind,required:f.required,textMaxLength:f.textMaxLength,integerMin:f.integerMin,integerMax:f.integerMax})),processTextField:settings.values.processTextField??"",processNumberField:settings.values.processNumberField??"",processNumberMin:settings.values.processNumberMin,processNumberMax:settings.values.processNumberMax,processTextMaxLength:settings.values.processTextMaxLength}:defaults;
+const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard",displayTimezone:settings.values.displayTimezone??"",automationHistoryView:settings.values.automationHistoryView??"",automationPaused:settings.values.automationPaused??false,accountSections:settings.values.accountSections,accountFields:settings.values.accountFields.map(f=>({key:f.key,label:f.label,kind:f.kind,required:f.required,textMaxLength:f.textMaxLength,integerMin:f.integerMin,integerMax:f.integerMax})),processTextField:settings.values.processTextField??"",processNumberField:settings.values.processNumberField??"",processNumberMin:settings.values.processNumberMin,processNumberMax:settings.values.processNumberMax,processTextMaxLength:settings.values.processTextMaxLength}:defaults;
 const historyViewLabels:Record<string,string>={"":"Все запуски",pending:"Незавершённые",errors:"С ошибками в истории",cancelled:"Отменённые",
   committed:"Подтверждённые",no_action:"Без действия",unknown_admissions:"С неизвестными исходами допусков",
   reconcile:"Требуется сверка квитанции",stopped:"Отказ или исчерпанный лимит"};
 const historyViewLabel=(value:string)=>historyViewLabels[value]??value;
 const timezoneLabel=(value:string)=>value||"Часовой пояс браузера";
-const layoutLabels:Record<AccountRecordLayout,string>={
-  [AccountRecordLayout.UNSPECIFIED]:"Стандартный",
-  [AccountRecordLayout.COMMERCIAL_FIRST]:"Сначала коммерческие данные",
-  [AccountRecordLayout.ACTIVITY_FIRST]:"Сначала история взаимодействий"
-};
-const layoutLabel=(value:AccountRecordLayout)=>layoutLabels[value]??"Неизвестный профиль";
 const accountViewStatusLabels:Record<AccountStatus,string>={
   [AccountStatus.UNSPECIFIED]:"Все", [AccountStatus.ACTIVE]:"Активные", [AccountStatus.INACTIVE]:"Неактивные"
 };
 const describeViews=(views:readonly ListView[])=>views.map(v=>v.key+": "+v.name+" · "+accountViewStatusLabels[v.status]+" · "+(v.search||"Без поиска")).join("; ")||"Нет списков";
 const sameViews=(a:readonly ListView[],b:readonly ListView[])=>a.length===b.length&&a.every((v,i)=>v.key===b[i]?.key&&v.name===b[i]?.name&&v.search===b[i]?.search&&v.status===b[i]?.status);
 const sameFields=(a:readonly FieldDefinition[],b:readonly FieldDefinition[])=>a.length===b.length&&a.every((f,i)=>f.key===b[i]?.key&&f.label===b[i]?.label&&f.kind===b[i]?.kind&&f.required===b[i]?.required&&f.textMaxLength===b[i]?.textMaxLength&&f.integerMin===b[i]?.integerMin&&f.integerMax===b[i]?.integerMax);
-const workspaceFields:ReadonlyArray<{key:Exclude<keyof Values,"accountFields"|"accountListViews">;label:string;display?:(value:string)=>string}>=[
+const workspaceFields:ReadonlyArray<{key:Exclude<keyof Values,"accountFields"|"accountListViews"|"accountSections">;label:string;display?:(value:string)=>string}>=[
   {key:"workspaceName",label:"Название"},
   {key:"formatLocale",label:"Локаль"},
   {key:"displayTimezone",label:"Часовой пояс отображения",display:timezoneLabel},
   {key:"automationHistoryView",label:"Представление журнала процессов",display:historyViewLabel},
-  {key:"accountRecordLayout",label:"Представление карточки клиента",display:value=>layoutLabel(Number(value) as AccountRecordLayout)},
   {key:"automationPaused",label:"Исполнение автоматизации",display:value=>value==="true"?"Приостановлено":"Включено"},
   {key:"processTextField",label:"Текстовое поле процесса",display:value=>value||"Выключено"},
   {key:"processTextMaxLength",label:"Максимальная длина текста",display:value=>value||"240 (по умолчанию)"},
@@ -53,14 +48,15 @@ const workspaceFields:ReadonlyArray<{key:Exclude<keyof Values,"accountFields"|"a
 function WorkspaceDiff({previous,current}:{previous:WorkspaceSettings;current:WorkspaceSettings}){
   const before=readValues(previous),after=readValues(current);
   const changed=workspaceFields.filter(field=>before[field.key]!==after[field.key]);
+  const layoutChanged=!sameSections(before.accountSections,after.accountSections);
   const schemaChanged=!sameFields(before.accountFields,after.accountFields);
   const viewsChanged=!sameViews(before.accountListViews,after.accountListViews);
   return <section aria-label="Сравнение версий настроек">
     <h4>Версия {previous.version.toString()} → текущая {current.version.toString()}</h4>
-    {changed.length===0&&!schemaChanged&&!viewsChanged?<p>Настройки совпадают.</p>:<dl>{changed.map(field=>{
+    {changed.length===0&&!schemaChanged&&!viewsChanged&&!layoutChanged?<p>Настройки совпадают.</p>:<dl>{changed.map(field=>{
       const display=field.display??((value:string)=>value);
       return <div key={field.key}><dt>{field.label}</dt><dd>{display(String(before[field.key]??""))} → {display(String(after[field.key]??""))}</dd></div>;
-    })}{viewsChanged&&<div><dt>Общие списки клиентов</dt><dd>{describeViews(before.accountListViews)} → {describeViews(after.accountListViews)}</dd></div>}{schemaChanged&&<div><dt>Схема атрибутов клиентов</dt><dd>{describeFields(before.accountFields)} → {describeFields(after.accountFields)}</dd></div>}</dl>}
+    })}{layoutChanged&&<div><dt>Представление карточки клиента</dt><dd>{describeSections(before.accountSections)} → {describeSections(after.accountSections)}</dd></div>}{viewsChanged&&<div><dt>Общие списки клиентов</dt><dd>{describeViews(before.accountListViews)} → {describeViews(after.accountListViews)}</dd></div>}{schemaChanged&&<div><dt>Схема атрибутов клиентов</dt><dd>{describeFields(before.accountFields)} → {describeFields(after.accountFields)}</dd></div>}</dl>}
     <p>Сравнение не изменяет настройки и права.</p>
   </section>;
 }
@@ -261,7 +257,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
     <p>Текущая версия: {current.version.toString()} · {original.workspaceName} · {original.formatLocale} · {homeLabels[original.homeSection]??original.homeSection} · {navigationLabels[original.navigationProfile]??original.navigationProfile}</p>
     <p>Часовой пояс отображения: {timezoneLabel(original.displayTimezone)}</p>
     <p>Представление журнала процессов: {historyViewLabel(original.automationHistoryView)}</p>
-    <p>Представление карточки клиента: {layoutLabel(original.accountRecordLayout)}</p>
+    <p>Представление карточки клиента: {describeSections(original.accountSections)}</p>
     <p>Общие списки клиентов: {describeViews(original.accountListViews)}</p>
     <p>Схема атрибутов клиентов: {describeFields(original.accountFields)}</p>
     <p>Исполнение автоматизации: {original.automationPaused?"Приостановлено":"Включено"}</p>
@@ -326,11 +322,21 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         {Object.entries(historyViewLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
       </SelectField>
       <p>При открытии автоматизации выбранный фильтр применяется к журналу. Сотрудник может изменить фильтр на экране; права доступа не меняются.</p>
-      <SelectField label="Представление карточки клиента" value={String(values.accountRecordLayout)} disabled={pending||previewBusy}
-        onChange={event=>change({accountRecordLayout:Number(event.target.value) as AccountRecordLayout})}>
-        {Object.entries(layoutLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
-      </SelectField>
-      <p>Меняется порядок связанных разделов в карточке и раскрытой записи списка. Все разрешённые данные и ссылки остаются доступны.</p>
+      <fieldset style={{minInlineSize:0}}>
+        <legend>Представление карточки клиента</legend>
+        {accountSections(values.accountSections).map((section,i,sections)=><div key={section.kind}>
+          <span>{i+1}. {accountSectionLabel(section.kind)}</span>{" "}
+          {canCollapseSection(section.kind)&&<label><input type="checkbox" checked={section.collapseWhenEmpty} disabled={pending||previewBusy}
+            onChange={event=>change({accountSections:sections.map((item,n)=>n===i?{...item,collapseWhenEmpty:event.target.checked}:item)})}/> Свернуть пустой раздел {accountSectionLabel(section.kind)}</label>}{" "}
+          <Button type="button" variant="secondary" disabled={pending||previewBusy||i===0}
+            onClick={()=>change({accountSections:sections.map((item,n)=>n===i-1?section:n===i?sections[i-1]!:item)})}>Поднять раздел {accountSectionLabel(section.kind)}</Button>
+          <Button type="button" variant="secondary" disabled={pending||previewBusy||i===sections.length-1}
+            onClick={()=>change({accountSections:sections.map((item,n)=>n===i+1?section:n===i?sections[i+1]!:item)})}>Опустить раздел {accountSectionLabel(section.kind)}</Button>
+        </div>)}
+        <Button type="button" variant="secondary" disabled={pending||previewBusy||values.accountSections.length===0}
+          onClick={()=>change({accountSections:[]})}>Стандартный порядок карточки</Button>
+        <p>Меняется порядок и начальное раскрытие пустых разделов. Все разрешённые сведения и ссылки доступны.</p>
+      </fieldset>
       <fieldset style={{minInlineSize:0}}>
         <legend>Общие сохранённые списки клиентов</legend>
         {values.accountListViews.map((v,i)=>{
@@ -422,7 +428,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         <p>Формат дат: {preview.dateFormatChanged?original.formatLocale+" → "+preview.candidate.formatLocale:"без изменений"}</p>
         <p>Часовой пояс: {preview.displayTimezoneChanged?timezoneLabel(original.displayTimezone)+" → "+timezoneLabel(preview.candidate.displayTimezone):"без изменений"}</p>
         <p>Представление журнала: {preview.automationHistoryViewChanged?historyViewLabel(original.automationHistoryView)+" → "+historyViewLabel(preview.candidate.automationHistoryView):"без изменений"}</p>
-        <p>Карточка клиента: {preview.accountRecordLayoutChanged?layoutLabel(original.accountRecordLayout)+" → "+layoutLabel(preview.candidate.accountRecordLayout):"без изменений"}</p>
+        <p>Карточка клиента: {preview.accountRecordLayoutChanged?describeSections(original.accountSections)+" → "+describeSections(preview.candidate.accountSections):"без изменений"}</p>
         <p>Общие списки клиентов: {preview.accountListViewChanged?describeViews(original.accountListViews)+" → "+describeViews(preview.candidate.accountListViews):"без изменений"}</p>
         <p>Схема атрибутов клиентов: {preview.accountFieldsChanged?"Изменена":"без изменений"}</p>
         <p>Исполнение автоматизации: {preview.automationExecutionChanged?(preview.candidate.automationPaused?"Будет приостановлено":"Будет включено"):"без изменений"}</p>

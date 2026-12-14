@@ -64,6 +64,43 @@ pub(super) struct AccountListView {
     pub status: AccountListStatus,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum AccountSectionKind {
+    Relations,
+    Work,
+    Commercial,
+    Timeline,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AccountSection {
+    pub kind: AccountSectionKind,
+    pub collapse_when_empty: bool,
+}
+
+fn validate_account_sections(sections: &[AccountSection]) -> std::result::Result<(), &'static str> {
+    if sections.is_empty() {
+        return Ok(());
+    }
+    if sections.len() != 4 {
+        return Err("ACCESS_ACCOUNT_SECTION_LAYOUT_INVALID");
+    }
+    for (i, section) in sections.iter().enumerate() {
+        if sections[..i].iter().any(|other| other.kind == section.kind)
+            || (section.collapse_when_empty
+                && !matches!(
+                    section.kind,
+                    AccountSectionKind::Relations | AccountSectionKind::Work
+                ))
+        {
+            return Err("ACCESS_ACCOUNT_SECTION_LAYOUT_INVALID");
+        }
+    }
+    Ok(())
+}
+
 fn validate_account_views(views: &[AccountListView]) -> std::result::Result<(), &'static str> {
     if views.len() > 32 {
         return Err("ACCESS_ACCOUNT_LIST_VIEW_LIMIT");
@@ -142,8 +179,12 @@ pub(super) struct Values {
     pub automation_history_view: String,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub automation_paused: i32,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub account_record_layout: i32,
+    #[serde(
+        default,
+        deserialize_with = "decode_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub account_sections: Vec<AccountSection>,
     #[serde(
         default,
         deserialize_with = "decode_list",
@@ -175,7 +216,6 @@ fn is_zero(value: &i32) -> bool {
 impl Values {
     pub(super) fn validate(&self) -> std::result::Result<(), &'static str> {
         if !matches!(self.automation_paused, 0 | 1)
-            || !matches!(self.account_record_layout, 0..=2)
             || self.workspace_name.is_empty()
             || self.workspace_name.trim() != self.workspace_name
             || self.workspace_name.chars().count() > 80
@@ -221,6 +261,7 @@ impl Values {
         {
             return Err("ACCESS_WORKSPACE_VALUES_INVALID");
         }
+        validate_account_sections(&self.account_sections)?;
         validate_account_views(&self.account_list_views)?;
         validate_account_fields(&self.account_fields)?;
         for label in [&self.process_text_field, &self.process_number_field] {
@@ -288,7 +329,7 @@ fn defaults() -> Publication {
             display_timezone: String::new(),
             automation_history_view: String::new(),
             automation_paused: 0,
-            account_record_layout: 0,
+            account_sections: Vec::new(),
             account_list_views: Vec::new(),
             account_fields: Vec::new(),
             process_text_field: String::new(),
@@ -313,7 +354,7 @@ pub(super) async fn read(
     }
     let row = bind(
         db,
-        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_views,account_fields,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version=?2) ORDER BY version DESC LIMIT 1",
+        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_sections,account_list_views,account_fields,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version=?2) ORDER BY version DESC LIMIT 1",
         &[
             JsValue::from_str(tenant),
             version.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
@@ -336,7 +377,7 @@ pub(super) async fn list(
 ) -> Result<(Vec<Publication>, Option<i64>)> {
     let rows = bind(
         db,
-        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_views,account_fields,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version<?2) ORDER BY version DESC LIMIT ?3",
+        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_sections,account_list_views,account_fields,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version<?2) ORDER BY version DESC LIMIT ?3",
         &[
             JsValue::from_str(tenant),
             before.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
@@ -477,7 +518,7 @@ pub(super) async fn receipt(
 ) -> Result<Option<Publication>> {
     bind(
         db,
-        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_views,account_fields,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=? AND idem_key=?",
+        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,automation_paused,account_sections,account_list_views,account_fields,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=? AND idem_key=?",
         &[JsValue::from_str(tenant), JsValue::from_str(key)],
     )?
     .first::<Publication>(None)
@@ -547,6 +588,8 @@ pub(super) async fn publish(
     {
         return Ok((check_receipt(prior, &digest, None)?, true));
     }
+    let account_sections = serde_json::to_string(&values.account_sections)
+        .map_err(|_| unconfirmed(ReceiptUncertainty::AdapterFailed))?;
     let account_list_views = serde_json::to_string(&values.account_list_views)
         .map_err(|_| unconfirmed(ReceiptUncertainty::AdapterFailed))?;
     let account_fields = serde_json::to_string(&values.account_fields)
@@ -554,7 +597,7 @@ pub(super) async fn publish(
     let write = bind(
         ctx.db,
         concat!(
-            "INSERT INTO crm_access_workspace_versions(tenant,version,workspace_name,format_locale,home_section,actor,request_id,idem_key,idem_digest,navigation_profile,display_timezone,automation_history_view,automation_paused,account_record_layout,account_list_views,account_fields,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length)",
+            "INSERT INTO crm_access_workspace_versions(tenant,version,workspace_name,format_locale,home_section,actor,request_id,idem_key,idem_digest,navigation_profile,display_timezone,automation_history_view,automation_paused,account_sections,account_list_views,account_fields,process_text_field,process_number_field,process_number_min,process_number_max,process_text_max_length)",
             " SELECT ?1,?2+1,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21",
             " WHERE COALESCE((SELECT MAX(version) FROM crm_access_workspace_versions WHERE tenant=?1),0)=?2",
             " AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?6 AND active=1 AND role='admin')",
@@ -574,7 +617,7 @@ pub(super) async fn publish(
             JsValue::from_str(&values.display_timezone),
             JsValue::from_str(&values.automation_history_view),
             JsValue::from_f64(f64::from(values.automation_paused)),
-            JsValue::from_f64(f64::from(values.account_record_layout)),
+            JsValue::from_str(&account_sections),
             JsValue::from_str(&account_list_views),
             JsValue::from_str(&account_fields),
             JsValue::from_str(&values.process_text_field),

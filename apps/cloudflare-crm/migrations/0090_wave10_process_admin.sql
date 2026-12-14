@@ -1373,7 +1373,7 @@ CREATE TABLE crm_access_workspace_versions (
  display_timezone TEXT NOT NULL DEFAULT '' CHECK(display_timezone IN ('','UTC','Europe/Warsaw','Europe/Minsk','Europe/London','America/New_York','America/Los_Angeles','Asia/Dubai','Asia/Singapore')),
  automation_history_view TEXT NOT NULL DEFAULT '' CHECK(automation_history_view IN ('','pending','errors','cancelled','committed','no_action','unknown_admissions','reconcile','stopped')),
  automation_paused INTEGER NOT NULL DEFAULT 0 CHECK(automation_paused IN (0,1)),
- account_record_layout INTEGER NOT NULL DEFAULT 0 CHECK(account_record_layout IN (0,1,2)),
+ account_sections TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(account_sections) AND json_type(account_sections)='array' AND json_array_length(account_sections) IN (0,4)),
  account_list_views TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(account_list_views) AND json_type(account_list_views)='array' AND json_array_length(account_list_views)<=32),
  account_fields TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(account_fields) AND json_type(account_fields)='array' AND json_array_length(account_fields)<=32),
  process_text_field TEXT NOT NULL DEFAULT '' CHECK(length(process_text_field)<=60 AND trim(process_text_field)=process_text_field),
