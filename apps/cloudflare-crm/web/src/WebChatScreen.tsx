@@ -141,8 +141,10 @@ function ThreadDetail({sourceId,threadId,entryId,admin,identity,refresh}:{source
       <p>Ответственный: {thread.assignedIdentity??"не назначен"}</p>
       <p>{thread.unread?"Есть непрочитанные сообщения":"Нет непрочитанных сообщений"}</p>
       {!thread.sourceEnabled&&<p>Приём сообщений остановлен. История сохранена.</p>}
-      <WebChatParticipantLink thread={thread} admin={admin} refresh={reload}/>
-      <WebChatCaseLink thread={thread} admin={admin} refresh={reload}/>
+      {thread.groupConversation?<p>Групповой диалог. Участники указаны в истории сообщений; персональная привязка и отправка требуют отдельного адресата.</p>:<>
+        <WebChatParticipantLink thread={thread} admin={admin} refresh={reload}/>
+        <WebChatCaseLink thread={thread} admin={admin} refresh={reload}/>
+      </>}
       <ThreadControls thread={thread} refresh={reload} admin={admin}/>
       {entryId&&<><h3>Найденное сообщение</h3><QueryNotice query={hit}/>
         {!hit.error&&!hit.busy&&!hit.stale&&hit.data?.entries.map(item=><Entry key={item.entryId} entry={item} identity={identity} admin={admin} refresh={reload}/>)}
@@ -153,7 +155,7 @@ function ThreadDetail({sourceId,threadId,entryId,admin,identity,refresh}:{source
       {!timeline.error&&!timeline.busy&&!timeline.stale&&timeline.data?.entries.filter(item=>item.entryId!==entryId).map(item=><Entry key={item.entryId} entry={item} identity={identity} admin={admin} refresh={reload}/>)}
       <Paging next={timeline.data?.pageInfo?.nextPageToken??""} busy={timeline.busy}
         onFirst={()=>setCursor("")} onNext={()=>setCursor(timeline.data?.pageInfo?.nextPageToken??"")}/>
-      <WebChatReplyComposer thread={thread} refresh={reload}/>
+      {!thread.groupConversation&&<WebChatReplyComposer thread={thread} refresh={reload}/>}
     </>}
     {!detail.busy&&!thread&&<p>Диалог недоступен по текущим правам.</p>}
   </Card>;
@@ -168,7 +170,7 @@ function ThreadList({selection,admin,identity}:{selection:WebChatSelection;admin
       <QueryNotice query={query}/>
       <ul className={styles.dialogs}>{!query.error&&!query.busy&&!query.stale&&query.data?.threads.map(item=><li key={item.threadId}>
         <a href={webChatHref({sourceId,threadId:item.threadId})} aria-current={item.threadId===threadId?"page":undefined}>
-          <strong>Посетитель {item.participantSourceId}</strong>
+          <strong>{item.groupConversation?"Групповой диалог "+item.providerThreadId:"Посетитель "+item.participantSourceId}</strong>
           <small>{handling[item.handling]??"Неизвестное состояние"} · {when(item.lastActivityUnixNanos)}{item.unread?" · Новые сообщения":""}</small>
         </a>
       </li>)}</ul>

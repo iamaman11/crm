@@ -168,6 +168,9 @@ pub(crate) async fn link_participant(
     if let Some(saved) = receipt(&db, op.actor, op.key).await? {
         return saved.check(&hash);
     }
+    if selected.group_conversation() {
+        return Err(Error::Forbidden);
+    }
     if selected.version()? != expected || selected.party_id.is_some() {
         return Err(Error::Conflict);
     }
@@ -279,7 +282,7 @@ async fn authority(
         FROM crm_web_chat_threads t JOIN crm_web_chat_sources s ON s.tenant=t.tenant AND s.source_id=t.source_id \
         JOIN crm_web_chat_reply_grants g ON g.tenant=t.tenant AND g.source_id=t.source_id AND g.employee_identity=?2 \
         JOIN crm_users u ON u.tenant_id=t.tenant AND u.email=g.employee_identity WHERE t.tenant=?1 AND t.thread_id=?3 \
-        AND t.handling='human' AND t.assigned_identity=?2 AND s.enabled=1 AND g.enabled=1 AND u.active=1 \
+        AND t.group_conversation=0 AND t.handling='human' AND t.assigned_identity=?2 AND s.enabled=1 AND g.enabled=1 AND u.active=1 \
         AND u.email NOT LIKE 'service:%' AND EXISTS(SELECT 1 FROM crm_web_chat_events e WHERE e.tenant=t.tenant AND e.thread_id=t.thread_id AND e.kind='visitor')",
         &[j(tenant),j(employee),j(thread_id)])?.first::<Authority>(None).await.map_err(|_|Error::Storage)?.ok_or(Error::Forbidden)
 }

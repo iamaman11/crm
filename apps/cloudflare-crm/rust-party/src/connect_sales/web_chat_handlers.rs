@@ -69,6 +69,7 @@ fn thread(
     let last_activity_unix_nanos = row.last_activity().map_err(error)?;
     let source_enabled = row.source_enabled();
     let unread = row.unread();
+    let group_conversation = row.group_conversation();
     Ok(wire::WebChatThread {
         thread_id: row.thread_id,
         source_id: row.source_id,
@@ -86,6 +87,7 @@ fn thread(
         contact_point_id: row.contact_point_id,
         case_id: row.case_id,
         can_queue_reply,
+        group_conversation,
         ..Default::default()
     })
 }
@@ -514,6 +516,7 @@ impl wire::WebChatService for WebChatV2Service {
                 site_origin: input.site_origin,
                 provider_thread_id: input.provider_thread_id,
                 participant_source_id: input.participant_source_id,
+                group_conversation: input.group_conversation,
                 provider_event_id: input.provider_event_id,
                 sequence: input.provider_sequence,
                 occurred_at: input.occurred_at_unix_nanos,

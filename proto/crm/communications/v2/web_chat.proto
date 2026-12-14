@@ -99,6 +99,8 @@ message ObserveWebChatEventRequest {
     WebChatObservedHandoff handoff = 10;
   }
   crm.core.v2.MutationPrecondition precondition = 11;
+  // Explicit on every observation of a group; fixed by the first event.
+  bool group_conversation = 12;
 }
 
 message ObserveWebChatEventResponse {
@@ -123,6 +125,9 @@ message WebChatThread {
   optional string contact_point_id = 14;
   bool can_queue_reply = 15;
   optional string case_id = 16;
+  // In group mode participant_source_id is the first observed participant,
+  // not a verified recipient or a Party for the whole conversation.
+  bool group_conversation = 17;
 }
 
 message GetWebChatThreadRequest {

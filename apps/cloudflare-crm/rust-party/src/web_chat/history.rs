@@ -26,6 +26,9 @@ pub(crate) async fn set_case_link(
     if let Some(saved) = receipt(&db, op.actor, op.key).await? {
         return saved.check(&hash);
     }
+    if selected.group_conversation() {
+        return Err(Error::Forbidden);
+    }
     if selected.version()? != expected || selected.case_id.as_deref() == case_id {
         return Err(Error::Conflict);
     }

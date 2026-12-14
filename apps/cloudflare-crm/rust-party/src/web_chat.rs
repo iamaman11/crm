@@ -279,6 +279,7 @@ pub(super) struct Thread {
     pub site_origin: String,
     pub provider_thread_id: String,
     pub participant_source_id: String,
+    group_conversation: i64,
     pub handling: String,
     pub assigned_identity: Option<String>,
     pub party_id: Option<String>,
@@ -305,11 +306,14 @@ impl Thread {
     pub fn source_enabled(&self) -> bool {
         self.source_enabled == 1
     }
+    pub fn group_conversation(&self) -> bool {
+        self.group_conversation == 1
+    }
     pub fn unread(&self) -> bool {
         self.unread == 1
     }
 }
-const THREAD_COLUMNS: &str = "t.thread_id,t.source_id,s.site_origin,t.provider_thread_id,t.participant_source_id,\
+const THREAD_COLUMNS: &str = "t.thread_id,t.source_id,s.site_origin,t.provider_thread_id,t.participant_source_id,t.group_conversation,\
     t.handling,t.assigned_identity,l.party_id,l.contact_point_id,c.case_id,CAST(t.version AS TEXT) version,CAST(t.latest_provider_sequence AS TEXT) latest_provider_sequence,\
     CAST(t.last_activity AS TEXT) last_activity,s.enabled source_enabled,\
     CAST(EXISTS(SELECT 1 FROM crm_web_chat_events e WHERE e.tenant=t.tenant AND e.thread_id=t.thread_id \
@@ -318,7 +322,7 @@ const THREAD_COLUMNS: &str = "t.thread_id,t.source_id,s.site_origin,t.provider_t
 const THREAD_FROM: &str = "FROM crm_web_chat_threads t JOIN crm_web_chat_sources s \
     ON s.tenant=t.tenant AND s.source_id=t.source_id JOIN crm_web_chat_source_readers a \
     ON a.tenant=t.tenant AND a.source_id=t.source_id AND a.identity=?2 \
-    LEFT JOIN crm_web_chat_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
+    LEFT JOIN crm_web_chat_participant_links l ON t.group_conversation=0 AND l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
     LEFT JOIN crm_web_chat_current_case_links c ON c.tenant=t.tenant AND c.thread_id=t.thread_id \
     AND c.party_id=l.party_id AND EXISTS(SELECT 1 FROM crm_support_cases sc WHERE sc.tenant=c.tenant AND sc.id=c.case_id AND sc.party_id=c.party_id)";
 async fn thread(db: &D1Database, actor: &Actor, key: &str) -> Result<Option<Thread>> {
@@ -410,6 +414,7 @@ pub(super) struct Observation {
     pub site_origin: String,
     pub provider_thread_id: String,
     pub participant_source_id: String,
+    pub group_conversation: bool,
     pub provider_event_id: String,
     pub sequence: i64,
     pub occurred_at: i64,
@@ -537,22 +542,25 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, input: Observation) ->
         "web-chat-entry",
         &[&op.actor.tenant, &input.source_id, &input.provider_event_id],
     );
-    let payload = telegram_messages::web_chat_digest(
-        env,
-        &op.actor.tenant,
-        &input.source_id,
-        &[
-            &input.provider_thread_id,
-            &input.participant_source_id,
-            &input.provider_event_id,
-            &input.sequence.to_string(),
-            &input.occurred_at.to_string(),
-            kind,
-            message.unwrap_or_default(),
-            body.unwrap_or_default(),
-            attachment_json.as_deref().unwrap_or("unobserved"),
-        ],
-    )
+    let sequence = input.sequence.to_string();
+    let occurred_at = input.occurred_at.to_string();
+    let mut fields = vec![
+        input.provider_thread_id.as_str(),
+        input.participant_source_id.as_str(),
+        input.provider_event_id.as_str(),
+        sequence.as_str(),
+        occurred_at.as_str(),
+        kind,
+        message.unwrap_or_default(),
+        body.unwrap_or_default(),
+        attachment_json.as_deref().unwrap_or("unobserved"),
+    ];
+    // Preserve the exact digest of existing direct observations.
+    if input.group_conversation {
+        fields.push("group-conversation");
+    }
+    let payload =
+        telegram_messages::web_chat_digest(env, &op.actor.tenant, &input.source_id, &fields)
     .await
     .map_err(|_| Error::Storage)?;
     let command = digest(&[
@@ -569,9 +577,11 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, input: Observation) ->
     }
     let previous = thread(&db, op.actor, &thread_id).await?;
     if previous.as_ref().map(Thread::version).transpose()? != input.expected
-        || previous
-            .as_ref()
-            .is_some_and(|t| t.participant_source_id != input.participant_source_id)
+        || previous.as_ref().is_some_and(|t| {
+            t.group_conversation() != input.group_conversation
+                || (!input.group_conversation
+                    && t.participant_source_id != input.participant_source_id)
+        })
     {
         return Err(Error::Conflict);
     }
@@ -599,9 +609,9 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, input: Observation) ->
         &db,
         "INSERT INTO crm_web_chat_events(tenant,source_id,thread_id,provider_thread_id,participant_source_id,entry_id,\
          provider_event_id,provider_sequence,occurred_at,source_version,base_version,kind,provider_message_id,\
-         body_ciphertext,nonce,key_version,attachments_json,payload_digest,actor_identity,request_id,idem_key,command_digest) \
+         body_ciphertext,nonce,key_version,attachments_json,payload_digest,actor_identity,request_id,idem_key,command_digest,group_conversation) \
          VALUES(?1,?2,?3,?4,?5,?6,?7,CAST(?8 AS INTEGER),CAST(?9 AS INTEGER),CAST(?10 AS INTEGER),\
-         CAST(?11 AS INTEGER),?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22) ON CONFLICT DO NOTHING",
+         CAST(?11 AS INTEGER),?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,CAST(?23 AS INTEGER)) ON CONFLICT DO NOTHING",
         &[
             j(&op.actor.tenant),
             j(&input.source_id),
@@ -625,6 +635,7 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, input: Observation) ->
             j(op.request_id),
             j(op.key),
             j(&command),
+            number(i64::from(input.group_conversation)),
         ],
     )?;
     match commit(&db, op, &command, stmt).await {

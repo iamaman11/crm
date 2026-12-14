@@ -481,6 +481,52 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.equal(byParty.body.entries.filter(entry=>entry.target.case==="webChatThreadId").length,1);
   assert.deepEqual(await snapshot(),beforeHistory);
   console.log(JSON.stringify({event:"crm.native-web-chat-history",result:"PASS",chronological:true,reply_exact_target:true,case_link:true,case_owner_unchanged:true,scoped_cursor:true,physical_provider:false}));
+  // P379: a signed group observation keeps the original thread identity,
+  // even when different visitors send identical content. It must not
+  // inherit the individual Party link or private reply authority.
+  const groupSource="w10-p379-web-group";
+  await fixtureRpc(dispatch,rpc.registerWebChatSource,admin,{...register,sourceId:groupSource,label:"P379 group fixture",precondition:{idempotencyKey:randomUUID()}});
+  const groupFirst={...first,sourceId:groupSource,groupConversation:true,providerThreadId:"group-1",
+    providerEventId:"group-event-1",event:message("group-message-1",O.VISITOR,"Same group display text"),
+    precondition:{idempotencyKey:randomUUID()}};
+  const groupCreated=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,groupFirst);
+  const groupId=groupCreated.body.threadId;
+  const groupSecond={...groupFirst,participantSourceId:"visitor-2",providerEventId:"group-event-2",providerSequence:2n,
+    event:message("group-message-2",O.VISITOR,"Same group display text"),precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}};
+  const groupSaved=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,groupSecond);
+  assert.equal(groupSaved.body.threadId,groupId);
+  assert.equal(groupSaved.body.receipt?.resourceVersion,2n);
+  assert.equal((await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,groupSecond)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,{...groupSecond,groupConversation:false})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,{...groupSecond,groupConversation:false,
+    providerEventId:"group-mode-conflict",providerSequence:3n,event:message("mode-conflict",O.VISITOR,"Rejected mode"),
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}})).status,409);
+  const otherGroup=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,{...groupFirst,providerThreadId:"group-2",
+    providerEventId:"group-other-event",precondition:{idempotencyKey:randomUUID()}});
+  assert.notEqual(otherGroup.body.threadId,groupId);
+  const groupPage=(await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId:groupId,page:{pageSize:1}})).body;
+  assert.ok(groupPage.pageInfo?.nextPageToken);
+  const groupTail=(await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId:groupId,page:{pageSize:1,pageToken:groupPage.pageInfo.nextPageToken}})).body;
+  assert.deepEqual([...groupPage.entries,...groupTail.entries].map(entry=>entry.observedParticipantSourceId),["visitor-1","visitor-2"]);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.listWebChatTimeline,admin,{threadId:groupId,page:{pageSize:2}})).body.entries,[...groupPage.entries,...groupTail.entries]);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listWebChatTimeline,tenantB,{threadId:groupId})).status,404);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId:otherGroup.body.threadId,entryId:groupTail.entries[0]!.entryId})).body.entries,[]);
+  const groupHandoff={...groupSecond,providerEventId:"group-handoff",providerSequence:3n,
+    event:{case:"handoff" as const,value:{}},precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}};
+  await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,groupHandoff);
+  await fixtureRpc(dispatch,rpc.setWebChatReplyGrant,admin,{...grant,sourceId:groupSource,precondition:{idempotencyKey:randomUUID()}});
+  await fixtureRpc(dispatch,rpc.assignWebChatThread,admin,{threadId:groupId,employeeIdentity,precondition:{idempotencyKey:randomUUID(),expectedVersion:3n}});
+  const groupThread=(await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId:groupId})).body.thread;
+  assert.equal(groupThread?.groupConversation,true);
+  assert.equal(groupThread?.version,4n);
+  assert.equal(groupThread?.partyId,undefined);
+  assert.equal(groupThread?.canQueueReply,false);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueWebChatReply,viewer,{...createReply("w10-p379-group-denied",4n),threadId:groupId})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.linkWebChatParticipant,admin,{...link,threadId:groupId,precondition:{idempotencyKey:randomUUID(),expectedVersion:4n}})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.setWebChatCaseLink,admin,{threadId:groupId,target:{case:"caseId",value:caseId},precondition:{idempotencyKey:randomUUID(),expectedVersion:4n}})).status,403);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_web_chat_events WHERE tenant=? AND thread_id=?","tenant-a",groupId),[{n:3}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_web_chat_replies WHERE tenant=? AND thread_id=?","tenant-a",groupId),[{n:0}]);
+  console.log(JSON.stringify({event:"crm.wave10.p379-web-chat-group",result:"PASS",same_thread:true,distinct_participants:true,immutable_mode:true,scoped_history:true,individual_link_reply_denied:true,physical_provider:false}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.native-web-chat-ingress",result:"PASS",signed_site:true,encrypted_transcript:true,dedup:true,out_of_order:true,handoff:true,assignment:true,read:true,common_inbox:true,search:true,rollback:true,source_revoke:true,physical_provider:false}));
 }
