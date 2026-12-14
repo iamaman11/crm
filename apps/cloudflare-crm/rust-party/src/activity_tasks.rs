@@ -188,6 +188,41 @@ pub(super) async fn stored(db: &D1Database, tenant: &str, id: &str) -> Result<Op
     .map(|r| decode(&r.state))
     .transpose()
 }
+// Completion clears the active reminder. Read its last original open
+// version from immutable Task receipts, without introducing another store.
+pub(super) async fn last_completed_reminder(
+    db: &D1Database,
+    tenant: &str,
+    task: &Task,
+) -> Result<Option<i64>> {
+    if task.status() != TaskStatus::Completed {
+        return Ok(None);
+    }
+    let previous = bind(
+        db,
+        "SELECT state FROM crm_activity_task_receipts WHERE tenant = ? AND json_extract(state,'$.task_id') = ? AND json_extract(state,'$.status') = 'open' AND CAST(json_extract(state,'$.version') AS INTEGER) < CAST(? AS INTEGER) ORDER BY CAST(json_extract(state,'$.version') AS INTEGER) DESC LIMIT 1",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(task.task_id().as_str()),
+            JsValue::from_str(&task.version().to_string()),
+        ],
+    )?
+    .first::<Row>(None)
+    .await?;
+    let Some(previous) = previous else {
+        return Ok(None);
+    };
+    let previous = decode(&previous.state)?;
+    if previous.task_id() != task.task_id()
+        || previous.status() != TaskStatus::Open
+        || previous.version() >= task.version()
+    {
+        return Err(worker::Error::RustError(
+            "ACTIVITIES_TASK_REMINDER_HISTORY_INVALID".to_owned(),
+        ));
+    }
+    Ok(previous.reminder_at_unix_nanos())
+}
 async fn account_exists(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
     Ok(bind(
         db,
@@ -1291,6 +1326,7 @@ pub(super) struct TaskListFilters<'a> {
     pub(super) deal_id: Option<&'a str>,
     pub(super) search: &'a str,
     pub(super) overdue_only: bool,
+    pub(super) reminder_due_only: bool,
     pub(super) due_from: Option<i64>,
     pub(super) due_before: Option<i64>,
     pub(super) sort_by_due: bool,
@@ -1312,6 +1348,7 @@ pub(super) async fn list_page_typed(
         deal_id,
         search,
         overdue_only,
+        reminder_due_only,
         due_from,
         due_before,
         sort_by_due,
@@ -1383,6 +1420,12 @@ pub(super) async fn list_page_typed(
     if overdue_only {
         query.push_str(
             " AND json_extract(state,'$.status')='open' AND json_extract(state,'$.due_at_unix_nanos') IS NOT NULL AND CAST(json_extract(state,'$.due_at_unix_nanos') AS INTEGER) < CAST(? AS INTEGER)",
+        );
+        params.push(JsValue::from_str(&now_nanos().to_string()));
+    }
+    if reminder_due_only {
+        query.push_str(
+            " AND json_extract(state,'$.status')='open' AND json_extract(state,'$.reminder_at_unix_nanos') IS NOT NULL AND CAST(json_extract(state,'$.reminder_at_unix_nanos') AS INTEGER) <= CAST(? AS INTEGER)",
         );
         params.push(JsValue::from_str(&now_nanos().to_string()));
     }

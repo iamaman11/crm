@@ -336,6 +336,45 @@ export async function verifyCustomerSuccess({
   })).body.snapshots.some(snapshot => snapshot.snapshotId === snapshotId), true);
   assert.equal((await fixtureRpcError(dispatch, cs.getHealthSnapshot, tenantB, { snapshotId })).status, 404);
 
+  const portfolioEnd = BigInt(Math.floor(Date.now() / 1000) - 60);
+  const portfolioInput = {
+    periodStart: { seconds: portfolioEnd - 30n * 86400n, nanos: 0 },
+    periodEndExclusive: { seconds: portfolioEnd, nanos: 0 },
+  };
+  const portfolioAudit = await count(sql, "SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+  const portfolioAdmin = (await fixtureRpc(dispatch, cs.getRetentionPortfolio, admin, portfolioInput)).body;
+  const portfolioViewer = (await fixtureRpc(dispatch, cs.getRetentionPortfolio, viewer, portfolioInput)).body;
+  assert.equal(portfolioAdmin.formulaVersion, "subscription-retention-v1");
+  assert.equal(portfolioAdmin.accountLimit, 1000);
+  assert.ok(portfolioAdmin.sources.length <= portfolioAdmin.accountLimit);
+  const accountIds: string[] = [];
+  let accountCursor = "";
+  do {
+    const page = (await fixtureRpc(dispatch, AccountService.method.listAccounts, viewer, {
+      page: { pageSize: 100, pageToken: accountCursor },
+    })).body;
+    accountIds.push(...page.accounts.map(account => account.accountId));
+    accountCursor = page.pageInfo?.nextPageToken ?? "";
+  } while (accountCursor && accountIds.length < portfolioAdmin.accountLimit);
+  assert.deepEqual(portfolioAdmin.sources.map(source => source.accountId), accountIds);
+  assert.equal(portfolioAdmin.accountScopeComplete, !accountCursor);
+  assert.deepEqual(portfolioViewer.sources, portfolioAdmin.sources);
+  assert.equal(portfolioViewer.confirmedRenewals, portfolioAdmin.confirmedRenewals);
+  assert.equal(portfolioViewer.confirmedTerminations, portfolioAdmin.confirmedTerminations);
+  assert.equal(portfolioViewer.knownOutcomeRetentionPercent, portfolioAdmin.knownOutcomeRetentionPercent);
+  if (portfolioAdmin.accountScopeComplete) {
+    assert.equal(portfolioAdmin.sources.find(source => source.accountId === customerSuccessAccountId)?.snapshotId, snapshotId);
+  }
+  assert.equal(portfolioAdmin.confirmedRenewals, portfolioAdmin.sources.filter(source => source.complete).reduce((sum, source) => sum + source.confirmedRenewals, 0n));
+  assert.equal(portfolioAdmin.confirmedTerminations, portfolioAdmin.sources.filter(source => source.complete).reduce((sum, source) => sum + source.confirmedTerminations, 0n));
+  const foreignPortfolio = (await fixtureRpc(dispatch, cs.getRetentionPortfolio, tenantB, portfolioInput)).body;
+  assert.equal(foreignPortfolio.sources.some(source => source.accountId === customerSuccessAccountId), false);
+  assert.equal((await fixtureRpcError(dispatch, cs.getRetentionPortfolio, admin, {
+    ...portfolioInput, periodStart: portfolioInput.periodEndExclusive,
+  })).status, 400);
+  assert.equal(await count(sql, "SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"), portfolioAudit);
+  if (!portfolioAdmin.complete) assert.equal(portfolioAdmin.knownOutcomeRetentionPercent, undefined);
+
   const readiness = await fixtureRpc(dispatch, cs.getRenewalReadiness, viewer, { planId });
   assert.ok([
     RenewalReadinessStatus.READY,

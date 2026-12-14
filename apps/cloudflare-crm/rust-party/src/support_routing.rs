@@ -435,7 +435,7 @@ pub(super) async fn list_skills(
     include_inactive: bool,
 ) -> Result<(Vec<Skill>, Option<String>)> {
     let mut rows = bind(db,
-        "SELECT skill_id,name,description,active,version,occurred_at AS updated_at FROM crm_support_skills_current WHERE tenant=? AND skill_id>? AND (?=1 OR active=1) ORDER BY skill_id LIMIT ?",
+        "SELECT skill_id,name,description,active,version,occurred_at AS updated_at FROM crm_support_skills_current WHERE tenant=? AND skill_id>? AND (CAST(? AS INTEGER)=1 OR active=1) ORDER BY skill_id LIMIT ?",
         &[text(tenant),text(cursor),number(if include_inactive { 1 } else { 0 }),number((size+1) as i64)])?
         .all().await?.results::<SkillRow>()?;
     let next = if rows.len() > size {
@@ -543,7 +543,7 @@ pub(super) async fn list_profiles(
     include_inactive: bool,
 ) -> Result<(Vec<MemberProfile>, Option<String>)> {
     let mut rows = bind(db,
-        "SELECT member_email,skill_assignments_json,max_open_cases,active,version,occurred_at AS updated_at FROM crm_support_member_routing_profiles_current WHERE tenant=? AND member_email>? AND (?=1 OR active=1) ORDER BY member_email LIMIT ?",
+        "SELECT member_email,skill_assignments_json,max_open_cases,active,version,occurred_at AS updated_at FROM crm_support_member_routing_profiles_current WHERE tenant=? AND member_email>? AND (CAST(? AS INTEGER)=1 OR active=1) ORDER BY member_email LIMIT ?",
         &[text(tenant),text(cursor),number(if include_inactive { 1 } else { 0 }),number((size+1) as i64)])?
         .all().await?.results::<ProfileRow>()?;
     let next = if rows.len() > size {

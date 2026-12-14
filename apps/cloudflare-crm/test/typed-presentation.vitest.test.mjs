@@ -1,10 +1,11 @@
 import {test} from "vitest";
-import {SalesQuotaCadence,SalesScorecardAxis} from "@ultimate-crm/client/cloudflare";
+import {CasePriority,CaseStatus,SalesQuotaCadence,SalesScorecardAxis} from "@ultimate-crm/client/cloudflare";
 import assert from "node:assert/strict";
-import {currencyCatalog,minorUnits,decimalUnits,basisPoints,weightedMoneyText} from "../web/src/money.ts";
+import {currencyCatalog,minorUnits,decimalUnits,basisPoints,weightedMoneyText,moneyText,percentText} from "../web/src/money.ts";
+import {dateText,calendarDateText,numberText,exactDecimalText} from "../web/src/localeText.ts";
 import {inputDate,parseDate} from "../web/src/calendarInput.ts";
 import {panelFailureCode} from "../rust-party/test/ui-diagnostics.mts";
-import {parseRoute,serviceHref} from "../web/src/routes.ts";
+import {serviceHref,emptyServiceFilters} from "../web/src/routes.ts";
 
 const currencies=currencyCatalog([
   {currencyCode:"USD",minorUnitExponent:2},
@@ -110,7 +111,7 @@ test("calendar input preserves date-only wire values and delegates civil validit
 test("currency precision is an explicit server projection, never an Intl fallback",()=>{
   assert.equal(minorUnits("1.2345","CLF",currencies),12345n);
   assert.equal(decimalUnits(12345n,"CLF",currencies),"1.2345");
-  assert.equal(weightedMoneyText("90071992547409930000","USD",currencies),"90071992547409.930000 USD");
+  assert.equal(weightedMoneyText("90071992547409930000","USD",currencies,"en-US"),"90071992547409.930000 USD");
   assert.throws(()=>minorUnits("1.00","ZZZ",currencies),/Неизвестная точность/);
   assert.throws(()=>decimalUnits(1n,"EUR",currencies),/Неизвестная точность/);
   assert.throws(()=>currencyCatalog([]),/не получен/);
@@ -135,16 +136,52 @@ test("Service Cases routes preserve focused case and Party/Account scope",()=>{
   const route=hash=>parseRoute(hash,[1,2]);
   const caseId="case-123",partyId="party-123",accountId="account-123";
   assert.equal(serviceHref(),"#service");
-  assert.deepEqual(route(serviceHref()),{kind:"section",screen:"service",partyId:"",accountId:""});
+  assert.deepEqual(route(serviceHref()),{kind:"section",screen:"service",partyId:"",accountId:"",serviceFilters:emptyServiceFilters});
   assert.equal(serviceHref({caseId}),"#service?caseId="+caseId);
   assert.deepEqual(route(serviceHref({caseId})),
-    {kind:"section",screen:"service",partyId:"",accountId:"",caseId});
+    {kind:"section",screen:"service",partyId:"",accountId:"",caseId,serviceFilters:emptyServiceFilters});
   assert.equal(serviceHref({partyId,accountId}),"#service?partyId="+partyId+"&accountId="+accountId);
   assert.deepEqual(route(serviceHref({partyId,accountId})),
-    {kind:"section",screen:"service",partyId,accountId});
+    {kind:"section",screen:"service",partyId,accountId,serviceFilters:emptyServiceFilters});
+  const filters={queueId:"queue-1",status:String(CaseStatus.OPEN),priority:String(CasePriority.HIGH),
+    teamId:"team-1",assigneeIdentity:"user+support@example.test",cursor:"case-page-25"};
+  const selected={caseId,partyId,accountId,...filters};
+  const hash=serviceHref(selected);
+  assert.deepEqual(route(hash),{kind:"section",screen:"service",caseId,partyId,accountId,serviceFilters:filters});
+  assert.equal(serviceHref({...selected,caseId:""}),serviceHref({partyId,accountId,...filters}));
   for(const invalid of [
     "#service?caseId=", "#service?caseId=a&caseId=b", "#service?partyId=a&partyId=b",
     "#service?accountId=a&accountId=b", "#service?caseId=a%2Fb", "#service?unknown=1",
-    "#parties?caseId=case-123",
+    "#parties?caseId=case-123",hash+"&cursor=other",hash+"&queueId=other",hash+"&teamId=other",
+    "#service?status=0","#service?status=01","#service?priority=99","#service?priority=1.0",
+    "#service?cursor=","#service?cursor=bad%2Fid","#service?teamId=bad%00id",
+    "#service?queueId="+("a".repeat(129)),"#service?assigneeIdentity="+("a".repeat(255)),
+    "#service?assigneeIdentity=%20user%40example.test",
   ]) assert.equal(route(invalid).kind,"not-found",invalid);
+});
+
+
+test("locale display never rounds or changes the original money, date or percent",()=>{
+  const units=9007199254740993n,value={minorUnits:units,currencyCode:"USD"};
+  const instant={seconds:1779193800n,nanos:123456789};
+  assert.equal(moneyText(value,currencies,"en-US"),"90071992547409.93 USD");
+  assert.equal(moneyText(value,currencies,"pl-PL"),"90071992547409,93 USD");
+  assert.equal(moneyText({minorUnits:-1n,currencyCode:"USD"},currencies,"pl-PL"),"-0,01 USD");
+  assert.equal(moneyText({minorUnits:123n,currencyCode:"JPY"},currencies,"pl-PL"),"123 JPY");
+  assert.equal(weightedMoneyText("90071992547409930000","USD",currencies,"pl-PL"),"90071992547409,930000 USD");
+  assert.equal(percentText(3745,"pl-PL"),"37,45");
+  assert.equal(percentText(-5,"pl-PL"),"-0,05");
+  assert.notEqual(numberText(1234567n,"en-US"),numberText(1234567n,"pl-PL"));
+  assert.equal(exactDecimalText("123.45","ar-EG"),"١٢٣٫٤٥");
+  assert.equal(exactDecimalText("0."+"0".repeat(254)+"1","pl-PL"),"0,"+"0".repeat(254)+"1");
+  assert.notEqual(dateText(instant,"en-US","UTC"),dateText(instant,"pl-PL","UTC"));
+  assert.equal(dateText(undefined,"pl-PL"),"—");
+  const civil={year:2030,month:5,day:21};
+  assert.equal(calendarDateText(civil,"en-US"),"5/21/2030");
+  assert.equal(calendarDateText(civil,"pl-PL"),"21.05.2030");
+  assert.equal(inputDate(civil),"2030-05-21");
+  assert.equal(decimalUnits(units,"USD",currencies),"90071992547409.93");
+  assert.equal(minorUnits(decimalUnits(units,"USD",currencies),"USD",currencies),units);
+  assert.deepEqual(value,{minorUnits:units,currencyCode:"USD"});
+  assert.deepEqual(instant,{seconds:1779193800n,nanos:123456789});
 });

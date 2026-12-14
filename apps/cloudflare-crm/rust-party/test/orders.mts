@@ -12,7 +12,7 @@ type Fixture={
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
   admin:string;viewer:string;tenantB:string;accountId:string;
   acceptedQuoteId:string;draftQuoteId:string;approvedUnacceptedQuoteId:string;cancellationQuoteId:string;browserQuoteId:string;buyerGrantId:string;
-  base:string;sourceSha:string;
+  base:string;sourceSha:string;economicsEurQuoteId:string;
 };
 const key=()=>({idempotencyKey:"orders-"+randomUUID()});
 const pre=(version:bigint)=>({...key(),expectedVersion:version});
@@ -435,6 +435,74 @@ export async function verifyOrders(f:Fixture){
   assert.equal((await fixtureRpc(dispatch,rpc.getOrderReturnIntent,viewer,{intentId:financialRefundIntentId})).body.intent?.reconciledAmount?.minorUnits,0n,
     "A payment/refund intent does not mutate settlement evidence or refund accounting");
 
+  // Economics is current owner evidence, not a financial ledger. Independently
+  // reconcile the per-currency cohort and pin the next-page source fingerprint.
+  const eurOrderId="economics-eur-order-"+randomUUID();
+  const eurOrder=(await fixtureRpc(dispatch,rpc.createOrder,admin,{
+    orderId:eurOrderId,quoteId:f.economicsEurQuoteId,acceptedRevision:1n,precondition:key()
+  })).body.order;
+  assert.equal(eurOrder?.accountId,intentOrder.accountId);
+  assert.equal(eurOrder?.quoteCalculation?.currencyCode,"EUR");
+  const economicsFilter={startUnixNanos:0n,endExclusiveUnixNanos:9223372036854775807n};
+  const economicsRequest={accountId:intentOrder.accountId,page:{pageSize:100},economics:economicsFilter};
+  const economicsAudit=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;
+  const economics=(await fixtureRpc(dispatch,rpc.listOrders,viewer,economicsRequest)).body.economics!;
+  const econAdmin=(await fixtureRpc(dispatch,rpc.listOrders,admin,economicsRequest)).body.economics!;
+  assert.deepEqual({...economics,readCompletedAtUnixNanos:0n},{...econAdmin,readCompletedAtUnixNanos:0n});
+  const economicOrder=economics.rows.find(row=>row.orderId===orderId)!;
+  assert.equal(economicOrder.orderVersion,intentOrder.version);
+  assert.equal(economicOrder.amounts?.activeOrderValueMinorUnits,intentOrder.quoteCalculation?.netAmount?.minorUnits.toString());
+  assert.equal(economicOrder.amounts?.discountMinorUnits,intentOrder.quoteCalculation?.discountAmount?.minorUnits.toString());
+  assert.equal(economicOrder.amounts?.confirmedReceiptMinorUnits,undefined);
+  assert.equal(economicOrder.amounts?.confirmedRefundMinorUnits,undefined);
+  assert.equal(economicOrder.amounts?.recognizedRevenueMinorUnits,undefined);
+  assert.ok(economicOrder.financialSources.some(row=>row.resourceId===financialId));
+  assert.ok(economicOrder.returnSources.some(row=>row.resourceId===financialRefundIntentId));
+  const eur=economics.currencies.find(row=>row.currencyCode==="EUR");
+  assert.ok(eur);
+  assert.ok(economics.currencies.some(row=>row.currencyCode==="USD"));
+  assert.equal(eur.orderCount,1n);
+  assert.equal(eur.activeOrderValueMinorUnits,"1800");
+  assert.equal(eur.discountMinorUnits,"200");
+  assert.equal(eur.knownCostMinorUnits,"800");
+  assert.equal(eur.knownMarginMinorUnits,"1000");
+  assert.equal(eur.unknownCostOrderCount,0n);
+  assert.equal(eur.confirmedReceiptMinorUnits,undefined);
+  assert.equal(eur.recognizedRevenueMinorUnits,undefined);
+  const eurSource=economics.rows.find(row=>row.orderId===eurOrderId);
+  assert.equal(eurSource?.quoteId,f.economicsEurQuoteId);
+  assert.equal(eurSource?.quoteRevision,1n);
+  assert.equal(eurSource?.orderVersion,1n);
+  assert.equal(eurSource?.amounts?.recordedReceiptMinorUnits,"0");
+  assert.equal(eurSource?.amounts?.confirmedReceiptMinorUnits,undefined);
+  for(const currency of economics.currencies){
+    const same=economics.rows.filter(row=>row.amounts?.currencyCode===currency.currencyCode);
+    assert.equal(BigInt(currency.activeOrderValueMinorUnits),same.reduce((sum,row)=>sum+BigInt(row.amounts!.activeOrderValueMinorUnits),0n));
+    assert.equal(BigInt(currency.cancelledOrderValueMinorUnits),same.reduce((sum,row)=>sum+BigInt(row.amounts!.cancelledOrderValueMinorUnits),0n));
+  }
+  const firstEconomics=(await fixtureRpc(dispatch,rpc.listOrders,viewer,{...economicsRequest,page:{pageSize:1}})).body;
+  if(firstEconomics.pageInfo?.nextPageToken){
+    const nextEconomics=(await fixtureRpc(dispatch,rpc.listOrders,viewer,{...economicsRequest,page:{pageSize:1,pageToken:firstEconomics.pageInfo.nextPageToken},economics:{...economicsFilter,sourceFingerprint:firstEconomics.economics!.sourceFingerprint}})).body.economics!;
+    assert.notEqual(nextEconomics.rows[0]?.orderId,firstEconomics.economics?.rows[0]?.orderId);
+    assert.deepEqual(nextEconomics.currencies,economics.currencies);
+    assert.equal((await fixtureRpcError(dispatch,rpc.listOrders,viewer,{...economicsRequest,page:{pageSize:1,pageToken:firstEconomics.pageInfo.nextPageToken},economics:{...economicsFilter,sourceFingerprint:"0".repeat(64)}})).status,409);
+  }
+  const economicsExportRequest={accountId:intentOrder.accountId,economics:{...economicsFilter,sourceFingerprint:economics.sourceFingerprint}};
+  const economicsExport=(await fixtureRpc(dispatch,rpc.exportOrderEconomics,admin,economicsExportRequest)).body;
+  assert.equal(economicsExport.sourceFingerprint,economics.sourceFingerprint);
+  assert.equal(economicsExport.csvSha256Hex,(await import("node:crypto")).createHash("sha256").update(economicsExport.csv).digest("hex"));
+  const economicsCsv=Buffer.from(economicsExport.csv).toString("utf8");
+  assert.ok(economicsCsv.includes("order,"+orderId+",confirmed_receipt_minor_units,unknown"));
+  assert.ok(economicsCsv.includes("order,"+eurOrderId+",confirmed_receipt_minor_units,unknown"));
+  assert.ok(economicsCsv.includes("financial_source,"+financialId+",order_id,"+orderId));
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.exportOrderEconomics,admin,economicsExportRequest)).body,economicsExport);
+  assert.equal((await fixtureRpcError(dispatch,rpc.exportOrderEconomics,viewer,economicsExportRequest)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.exportOrderEconomics,tenantB,economicsExportRequest)).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.exportOrderEconomics,admin,{...economicsExportRequest,economics:economicsFilter})).status,400);
+  assert.equal((await fixtureRpc(dispatch,rpc.listOrders,tenantB,economicsRequest)).body.economics?.rows.length,0);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,economicsAudit);
+  console.log(JSON.stringify({event:"crm.orders.economics",result:"PASS",exact_currency:true,independent_eur_usd:true,unknown_payment:true,viewer:true,tenant_ab:true,read_only:true}));
+
   const longFinancialId="financial-history-"+randomUUID();
   const longRequest={...financialRequest,reconciliationId:longFinancialId,
     invoiceReference:"INV-HISTORY-"+randomUUID(),precondition:key()};
@@ -847,6 +915,34 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
     await page.getByText(/^Quote fixture · 1 · 0\.04 USD\s*· Catalog /).waitFor();
     assert.equal(await page.getByText("Итого: 14 USD",{exact:true}).count(),0);
   };
+  const assertEconomics=async(page:import("playwright").Page,admin:boolean)=>{
+    const start=page.getByLabel("Начало периода экономики UTC",{exact:true});
+    const end=page.getByLabel("Конец периода экономики (не включительно) UTC",{exact:true});
+    const year=new Date().getUTCFullYear();
+    await start.fill(year+"-01-01");
+    await end.fill((year+1)+"-01-01");
+    const compare=page.getByRole("checkbox",{name:"Сравнить с предшествующим периодом той же длительности"});
+    await compare.check();
+    await page.getByRole("button",{name:"Рассчитать экономику",exact:true}).click();
+    await page.getByRole("heading",{name:"Выбранный период",exact:true}).waitFor();
+    const bookmark=await page.getByRole("link",{name:"Постоянная ссылка на фильтр экономики",exact:true}).getAttribute("href");
+    assert.ok(bookmark?.includes("economics=1")&&bookmark.includes("compare=1"));
+    await page.getByRole("heading",{name:"Изменения относительно предшествующего периода",exact:true}).waitFor();
+    await page.getByRole("link",{name:orderId,exact:true}).waitFor();
+    await page.getByText("Неизвестно / Неизвестно / Неизвестно",{exact:true}).first().waitFor();
+    const exportButton=page.getByRole("button",{name:"Скачать экономику CSV",exact:true});
+    if(admin){
+      await exportButton.waitFor();
+      const pending=page.waitForResponse(r=>r.url().endsWith("/crm.orders.v2.OrderService/ExportOrderEconomics")&&r.request().method()==="POST");
+      await exportButton.click();
+      const response=await pending;
+      assert.equal(response.status(),200);
+      assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+      await page.getByText(/^CSV: .* SHA-256/).waitFor();
+    }else{
+      assert.equal(await exportButton.count(),0);
+    }
+  };
   try{
     const adminContext=await browser.newContext({
       extraHTTPHeaders:{"cf-access-jwt-assertion":f.admin},timezoneId:"UTC"
@@ -874,6 +970,7 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       const openButton=page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true});
       await openButton.waitFor({timeout:30000});
       await assertListMoney(page);
+      await assertEconomics(page,true);
       await openButton.click();
       await page.getByText("Принятый Quote: "+f.browserQuoteId,{exact:false}).waitFor();
       await assertDetailMoney(page);
@@ -1176,6 +1273,7 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       assert.equal((await list).status(),200);
       await page.waitForLoadState("networkidle");
       await assertListMoney(page);
+      await assertEconomics(page,false);
       assert.equal(await page.getByRole("button",{name:"Создать из принятого Quote",exact:true}).count(),0,
         "Viewer must not see the Order creation action");
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
@@ -1203,6 +1301,21 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await page.getByText(/^v205 · Аннулировать/).waitFor();
       assert.equal(await page.getByRole("button",{name:"Сохранить сверку",exact:true}).count(),0);
       console.log(JSON.stringify({event:"crm.browser.order-settlement-history",result:"PASS",mobile:true,viewer:true,oldest_and_newest:true}));
+      await page.reload();
+      await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
+      await assertEconomics(page,false);
+      const bookmarkLink=page.getByRole("link",{name:"Постоянная ссылка на фильтр экономики",exact:true});
+      const savedHref=await bookmarkLink.getAttribute("href");
+      assert.ok(savedHref);
+      await bookmarkLink.click();
+      await page.waitForURL(url=>url.hash===savedHref);
+      await page.getByRole("heading",{name:"Изменения относительно предшествующего периода",exact:true}).waitFor();
+      await page.reload();
+      await page.getByRole("heading",{name:"Изменения относительно предшествующего периода",exact:true}).waitFor();
+      await page.getByRole("link",{name:orderId,exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Скачать экономику CSV",exact:true}).count(),0);
+      assert.equal(await page.getByRole("checkbox",{name:"Сравнить с предшествующим периодом той же длительности"}).isChecked(),true);
+      console.log(JSON.stringify({event:"crm.browser.order-economics",result:"PASS",desktop:true,mobile:true,reload:true,viewer_export_hidden:true,admin_export:true,period_comparison:true,bookmark_reopened:true}));
     }finally{await viewerContext.close();}
   }finally{await browser.close();}
 }

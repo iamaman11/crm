@@ -6,7 +6,7 @@ import {parseDate} from "./calendarInput";
 import {QueryNotice,useQuery,useReadAction} from "./hooks";
 import {dealHref,intelligenceHref} from "./routes";
 import {navigateTo,currentRouteHash} from "./navigation";
-import {percent} from "./money";
+import {percentText} from "./money";
 import {SalesExportButton} from "./SalesExportButton";
 
 type Response=Awaited<ReturnType<typeof api.deals.getSalesHistory>>;
@@ -16,7 +16,7 @@ type Detail=NonNullable<Response["detail"]>;
 type Props={start:string;end:string;pipelineId:string;compare:boolean;historyZone:string;includeArchived:boolean;owner:string};
 const count=(value:bigint|undefined)=>value?.toString()??"—";
 const duration=(value:bigint|undefined)=>value===undefined?"—":value.toString()+" с";
-const rate=(value:number|undefined)=>value===undefined?"—":percent(value)+"%";
+const rate=(value:number|undefined)=>value===undefined?"—":percentText(value)+"%";
 const instant=(value:bigint|undefined)=>value===undefined?"—":new Date(Number(value/1000000n)).toISOString();
 function status(value:DealStatus|undefined):string {
   if(value===DealStatus.OPEN)return "Открыта";
@@ -58,11 +58,12 @@ function HistoryWindow({window,title,request,snapshot,previous,isAdmin}:{window:
         {window.reasons.map(row=><tr key={row.outcome+":"+row.reasonCode}><th scope="row">{status(row.outcome)}</th><td>{row.reasonCode??"Причина неизвестна"}</td><td>{count(row.dealCount)}</td></tr>)}
       </tbody></table></ScrollTable>
       {window.reasons.length===0&&<p>Нет известных финальных закрытий в периоде.</p>}
-      <h4>Продолжительность завершённых посещений этапов</h4>
-      <ScrollTable label={title+" — этапы"}><table><thead><tr><th scope="col">Воронка / этап</th><th scope="col">Версия каталога при входе</th><th scope="col">Посещений</th><th scope="col">Среднее</th><th scope="col">P50</th><th scope="col">P90</th></tr></thead><tbody>
-        {window.stages.map(row=><tr key={row.pipelineId+":"+row.stageId+":"+row.catalogVersion}><th scope="row">{row.pipelineId} / {row.stageId}</th><td>{count(row.catalogVersion)}</td><td>{count(row.duration?.count)}</td><td>{duration(row.duration?.meanSeconds)}</td><td>{duration(row.duration?.medianSeconds)}</td><td>{duration(row.duration?.p90Seconds)}</td></tr>)}
+      <h4>Воронка и время на этапах</h4>
+      <p>Когорта этапа — отдельные посещения, начатые в выбранном периоде. Конверсия = (переходы на этап выше + выигранные закрытия) / входы. Удержание = открытые посещения на дату среза / входы. Возвраты и потери показаны отдельно; время считается по посещениям, завершённым в выбранном периоде.</p>
+      <ScrollTable label={title+" — этапы"}><table><thead><tr><th scope="col">Воронка / этап</th><th scope="col">Версия каталога при входе</th><th scope="col">Вошло</th><th scope="col">Перешло вперёд</th><th scope="col">Возвраты</th><th scope="col">Выиграно</th><th scope="col">Потеряно</th><th scope="col">Удержание на срез</th><th scope="col">Конверсия</th><th scope="col">Потери</th><th scope="col">Завершено</th><th scope="col">Среднее</th><th scope="col">P50</th><th scope="col">P90</th></tr></thead><tbody>
+        {window.stages.map(row=><tr key={row.pipelineId+":"+row.stageId+":"+row.catalogVersion}><th scope="row">{row.pipelineId} / {row.stageId}</th><td>{count(row.catalogVersion)}</td><td>{count(row.enteredCount)}</td><td>{count(row.advancedCount)}</td><td>{count(row.returnedCount)}</td><td>{count(row.wonCount)}</td><td>{count(row.lostCount)}</td><td>{count(row.openAtCutoffCount)} / {count(row.enteredCount)} · {rate(row.retentionBasisPoints)}</td><td>{count(row.conversionNumerator)} / {count(row.conversionDenominator)} · {rate(row.conversionBasisPoints)}</td><td>{rate(row.lossBasisPoints)}</td><td>{count(row.duration?.count)}</td><td>{duration(row.duration?.meanSeconds)}</td><td>{duration(row.duration?.medianSeconds)}</td><td>{duration(row.duration?.p90Seconds)}</td></tr>)}
       </tbody></table></ScrollTable>
-      {window.stages.length===0&&<p>Нет известных завершённых посещений.</p>}
+      {window.stages.length===0&&<p>Нет известных посещений этапов в выбранном периоде.</p>}
       <details><summary>Исходные сделки и события ({count(window.totalDealCount)})</summary>
         <ScrollTable label={title+" — сделки"}><table><thead><tr><th scope="col">Сделка</th><th scope="col">Состояние на дату</th><th scope="col">Создание / когорта</th><th scope="col">Финальное закрытие</th><th scope="col">Цикл / эпизод</th><th scope="col">Версии событий</th></tr></thead><tbody>
           {deals.map(deal=><tr key={deal.dealId}><th scope="row"><a href={dealHref(deal.dealId)}>{deal.dealId}</a></th><td>{status(deal.status)} · v{count(deal.lastEventVersion)}</td><td>{instant(deal.createdAtUnixNanos)}{deal.creationCohort?" · когорта":""}</td><td>{instant(deal.finalCloseAtUnixNanos)} · v{count(deal.finalCloseVersion)} · {deal.reasonCode??"—"}{deal.finalCloseInPeriod?" · в периоде":""}</td><td>{duration(deal.cycleSeconds)} / {duration(deal.episodeSeconds)}</td><td>Закрытия: {deal.closeVersions.map(String).join(", ")||"—"}; переоткрытия: {deal.reopenVersions.map(String).join(", ")||"—"}
@@ -119,10 +120,10 @@ export function SalesHistory({start,end,pipelineId,compare,historyZone,includeAr
     {start&&end&&<QueryNotice query={query}/>}
     {query.error&&<Button type="button" variant="secondary" onClick={()=>void query.reload().catch(()=>{})}>Повторить исторический запрос</Button>}
     {data&&scope&&!query.stale&&!query.error&&data.current&&data.snapshot&&<>
-      <p>Срез {instant(data.asOfUnixNanos)}. Границы периода рассчитаны Rust в {historyZone}. Детализация и экспорт используют ту же ревизию; при изменении исходных данных рассчитайте новый срез.</p>
+      <p>Срез {instant(data.asOfUnixNanos)} · формула v{data.snapshot.formulaVersion} · ревизия источника {count(data.snapshot.revision)}. Проекция вычисляется на чтении из исходных событий и не изменяет сделки или квоты. Границы периода рассчитаны Rust в {historyZone}; детализация и экспорт используют ту же ревизию.</p>
       {isAdmin&&<SalesExportButton key={data.snapshot.scopeSha256Hex} label="Скачать историю CSV" request={{kind:SalesAnalyticsExportKind.HISTORY,scope:{case:"history",value:{...scope,snapshot:data.snapshot}}}}/>}
       <HistoryWindow key={data.snapshot.scopeSha256Hex+":current"} window={data.current} title="История выбранного периода" request={scope} snapshot={data.snapshot} previous={false} isAdmin={isAdmin}/>
-      {data.previous&&<><p>{data.comparisonComparable?"Полные периоды без обнаруженных пропусков.":"Периоды не сопоставимы: незавершённый период или неполная история."} Изменение Win rate: {data.winRateDeltaBasisPoints===undefined?"—":percent(data.winRateDeltaBasisPoints)+" п.п."}</p><HistoryWindow key={data.snapshot.scopeSha256Hex+":previous"} window={data.previous} title="История предыдущего периода" request={scope} snapshot={data.snapshot} previous isAdmin={isAdmin}/></>}
+      {data.previous&&<><p>{data.comparisonComparable?"Полные периоды без обнаруженных пропусков.":"Периоды не сопоставимы: незавершённый период или неполная история."} Изменение Win rate: {data.winRateDeltaBasisPoints===undefined?"—":percentText(data.winRateDeltaBasisPoints)+" п.п."}</p><HistoryWindow key={data.snapshot.scopeSha256Hex+":previous"} window={data.previous} title="История предыдущего периода" request={scope} snapshot={data.snapshot} previous isAdmin={isAdmin}/></>}
     </>}
   </section>;
 }

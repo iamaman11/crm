@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { IdentityResolutionService } from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
+import { MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import { CaseService, CasePriority } from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import { IdentityResolutionService, SharedContactKind, UnmergeLinkKind } from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
 import { ContactPointKind, ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
@@ -72,6 +75,11 @@ export async function verifyIdentityResolution(
  const expectedReferences:{partyId:string;resourceKind:string;referenceCount:bigint}[]=[];
  const ownerQueries=[
    ["account","SELECT COUNT(*) AS n FROM crm_account_records WHERE tenant=? AND (primary_party=? OR EXISTS (SELECT 1 FROM json_each(state,'$.party_associations') j WHERE json_extract(j.value,'$.party_id')=?))",true],
+   ["account_case","SELECT COUNT(*) AS n FROM crm_identity_account_link_scope WHERE tenant=? AND party_id=? AND resource_kind='account_case'",false],
+   ["account_contract","SELECT COUNT(*) AS n FROM crm_identity_account_link_scope WHERE tenant=? AND party_id=? AND resource_kind='account_contract'",false],
+   ["account_deal","SELECT COUNT(*) AS n FROM crm_identity_account_link_scope WHERE tenant=? AND party_id=? AND resource_kind='account_deal'",false],
+   ["account_document","SELECT COUNT(*) AS n FROM crm_identity_account_link_scope WHERE tenant=? AND party_id=? AND resource_kind='account_document'",false],
+   ["account_order","SELECT COUNT(*) AS n FROM crm_identity_account_link_scope WHERE tenant=? AND party_id=? AND resource_kind='account_order'",false],
    ["contact_point","SELECT COUNT(*) AS n FROM crm_contact_point_records WHERE tenant=? AND party_id=?",false],
    ["relationship","SELECT COUNT(*) AS n FROM crm_party_relationship_records WHERE tenant=? AND (from_party=? OR to_party=?)",true],
    ["consent","SELECT COUNT(*) AS n FROM crm_consent_records WHERE tenant=? AND party_id=?",false],
@@ -206,8 +214,16 @@ export async function verifyIdentityResolution(
  const [kindProof]=await sql("SELECT json_extract(state,'$.survivorship[1].source_value_sha256') AS digest FROM crm_identity_merge_records WHERE tenant=? AND id=?",
    "tenant-a",mergeOpId);
  assert.equal(kindProof?.digest,createHash("sha256").update("person").digest("hex"));
- await assert.rejects(async()=>sql("UPDATE crm_identity_merge_records SET state=json_set(state,'$.survivorship[1].evidence_ref','forged'),status='unmerged',version=2 WHERE tenant=? AND id=?",
-   "tenant-a",mergeOpId),/IDENTITY_MERGE_SELECTION_IMMUTABLE/);
+ // The new exact-review fence must reject an incomplete unmerge first.
+ await assert.rejects(async()=>sql("UPDATE crm_identity_merge_records SET status='unmerged',version=2 WHERE tenant=? AND id=?",
+   "tenant-a",mergeOpId),/IDENTITY_UNMERGE_LINK_REVIEW_CHANGED/);
+ // Supply the exact current review so the independent original selection
+ // immutability guard is exercised, not masked by the new BEFORE trigger.
+ const [reviewForTamper]=await sql("SELECT json_group_array(json_object('resource_kind',resource_kind,'resource_id',resource_id,'party_id',party_id,'account_id',account_id,'resource_version',resource_version,'account_version',account_version)) AS review FROM crm_identity_unmerge_link_review WHERE tenant=? AND operation_id=?",
+   "tenant-a",mergeOpId);
+ assert.equal(typeof reviewForTamper?.review,"string");
+ await assert.rejects(async()=>sql("UPDATE crm_identity_merge_records SET state=json_set(state,'$.survivorship[1].evidence_ref','forged'),unmerge_link_review=?,status='unmerged',version=2 WHERE tenant=? AND id=?",
+   String(reviewForTamper?.review),"tenant-a",mergeOpId),/IDENTITY_MERGE_SELECTION_IMMUTABLE/);
  const mergedComparison=await fixtureRpc(dispatch,methods.compareParties,viewer,{
    firstPartyId:mergeSourceId,secondPartyId:mergeSurvivorId});
  assert.equal(mergedComparison.body.operatorConfirmed,true);
@@ -241,7 +257,7 @@ export async function verifyIdentityResolution(
  assert.ok(got.body.confirmedMutation?.originalRequestId);
  const committedSnapshot=got.body.originalReferenceSnapshot;
  assert.ok(committedSnapshot);
- assert.equal(committedSnapshot.scopeVersion,1);
+ assert.equal(committedSnapshot.scopeVersion,2);
  assert.deepEqual(committedSnapshot.references,referencePreview.body.originalReferences);
  const exactReferences=await sql("SELECT party_id,resource_kind,record_key,observed_version "+
    "FROM crm_identity_merge_original_references WHERE tenant=? AND operation_id=? ORDER BY party_id,resource_kind,record_key",
@@ -337,6 +353,58 @@ export async function verifyIdentityResolution(
    r.resourceKind==="contact_point"&&r.referenceCount===2n));
  assert.deepEqual((await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId:mergeOpId})).body.originalReferenceSnapshot,
    committedSnapshot);
+ // Two different companies sharing a recorded switchboard remain distinct.
+ const phoneSuffix=randomUUID();
+ const phoneParties=["phone-company-a-"+phoneSuffix,"phone-company-b-"+phoneSuffix] as const;
+ for(const [index,partyId] of phoneParties.entries()){
+   await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId,kind:PartyKind.ORGANIZATION,
+     displayName:"Different company "+index,precondition:{idempotencyKey:"phone-party-"+partyId}});
+   await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{
+     contactPointId:"phone-contact-"+partyId,partyId,kind:ContactPointKind.PHONE,
+     value:index===0?"+1 (202) 555-0198":"+12025550198",preferred:false,
+     precondition:{idempotencyKey:"phone-contact-"+partyId}});
+ }
+ const phoneAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+ const readPhoneMatches=()=>collectFixturePages(async pageToken=>{
+   const {body}=await fixtureRpc(dispatch,methods.findSharedEmailCandidates,viewer,{
+     contactKind:SharedContactKind.PHONE,page:{pageSize:1,pageToken}});
+   return {items:body.candidates,nextPageToken:body.pageInfo?.nextPageToken};
+ });
+ const phoneMatches=await readPhoneMatches();
+ assert.deepEqual(await readPhoneMatches(),phoneMatches,"Repeated discovery must preserve the complete ordered candidate evidence");
+ const phonePair=phoneMatches.find(c=>c.firstParty?.partyId===phoneParties[0]&&c.secondParty?.partyId===phoneParties[1]);
+ assert.ok(phonePair?.firstParty&&phonePair.secondParty);
+ assert.equal(phonePair.contactKind,SharedContactKind.PHONE);
+ assert.equal(phonePair.bothContactsVerified,false);
+ const foreignPhone=(await fixtureRpc(dispatch,methods.findSharedEmailCandidates,tenantB,{
+   contactKind:SharedContactKind.PHONE,page:{pageSize:100}})).body;
+ assert.ok(!foreignPhone.candidates.some(c=>phoneParties.some(p=>p===c.firstParty?.partyId||p===c.secondParty?.partyId)));
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),phoneAudit);
+ const phoneReview={leftPartyId:phonePair.firstParty.partyId,rightPartyId:phonePair.secondParty.partyId,
+   leftPartyVersion:phonePair.firstParty.version,rightPartyVersion:phonePair.secondParty.version,
+   leftContactPointId:phonePair.firstContactPointId,rightContactPointId:phonePair.secondContactPointId,
+   leftContactVersion:phonePair.firstContactVersion,rightContactVersion:phonePair.secondContactVersion,
+   action:"register",precondition:{idempotencyKey:"phone-register-"+phoneSuffix}};
+ await sendFixtureRpc(dispatch,methods.reviewDuplicateCandidate,viewer,phoneReview,403);
+ const registeredPhone=(await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,phoneReview)).body;
+ assert.equal(registeredPhone.candidateCase?.status,"open");
+ assert.deepEqual(registeredPhone.candidateCase?.evidenceHistory[0]?.signalKinds,["shared_recorded_phone_observation"]);
+ assert.equal((await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,phoneReview)).body.receipt?.replayed,true);
+ await sendFixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,{...phoneReview,action:"confirm",
+   precondition:{expectedVersion:1n,idempotencyKey:"phone-confirm-"+phoneSuffix}},409);
+ const rejectedPhone=(await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,{...phoneReview,action:"dismiss",
+   precondition:{expectedVersion:1n,idempotencyKey:"phone-dismiss-"+phoneSuffix}})).body;
+ assert.equal(rejectedPhone.candidateCase?.status,"dismissed");
+ const phoneComparison=(await fixtureRpc(dispatch,methods.compareParties,viewer,{
+   firstPartyId:phoneParties[0],secondPartyId:phoneParties[1]})).body;
+ assert.equal(phoneComparison.identityConfirmed,false);
+ assert.equal(phoneComparison.operatorConfirmed,false);
+ await sendFixtureRpc(dispatch,methods.mergeParty,admin,{
+   operationId:"phone-invalid-merge-"+phoneSuffix,sourcePartyId:phoneParties[0],survivorPartyId:phoneParties[1],
+   sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"manual_identity_review",
+   precondition:{idempotencyKey:"phone-invalid-merge-"+phoneSuffix}},409);
+ console.log(JSON.stringify({event:"crm.native-w10c-shared-phone-review",result:"PASS",distinct_companies:true,
+   original_candidate_owner:true,unverified_confirmation_denied:true,dismissed_merge_denied:true,tenant_isolation:true,read_only_discovery:true,replay:true,repeat_order_and_evidence:true}));
  console.log(JSON.stringify({event:"crm.native-l03-merge-lineage",result:"PASS",
    generated_binary:true,role_policy:true,tenant_isolation:true,stale_party_guard:true,
    replay_receipt:true,immutable_history:true,canonical_resolve:true,
@@ -768,5 +836,58 @@ export async function verifyIdentityCandidateScale(
  console.log(JSON.stringify({event:"crm.native-w8-reviewed-merge",result:"PASS",review_required:true,
    stale_review_denied:true,dismissed_denied:true,immutable_decision:true,replay_after_unmerge:true,
    direct_trigger_denial:true,read_freshness:true,changed_witness_denied:true,read_only:true}));
+
+ // The 101 real Case creations exercise the production keyset and full
+ // reviewed-set commit, isolated from the legacy tenant-A fixtures.
+ const suffix=randomUUID(),sourcePartyId="scale-link-source-"+suffix,survivorPartyId="scale-link-target-"+suffix;
+ const accountId="scale-link-account-"+suffix,teamId="scale-link-team-"+suffix,queueId="scale-link-queue-"+suffix;
+ const operationId="scale-link-merge-"+suffix;
+ const pre=()=>({idempotencyKey:randomUUID()});
+ for(const partyId of [sourcePartyId,survivorPartyId]){
+   await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId,kind:PartyKind.ORGANIZATION,
+     displayName:"Independent scale organization "+partyId,precondition:pre()});
+ }
+ const identity=(await fixtureRpc(dispatch,MemberService.method.getMyMembership,admin,{})).body.member?.email;
+ assert.ok(identity);
+ await fixtureRpc(dispatch,MemberService.method.createTeam,admin,{teamId,name:"Review scale team",roster:{memberEmails:[identity]},precondition:pre()});
+ await fixtureRpc(dispatch,CaseService.method.createQueue,admin,{queueId,teamId,name:"Review scale queue",precondition:pre()});
+ await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId,primaryPartyId:sourcePartyId,name:"Scale account",precondition:pre()});
+ await fixtureRpc(dispatch,methods.mergeParty,admin,{operationId,sourcePartyId,survivorPartyId,
+   sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"manual_identity_review",precondition:pre()});
+ const ids=Array.from({length:101},(_,i)=>"scale-link-"+suffix+"-"+String(i).padStart(3,"0"));
+ for(const caseId of ids){
+   await fixtureRpc(dispatch,CaseService.method.createCase,admin,{caseId,accountId,queueId,
+     subject:"Scale Case "+caseId,description:"Synthetic original Account association",priority:CasePriority.NORMAL,precondition:pre()});
+ }
+ const beforeScaleReview=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'");
+ const firstRead=(await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId,page:{pageSize:100}})).body;
+ const firstPage=firstRead.linkReview;
+ assert.ok(firstPage&&!firstPage.complete&&firstRead.pageInfo?.nextPageToken);
+ assert.equal(firstPage.links.length,100);
+ const lastPage=(await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId,page:{pageSize:100,pageToken:firstRead.pageInfo.nextPageToken}})).body.linkReview;
+ assert.ok(lastPage?.complete&&lastPage.links.length===1);
+ const links=[...firstPage.links,...lastPage.links];
+ assert.deepEqual(links.map(link=>link.resourceId),ids);
+ assert.ok(links.every(link=>link.kind===UnmergeLinkKind.ACCOUNT_CASE&&link.partyId===sourcePartyId&&link.accountId===accountId&&link.resourceVersion===1n&&link.accountVersion===1n));
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),beforeScaleReview);
+ const undoScale={operationId,sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"incorrect_merge",
+   precondition:{expectedVersion:1n,idempotencyKey:randomUUID()}};
+ await sendFixtureRpc(dispatch,methods.unmergeParty,admin,{...undoScale,reviewedLinks:firstPage.links},409);
+ await sendFixtureRpc(dispatch,methods.unmergeParty,viewer,{...undoScale,reviewedLinks:links},403);
+ await sendFixtureRpc(dispatch,methods.getMergeOperation,foreignViewer,{operationId},404);
+ const scaleUndo={...undoScale,reviewedLinks:links};
+ assert.equal((await fixtureRpc(dispatch,methods.unmergeParty,admin,scaleUndo)).body.operation?.active,false);
+ assert.equal((await fixtureRpc(dispatch,methods.unmergeParty,admin,scaleUndo)).body.receipt?.replayed,true);
+ const history=await collectFixturePages(async pageToken=>{
+   const read=(await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId,page:{pageSize:100,pageToken}})).body;
+   const value=read.linkReview;
+   assert.ok(value?.committed);
+   return {items:value.links,nextPageToken:read.pageInfo?.nextPageToken};
+ },100);
+ assert.deepEqual(history,links);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_support_cases WHERE tenant='tenant-identity-scale' AND account_id=?",accountId),101);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),beforeScaleReview+1);
+ console.log(JSON.stringify({event:"crm.native-w10c-unmerge-link-scale",result:"PASS",links:101,
+   stable_keyset:true,partial_commit_denied:true,receipt_replay:true,immutable_history:true,no_owner_rewrite:true}));
 }
 

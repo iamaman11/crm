@@ -14,7 +14,7 @@ const identity=(r:ArticleRevision)=>({articleId:r.articleId,locale:r.locale,revi
 const marker=(r:{articleId:string;locale:string;revisionId:string})=>[r.articleId,r.locale,r.revisionId].join("/");
 export function KnowledgeScreen({initialRevision}:{initialRevision?:KnowledgeSelection|undefined}={}) {
   const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
-  const admin=me.data?.active===true&&me.data.role===MemberRole.ADMIN;
+  const admin=!me.busy&&!me.error&&!me.stale&&me.data?.active===true&&me.data.role===MemberRole.ADMIN;
   const [locale,setLocale]=useState("");
   const [category,setCategory]=useState("");
   const [tag,setTag]=useState("");
@@ -41,10 +41,13 @@ export function KnowledgeScreen({initialRevision}:{initialRevision?:KnowledgeSel
   const head=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(editing!=="new"||!admin||!draftLocale)return 0n;
     let pageToken="",latest=0n;
+    const seen=new Set<string>();
     do {
       const page=await api.knowledge.listArticleRevisions({articleId:newArticle,locale:draftLocale,includeHistory:true,page:{pageSize:100,pageToken}},{signal});
       for(const r of page.revisions)if(r.revisionNumber>latest)latest=r.revisionNumber;
       pageToken=page.pageInfo?.nextPageToken??"";
+      if(pageToken&&seen.has(pageToken))throw Error("Повторный курсор редакций статьи");
+      if(pageToken)seen.add(pageToken);
     }while(pageToken);
     return latest;
   },[editing,admin,newArticle,draftLocale]));
@@ -55,6 +58,7 @@ export function KnowledgeScreen({initialRevision}:{initialRevision?:KnowledgeSel
       await api.knowledge.listArticleRevisions({articleId:article,locale,category,tag,includeHistory:mode==="history",page},{signal});
     return {revisions:result.revisions,pageInfo:result.pageInfo};
   },[admin,mode,article,locale,category,tag,search,cursor]));
+  const confirmedList=!list.busy&&!list.error&&!list.stale?list.data:undefined;
   const mutation=useMutation({
     storageKey:"crm.knowledge.pending.v1",
     lookup:async({resourceId,key},signal)=>{
@@ -69,7 +73,11 @@ export function KnowledgeScreen({initialRevision}:{initialRevision?:KnowledgeSel
     setMode(value);setArticle(id);setCursor("");setSelected(undefined);setEditing(undefined);mutation.changed();
   };
   const open=async(r:ArticleRevision)=>{
-    try {setSelected((await api.knowledge.getArticleRevision(identity(r))).revision);mutation.changed();setReason("");}
+    try {
+      const revision=(await api.knowledge.getArticleRevision(mode==="search"||!admin?{articleId:r.articleId,locale:r.locale}:identity(r))).revision;
+      if(!revision||revision.revisionId!==r.revisionId){setSelected(undefined);await list.reload();throw Error("Публикация изменилась. Выберите актуальную редакцию.");}
+      setSelected(revision);mutation.changed();setReason("");
+    }
     catch(error){await mutation.reportError(error);}
   };
   const startNew=(id:string=newId())=>{
@@ -88,16 +96,20 @@ export function KnowledgeScreen({initialRevision}:{initialRevision?:KnowledgeSel
     {admin&&<><Button variant="secondary" disabled={busy} onClick={()=>changeMode("search")}>Публикации</Button>{" "}
       <Button variant="secondary" disabled={busy} onClick={()=>changeMode("list")}>Рабочие версии</Button>{" "}
       <Button variant="secondary" disabled={busy} onClick={()=>changeMode("history")}>История версий</Button></>}
+    <QueryNotice query={me}/>
+    <Button variant="secondary" disabled={busy||list.busy} onClick={()=>{setSelected(undefined);setEditing(undefined);setReason("");void list.reload().catch(()=>{});}}>Обновить статьи</Button>
     <QueryNotice query={list}/>
-    {list.data?.revisions.map(r=><Card key={r.revisionId} title={r.content?.title??r.revisionId}>
+    {confirmedList?.revisions.length===0&&<p role="status">Статьи не найдены.</p>}
+    {confirmedList?.revisions.map(r=><Card key={r.revisionId} title={r.content?.title??r.revisionId}>
       <p>{r.locale} · редакция {r.revisionNumber.toString()} · {statuses[r.status]}</p>
       <p>{r.content?.summary}</p>
-      <Button variant="secondary" disabled={busy} onClick={()=>void open(r)}>Открыть статью</Button>
+      <Button variant="secondary" disabled={busy||list.busy||!!list.error} onClick={()=>void open(r)}>Открыть статью</Button>
     </Card>)}
-    <Paging next={list.data?.pageInfo?.nextPageToken??""} busy={list.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}/>
+    {confirmedList&&<Paging next={confirmedList.pageInfo?.nextPageToken??""} busy={busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(confirmedList.pageInfo?.nextPageToken??"")}/>}
     <RecordPanel open={!!selected&&!editing} title={selected?.content?.title??"Статья"} onClose={()=>{if(!busy)setSelected(undefined);}}>
       {selected&&<>
         <p>{selected.locale} · редакция {selected.revisionNumber.toString()} · {statuses[selected.status]}</p>
+        <p>ID редакции: {selected.revisionId}</p>
         <p>{selected.content?.summary}</p>
         <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{selected.content?.body}</pre>
         <p>Категория: {selected.content?.category} · Теги: {selected.content?.tags.join(", ")}</p>

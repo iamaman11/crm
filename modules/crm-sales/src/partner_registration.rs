@@ -279,6 +279,12 @@ pub struct PartnerProgramTerms {
     pub source: bool,
     pub influence: bool,
     pub active: bool,
+    // Opt-in non-monetary referral points, not a financial commission.
+    #[serde(default, skip_serializing_if = "zero_points")]
+    pub referral_points: u32,
+}
+fn zero_points(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,6 +316,8 @@ impl PartnerProgram {
             || !valid(&actor, 254)
             || now <= 0
             || terms.certified_until <= 0
+            || terms.referral_points > 1_000_000
+            || (terms.referral_points > 0 && !terms.source)
             || (terms.active && (!terms.source && !terms.influence || terms.certified_until <= now))
         {
             return Err(invalid("SALES_PARTNER_PROGRAM_INVALID"));
@@ -351,6 +359,7 @@ mod program_tests {
             source: true,
             influence: false,
             active: true,
+            referral_points: 10,
         };
         let program =
             PartnerProgram::record("account".into(), 1, 0, terms, "admin".into(), 10).unwrap();

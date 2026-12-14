@@ -597,7 +597,39 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(downstreamApproved.body.quote?.calculation?.economics?.assessment,MarginAssessment.BELOW_THRESHOLD);
   const draftOnlyQuoteId="quote-draft-only-"+randomUUID();
   await fixtureRpc(dispatch,rpc.createQuote,admin,{quoteId:draftOnlyQuoteId,dealId,draft:newDraft,precondition:key()});
+  // Independent EUR source: original Catalog → Quote → human acceptance, not
+  // a conversion of the USD fixture or a directly seeded Order.
+  const eurItem="economics-eur-item-"+randomUUID(),eurVersion="economics-eur-iv-"+randomUUID();
+  const eurBook="economics-eur-book-"+randomUUID(),eurBookVersion="economics-eur-bv-"+randomUUID();
+  await fixtureRpc(dispatch,catalog.createCatalogItem,admin,{
+    itemId:eurItem,versionId:eurVersion,kind:CatalogItemKind.PRODUCT,sku:"EUR-"+randomUUID().slice(0,8),
+    name:"Independent EUR economics",unit:"each",lifecycle:CatalogLifecycle.ACTIVE,
+    costSchedule:{costs:[{unitAmount:{minorUnits:400n,currencyCode:"EUR"},sourceReference:"fixture-eur-cost",effectiveFrom:ts(Date.now()-3600000)}]},precondition:key()
+  });
+  await fixtureRpc(dispatch,catalog.publishCatalogItem,admin,{itemId:eurItem,versionId:eurVersion,precondition:pre(1n)});
+  await fixtureRpc(dispatch,catalog.createPriceBook,admin,{priceBookId:eurBook,versionId:eurBookVersion,name:"Independent EUR economics",minimumMarginBps:6000,precondition:key()});
+  await fixtureRpc(dispatch,catalog.addPriceEntry,admin,{
+    priceEntryId:"economics-eur-entry-"+randomUUID(),priceBookId:eurBook,priceBookVersionId:eurBookVersion,
+    catalogItemId:eurItem,catalogItemVersionId:eurVersion,unitAmount:{minorUnits:1000n,currencyCode:"EUR"},
+    quantityMin:"1",customerAccountId:f.accountId,effectiveFrom:ts(Date.now()-3600000),precondition:pre(1n)
+  });
+  await fixtureRpc(dispatch,catalog.publishPriceBook,admin,{priceBookId:eurBook,versionId:eurBookVersion,precondition:pre(1n)});
+  const economicsEurQuoteId="economics-eur-quote-"+randomUUID();
+  const eurQuote=(await fixtureRpc(dispatch,rpc.createQuote,admin,{
+    quoteId:economicsEurQuoteId,dealId,draft:{priceBookId:eurBook,priceBookVersionId:eurBookVersion,currencyCode:"EUR",
+      expiresAt:ts(Date.now()+86400000),lines:[{catalogItemId:eurItem,catalogItemVersionId:eurVersion,quantity:"2",discountBps:1000}]},precondition:key()
+  })).body.quote;
+  assert.equal(eurQuote?.calculation?.netAmount?.minorUnits,1800n);
+  assert.equal(eurQuote?.calculation?.economics?.costAmount?.minorUnits,800n);
+  assert.equal(eurQuote?.calculation?.economics?.grossMarginAmount?.minorUnits,1000n);
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:economicsEurQuoteId,precondition:pre(1n)});
+  await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{quoteId:economicsEurQuoteId,precondition:pre(2n)});
+  const eurAccepted=await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,{
+    quoteId:economicsEurQuoteId,source:"email",evidenceRef:"fixture-eur-acceptance",occurredAt:ts(Date.now()),precondition:pre(3n)
+  });
+  assert.equal(eurAccepted.body.quote?.status,QuoteStatus.ACCEPTED);
   return {
+    economicsEurQuoteId,
     acceptedQuoteId:buyerQuoteId,draftQuoteId:draftOnlyQuoteId,approvedUnacceptedQuoteId:downstreamQuoteId,
     cancellationQuoteId,browserQuoteId,buyerQuoteId,buyerGrantId
   };

@@ -67,6 +67,19 @@ export async function verifyServiceAnalytics({dispatch,sql,admin,viewer,tenantB}
   assert.equal(report.summary?.resolutionClock?.unknown,1);
   assert.equal(report.summary?.groups.reduce((n,g)=>n+g.count,0),3);
   assert.equal(report.summary?.firstResponse?.slaBreached,0);
+  // Same current cohort, preceding half-open event interval: the known
+  // response/resolution events must not appear in both periods.
+  const baselineReq={...req,fromUnixSeconds:from-(req.toUnixSeconds-from),toUnixSeconds:from};
+  const baseline=(await fixtureRpc(dispatch,c.getServiceReport,viewer,baselineReq)).body;
+  assert.equal(baseline.completeScope,true);
+  assert.deepEqual(baseline.cases.map(r=>[r.caseId,r.caseVersion]),report.cases.map(r=>[r.caseId,r.caseVersion]));
+  assert.equal(baseline.summary?.firstResponse?.samples,0);
+  assert.equal(baseline.summary?.firstResolution?.samples,0);
+  assert.equal(baseline.summary?.firstPublicResponse?.samples,0);
+  assert.equal(baseline.summary?.reopenedCases,0);
+  // Backlog is deliberately current in both reports, not a reconstructed historical count.
+  assert.equal(baseline.summary?.backlog,report.summary?.backlog);
+  assert.equal((await fixtureRpc(dispatch,c.getServiceReport,tenantB,baselineReq)).body.summary?.cases,0);
   assert.equal(report.summary?.ageSamples,3);
   const ages=physical.filter(r=>r.status!=="resolved").map(r=>Number(report.capturedAtUnixSeconds)-Number(r.created_at));
   assert.equal(report.summary?.ageMeanMillis,BigInt(ages.reduce((a,b)=>a+b,0))*1000n/BigInt(ages.length));
@@ -157,8 +170,8 @@ export async function verifyServiceAnalytics({dispatch,sql,admin,viewer,tenantB}
   console.log(JSON.stringify({event:"crm.native-service-analytics",result:"PASS",page_count:all.length,tenant_viewer:true,source_drilldown:true,receipt:true,cas_race:true,rollback:true}));
 }
 
-type BrowserFixture={page:Page;sql:BrowserSql;tenantA:string;caseId:string;checkpoint:(label:string)=>void;reloadDocument:()=>Promise<unknown>;assertMutation:(response:Response,method:string,options?:{replay?:boolean})=>Promise<void>};
-export async function verifyBrowserServiceAnalytics({page,sql,tenantA,caseId,checkpoint,reloadDocument,assertMutation}:BrowserFixture){
+type BrowserFixture={page:Page;sql:BrowserSql;tenantA:string;caseId:string;surveyId:string;checkpoint:(label:string)=>void;reloadDocument:()=>Promise<unknown>;assertMutation:(response:Response,method:string,options?:{replay?:boolean})=>Promise<void>};
+export async function verifyBrowserServiceAnalytics({page,sql,tenantA,caseId,surveyId,checkpoint,reloadDocument,assertMutation}:BrowserFixture){
   const row=(await sql("SELECT queue_id,subject,status FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0];
   assert.ok(row);
   // Start without a focused case; the report link must actually open it.
@@ -166,9 +179,21 @@ export async function verifyBrowserServiceAnalytics({page,sql,tenantA,caseId,che
   await expect(page).toHaveURL(/#service$/);
   const report=page.getByRole("region",{name:"Аналитика обращений"});
   await report.getByLabel("Отчёт: очередь",{exact:true}).selectOption(String(row.queue_id));
+  await report.getByRole("checkbox",{name:"Сравнить события с предшествующим периодом той же длительности"}).check();
   const reportResponse=page.waitForResponse(r=>new URL(r.url()).pathname===fixtureRpcPath(c.getServiceReport)&&r.request().method()==="POST");
   await report.getByRole("button",{name:"Сформировать отчёт",exact:true}).click();
   assert.equal((await reportResponse).status(),200);
+  await expect(report.getByRole("region",{name:"Сравнение периодов обращений",exact:true})).toBeVisible();
+  const bookmark=await report.getByRole("link",{name:"Постоянная ссылка на фильтр обращений",exact:true}).getAttribute("href");
+  assert.ok(bookmark?.includes("report=1")&&bookmark.includes("compare=1"));
+  await report.getByRole("link",{name:"Постоянная ссылка на фильтр обращений",exact:true}).click();
+  await page.waitForURL(url=>url.hash===bookmark);
+  await expect(report.getByRole("region",{name:"Сравнение периодов обращений",exact:true})).toBeVisible();
+  await reloadDocument();
+  await expect(report.getByRole("region",{name:"Сравнение периодов обращений",exact:true})).toBeVisible();
+  await expect(report.getByLabel("Отчёт: очередь",{exact:true})).toHaveValue(String(row.queue_id));
+  await expect(report.getByRole("checkbox",{name:"Сравнить события с предшествующим периодом той же длительности"})).toBeChecked();
+  checkpoint("service-analytics-bookmark-reload-current-policy");
   const link=report.getByRole("link",{name:"Источник: "+String(row.subject),exact:true});
   await expect(link).toBeVisible();await expect(link).toHaveAttribute("href","#service?caseId="+encodeURIComponent(caseId));
   await link.click();
@@ -185,10 +210,11 @@ export async function verifyBrowserServiceAnalytics({page,sql,tenantA,caseId,che
     await mutate("Сохранить",c.resolveCase);
   }
   const panel=page.getByRole("region",{name:"Документированная обратная связь"});
-  const surveyRow=(await sql("SELECT survey_id,kind FROM crm_support_survey_current WHERE tenant=? AND question='Browser depth survey'",tenantA))[0];
-  assert.ok(surveyRow);assert.equal(surveyRow.kind,"csat");
-  const survey=String(surveyRow.survey_id);
-  await panel.getByLabel("Опрос для документирования",{exact:true}).selectOption(survey);
+  const surveyRow=(await sql("SELECT survey_id,kind FROM crm_support_survey_current WHERE tenant=? AND survey_id=?",tenantA,surveyId))[0];
+  assert.ok(surveyRow,"Expected the exact survey created by the Service depth fixture");
+  assert.equal(surveyRow.kind,"csat");assert.equal(surveyRow.survey_id,surveyId);
+  checkpoint("service-analytics-exact-depth-survey");
+  await panel.getByLabel("Опрос для документирования",{exact:true}).selectOption(surveyId);
   await panel.getByLabel("Ссылка на источник",{exact:true}).fill("browser-evidence");
   await panel.getByLabel("Результат обратной связи",{exact:true}).selectOption(String(FeedbackEvidenceOutcome.NO_RESPONSE));
   await panel.getByLabel("Описание свидетельства",{exact:true}).fill("Browser documented attempt");

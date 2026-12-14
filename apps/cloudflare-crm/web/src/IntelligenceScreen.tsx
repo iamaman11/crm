@@ -5,19 +5,22 @@ import {DealStatus,ForecastCategory} from "@ultimate-crm/client/cloudflare";
 import {api} from "./api";
 import {useQuery,QueryNotice} from "./hooks";
 import {inputDate,parseDate} from "./calendarInput";
-import {currencyCatalog,decimalUnits,weightedMoneyText,percent} from "./money";
+import {currencyCatalog,decimalDisplay,weightedMoneyText,percentText} from "./money";
+import {numberText as n} from "./localeText";
 import type {CurrencyCatalog} from "./money";
 import {salesPipelineHref,intelligenceHref,workdayHref} from "./routes";
 import {navigateTo} from "./navigation";
 import {allOwners,ownerWire} from "./ownerCatalog";
 import {SalesHistory} from "./SalesHistory";
+import {BusinessPortfolio} from "./BusinessPortfolio";
+import {ReportDeliveryInbox} from "./ReportDeliveryInbox";
+import {PartnerPerformance} from "./PartnerPerformance";
 
 // All portfolio facts are the generated Connect response. No browser aggregation.
 type PortfolioResponse=Awaited<ReturnType<typeof api.deals.getSalesPortfolio>>;
 type Portfolio={result:PortfolioResponse;currencies:CurrencyCatalog};
 type CurrencyTotal=PortfolioResponse["forecastCurrencies"][number];
 type Inputs={start:string;end:string;pipelineId:string;includeArchived:boolean;compare:boolean;owner?:string;historyZone?:string};
-function n(value:bigint):string {return new Intl.NumberFormat("ru-RU").format(value);}
 function statusTitle(status:DealStatus):string {
   if(status===DealStatus.OPEN)return "Открыто";
   if(status===DealStatus.WON)return "Выиграно";
@@ -32,7 +35,7 @@ function categoryTitle(category:ForecastCategory):string {
   return "Не задано";
 }
 function winRate(value:NonNullable<PortfolioResponse["closedOutcomes"]>):string {
-  return value.winRateBasisPoints===undefined?"недостаточно закрытых сделок":percent(value.winRateBasisPoints)+"%";
+  return value.winRateBasisPoints===undefined?"недостаточно закрытых сделок":percentText(value.winRateBasisPoints)+"%";
 }
 
 function CurrencyTable({title,rows,catalog}:{title:string;rows:CurrencyTotal[];
@@ -44,7 +47,7 @@ function CurrencyTable({title,rows,catalog}:{title:string;rows:CurrencyTotal[];
         <th scope="col">Взвешено по вероятности</th><th scope="col">Сделок с суммой</th></tr></thead>
       <tbody>{rows.map(row=><tr key={row.currencyCode}>
         <th scope="row">{row.currencyCode}</th>
-        <td>{decimalUnits(BigInt(row.totalMinorUnits),row.currencyCode,catalog)}</td>
+        <td>{decimalDisplay(BigInt(row.totalMinorUnits),row.currencyCode,catalog)}</td>
         <td>{weightedMoneyText(row.weightedMinorUnitsTimesBasisPoints,row.currencyCode,catalog)}</td>
         <td>{n(row.amountDealCount)}</td>
       </tr>)}</tbody>
@@ -89,6 +92,9 @@ export function IntelligenceScreen({start,end,pipelineId,includeArchived,compare
       description="Портфель всех авторизованных воронок, прогноз и причины операционных рисков. Полные показатели рассчитывает исходный Rust Sales owner, не неполные страницы сделок."/>
     <p><a href="#sales">Сделки и настройка воронок</a>{" · "}
       <a href={workdayHref()}>Рабочий день и действия</a></p>
+    <ReportDeliveryInbox/>
+    <BusinessPortfolio/>
+    <PartnerPerformance/>
     <SalesHistory start={start} end={end} pipelineId={pipelineId} compare={compare} historyZone={historyZone} includeArchived={includeArchived} owner={owner}/>
     <QueryNotice query={owners}/>
     <SelectField label="Ответственный за портфель" value={owner} onChange={e=>navigateTo(intelligenceHref({historyZone,start,end,pipelineId,includeArchived,compare,owner:e.target.value}))}>

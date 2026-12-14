@@ -26,8 +26,13 @@ import { ExternalCalendarService } from "../gen/crm/communications/v2/external_c
 import { WebChatService } from "../gen/crm/communications/v2/web_chat_pb.js";
 import { CommunicationPreferencesService } from "../gen/crm/communications/v2/communication_preferences_pb.js";
 import { MessageCompositionService } from "../gen/crm/communications/v2/message_composition_pb.js";
+import { PurposeContactService } from "../gen/crm/communications/v2/purpose_contact_pb.js";
 import { PhoneChannelsService } from "../gen/crm/communications/v2/phone_channels_pb.js";
 import { LeadService } from "../gen/crm/sales/v2/lead_pb.js";
+import { SalesCadenceService } from "../gen/crm/sales/v2/cadence_pb.js";
+import { CadenceEnrollmentService } from "../gen/crm/sales/v2/cadence_enrollment_pb.js";
+import { MarketingSegmentService } from "../gen/crm/sales/v2/marketing_segment_pb.js";
+import { MarketingCampaignService } from "../gen/crm/sales/v2/marketing_campaign_pb.js";
 import { DealService as DealServiceV2 } from "../gen/crm/sales/v2/deal_pb.js";
 
 import { PrivacyCaseService, PrivacyContactDisclosureSchema, PrivacyConsentDisclosureSchema, PrivacyDisclosureBundleSchema } from "../gen/crm/customer_privacy/v2/case_pb.js";
@@ -58,13 +63,15 @@ export { AutomationServiceScope, AutomationTrigger, AutomationRuleLifecycle, Aut
 export type { Lead } from "../gen/crm/sales/v2/lead_pb.js";
 export { LeadStatus } from "../gen/crm/sales/v2/lead_pb.js";
 export type { Deal, DealCapabilities, OpportunityParticipant } from "../gen/crm/sales/v2/deal_pb.js";
-export { OpportunityTeamRole } from "../gen/crm/sales/v2/deal_pb.js";
+export { OpportunityTeamRole, DealBuyerRole } from "../gen/crm/sales/v2/deal_pb.js";
 export type { SalesQuota, SalesQuotaConfiguration, SalesQuotaScope, SalesQuotaFactCursor, GetSalesQuotaPerformanceResponse } from "../gen/crm/sales/v2/deal_pb.js";
 export { SalesForecastDecision, SalesForecastAction } from "../gen/crm/sales/v2/deal_pb.js";
 export type { SalesForecastRevision, SalesForecastAdjustment } from "../gen/crm/sales/v2/deal_pb.js";
 export type { SalesPerformanceReport, GetSalesPerformanceReportResponse, PreviewSalesPerformanceReportResponse, SalesForecastSource } from "../gen/crm/sales/v2/deal_pb.js";
 export type { ExportSalesAnalyticsRequest, ExportSalesAnalyticsResponse } from "../gen/crm/sales/v2/deal_pb.js";
-export { SalesAnalyticsExportKind } from "../gen/crm/sales/v2/deal_pb.js";
+export { SalesAnalyticsExportKind, SalesReportDeliveryOutcome, SalesReportDeliveryExclusionReason, SalesReportMetricField, SalesReportMetricUnit } from "../gen/crm/sales/v2/deal_pb.js";
+export type { SalesReportMetric, BusinessReportMetric, BusinessReportSource, BusinessReportDefinition } from "../gen/crm/sales/v2/deal_pb.js";
+export { BusinessReportField, BusinessReportUnit, BusinessReportOwner, BusinessReportCoverage } from "../gen/crm/sales/v2/deal_pb.js";
 export type { GetSalesScorecardRequest, GetSalesScorecardResponse, SalesScorecardCell, SalesScorecardBucket, SalesScorecardDetailRequest, SalesScorecardDetail } from "../gen/crm/sales/v2/deal_pb.js";
 export { SalesForecastDisposition, SalesQuotaCadence, SalesPerformanceComparisonStatus, SalesScorecardAxis } from "../gen/crm/sales/v2/deal_pb.js";
 export type { CommercialCloseFact, DealEvent } from "../gen/crm/sales/v2/deal_pb.js";
@@ -76,7 +83,7 @@ export { PipelineStageForwardMode, PipelineStageBackwardMode } from "../gen/crm/
 export type { AccountOverview } from "../gen/crm/customer_360/v2/customer_360_pb.js";
 export { AccountTimelineSource } from "../gen/crm/customer_360/v2/customer_360_pb.js";
 export type { ImportJob, ImportRow, PartyExportJob, PartyImportSourceArtifact, ImportParserProfile, PartyImportMapping } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
-export { ImportJobStatus, ImportRowStatus, PartialExecutionPolicy, ImportSourceFormat, ImportTextEncoding, ImportHeaderMode, ImportParserVersion, ImportCanonicalizationVersion, PartyExportKind, PartyExportJobStatus, PartyExportField } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
+export { ImportJobStatus, ImportRowStatus, PartialExecutionPolicy, ImportSourceFormat, ImportTextEncoding, ImportHeaderMode, ImportParserVersion, ImportCanonicalizationVersion, PartyExportKind, PartyExportJobStatus, PartyExportField, SyncContractState, SyncContractOperation } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 export type { Quote, QuoteChargeInput, QuoteChargeSnapshot, QuoteConfigurationSnapshot, QuoteConfigurationOptionSnapshot, QuoteLineRevisionChange } from "../gen/crm/sales/v2/quote_pb.js";
 export { QuoteStatus, QuoteChargeKind, QuoteChargeSourceKind, MarginAssessment, QuoteGrantAction, BuyerQuoteOutcome } from "../gen/crm/sales/v2/quote_pb.js";
 export type { CatalogItem, PriceBook, ResolvedPrice, CatalogConfiguration, ConfigurationOption, ConfigurationOptionGroup, ConfigurationBundle, ConfigurationRule, ConfigurationSnapshot, ConfigurationValidation, ConfigurationConflict, CreateCatalogConfigurationRequest, CreateCatalogConfigurationResponse, PublishCatalogConfigurationRequest, PublishCatalogConfigurationResponse, GetCatalogConfigurationRequest, GetCatalogConfigurationResponse, ListCatalogConfigurationsRequest, ListCatalogConfigurationsResponse, ValidateCatalogConfigurationRequest, ValidateCatalogConfigurationResponse } from "../gen/crm/catalog/v2/catalog_pb.js";
@@ -84,7 +91,7 @@ export type { Case, CaseReplyTemplate, PortalSurvey, PortalKnowledgeArticle, Cas
 export type { SkillRequirement, SupportSkill, MemberRoutingProfile, QueueRoutingPolicy, RoutingCandidate, CaseRoutingDecision } from "../gen/crm/support/v2/routing_pb.js";
 export { RoutingStrategy, RoutingExclusionReason } from "../gen/crm/support/v2/routing_pb.js";
 export type { HealthSnapshot, HealthRetentionEvidence, CustomerSuccessHistoryEntry, StakeholderMap, CustomerReview, RiskPlaybook, SuccessPlan, RenewalCommercialPeriod, CommercialRenewalOutcome } from "../gen/crm/customer_success/v2/customer_success_pb.js";
-export type { Order, OrderSettlement, OrderSettlementEvent, OrderFinancialReconciliation, OrderFinancialEvent, OrderFinancialObservation } from "../gen/crm/orders/v2/order_pb.js";
+export type { Order, OrderSettlement, OrderSettlementEvent, OrderFinancialReconciliation, OrderFinancialEvent, OrderFinancialObservation, OrderEconomicsAmounts } from "../gen/crm/orders/v2/order_pb.js";
 export type { Contract, ContractTerms, RegisteredServiceInstance, CommercialServiceTerms, ContractServiceTerms, ContractSourceLine, ServiceSlaPolicyReference } from "../gen/crm/contracts/v2/contract_pb.js";
 export { ContractState, ServiceEvidenceKind, WarrantyCoverageStatus, WarrantyStartKind, WarrantyDurationUnit } from "../gen/crm/contracts/v2/contract_pb.js";
 export type { Subscription, SubscriptionPlanRevision, SubscriptionEvent, CheckEntitlementResponse } from "../gen/crm/contracts/v2/subscription_pb.js";
@@ -92,8 +99,8 @@ export { SubscriptionState, SubscriptionTransition, EntitlementStatus } from "..
 export { OrderStatus, OrderOperationKind, OrderOperationStatus, OrderOperationOutcome, OrderSettlementAction, OrderSettlementSource, OrderSettlementMatch, OrderSettlementDirection, OrderReturnKind, OrderFinancialDirection, OrderFinancialSourceSystem, OrderFinancialStatus, OrderFinancialAction, OrderFinancialObservationStatus, OrderFinancialEvidenceOrigin } from "../gen/crm/orders/v2/order_pb.js";
 export type { PrivacyCase } from "../gen/crm/customer_privacy/v2/case_pb.js";
 export type { ArticleContent, ArticleRevision } from "../gen/crm/knowledge/v2/article_pb.js";
-export type { Project, ProjectDetails, Workstream, Milestone, ChecklistItem, ProjectTaskLink, ProjectRecord, ProjectObservation, WorkTemplate, TemplateMilestone, ProjectGrant, CustomerProject, Appointment, AppointmentWindow, LocalTime, ResourceProfile, Reservation, WorkOrder, WorkSource, PartRequest, WorkResult, ChangeProjectRequest, ChangeAppointmentRequest, PerformWorkOrderRequest } from "../gen/crm/projects/v2/project_pb.js";
-export { ProjectKind, ProjectStatus, ProjectRecordKind, AppointmentStatus, WorkStatus, PartOutcome } from "../gen/crm/projects/v2/project_pb.js";
+export type { Project, ProjectDetails, Workstream, Milestone, ChecklistItem, ProjectTaskLink, ProjectRecord, ProjectObservation, WorkTemplate, TemplateMilestone, OperationalCaseField, OperationalCaseValue, OperationalCase, ProjectGrant, CustomerProject, Appointment, AppointmentWindow, LocalTime, ResourceProfile, Reservation, WorkOrder, WorkSource, PartRequest, WorkResult, ChangeProjectRequest, ChangeAppointmentRequest, PerformWorkOrderRequest } from "../gen/crm/projects/v2/project_pb.js";
+export { ProjectKind, ProjectStatus, ProjectRecordKind, OperationalFieldKind, AppointmentStatus, WorkStatus, PartOutcome } from "../gen/crm/projects/v2/project_pb.js";
 export type { ProviderProfileVersion, MappingVersion } from "../gen/crm/customer_enrichment/v2/config_pb.js";
 export type { ConsentAuthorization } from "../gen/crm/consents/v2/consent_pb.js";
 export type {
@@ -342,9 +349,14 @@ export function createCloudflareCrmClient(baseUrl: string) {
     webChat: createClient(WebChatService, transport),
     communicationPreferences: createClient(CommunicationPreferencesService, transport),
     messageComposition: createClient(MessageCompositionService, transport),
+    purposeContacts: createClient(PurposeContactService, transport),
     phoneChannels: createClient(PhoneChannelsService, transport),
     leads: createClient(LeadService, transport),
     deals: createClient(DealServiceV2, transport),
+    cadences: createClient(SalesCadenceService, transport),
+    cadenceEnrollments: createClient(CadenceEnrollmentService, transport),
+    marketingSegments: createClient(MarketingSegmentService, transport),
+    marketingCampaigns: createClient(MarketingCampaignService, transport),
     privacy: createClient(PrivacyCaseService, transport),
     enrichment: createClient(EnrichmentConfigurationService, transport),
     csv: createClient(PartyCsvService, transport),
@@ -471,3 +483,22 @@ export { CompositionChannel } from "../gen/crm/communications/v2/message_composi
 
 export { PreferenceChannel, PreferenceMode } from "../gen/crm/communications/v2/communication_preferences_pb.js";
 export type { ContactPreferenceSettings, QuietHoursRule } from "../gen/crm/communications/v2/communication_preferences_pb.js";
+
+export { PurposeContactStatus } from "../gen/crm/communications/v2/purpose_contact_pb.js";
+export type { PurposeContact } from "../gen/crm/communications/v2/purpose_contact_pb.js";
+
+export { CadenceActionKind, CadenceConditionKind } from "../gen/crm/sales/v2/cadence_pb.js";
+export type { CadenceDefinitionVersion, CadenceStepInput } from "../gen/crm/sales/v2/cadence_pb.js";
+
+export { SegmentAccountStatus } from "../gen/crm/sales/v2/marketing_segment_pb.js";
+export type { MarketingSegmentVersion } from "../gen/crm/sales/v2/marketing_segment_pb.js";
+
+export { CadenceEnrollmentCommand, CadenceEnrollmentStatus } from "../gen/crm/sales/v2/cadence_enrollment_pb.js";
+export type { CadenceParticipation } from "../gen/crm/sales/v2/cadence_enrollment_pb.js";
+
+export { CampaignStatus, CampaignCohort, CampaignEventKind, CampaignLineageKind, CampaignAdDesiredStatus, CampaignAdEffectiveStatus } from "../gen/crm/sales/v2/marketing_campaign_pb.js";
+export type { MarketingCampaignVersion, CampaignAdPlan, CampaignAdCreative, CampaignCostFact } from "../gen/crm/sales/v2/marketing_campaign_pb.js";
+
+export { SharedContactKind } from "../gen/crm/identity_resolution/v2/identity_pb.js";
+
+export { UnmergeLinkKind } from "../gen/crm/identity_resolution/v2/identity_pb.js";

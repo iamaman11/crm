@@ -61,6 +61,8 @@ use proto::crm::sales::v2 as sale_wire;
 // Domain Connect traits live in native Rust submodules; one router below.
 mod account_handlers;
 mod automation_handlers;
+mod cadence_enrollment_handlers;
+mod cadence_handlers;
 mod catalog_handlers;
 mod communication_preferences_handlers;
 mod consent_handlers;
@@ -70,12 +72,15 @@ mod external_calendar_handlers;
 mod identity_handlers;
 mod interaction_handlers;
 mod lead_handlers;
+mod marketing_campaign_handlers;
+mod marketing_segment_handlers;
 mod member_handlers;
 mod message_composition_handlers;
 mod order_handlers;
 mod overview_handlers;
 mod party_handlers;
 mod phone_channels_handlers;
+mod purpose_contact_handlers;
 mod quality_handlers;
 mod quality_stewardship_handlers;
 mod relationship_handlers;
@@ -1447,6 +1452,25 @@ impl SalesV2Service {
         }
     }
 
+    fn buyer_wire(value: &crm_sales::DealBuyer) -> sale_wire::DealBuyer {
+        use crm_sales::DealBuyerRole as Domain;
+        use sale_wire::DealBuyerRole as Wire;
+        sale_wire::DealBuyer {
+            party_id: value.party_id.clone(),
+            role: match value.role {
+                Domain::Contact => Wire::DEAL_BUYER_ROLE_CONTACT,
+                Domain::DecisionMaker => Wire::DEAL_BUYER_ROLE_DECISION_MAKER,
+                Domain::Influencer => Wire::DEAL_BUYER_ROLE_INFLUENCER,
+                Domain::Champion => Wire::DEAL_BUYER_ROLE_CHAMPION,
+                Domain::Procurement => Wire::DEAL_BUYER_ROLE_PROCUREMENT,
+            }
+            .into(),
+            relationship_id: value.relationship_id.clone(),
+            relationship_version: value.relationship_version,
+            ..Default::default()
+        }
+    }
+
     fn convert(deal: &DomainDeal) -> std::result::Result<sale_wire::Deal, ConnectError> {
         let stage = deal.stage();
         let status = match deal.status() {
@@ -1471,6 +1495,7 @@ impl SalesV2Service {
             .transpose()?;
         Ok(sale_wire::Deal {
             deal_id: deal.deal_id().as_str().to_owned(),
+            buyers: deal.buyers().iter().map(Self::buyer_wire).collect(),
             opportunity_team: deal
                 .opportunity_team()
                 .iter()
@@ -1830,6 +1855,15 @@ impl InteractionV2Service {
                     ..Default::default()
                 })
                 .into(),
+            collaboration: item
+                .collaboration
+                .as_ref()
+                .map(|value| interaction_wire::NoteCollaboration {
+                    reply_to_id: value.reply_to_id.clone(),
+                    mentioned_member: value.mentioned_member.clone(),
+                    ..Default::default()
+                })
+                .into(),
             text: item.text.clone(),
             author: item.author.clone(),
             occurred_at: Some(ContactPointV2Service::timestamp(item.occurred_at_nanos)).into(),
@@ -1966,6 +2000,7 @@ data_operations_jobs_service_adapter!(
         list_party_import_rows, ListPartyImportRowsRequest, ListPartyImportRowsResponse;
         get_sync_mutation_receipt, GetSyncMutationReceiptRequest, GetSyncMutationReceiptResponse;
         get_inbound_sync_checkpoint, GetInboundSyncCheckpointRequest, GetInboundSyncCheckpointResponse;
+        change_sync_contract, ChangeSyncContractRequest, ChangeSyncContractResponse;
         commit_inbound_sync_checkpoint, CommitInboundSyncCheckpointRequest, CommitInboundSyncCheckpointResponse;
         list_outbound_sync_records, ListOutboundSyncRecordsRequest, ListOutboundSyncRecordsResponse;
         acknowledge_outbound_sync_record, AcknowledgeOutboundSyncRecordRequest, AcknowledgeOutboundSyncRecordResponse;
@@ -2124,6 +2159,13 @@ pub(super) fn router(
             request_id: request_id.to_owned(),
         },
     ))
+    .add_service(Arc::new(
+        purpose_contact_handlers::PurposeContactV2Service {
+            env: Arc::clone(&env),
+            actor: verified.clone(),
+            request_id: request_id.to_owned(),
+        },
+    ))
     .add_service(Arc::new(web_chat_handlers::WebChatV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
@@ -2171,6 +2213,32 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(super::catalog::CatalogV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(
+        marketing_campaign_handlers::MarketingCampaignV2Service {
+            env: Arc::clone(&env),
+            actor: verified.clone(),
+            request_id: request_id.to_owned(),
+        },
+    ))
+    .add_service(Arc::new(
+        marketing_segment_handlers::MarketingSegmentV2Service {
+            env: Arc::clone(&env),
+            actor: verified.clone(),
+            request_id: request_id.to_owned(),
+        },
+    ))
+    .add_service(Arc::new(
+        cadence_enrollment_handlers::CadenceEnrollmentV2Service {
+            env: Arc::clone(&env),
+            actor: verified.clone(),
+            request_id: request_id.to_owned(),
+        },
+    ))
+    .add_service(Arc::new(cadence_handlers::CadenceV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),

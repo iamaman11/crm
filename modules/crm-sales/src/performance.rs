@@ -89,6 +89,8 @@ pub enum ForecastDisposition {
     Omitted,
     MissingAmount,
     OtherCurrency,
+    OutsidePeriod,
+    OutsideScope,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +99,8 @@ pub struct ForecastSource {
     pub deal_id: String,
     pub deal_version: i64,
     pub pipeline_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_id: Option<String>,
     pub expected_close_date: Option<QuotaDate>,
     pub amount: Option<CommercialAmount>,
     pub probability_basis_points: u16,
@@ -109,9 +113,19 @@ pub struct ForecastSource {
 }
 
 impl ForecastSource {
+    pub fn bridge_context_only(&self) -> bool {
+        matches!(
+            self.disposition,
+            ForecastDisposition::OutsidePeriod | ForecastDisposition::OutsideScope
+        )
+    }
+
     pub fn validate(&self) -> Result<(), SdkError> {
         crate::territories::check_id(&self.deal_id)?;
         crate::territories::check_id(&self.pipeline_id)?;
+        if let Some(stage) = &self.stage_id {
+            crate::territories::check_id(stage)?;
+        }
         if self.deal_version < 1 || self.probability_basis_points > 10_000 {
             return Err(invalid("SALES_FORECAST_SOURCE_INVALID"));
         }
@@ -133,6 +147,11 @@ impl ForecastSource {
                 return Err(invalid("SALES_FORECAST_SOURCE_INVALID"));
             }
         }
+        if self.disposition == ForecastDisposition::OutsidePeriod
+            && self.expected_close_date.is_none()
+        {
+            return Err(invalid("SALES_FORECAST_SOURCE_INVALID"));
+        }
         if self.disposition == ForecastDisposition::Included
             && (self.amount.is_none()
                 || self.expected_close_date.is_none()
@@ -144,7 +163,8 @@ impl ForecastSource {
     }
 
     /// Current automatic attribution is an estimate, not a historical close.
-    /// A known different scope or a date outside the period is not a candidate.
+    /// A known different scope or date outside the period is bridge-only
+    /// context and must never be observed by the forecast accumulator.
     /// Remaining exclusion reasons are disjoint and ordered deliberately.
     pub fn capture(
         quota: &SalesQuota,
@@ -160,12 +180,13 @@ impl ForecastSource {
             return Ok(None);
         }
         let date = deal.expected_close_date();
-        if let Some(date) = date
-            && (date < quota.period.start_date.calendar()?
-                || date > quota.period.end_date.calendar()?)
-        {
-            return Ok(None);
-        }
+        let outside_period = match date {
+            Some(date) => {
+                date < quota.period.start_date.calendar()?
+                    || date > quota.period.end_date.calendar()?
+            }
+            None => false,
+        };
         let credit = context.resolve(deal.owner());
         let dimension = match &quota.scope {
             SalesQuotaScope::Tenant => None,
@@ -178,12 +199,15 @@ impl ForecastSource {
                 .as_ref()
                 .map(|territory| territory.id.as_str()),
         };
-        if let Some(id) = quota.scope.dimension_id()
-            && dimension.is_some_and(|value| value != id)
-        {
-            return Ok(None);
-        }
-        let disposition = if quota.scope.dimension_id().is_some() && dimension.is_none() {
+        let outside_scope = quota
+            .scope
+            .dimension_id()
+            .is_some_and(|id| dimension.is_some_and(|value| value != id));
+        let disposition = if outside_period {
+            ForecastDisposition::OutsidePeriod
+        } else if outside_scope {
+            ForecastDisposition::OutsideScope
+        } else if quota.scope.dimension_id().is_some() && dimension.is_none() {
             ForecastDisposition::Unallocated
         } else if date.is_none() {
             ForecastDisposition::Undated
@@ -202,6 +226,7 @@ impl ForecastSource {
             deal_id: deal.deal_id().as_str().to_owned(),
             deal_version: deal.version(),
             pipeline_id: deal.stage().pipeline_id().as_str().to_owned(),
+            stage_id: Some(deal.stage().stage_id().as_str().to_owned()),
             expected_close_date: date.map(|value| QuotaDate {
                 year: value.year(),
                 month: value.month(),
@@ -247,6 +272,77 @@ pub struct ForecastCoverage {
     pub buckets: Vec<ForecastBucket>,
 }
 
+/// Exact signed contribution of a deal to a comparison of frozen reports.
+/// A missing side has no contribution to that snapshot; its business state
+/// is unknown, not necessarily closed or moved outside the period.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForecastBridgeDelta {
+    pub open: String,
+    pub weighted: String,
+    pub amount_effect: Option<String>,
+    pub probability_effect: Option<String>,
+}
+
+fn included_contribution(source: &ForecastSource) -> Result<(i128, i128), SdkError> {
+    let units = exact(&source.amount.as_ref().ok_or_else(overflow)?.minor_units)?;
+    let weight = units
+        .checked_mul(i128::from(source.probability_basis_points))
+        .ok_or_else(overflow)?;
+    Ok((units, weight))
+}
+
+pub fn forecast_bridge_delta(
+    baseline: Option<&ForecastSource>,
+    selected: Option<&ForecastSource>,
+    currency: &str,
+) -> Result<ForecastBridgeDelta, SdkError> {
+    let contribution = |source: Option<&ForecastSource>| -> Result<(i128, i128), SdkError> {
+        let Some(source) = source else {
+            return Ok((0, 0));
+        };
+        source.validate()?;
+        if source.disposition != ForecastDisposition::Included {
+            return Ok((0, 0));
+        }
+        if source.amount.as_ref().map(|a| a.currency_code.as_str()) != Some(currency) {
+            return Err(invalid("SALES_FORECAST_SOURCE_INVALID"));
+        }
+        included_contribution(source)
+    };
+    if baseline.is_none() && selected.is_none()
+        || baseline
+            .zip(selected)
+            .is_some_and(|(a, b)| a.deal_id != b.deal_id)
+    {
+        return Err(invalid("SALES_FORECAST_SOURCE_INVALID"));
+    }
+    let (old_open, old_weight) = contribution(baseline)?;
+    let (new_open, new_weight) = contribution(selected)?;
+    let open = new_open.checked_sub(old_open).ok_or_else(overflow)?;
+    let weighted = new_weight.checked_sub(old_weight).ok_or_else(overflow)?;
+    let (amount_effect, probability_effect) = match (baseline, selected) {
+        (Some(a), Some(b))
+            if a.disposition == ForecastDisposition::Included
+                && b.disposition == ForecastDisposition::Included =>
+        {
+            // Fixed order: amount at old probability, then probability at
+            // new amount. The interaction is counted once, not twice.
+            let amount = open
+                .checked_mul(i128::from(a.probability_basis_points))
+                .ok_or_else(overflow)?;
+            let probability = weighted.checked_sub(amount).ok_or_else(overflow)?;
+            (Some(amount.to_string()), Some(probability.to_string()))
+        }
+        _ => (None, None),
+    };
+    Ok(ForecastBridgeDelta {
+        open: open.to_string(),
+        weighted: weighted.to_string(),
+        amount_effect,
+        probability_effect,
+    })
+}
+
 /// Constant-size running totals; pages do not own or duplicate formula logic.
 pub struct ForecastAccumulator {
     value: ForecastCoverage,
@@ -289,24 +385,15 @@ impl ForecastAccumulator {
             ForecastDisposition::Omitted => &mut self.value.omitted_count,
             ForecastDisposition::MissingAmount => &mut self.value.missing_amount_count,
             ForecastDisposition::OtherCurrency => &mut self.value.other_currency_count,
+            ForecastDisposition::OutsidePeriod | ForecastDisposition::OutsideScope => {
+                return Err(invalid("SALES_FORECAST_SOURCE_INVALID"));
+            }
         };
         *counter = counter.checked_add(1).ok_or_else(overflow)?;
         if source.disposition != ForecastDisposition::Included {
             return Ok(());
         }
-        let units = source
-            .amount
-            .as_ref()
-            .ok_or_else(overflow)?
-            .minor_units
-            .parse::<i128>()
-            .map_err(|_| overflow())?;
-        if units < 0 || source.probability_basis_points > 10_000 {
-            return Err(invalid("SALES_FORECAST_SOURCE_INVALID"));
-        }
-        let weight = units
-            .checked_mul(i128::from(source.probability_basis_points))
-            .ok_or_else(overflow)?;
+        let (units, weight) = included_contribution(source)?;
         self.total = self.total.checked_add(units).ok_or_else(overflow)?;
         self.weighted = self.weighted.checked_add(weight).ok_or_else(overflow)?;
         let entry = self.buckets.entry(source.category).or_default();
@@ -405,6 +492,60 @@ impl ForecastCoverage {
     }
 }
 
+/// Immutable presentation selection; never a new source of business facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportMetricField {
+    Target,
+    Net,
+    Remaining,
+    Attainment,
+    WonCount,
+    LostCount,
+    OpenForecast,
+    WeightedForecast,
+    WeightedCoverage,
+    UnknownHistoryCount,
+    OtherCurrencyCount,
+    RecipientCount,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportMetricUnit {
+    Money,
+    WeightedMoney,
+    BasisPoints,
+    Count,
+}
+
+impl ReportMetricField {
+    pub fn unit(self) -> ReportMetricUnit {
+        use ReportMetricUnit as Unit;
+        match self {
+            Self::Target | Self::Net | Self::Remaining | Self::OpenForecast => Unit::Money,
+            Self::WeightedForecast => Unit::WeightedMoney,
+            Self::Attainment | Self::WeightedCoverage => Unit::BasisPoints,
+            Self::WonCount
+            | Self::LostCount
+            | Self::UnknownHistoryCount
+            | Self::OtherCurrencyCount
+            | Self::RecipientCount => Unit::Count,
+        }
+    }
+
+    pub fn admin_only(self) -> bool {
+        self == Self::RecipientCount
+    }
+
+    pub fn valid_selection(fields: &[Self]) -> bool {
+        fields.len() <= 12
+            && fields
+                .iter()
+                .enumerate()
+                .all(|(index, field)| !fields[..index].contains(field))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PerformanceReport {
@@ -418,9 +559,85 @@ pub struct PerformanceReport {
     pub actuals: PerformanceActuals,
     pub forecast: ForecastCoverage,
     pub actual_candidate_count: u64,
+    // Legacy reports remain tenant-shared. Restricted reports cannot be
+    // published through the shared Forecast governance projection.
+    #[serde(default, skip_serializing_if = "shared_report")]
+    pub admin_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_member_version: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recipients: Vec<ReportRecipient>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metric_fields: Vec<ReportMetricField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportRecipient {
+    pub email: String,
+    pub member_version: i64,
+}
+
+impl ReportRecipient {
+    pub fn valid(&self) -> bool {
+        self.member_version > 0
+            && self.email.len() <= 254
+            && self.email.contains('@')
+            && !self.email.starts_with("service:")
+            && self.email.to_lowercase() == self.email
+            && !self
+                .email
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+    }
+}
+
+fn shared_report(value: &bool) -> bool {
+    !*value
 }
 
 impl PerformanceReport {
+    pub fn restricted(&self) -> bool {
+        self.admin_only || self.recipient_email.is_some() || !self.recipients.is_empty()
+    }
+
+    /// Evaluate only selected fields against this immutable capture. The
+    /// audience count is administrative metadata, never a Viewer metric.
+    pub fn metric_projection(&self, admin: bool) -> Vec<(ReportMetricField, Option<String>)> {
+        use ReportMetricField as Field;
+        self.metric_fields
+            .iter()
+            .copied()
+            .filter(|field| admin || !field.admin_only())
+            .map(|field| {
+                let value = match field {
+                    Field::Target => Some(self.quota.target_minor_units.clone()),
+                    Field::Net => Some(self.actuals.net.clone()),
+                    Field::Remaining => Some(self.actuals.remaining.clone()),
+                    Field::Attainment => Some(self.actuals.attainment.clone()),
+                    Field::WonCount => Some(self.actuals.won_count.to_string()),
+                    Field::LostCount => Some(self.actuals.lost_count.to_string()),
+                    Field::OpenForecast => Some(self.forecast.open.clone()),
+                    Field::WeightedForecast => Some(self.forecast.weighted.clone()),
+                    Field::WeightedCoverage => self.forecast.weighted_coverage.clone(),
+                    Field::UnknownHistoryCount => {
+                        Some(self.actuals.unknown_history_count.to_string())
+                    }
+                    Field::OtherCurrencyCount => {
+                        Some(self.forecast.other_currency_count.to_string())
+                    }
+                    Field::RecipientCount => Some(
+                        (self.recipients.len() + usize::from(self.recipient_email.is_some()))
+                            .to_string(),
+                    ),
+                };
+                (field, value)
+            })
+            .collect()
+    }
+
     pub fn validate_name(name: &str) -> Result<(), SdkError> {
         if name.is_empty()
             || name.trim() != name
@@ -438,7 +655,33 @@ impl PerformanceReport {
         self.quota.validate()?;
         self.actuals.validate(&self.quota)?;
         self.forecast.validate(&self.actuals)?;
-        if self.formula_version != 1
+        let valid_recipient = match (&self.recipient_email, self.recipient_member_version) {
+            (None, None) => true,
+            (Some(email), Some(version)) => {
+                !self.admin_only
+                    && version > 0
+                    && email.len() <= 254
+                    && email.contains('@')
+                    && !email.starts_with("service:")
+                    && email.to_lowercase() == *email
+                    && !email.chars().any(|c| c.is_whitespace() || c.is_control())
+            }
+            _ => false,
+        };
+        let valid_group = self.recipients.is_empty()
+            || (!self.admin_only
+                && self.recipient_email.is_none()
+                && self.recipient_member_version.is_none()
+                && self.recipients.len() <= 20
+                && self.recipients.iter().all(ReportRecipient::valid)
+                && self
+                    .recipients
+                    .windows(2)
+                    .all(|pair| pair[0].email < pair[1].email));
+        if !valid_recipient
+            || !valid_group
+            || !ReportMetricField::valid_selection(&self.metric_fields)
+            || self.formula_version != 1
             || self.captured_by.is_empty()
             || self.captured_at.parse::<i64>().ok().is_none_or(|n| n < 0)
             || self
@@ -610,8 +853,28 @@ mod tests {
             forecast: ForecastCoverage::new(&actuals, &[]).unwrap(),
             actuals,
             actual_candidate_count: 0,
+            admin_only: false,
+            recipient_email: None,
+            recipient_member_version: None,
+            recipients: Vec::new(),
+            metric_fields: Vec::new(),
         };
         let mut selected = baseline.clone();
+        assert!(baseline.metric_projection(false).is_empty());
+        use ReportMetricField as Field;
+        selected.metric_fields = vec![Field::Net, Field::RecipientCount, Field::WeightedCoverage];
+        assert_eq!(
+            selected.metric_projection(false),
+            vec![
+                (Field::Net, Some("0".into())),
+                (Field::WeightedCoverage, Some("0".into()))
+            ]
+        );
+        assert_eq!(
+            selected.metric_projection(true)[1],
+            (Field::RecipientCount, Some("0".into()))
+        );
+        assert!(!Field::valid_selection(&[Field::Net, Field::Net]));
         selected.report_id = "report-b".into();
         selected.quota.version = 2;
         selected.quota.target_minor_units = "2000".into();
@@ -621,6 +884,13 @@ mod tests {
         selected.actuals.attainment = (9007199254740993i128 * 10_000 / 2000).to_string();
         selected.actuals.won_count = 1;
         selected.forecast = ForecastCoverage::new(&selected.actuals, &[]).unwrap();
+        assert_eq!(
+            selected.metric_projection(false),
+            vec![
+                (Field::Net, Some("9007199254740993".into())),
+                (Field::WeightedCoverage, None)
+            ]
+        );
         let (status, delta) = selected.compare(&baseline).unwrap();
         assert_eq!(status, ComparisonStatus::Comparable);
         let delta = delta.unwrap();
@@ -668,6 +938,7 @@ mod tests {
             deal_id: "deal-a".into(),
             deal_version: 1,
             pipeline_id: "pipeline-a".into(),
+            stage_id: Some("stage-a".into()),
             expected_close_date: Some(QuotaDate {
                 year: 2026,
                 month: 11,
@@ -685,8 +956,30 @@ mod tests {
             credited_territory: None,
             disposition: ForecastDisposition::Included,
         };
+        let mut changed = source.clone();
+        changed.amount.as_mut().unwrap().minor_units = "9007199254740994".into();
+        changed.probability_basis_points = 3334;
+        let delta = forecast_bridge_delta(Some(&source), Some(&changed), "EUR").unwrap();
+        assert_eq!(delta.open, "1");
+        assert_eq!(delta.amount_effect.as_deref(), Some("3333"));
+        assert_eq!(
+            delta.probability_effect.as_deref(),
+            Some("9007199254740994")
+        );
+        assert_eq!(delta.weighted, "9007199254744327");
+        let exit = forecast_bridge_delta(Some(&source), None, "EUR").unwrap();
+        assert_eq!(exit.open, "-9007199254740993");
+        assert_eq!(exit.amount_effect, None);
+        let mut outside = source.clone();
+        outside.disposition = ForecastDisposition::OutsidePeriod;
+        let known_exit = forecast_bridge_delta(Some(&source), Some(&outside), "EUR").unwrap();
+        assert_eq!(known_exit, exit);
+        assert!(ForecastAccumulator::default().observe(&outside).is_err());
+        assert!(forecast_bridge_delta(Some(&source), None, "USD").is_err());
+        assert!(forecast_bridge_delta(None, None, "EUR").is_err());
         let mut excluded = source.clone();
         excluded.deal_id = "deal-b".into();
+        assert!(forecast_bridge_delta(Some(&source), Some(&excluded), "EUR").is_err());
         excluded.disposition = ForecastDisposition::Unallocated;
         let mut streaming = ForecastAccumulator::default();
         streaming.observe(&source).unwrap();

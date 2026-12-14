@@ -20,9 +20,12 @@ import {AccountPicker,PartyPicker,PartyName,AccountName} from "./Pickers";
 import {enumValue} from "./enumFields";
 import {allMembers,humanMember} from "./memberCatalog";
 import {allTeams} from "./teamCatalog";
+import {allPages} from "./projectFields";
+import {ownerChoices,ownerLabel} from "./ownerCatalog";
+import {taskHref,knowledgeRevisionHref,serviceHref,emptyServiceFilters,serviceCaseStatuses as statuses,serviceCasePriorities as priorities} from "./routes";
+import type {ServiceFilters} from "./routes";
+import {CaseCommercialSource} from "./CaseCommercialSource";
 
-const statuses=[CaseStatus.OPEN,CaseStatus.IN_PROGRESS,CaseStatus.RESOLVED] as const;
-const priorities=[CasePriority.LOW,CasePriority.NORMAL,CasePriority.HIGH,CasePriority.URGENT] as const;
 const eventLabels:Readonly<Record<string,string>>={
   create:"Создание",assign:"Назначение",priority:"Приоритет",start:"В работу",
   resolve:"Решение",reopen:"Повторное открытие",note:"Внутренняя заметка",commercial_correction:"Коррекция договорной привязки",
@@ -48,19 +51,14 @@ async function allQueues(signal:AbortSignal) {
 type CaseEditor={kind:"create";id:string}|{kind:"assign"|"priority"|"start"|"resolve"|"reopen"|"note"|"commercial_correction";record:Case};
 type QueueEditor={kind:"create";id:string}|{kind:"update";queue:SupportQueue};
 
-export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCaseId=""}:{
-  initialPartyId?:string;initialAccountId?:string;focusedCaseId?:string;
+export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCaseId="",filters=emptyServiceFilters,initialReport}:{
+  initialPartyId?:string;initialAccountId?:string;focusedCaseId?:string;filters?:ServiceFilters;initialReport?:import("./routes").ServiceReportSelection;
 }={}) {
-  const [cursor,setCursor]=useState("");
+  const {cursor,queueId:queueFilter,status:statusFilter,priority:priorityFilter,teamId:teamFilter,assigneeIdentity:assigneeFilter}=filters;
   const [eventCursor,setEventCursor]=useState("");
   const [publicReplyRevision,setPublicReplyRevision]=useState(0);
   const [focused,setFocused]=useState(focusedCaseId);
   useEffect(()=>{setFocused(focusedCaseId);setEventCursor("");},[focusedCaseId,initialPartyId,initialAccountId]);
-  const [queueFilter,setQueueFilter]=useState("");
-  const [statusFilter,setStatusFilter]=useState("");
-  const [priorityFilter,setPriorityFilter]=useState("");
-  const [teamFilter,setTeamFilter]=useState("");
-  const [assigneeFilter,setAssigneeFilter]=useState("");
   const [editor,setEditor]=useState<CaseEditor>();
   const [createAccount,setCreateAccount]=useState(initialAccountId);
   const [queueEditor,setQueueEditor]=useState<QueueEditor>();
@@ -108,15 +106,21 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
   const open=(next:CaseEditor)=>{caseMutation.changed();if(next.kind==="create")setCreateAccount(initialAccountId);setEditor(next);};
   const openQueue=(next:QueueEditor)=>{queueMutation.changed();setQueueEditor(next);};
   const focus=(id:string)=>{setFocused(id);setEventCursor("");};
-  const openRecord=(id:string)=>{navigateTo("#service?caseId="+encodeURIComponent(id));};
+  const scopedHref=(patch:Partial<ServiceFilters>&{caseId?:string}={})=>serviceHref({
+    partyId:initialPartyId,accountId:initialAccountId,caseId:focusedCaseId,...filters,...patch
+  });
+  const openRecord=(id:string)=>{navigateTo(scopedHref({caseId:id}));};
   const closeRecord=()=>{
-    if(focusedCaseId){navigateTo("#service");return;}
+    if(focusedCaseId){navigateTo(scopedHref({caseId:""}));return;}
     focus("");
   };
-  const filter=(setter:(value:string)=>void,value:string)=>{setCursor("");setter(value);};
+  const filter=(field:Exclude<keyof ServiceFilters,"cursor">,value:string)=>{
+    navigateTo(scopedHref({[field]:value,cursor:""}));
+  };
   const teamName=(id:string)=>catalog.teams.find(t=>t.teamId===id)?.name??id;
   const queueName=(id:string)=>catalog.queues.find(q=>q.queueId===id)?.name??id;
-  const record=detail.data?.record;
+  const record=!detail.error&&detail.data?.record?.caseId===focused?detail.data?.record:undefined;
+  const list=query.error?undefined:query.data;
   return <div className={styles.screen}>
     <PageHeader title="Обращения" description="Ручной приём и внутренняя работа с обращениями клиентов."
       actions={canWrite&&<Button disabled={locked||!eligibleQueue} onClick={()=>open({kind:"create",id:newId()})}>Новое обращение</Button>}/>
@@ -126,7 +130,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
       {canWrite&&<Button disabled={locked} onClick={()=>openQueue({kind:"create",id:newId()})}>Новая очередь</Button>}
       {catalog.queues.map(q=><div key={q.queueId}>
         <strong>{q.name}</strong>{" · "}{teamName(q.teamId)}{" · "}{q.active?"Активна":"Неактивна"}{" · "}
-        <Button variant="secondary" onClick={()=>filter(setQueueFilter,q.queueId)}>Обращения очереди</Button>{" "}
+        <Button variant="secondary" onClick={()=>filter("queueId",q.queueId)}>Обращения очереди</Button>{" "}
         {canWrite&&<Button variant="secondary" disabled={locked} onClick={()=>openQueue({kind:"update",queue:q})}>Изменить очередь</Button>}
       </div>)}
       {!queues.busy&&!catalog.queues.length&&<p>Нет очередей поддержки.</p>}
@@ -135,45 +139,53 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
     <ServiceRouting queues={catalog.queues} members={catalog.members} record={record}
       canWrite={canWrite} parentLocked={locked||detail.stale} refreshCase={refresh}/>
     <FeedbackConfiguration parentLocked={locked}/>
-    <ServiceAnalytics queues={catalog.queues} members={catalog.members} partyId={initialPartyId} accountId={initialAccountId}/>
+    <ServiceAnalytics queues={catalog.queues} members={catalog.members} partyId={initialPartyId} accountId={initialAccountId} initial={initialReport}/>
     <Card title="Фильтры обращений">
       <FormGrid>
-        <SelectField label="Очередь" value={queueFilter} onChange={e=>filter(setQueueFilter,e.target.value)}>
+        <SelectField label="Очередь" value={queueFilter} onChange={e=>filter("queueId",e.target.value)}>
           <option value="">Все очереди</option>
+          {queueFilter&&!catalog.queues.some(q=>q.queueId===queueFilter)&&<option value={queueFilter}>Очередь не подтверждена: {queueFilter}</option>}
           {catalog.queues.map(q=><option key={q.queueId} value={q.queueId}>{q.name}</option>)}
         </SelectField>
-        <SelectField label="Статус" value={statusFilter} onChange={e=>filter(setStatusFilter,e.target.value)}>
+        <SelectField label="Статус" value={statusFilter} onChange={e=>filter("status",e.target.value)}>
           <option value="">Все статусы</option>
           {statuses.map(s=><option key={s} value={s}>{statusLabels[s]}</option>)}
         </SelectField>
-        <SelectField label="Приоритет" value={priorityFilter} onChange={e=>filter(setPriorityFilter,e.target.value)}>
+        <SelectField label="Приоритет" value={priorityFilter} onChange={e=>filter("priority",e.target.value)}>
           <option value="">Все приоритеты</option>
           {priorities.map(p=><option key={p} value={p}>{priorityLabels[p]}</option>)}
         </SelectField>
-        <SelectField label="Команда" value={teamFilter} onChange={e=>filter(setTeamFilter,e.target.value)}>
+        <SelectField label="Команда" value={teamFilter} onChange={e=>filter("teamId",e.target.value)}>
           <option value="">Все команды</option>
+          {teamFilter&&!catalog.teams.some(t=>t.teamId===teamFilter)&&<option value={teamFilter}>Команда не подтверждена: {teamFilter}</option>}
           {catalog.teams.map(t=><option key={t.teamId} value={t.teamId}>{t.name}</option>)}
         </SelectField>
-        <SelectField label="Ответственный" value={assigneeFilter} onChange={e=>filter(setAssigneeFilter,e.target.value)}>
+        <SelectField label="Ответственный" value={assigneeFilter} onChange={e=>filter("assigneeIdentity",e.target.value)}>
           <option value="">Все ответственные</option>
+          {assigneeFilter&&!catalog.members.some(m=>humanMember(m.email)&&m.email===assigneeFilter)&&<option value={assigneeFilter}>Ответственный не подтверждён: {assigneeFilter}</option>}
           {catalog.members.filter(m=>humanMember(m.email)).map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
         </SelectField>
       </FormGrid>
+      <Button variant="secondary" disabled={locked||!Object.values(filters).some(Boolean)}
+        onClick={()=>navigateTo(scopedHref(emptyServiceFilters))}>Сбросить фильтры обращений</Button>
     </Card>
-    <QueryNotice query={query}/>
-    {query.data?.cases.map(c=><Card key={c.caseId} title={c.subject}>
+    <div role="region" aria-label="Список обращений">
+    <QueryNotice query={query.error?{...query,stale:false}:query}/>
+    {list?.cases.map(c=><Card key={c.caseId} title={c.subject}>
       <p>{statusLabels[c.status]}{" · "}{priorityLabels[c.priority]}{" · "}{queueName(c.queueId)}</p>
       <p>{c.assigneeIdentity??teamName(c.teamId)}</p>
       <Button variant="secondary" onClick={()=>openRecord(c.caseId)}>Открыть обращение</Button>
     </Card>)}
-    {!query.busy&&!query.error&&query.data?.cases.length===0&&<p>Обращений нет.</p>}
-    <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy}
-      onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+    {!query.busy&&!query.error&&list?.cases.length===0&&<p>Обращений нет.</p>}
+    <Paging next={list?.pageInfo?.nextPageToken??""} busy={query.busy||locked}
+      onFirst={()=>navigateTo(scopedHref({cursor:""}))} onNext={()=>navigateTo(scopedHref({cursor:list?.pageInfo?.nextPageToken??""}))}/>
+    </div>
     {focused&&<Card title="Карточка обращения">
-      <QueryNotice query={detail}/>
+      <QueryNotice query={detail.error?{...detail,stale:false}:detail}/>
       {record&&<>
         <h3>{record.subject}</h3>
-        {!focusedCaseId&&<a href={"#service?caseId="+encodeURIComponent(record.caseId)}>Постоянная ссылка на обращение</a>}
+        <p>ID обращения: {record.caseId}</p>
+        {!focusedCaseId&&<a href={scopedHref({caseId:record.caseId})}>Постоянная ссылка на обращение</a>}
         <p>{record.description}</p>
         <p>Статус: {statusLabels[record.status]} · Приоритет: {priorityLabels[record.priority]}</p>
         <p>Очередь: {queueName(record.queueId)} · Команда: {teamName(record.teamId)} · Ответственный: {record.assigneeIdentity??"Не назначен"}</p>
@@ -196,6 +208,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           <p>{record.commercialScope.sla?"Применяются договорные политики SLA":"Договорной SLA не применяется: обычная политика очереди, если настроена."} · на {dateText(record.commercialScope.asOf)}</p>
           <p>Источник SLA: {commercialSourceLabel(record.commercialScope.slaSource)} · источник гарантийных условий: {commercialSourceLabel(record.commercialScope.warrantySource)}</p>
           <p>Версия каталога: {record.commercialScope.line?.catalogItemVersionId??"—"} · версия прайс-листа: {record.commercialScope.line?.priceBookVersionId??"—"}</p>
+          <CaseCommercialSource key={record.caseId+":"+record.version.toString()} scope={record.commercialScope}/>
           {record.commercialScope.agreedPlan&&<p>Согласованный тариф {record.commercialScope.agreedPlan.planId} · версия {record.commercialScope.agreedPlan.version.toString()}</p>}
           {record.commercialScope.instanceWarranty?<section aria-label="Гарантийное покрытие">
             <h4>Гарантия на дату проверки привязки</h4>
@@ -211,7 +224,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
         <CaseServiceExceptions key={"exception:"+record.caseId} record={record} parentLocked={locked||detail.stale}/>
         <CaseWorkOrders key={"work-orders:"+record.caseId} caseId={record.caseId}/>
         <SlaCasePanel record={record} queues={catalog.queues} members={catalog.members}
-          publicReplyRevision={publicReplyRevision} parentLocked={locked} refreshCase={refresh}/>
+          publicReplyRevision={publicReplyRevision} parentLocked={locked||detail.stale} refreshCase={refresh}/>
         <CaseDepthPanel key={"depth:"+record.caseId} record={record} teams={catalog.teams} members={catalog.members} parentLocked={locked||detail.stale}/>
         <CasePublicReplies key={"replies:"+record.caseId} record={record} canWrite={canWrite&&!detail.stale} parentLocked={locked||detail.stale} onReplySaved={async()=>{setPublicReplyRevision(old=>old+1);await refresh();}}/>
         <CaseCustomerOutcomes key={"outcomes:"+record.caseId} caseId={record.caseId}/>
@@ -668,26 +681,29 @@ function SlaCasePanel({record,queues,members,publicReplyRevision,parentLocked,re
     },{signal})).confirmedMutation,
     refresh,
   });
-  const state=query.data?.state;
+  const confirmed=!query.busy&&!query.error&&!query.stale?query.data:undefined;
+  const state=confirmed?.state;
   const snapshot=state?.snapshot;
   const locked=parentLocked||mutation.busy||mutation.pending;
   const open=(kind:"attach"|"pause"|"resume"|"escalate")=>{
     mutation.changed();setTarget("priority");
     setEditor({kind,caseVersion:record.version,slaVersion:snapshot?.version??0n});
   };
-  const canWrite=state?.canWrite===true&&!query.stale;
+  const canWrite=state?.canWrite===true&&!parentLocked;
+  const showEditor=!!editor&&(canWrite||mutation.busy||mutation.pending);
+  useEffect(()=>{if(editor&&!canWrite&&!mutation.pending&&!mutation.busy&&!query.busy)setEditor(undefined);},[editor,canWrite,mutation.pending,mutation.busy,query.busy]);
   const labels={attach:"Назначить SLA",pause:"Приостановить SLA",resume:"Возобновить SLA",escalate:"Ручная эскалация"};
   return <section aria-label="SLA обращения">
     <h3>SLA обращения</h3>
-    <QueryNotice query={query}/>
-    <Button variant="secondary" disabled={query.busy} onClick={()=>void query.reload()}>Обновить SLA</Button>
+    <QueryNotice query={{...query,stale:false}}/>
+    <Button variant="secondary" disabled={query.busy||locked||!!editor} onClick={()=>void query.reload().catch(()=>{})}>Обновить SLA</Button>
     {snapshot?<div>
       <p>Политика {snapshot.policy?.policyId} · версия {snapshot.policy?.version.toString()} · календарь {snapshot.calendar?.calendarId} · версия {snapshot.calendar?.version.toString()} · {snapshot.calendar?.timezone}</p>
       <p>Версия SLA {snapshot.version.toString()} · рассчитано {dateText(snapshot.evaluatedAt)}</p>
       <ClockProjection label="Внутренний этап ответа" clock={snapshot.firstResponse}/>
       {state?.publicResponse?<ClockProjection label="Первый опубликованный ответ" clock={state.publicResponse}/>:<p>SLA опубликованного ответа неизвестен.</p>}
       <ClockProjection label="Решение" clock={snapshot.resolution}/>
-    </div>:!query.busy&&!query.error&&<p>SLA не назначен.</p>}
+    </div>:confirmed&&<p>SLA не назначен.</p>}
     {canWrite&&<>
       {state?.canAttach&&<Button disabled={locked} onClick={()=>open("attach")}>{labels.attach}</Button>}{" "}
       {state?.canPause&&<Button disabled={locked} onClick={()=>open("pause")}>{labels.pause}</Button>}{" "}
@@ -695,18 +711,18 @@ function SlaCasePanel({record,queues,members,publicReplyRevision,parentLocked,re
       {state?.canEscalate&&<Button disabled={locked} onClick={()=>open("escalate")}>{labels.escalate}</Button>}
     </>}
     <h4>История SLA</h4>
-    <ol>{query.data?.history.events.map(e=><li key={e.snapshot?.version.toString()??e.requestId}>
+    <ol>{confirmed?.history.events.map(e=><li key={e.snapshot?.version.toString()??e.requestId}>
       {e.kind} · {dateText(e.occurredAt)} · {e.actor} · запрос {e.requestId}
       {e.reason&&<p>{e.reason}</p>}
       <p>Политика {e.snapshot?.policy?.policyId}, версия {e.snapshot?.policy?.version.toString()} · решение до {dateText(e.snapshot?.resolution?.dueAt)}</p>
       {e.snapshot?.firstResponse?.breached&&<p>Первый ответ: нарушенный срок {dateText(e.snapshot.firstResponse.firstBreachedDeadline)}</p>}
       {e.snapshot?.resolution?.breached&&<p>Решение: нарушенный срок {dateText(e.snapshot.resolution.firstBreachedDeadline)}</p>}
     </li>)}</ol>
-    <Paging next={query.data?.history.pageInfo?.nextPageToken??""} busy={query.busy}
-      onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.history.pageInfo?.nextPageToken??"")}/>
-    {editor&&canWrite&&<RecordPanel open title={labels[editor.kind]} onClose={()=>{if(!locked)setEditor(undefined);}}>
+    {confirmed&&<Paging next={confirmed.history.pageInfo?.nextPageToken??""} busy={locked||!!editor}
+      onFirst={()=>setCursor("")} onNext={()=>setCursor(confirmed.history.pageInfo?.nextPageToken??"")}/>}
+    {editor&&showEditor&&<RecordPanel open title={labels[editor.kind]} onClose={()=>{if(!locked)setEditor(undefined);}}>
       <form onChange={mutation.changed} onSubmit={event=>{
-        event.preventDefault();const data=new FormData(event.currentTarget);
+        event.preventDefault();if(!canWrite||locked)return;const data=new FormData(event.currentTarget);
         void mutation.runIntent(()=>{
           const caseId=record.caseId,reason=field(data,"reason"),idempotencyKey=mutation.key;
           const expectedCaseVersion=editor.caseVersion;
@@ -740,24 +756,26 @@ function SlaCasePanel({record,queues,members,publicReplyRevision,parentLocked,re
             </SelectField>}
           </>}
         </FormGrid>
-        <Button type="submit" disabled={locked}>Подтвердить</Button>
+        <Button type="submit" disabled={locked||!canWrite}>Подтвердить</Button>
       </form>
       <MutationNotice state={mutation}/>
     </RecordPanel>}
-    {!editor&&<MutationNotice state={mutation}/>}
+    {!showEditor&&<MutationNotice state={mutation}/>}
   </section>;
 }
 
 type DepthPage<T>={records:T[];pageInfo?:{nextPageToken:string}|undefined;canWrite:boolean};
 async function depthPages<T>(load:(pageToken:string)=>Promise<DepthPage<T>>) {
-  const records:T[]=[];const seen=new Set<string>();let next="",canWrite=false;
+  const records:T[]=[];const seen=new Set<string>();let next="",canWrite:boolean|undefined;
   do {
-    const page=await load(next);records.push(...page.records);canWrite=page.canWrite;
+    const page=await load(next);
+    if(canWrite!==undefined&&canWrite!==page.canWrite)throw Error("Полномочия изменились при чтении истории обращения");
+    records.push(...page.records);canWrite=page.canWrite;
     next=page.pageInfo?.nextPageToken??"";
     if(next&&seen.has(next))throw Error("Повторный курсор истории");
     if(next)seen.add(next);
   }while(next);
-  return {records,canWrite};
+  return {records,canWrite:canWrite===true};
 }
 function latestDepth<T extends {version:bigint}>(rows:readonly T[],key:(row:T)=>string):T[] {
   const current=new Map<string,T>();
@@ -780,6 +798,7 @@ function FeedbackConfiguration({parentLocked}:{parentLocked:boolean}) {
   const metrics=useQuery(useCallback((signal:AbortSignal)=>api.supportDepth.getDeflectionMetrics({}, {signal}),[]));
   const current=latestDepth(surveys.data?.records??[],s=>s.surveyId);
   const [selected,setSelected]=useState("");
+  const [draftSurveyId,setDraftSurveyId]=useState(newId);
   const record=current.find(s=>s.surveyId===selected);
   const mutation=useMutation({storageKey:"crm.support.depth.survey.pending.v1",lookup:depthLookup,
     refresh:async()=>{await surveys.reload();await metrics.reload();}});
@@ -793,19 +812,18 @@ function FeedbackConfiguration({parentLocked}:{parentLocked:boolean}) {
         <option value="">Новый опрос</option>
         {current.map(s=><option key={s.surveyId} value={s.surveyId}>{s.question}</option>)}
       </SelectField>
-      <form key={selected} onChange={mutation.changed} onSubmit={event=>{
+      <form key={selected+"/"+(record?.version.toString()??draftSurveyId)} onChange={mutation.changed} onSubmit={event=>{
         event.preventDefault();const data=new FormData(event.currentTarget);
         void mutation.runIntent(()=>{
-          const surveyId=record?.surveyId??field(data,"surveyId");
+          const surveyId=record?.surveyId??draftSurveyId;
           return prepareMutation(api.supportDepth.saveFeedbackSurvey,{
             surveyId,kind:record?.kind??field(data,"kind"),question:field(data,"question"),
             active:field(data,"active")==="true",precondition:depthPre(mutation.key,record?.version),
           },surveyId);
-        },async()=>{await surveys.reload();await metrics.reload();});
+        },async()=>{setDraftSurveyId(newId());await surveys.reload();await metrics.reload();});
       }}>
         <FormGrid>
-          {!record&&<><TextField name="surveyId" label="ID опроса" defaultValue={newId()} required/>
-          <SelectField name="kind" label="Тип опроса">{Object.entries(surveyLabels).map(([v,label])=><option key={v} value={v}>{label}</option>)}</SelectField></>}
+          {!record&&<><SelectField name="kind" label="Тип опроса">{Object.entries(surveyLabels).map(([v,label])=><option key={v} value={v}>{label}</option>)}</SelectField></>}
           <TextField name="question" label="Вопрос опроса" defaultValue={record?.question??""} required maxLength={4000}/>
           <SelectField name="active" label="Активность опроса" defaultValue={String(record?.active??true)}><option value="true">Активен</option><option value="false">Неактивен</option></SelectField>
         </FormGrid>
@@ -837,13 +855,23 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
     }while(next);
     return {relationships,swarm,suggestions,feedback,surveys,cases};
   },[caseId,record.version]));
+  const tasks=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!record.accountId)return [];
+    return allPages(async(pageToken)=>{
+      const result=await api.tasks.listTasks({accountId:record.accountId,page:{pageSize:100,pageToken}},{signal});
+      return {rows:result.tasks,next:result.pageInfo?.nextPageToken??""};
+    });
+  },[record.accountId,record.version]));
+  const [swarmTeam,setSwarmTeam]=useState(record.teamId);
+  const [swarmKind,setSwarmKind]=useState("join");
+  const [swarmParticipant,setSwarmParticipant]=useState("");
   const [search,setSearch]=useState({query:"",locale:"ru",pageToken:"",enabled:false});
   const found=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!search.enabled)return undefined;
     return api.supportDepth.searchCaseKnowledge({caseId,query:search.query,locale:search.locale,
       page:{pageSize:25,pageToken:search.pageToken}},{signal});
   },[caseId,search]));
-  const refresh=async()=>{await query.reload();};
+  const refresh=async()=>{await Promise.all([query.reload(),tasks.reload()]);};
   const mutation=useMutation({storageKey:"crm.support.depth.case.pending.v1",lookup:depthLookup,refresh});
   const locked=parentLocked||mutation.busy||mutation.pending||query.stale;
   const canWrite=query.data?.relationships.canWrite===true&&!query.stale;
@@ -853,11 +881,16 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
   const swarm=query.data?.swarm.records??[];
   const swarmVersion=swarm.reduce((version,e)=>e.version>version?e.version:version,0n);
   const currentSwarm=latestDepth(swarm.filter(e=>e.kind!=="escalate"),e=>e.participantIdentity).filter(e=>e.kind==="join");
+  const selectedTeam=teams.find(t=>t.active&&t.teamId===swarmTeam);
+  const joined= currentSwarm.find(e=>e.participantIdentity===swarmParticipant&&e.teamId===swarmTeam);
+  const eligible=members.filter(m=>m.active&&humanMember(m.email)&&selectedTeam?.memberEmails.includes(m.email)&&!currentSwarm.some(e=>e.participantIdentity===m.email));
+  const participantOptions=swarmKind==="join"?eligible.map(m=>m.email):currentSwarm.filter(e=>e.teamId===swarmTeam).map(e=>e.participantIdentity);
+  const taskOwnerChoices=ownerChoices(members,teams);
   return <section aria-label="Связи, сотрудничество и обратная связь">
     <QueryNotice query={query}/><MutationNotice state={mutation}/>
     <Button variant="secondary" disabled={query.busy} onClick={()=>void refresh()}>Обновить расширенную карточку</Button>
     <h3>Связи обращений</h3>
-    {rel.filter(e=>e.active).map(e=><p key={e.requestId}>{relationLabels[e.kind]??e.kind} · <a href={"#service?caseId="+encodeURIComponent(e.caseId===caseId?e.relatedCaseId:e.caseId)}>{e.caseId===caseId?e.relatedCaseId:e.caseId}</a> · {e.reason}</p>)}
+    {rel.filter(e=>e.active).map(e=><p key={e.requestId}>{relationLabels[e.kind]??e.kind} · <a href={"#service?caseId="+encodeURIComponent(e.caseId===caseId?e.relatedCaseId:e.caseId)}>{query.data?.cases.find(c=>c.caseId===(e.caseId===caseId?e.relatedCaseId:e.caseId))?.subject??"Открыть связанное обращение"}</a> · {e.reason}</p>)}
     {canWrite&&<form onChange={mutation.changed} onSubmit={event=>{
       event.preventDefault();const data=new FormData(event.currentTarget);
       void mutation.runIntent(()=>{
@@ -886,30 +919,46 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
     <ol>{query.data?.relationships.records.map(e=><li key={e.requestId}>{e.caseId} → {e.relatedCaseId} · {e.kind} · {e.active?"Связано":"Разорвано"} · {e.reason} · {e.actor} · {dateText(e.occurredAt)}</li>)}</ol>
     <h3>Участники и эскалации</h3>
     {currentSwarm.map(e=><p key={e.participantIdentity}>{e.participantIdentity} · {e.role} · {teams.find(t=>t.teamId===e.teamId)?.name??e.teamId}</p>)}
+    <QueryNotice query={tasks}/>
     {canWrite&&<form onChange={mutation.changed} onSubmit={event=>{
       event.preventDefault();const data=new FormData(event.currentTarget);
-      void mutation.runIntent(()=>prepareMutation(api.supportDepth.changeCaseSwarm,{
-        caseId,caseVersion:record.version,kind:field(data,"kind"),participantIdentity:field(data,"participantIdentity"),
-        teamId:field(data,"teamId"),role:field(data,"role"),reason:field(data,"reason"),
-        nextAction:field(data,"nextAction"),taskId:optionalField(data,"taskId"),
-        precondition:depthPre(mutation.key,swarmVersion),
-      },caseId),refresh);
+      void mutation.runIntent(()=>{
+        const taskId=optionalField(data,"taskId");
+        if(!participantOptions.includes(swarmParticipant))throw Error("Выберите допустимого участника команды");
+        if(swarmKind!=="join"&&!joined)throw Error("Участник не входит в сотрудничество");
+        if(taskId&&(tasks.busy||tasks.error||!tasks.data?.some(task=>task.taskId===taskId)))throw Error("Выберите существующую задачу этого клиента");
+        return prepareMutation(api.supportDepth.changeCaseSwarm,{
+          caseId,caseVersion:record.version,kind:swarmKind,participantIdentity:swarmParticipant,
+          teamId:swarmTeam,role:swarmKind==="join"?field(data,"role"):joined!.role,reason:field(data,"reason"),
+          nextAction:field(data,"nextAction"),...(taskId?{taskId}:{}),
+          precondition:depthPre(mutation.key,swarmVersion),
+        },caseId);
+      },refresh);
     }}>
       <FormGrid>
-        <SelectField name="kind" label="Действие участника"><option value="join">Добавить</option><option value="leave">Исключить</option><option value="escalate">Эскалировать</option></SelectField>
-        <SelectField name="participantIdentity" label="Участник сотрудничества" required><option value="">Выберите сотрудника</option>
-          {members.filter(m=>humanMember(m.email)).map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
+        <SelectField label="Действие участника" value={swarmKind} onChange={e=>{setSwarmKind(e.target.value);setSwarmParticipant("");mutation.changed();}}><option value="join">Добавить</option><option value="leave">Исключить</option><option value="escalate">Эскалировать</option></SelectField>
+        <SelectField label="Команда участника" required value={swarmTeam} onChange={e=>{setSwarmTeam(e.target.value);setSwarmParticipant("");mutation.changed();}}><option value="">Выберите команду</option>{teams.filter(t=>t.active||currentSwarm.some(e=>e.teamId===t.teamId)).map(t=><option key={t.teamId} value={t.teamId}>{t.name}</option>)}</SelectField>
+        <SelectField label="Участник сотрудничества" required value={swarmParticipant} onChange={e=>{setSwarmParticipant(e.target.value);mutation.changed();}}><option value="">Выберите сотрудника</option>
+          {participantOptions.map(email=><option key={email} value={email}>{email}</option>)}
         </SelectField>
-        <SelectField name="teamId" label="Команда участника" required><option value="">Выберите команду</option>{teams.map(t=><option key={t.teamId} value={t.teamId}>{t.name}</option>)}</SelectField>
-        <SelectField name="role" label="Роль участника"><option value="lead">Координатор</option><option value="expert">Эксперт</option><option value="observer">Наблюдатель</option></SelectField>
+        {swarmKind==="join"?<SelectField name="role" label="Роль участника"><option value="lead">Координатор</option><option value="expert">Эксперт</option><option value="observer">Наблюдатель</option></SelectField>:<p>Роль: {joined?.role??"Выберите участника"}</p>}
         <TextField name="reason" label="Причина участия или эскалации" required maxLength={4000}/>
         <TextField name="nextAction" label="Следующее действие" maxLength={4000}/>
-        <TextField name="taskId" label="ID существующей задачи Activities"/>
+        <SelectField name="taskId" label="Связанная задача клиента" disabled={tasks.busy||!!tasks.error}><option value="">Без задачи</option>{tasks.data?.map(task=><option key={task.taskId} value={task.taskId}>{task.subject} · {dateText(task.dueAt)}</option>)}</SelectField>
       </FormGrid>
-      <Button type="submit" disabled={locked}>Сохранить участие</Button>
+      <Button type="submit" disabled={locked||!participantOptions.includes(swarmParticipant)||tasks.busy||!!tasks.error}>Сохранить участие</Button>
     </form>}
     <h4>История участников</h4>
-    <ol>{swarm.map(e=><li key={e.requestId}>{e.kind} · {e.participantIdentity} · {e.role} · {e.reason} · {e.nextAction}{e.taskId&&<> · <span>{e.taskId}</span></>} · {e.actor} · {dateText(e.occurredAt)}</li>)}</ol>
+    <ol>{swarm.map(e=>{
+      const task=!tasks.busy&&!tasks.error&&!tasks.stale?tasks.data?.find(t=>t.taskId===e.taskId):undefined;
+      const owner=task?.owner?.owner;
+      const responsible=owner?.case==="assigneeIdentity"&&!humanMember(owner.value)?"Технический агент":
+        ownerLabel(task?.owner,taskOwnerChoices);
+      return <li key={e.requestId}>{e.kind} · {e.participantIdentity} · {e.role} · {e.reason} · {e.nextAction}
+        {e.taskId&&record.accountId&&<> · <a href={taskHref(e.taskId,record.accountId)}>{task?.subject??"Открыть связанную задачу"}</a>
+          {task?<> · Ответственный: {responsible} · срок {dateText(task.dueAt)}</>:<> · Ответственный и срок не подтверждены</>}</>}
+        {" · "}{e.actor} · {dateText(e.occurredAt)}</li>;
+    })}</ol>
     <h3>Рекомендации базы знаний</h3>
     <form onSubmit={event=>{
       event.preventDefault();const data=new FormData(event.currentTarget);
@@ -920,9 +969,9 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
       <Button type="submit" disabled={found.busy}>Найти статьи</Button>
     </form>
     <QueryNotice query={found}/>
-    {found.data?.revisions.map(r=><div key={r.revisionId}>
+    {!found.busy&&!found.error&&!found.stale&&found.data?.revisions.map(r=><div key={r.revisionId}>
       <strong>{r.content?.title}</strong><p>{r.content?.summary}</p><p>{r.locale} · ревизия {r.revisionId}</p>
-      <details><summary>Читать статью</summary><p>{r.content?.body}</p></details>
+      <p><a href={knowledgeRevisionHref(r)}>Читать статью</a></p>
       {canWrite&&<Button disabled={locked||found.stale||suggestions.some(s=>s.revisionId===r.revisionId&&s.locale===r.locale)} onClick={()=>{
         mutation.changed();
         void mutation.runIntent(()=>prepareMutation(api.supportDepth.recordKnowledgeSuggestion,{
@@ -936,6 +985,7 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
       onFirst={()=>setSearch(s=>({...s,pageToken:""}))}
       onNext={()=>setSearch(s=>({...s,pageToken:found.data?.pageInfo?.nextPageToken??""}))}/>
     {suggestions.map(s=><div key={s.suggestionId}><p>{s.title} · {s.revisionId} · {outcomeLabels[s.outcome]??s.outcome}</p>
+      {!query.busy&&!query.error&&!query.stale&&<p><a href={knowledgeRevisionHref(s)}>Открыть рекомендованную редакцию</a></p>}
       {canWrite&&s.outcome!=="solved"&&s.outcome!=="case_needed"&&<form onChange={mutation.changed} onSubmit={event=>{
         event.preventDefault();const data=new FormData(event.currentTarget);
         void mutation.runIntent(()=>prepareMutation(api.supportDepth.recordKnowledgeOutcome,{

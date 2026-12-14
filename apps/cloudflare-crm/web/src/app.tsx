@@ -38,6 +38,10 @@ import {SearchScreen} from "./SearchScreen";
 import {BuyerQuoteScreen} from "./BuyerQuoteScreen";
 import {BuyerDocumentScreen} from "./BuyerDocumentScreen";
 import {PartnerPortalScreen} from "./PartnerPortalScreen";
+import {InteractionThread} from "./InteractionTimeline";
+import {SupervisorScreen} from "./SupervisorScreen";
+import {CatalogSourceRecord} from "./CaseCommercialSource";
+import {WorkspaceNavigation} from "./WorkspaceNavigation";
 import {parseRoute,sectionLabels} from "./routes";
 import {currentRouteHash,subscribeNavigation,registerNavigationBlocker} from "./navigation";
 
@@ -74,11 +78,11 @@ function App() {
   const [appliedLocale,setAppliedLocale]=useState("ru-RU");
   const [appliedTimezone,setAppliedTimezone]=useState("");
   useLayoutEffect(()=>{
-    setWorkspaceFormatLocale(locale);
+    setWorkspaceFormatLocale(locale, (workspace.data?.version??0n)>0n);
     setWorkspaceDisplayTimezone(displayTimezone);
     setAppliedLocale(locale);
     setAppliedTimezone(displayTimezone);
-  },[locale,displayTimezone]);
+  },[locale,displayTimezone,workspace.data?.version]);
   const home=values?.homeSection??"accounts";
   const route=!hash&&startSections.includes(home)?parseRoute("#"+home,accountFilterStatuses):urlRoute;
   const orderedScreens=navigationOrder(values?.navigationProfile??"standard");
@@ -92,19 +96,19 @@ function App() {
       key={[route.start,route.end,route.pipelineId,route.includeArchived,route.compare,route.owner??"",route.historyZone??"UTC"].join("/")}
       start={route.start} end={route.end} pipelineId={route.pipelineId}
       includeArchived={route.includeArchived} compare={route.compare} owner={route.owner??""}/>:
-    route.kind==="workday"?<WorkdayScreen key={route.day+"/"+route.mine+"/"+(route.teamId??"")} day={route.day} mine={route.mine} teamId={route.teamId??""}/>:
+    route.kind==="workday"?(route.exceptions?<SupervisorScreen key={route.teamId??""} teamId={route.teamId??""}/>:<WorkdayScreen key={route.day+"/"+route.mine+"/"+(route.teamId??"")} day={route.day} mine={route.mine} teamId={route.teamId??""}/>):
     route.kind==="accounts"?<AccountScreen workspace={workspace.data} registerBlocker={registerNavigationBlocker} filters={{search:route.search,status:route.status,cursor:route.cursor}}/>:
-    route.kind==="account"?<AccountPage workspace={workspace.data} registerBlocker={registerNavigationBlocker} accountId={route.accountId}/>:
+    route.kind==="account"?(route.interactionId?<InteractionThread key={route.accountId+"/"+route.interactionId} accountId={route.accountId} interactionId={route.interactionId}/>:<AccountPage workspace={workspace.data} registerBlocker={registerNavigationBlocker} accountId={route.accountId}/>):
     route.kind==="account-create"?<AccountCreatePage workspace={workspace.data} key={route.partyId} registerBlocker={registerNavigationBlocker} partyId={route.partyId}/>:
     route.kind==="deal"?<SalesScreen focusedDealId={route.dealId} focusedQuoteId={route.quoteId??""}/>:
-    route.kind==="search"?<SearchScreen query={route.query} source={route.source??"all"} cursor={route.cursor??""}/>:
+    route.kind==="search"?<SearchScreen query={route.query} source={route.source??"all"} cursor={route.cursor??""} typos={route.typos??false}/>:
     route.kind==="not-found"?<><PageHeader title="Страница не найдена"/><a href="#accounts">К списку клиентов</a></>:
     route.screen==="parties"?<PartyScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="contacts"?<ContactScreen key={route.partyId+"/"+(route.contactPointId??"")}
       initialPartyId={route.partyId} focusedContactPointId={route.contactPointId??""}/>:
     route.screen==="relationships"?<RelationshipScreen key={route.partyId+"/"+(route.relationshipId??"")}
       initialPartyId={route.partyId} focusedRelationshipId={route.relationshipId??""}/>:
-    route.screen==="automation"?<AutomationScreen key={JSON.stringify([route.accountId,route.interactionId??"",route.automationRuleId??"",values?.automationHistoryView??""])} initialRuleId={route.automationRuleId??""} initialInteractionId={route.interactionId??""} initialScheduleAccountId={route.accountId} locale={locale} initialHistoryView={values?.automationHistoryView??""} workspace={workspace.data}/>:
+    route.screen==="automation"?<AutomationScreen key={hash+"/"+(values?.automationHistoryView??"")} initialRuleId={route.automationRuleId??""} initialInteractionId={route.interactionId??""} initialScheduleAccountId={route.accountId} locale={locale} initialHistoryView={values?.automationHistoryView??""} workspace={workspace.data} {...(route.automationSelection?{initialRun:route.automationSelection}:{})}/>:
     route.screen==="tasks"?<TaskScreen key={route.accountId+"/"+(route.taskId??"")+"/"+(route.dealId??"")+"/"+(route.overdue?"overdue":"all")+"/"+(route.assigneeEmail??"")+"/"+(route.mine?"mine":"team")+"/"+(route.teamId??"")}
       initialAccountId={route.accountId} focusedTaskId={route.taskId??""}
       initialDealId={route.dealId??""} initialSearch={route.search??""}
@@ -113,8 +117,8 @@ function App() {
     route.screen==="admin-studio"?<AdminStudioScreen current={workspace.data} reload={workspace.reload}/>: 
     route.screen==="team"?<MemberScreen key={route.reportId??""} reportId={route.reportId??""} scorecard={route.scorecard}/>:
     route.screen==="quality"?<QualityScreen initialPartyId={route.partyId} dataQuality={api.dataQualityGovernance}/>:
-    route.screen==="catalog"?<CatalogScreen/>:
-    route.screen==="orders"?<OrdersScreen key={route.accountId+"/"+(route.orderId??"")} initialAccountId={route.accountId} initialOrderId={route.orderId??""}/>:
+    route.screen==="catalog"?(route.catalogSelection?<CatalogSourceRecord key={hash} selection={route.catalogSelection}/>:<CatalogScreen/>):
+    route.screen==="orders"?<OrdersScreen key={route.economicsSelection?hash:route.accountId+"/"+(route.orderId??"")} initialAccountId={route.accountId} initialOrderId={route.orderId??""} {...(route.economicsSelection?{initialEconomics:route.economicsSelection}:{})}/>:
     route.screen==="contracts"?<ContractsScreen key={route.accountId+"/"+(route.contractId??"")} initialAccountId={route.accountId} initialContractId={route.contractId??""}/>:
     route.screen==="documents"?<DocumentsScreen key={route.accountId+"/"+(route.documentSource?.kind??"")+"/"+(route.documentSource?.id??"")+"/"+(route.documentSelection?.documentId??"")+"/"+String(route.documentSelection?.version??"")} initialAccountId={route.accountId} initialSource={route.documentSource} initialDocument={route.documentSelection}/>:
     route.screen==="leads"?<LeadScreen/>:
@@ -127,13 +131,13 @@ function App() {
     route.screen==="review"?<ReviewScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="privacy"?<PrivacyScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="enrichment"?<EnrichmentScreen key={route.partyId} initialPartyId={route.partyId}/>:route.screen==="data"?<DataScreen/>:
-    route.screen==="service"?<ServiceScreen key={route.caseId??route.partyId+"/"+route.accountId}
-      initialPartyId={route.partyId} initialAccountId={route.accountId} focusedCaseId={route.caseId??""}/>:
+    route.screen==="service"?<ServiceScreen key={route.serviceReportSelection?hash:route.caseId??route.partyId+"/"+route.accountId}
+      initialPartyId={route.partyId} initialAccountId={route.accountId} focusedCaseId={route.caseId??""} {...(route.serviceReportSelection?{initialReport:route.serviceReportSelection}:{})} {...(route.serviceFilters?{filters:route.serviceFilters}:{})}/>:
     route.screen==="projects"?<ProjectsScreen key={hash} {...(route.projectSelection?{selection:route.projectSelection}:{})}/>:
     route.screen==="field-service"?<FieldWorkScreen key={hash} {...(route.fieldSelection?{selection:route.fieldSelection}:{})}/>:
     route.screen==="knowledge"?<KnowledgeScreen key={route.knowledgeSelection?JSON.stringify(route.knowledgeSelection):""} initialRevision={route.knowledgeSelection}/>:
-    route.screen==="customer-success"?<CustomerSuccessScreen key={route.accountId} initialAccountId={route.accountId}/>:unreachable(route.screen);
-  return <AppShell productName={values?.workspaceName??"CRM"} accountSlot={<ThemePicker/>}
+    route.screen==="customer-success"?<CustomerSuccessScreen key={route.accountId+"/"+(route.renewalId??"")} initialAccountId={route.accountId} initialRenewalId={route.renewalId??""}/>:unreachable(route.screen);
+  return <AppShell productName={values?.workspaceName??"CRM"} accountSlot={<><WorkspaceNavigation route={route}/><ThemePicker/></>}
     navigation={orderedScreens.map(s=>({id:s.id,label:s.label,href:"#"+s.id,current:s.id===current}))}>
     <div data-workspace-locale={appliedLocale} data-workspace-timezone={appliedTimezone} data-crm-route-kind={route.kind} data-crm-account-status={route.kind==="accounts"?(route.status??""):undefined}>
       {content}

@@ -5,6 +5,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 // Limits protect a single synchronous Worker invocation, not the browser page.
+pub const HISTORY_FORMULA_VERSION: u32 = 1;
 pub const MAX_HISTORY_SCAN_ROWS: usize = 65_536;
 pub const MAX_HISTORY_DEAL_EVENTS: usize = 4096;
 const MAX_HISTORY_DETAIL_FACTS: usize = 8192;
@@ -26,6 +27,8 @@ pub struct HistoryEvent {
     pub pipeline_id: String,
     pub stage_id: String,
     pub previous_stage_id: Option<String>,
+    pub previous_stage_ordinal: Option<i64>,
+    pub stage_ordinal: i64,
     pub status: DealStatus,
     pub previous_status: Option<DealStatus>,
     pub reason_code: Option<String>,
@@ -55,6 +58,8 @@ impl DealHistory {
                 || event.at <= 0
                 || event.pipeline_id != self.pipeline_id
                 || event.stage_id.is_empty()
+                || event.stage_ordinal <= 0
+                || event.previous_stage_id.is_some() != event.previous_stage_ordinal.is_some()
             {
                 return false;
             }
@@ -62,10 +67,13 @@ impl DealHistory {
                 event.at >= old.at
                     && event.previous_status == Some(old.status)
                     && event.previous_stage_id.as_deref() == Some(old.stage_id.as_str())
+                    && event.previous_stage_ordinal == Some(old.stage_ordinal)
                     && match event.kind {
                         HistoryKind::Created => false,
                         HistoryKind::Updated => {
-                            old.status == event.status && old.stage_id == event.stage_id
+                            old.status == event.status
+                                && old.stage_id == event.stage_id
+                                && old.stage_ordinal == event.stage_ordinal
                         }
                         HistoryKind::Moved => {
                             old.status == DealStatus::Open
@@ -76,11 +84,13 @@ impl DealHistory {
                             old.status == DealStatus::Open
                                 && event.status != DealStatus::Open
                                 && old.stage_id == event.stage_id
+                                && old.stage_ordinal == event.stage_ordinal
                         }
                         HistoryKind::Reopened => {
                             old.status != DealStatus::Open
                                 && event.status == DealStatus::Open
                                 && old.stage_id == event.stage_id
+                                && old.stage_ordinal == event.stage_ordinal
                         }
                     }
             } else {
@@ -89,6 +99,7 @@ impl DealHistory {
                     && event.status == DealStatus::Open
                     && event.previous_status.is_none()
                     && event.previous_stage_id.is_none()
+                    && event.previous_stage_ordinal.is_none()
             };
             if !valid {
                 return false;
@@ -237,6 +248,18 @@ pub struct HistoryStage {
     pub stage_id: String,
     pub catalog_version: Option<i64>,
     pub duration: HistoryDuration,
+    pub entered: u64,
+    pub moved_out: u64,
+    pub advanced: u64,
+    pub returned: u64,
+    pub won: u64,
+    pub lost: u64,
+    pub open_at_cutoff: u64,
+    pub conversion_numerator: u64,
+    pub conversion_denominator: u64,
+    pub conversion_basis_points: Option<u32>,
+    pub loss_basis_points: Option<u32>,
+    pub retention_basis_points: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -286,13 +309,28 @@ pub fn history_comparison(
     (comparable, delta)
 }
 
+/// Per-entry cohort. Each visit beginning in the selected period is one
+/// denominator; a move/close resolves that visit once, while an open visit is
+/// explicitly retained at the observation cutoff.
+#[derive(Debug, Default)]
+struct StageStats {
+    durations: Vec<i64>,
+    entered: u64,
+    moved_out: u64,
+    advanced: u64,
+    returned: u64,
+    won: u64,
+    lost: u64,
+    open_at_cutoff: u64,
+}
+
 /// Incremental exact aggregates; only the requested detail page is retained.
 pub struct HistoryAccumulator {
     result: HistoryWindow,
     cycles: Vec<i64>,
     episodes: Vec<i64>,
     reasons: BTreeMap<(bool, Option<String>), u64>,
-    stages: BTreeMap<(String, String, Option<i64>), Vec<i64>>,
+    stages: BTreeMap<(String, String, Option<i64>), StageStats>,
     page_size: usize,
     detail_facts: usize,
 }
@@ -389,6 +427,16 @@ impl HistoryAccumulator {
         let first = &history.events[0];
         detail.cohort = in_window(first.at);
         let mut entry = Some(first);
+        if in_window(first.at) {
+            self.stages
+                .entry((
+                    history.pipeline_id.clone(),
+                    first.stage_id.clone(),
+                    first.catalog_version,
+                ))
+                .or_default()
+                .entered += 1;
+        }
         let mut episode_start = first.at;
         let mut final_close: Option<&HistoryEvent> = None;
         for event in history.events.iter().take_while(|event| event.at < cutoff) {
@@ -397,29 +445,58 @@ impl HistoryAccumulator {
             match event.kind {
                 HistoryKind::Created | HistoryKind::Updated => (),
                 HistoryKind::Moved | HistoryKind::Closed => {
-                    if let Some(entered) = entry.take()
-                        && in_window(event.at)
-                    {
-                        let duration = event.at - entered.at;
-                        self.stages
+                    if let Some(entered) = entry.take() {
+                        let stage = self
+                            .stages
                             .entry((
                                 history.pipeline_id.clone(),
                                 entered.stage_id.clone(),
                                 entered.catalog_version,
                             ))
-                            .or_default()
-                            .push(duration);
-                        detail.visits.push(HistoryVisit {
-                            stage_id: entered.stage_id.clone(),
-                            catalog_version: entered.catalog_version,
-                            entry_version: entered.version,
-                            exit_version: event.version,
-                            entry_at: entered.at,
-                            exit_at: event.at,
-                        });
+                            .or_default();
+                        if in_window(event.at) {
+                            let duration = event.at - entered.at;
+                            stage.durations.push(duration);
+                            detail.visits.push(HistoryVisit {
+                                stage_id: entered.stage_id.clone(),
+                                catalog_version: entered.catalog_version,
+                                entry_version: entered.version,
+                                exit_version: event.version,
+                                entry_at: entered.at,
+                                exit_at: event.at,
+                            });
+                        }
+                        if in_window(entered.at) {
+                            match event.kind {
+                                HistoryKind::Moved => {
+                                    stage.moved_out += 1;
+                                    if event.stage_ordinal > entered.stage_ordinal {
+                                        stage.advanced += 1;
+                                    } else if event.stage_ordinal < entered.stage_ordinal {
+                                        stage.returned += 1;
+                                    }
+                                }
+                                HistoryKind::Closed => match event.status {
+                                    DealStatus::Won => stage.won += 1,
+                                    DealStatus::Lost => stage.lost += 1,
+                                    DealStatus::Open => (),
+                                },
+                                _ => (),
+                            }
+                        }
                     }
                     if event.kind == HistoryKind::Moved {
                         entry = Some(event);
+                        if in_window(event.at) {
+                            self.stages
+                                .entry((
+                                    history.pipeline_id.clone(),
+                                    event.stage_id.clone(),
+                                    event.catalog_version,
+                                ))
+                                .or_default()
+                                .entered += 1;
+                        }
                     } else {
                         final_close = Some(event);
                         if in_window(event.at) {
@@ -432,6 +509,16 @@ impl HistoryAccumulator {
                 HistoryKind::Reopened => {
                     final_close = None;
                     entry = Some(event);
+                    if in_window(event.at) {
+                        self.stages
+                            .entry((
+                                history.pipeline_id.clone(),
+                                event.stage_id.clone(),
+                                event.catalog_version,
+                            ))
+                            .or_default()
+                            .entered += 1;
+                    }
                     episode_start = event.at;
                     if in_window(event.at) {
                         result.reopen_events += 1;
@@ -439,6 +526,18 @@ impl HistoryAccumulator {
                     }
                 }
             }
+        }
+        if let Some(entered) = entry
+            && in_window(entered.at)
+        {
+            self.stages
+                .entry((
+                    history.pipeline_id.clone(),
+                    entered.stage_id.clone(),
+                    entered.catalog_version,
+                ))
+                .or_default()
+                .open_at_cutoff += 1;
         }
         if let Some(status) = detail.status {
             result.state.add(status);
@@ -478,14 +577,39 @@ impl HistoryAccumulator {
         result.stages = self
             .stages
             .into_iter()
-            .map(
-                |((pipeline_id, stage_id, catalog_version), durations)| HistoryStage {
+            .map(|((pipeline_id, stage_id, catalog_version), stats)| {
+                let conversion_numerator = stats.advanced + stats.won;
+                let conversion_denominator = stats.entered;
+                let conversion_basis_points = (conversion_denominator > 0).then(|| {
+                    (u128::from(conversion_numerator) * 10_000 / u128::from(conversion_denominator))
+                        as u32
+                });
+                let loss_basis_points = (conversion_denominator > 0).then(|| {
+                    (u128::from(stats.lost) * 10_000 / u128::from(conversion_denominator)) as u32
+                });
+                let retention_basis_points = (conversion_denominator > 0).then(|| {
+                    (u128::from(stats.open_at_cutoff) * 10_000 / u128::from(conversion_denominator))
+                        as u32
+                });
+                HistoryStage {
                     pipeline_id,
                     stage_id,
                     catalog_version,
-                    duration: HistoryDuration::from_nanos(durations),
-                },
-            )
+                    duration: HistoryDuration::from_nanos(stats.durations),
+                    entered: stats.entered,
+                    moved_out: stats.moved_out,
+                    advanced: stats.advanced,
+                    returned: stats.returned,
+                    won: stats.won,
+                    lost: stats.lost,
+                    open_at_cutoff: stats.open_at_cutoff,
+                    conversion_numerator,
+                    conversion_denominator,
+                    conversion_basis_points,
+                    loss_basis_points,
+                    retention_basis_points,
+                }
+            })
             .collect();
         if result.total_deals > result.deals.len() as u64 {
             result.next_deal_id = result
@@ -529,6 +653,9 @@ mod tests {
             pipeline_id: "p".into(),
             stage_id: stage.into(),
             previous_stage_id: previous_stage.map(str::to_owned),
+            previous_stage_ordinal: previous_stage
+                .map(|value| if value == "offer" { 2 } else { 1 }),
+            stage_ordinal: if stage == "offer" { 2 } else { 1 },
             status,
             previous_status,
             reason_code: (kind == HistoryKind::Closed).then(|| "reason".into()),
@@ -637,6 +764,24 @@ mod tests {
         assert_eq!(first.cycle.mean_seconds, Some(3));
         assert_eq!(first.deals[0].visits[0].seconds(), 2);
         assert_eq!(first.deals[0].visits[1].seconds(), 1);
+        let lead = first
+            .stages
+            .iter()
+            .find(|stage| stage.stage_id == "lead")
+            .unwrap();
+        assert_eq!(lead.entered, 1);
+        assert_eq!(lead.advanced, 1);
+        assert_eq!(lead.conversion_numerator, 1);
+        assert_eq!(lead.conversion_denominator, 1);
+        assert_eq!(lead.conversion_basis_points, Some(10_000));
+        let offer = first
+            .stages
+            .iter()
+            .find(|stage| stage.stage_id == "offer")
+            .unwrap();
+        assert_eq!(offer.entered, 1);
+        assert_eq!(offer.won, 1);
+        assert_eq!(offer.loss_basis_points, Some(0));
         assert_eq!(first.deals[0].final_close_version, Some(4));
         let next_date = QuotaDate {
             year: 2026,
@@ -654,6 +799,79 @@ mod tests {
         assert_eq!(later.cohort.total(), 0);
         assert!(!later.complete);
         assert_eq!(previous_history_period(&next).unwrap(), period);
+    }
+
+    #[test]
+    fn stage_cohort_counts_backward_return_and_open_retention() {
+        use DealStatus::Open;
+        use HistoryKind::{Created, Moved};
+        let date = QuotaDate {
+            year: 2026,
+            month: 11,
+            day: 1,
+        };
+        let period = QuotaPeriod::new(date, date, "UTC".into(), QuotaCadence::Custom).unwrap();
+        let (lo, _) = period.bounds().unwrap();
+        let second = 1_000_000_000;
+        let history = DealHistory {
+            id: "return".into(),
+            pipeline_id: "p".into(),
+            version: 3,
+            created_at: lo,
+            events: vec![
+                event(1, Created, lo, Open, None, "lead", None),
+                event(
+                    2,
+                    Moved,
+                    lo + second,
+                    Open,
+                    Some(Open),
+                    "offer",
+                    Some("lead"),
+                ),
+                event(
+                    3,
+                    Moved,
+                    lo + 2 * second,
+                    Open,
+                    Some(Open),
+                    "lead",
+                    Some("offer"),
+                ),
+            ],
+        };
+        let mut accumulator = HistoryAccumulator::new(&period, lo + 3 * second, 10).unwrap();
+        accumulator.add(&history);
+        let result = accumulator.finish();
+        assert_eq!(result.total_deals, 1);
+        assert_eq!(result.unknown_history, 0);
+        let lead = result
+            .stages
+            .iter()
+            .find(|stage| stage.stage_id == "lead")
+            .unwrap();
+        assert_eq!(lead.entered, 2);
+        assert_eq!(lead.moved_out, 1);
+        assert_eq!(lead.advanced, 1);
+        assert_eq!(lead.open_at_cutoff, 1);
+        assert_eq!(lead.retention_basis_points, Some(5_000));
+        assert_eq!(lead.conversion_numerator, 1);
+        assert_eq!(lead.conversion_denominator, 2);
+        assert_eq!(lead.conversion_basis_points, Some(5_000));
+        let offer = result
+            .stages
+            .iter()
+            .find(|stage| stage.stage_id == "offer")
+            .unwrap();
+        assert_eq!(offer.entered, 1);
+        assert_eq!(offer.moved_out, 1);
+        assert_eq!(offer.returned, 1);
+        assert_eq!(offer.advanced, 0);
+        assert_eq!(offer.open_at_cutoff, 0);
+        assert_eq!(offer.retention_basis_points, Some(0));
+        assert_eq!(offer.conversion_numerator, 0);
+        assert_eq!(offer.conversion_denominator, 1);
+        assert_eq!(offer.conversion_basis_points, Some(0));
     }
 
     #[test]

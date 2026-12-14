@@ -9,6 +9,17 @@ import {api,dateText,newId} from "./api";
 import {AccountPicker,AccountName} from "./Pickers";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 
+function ReferralCreditPanel({deal,canManage}:{deal:Deal;canManage:boolean}){
+  const q=useQuery(useCallback(signal=>api.deals.getReferralCredit({dealId:deal.dealId},{signal}),[deal.dealId,deal.version]));
+  const mutation=useMutation({storageKey:"crm.sales.referral-credit."+deal.dealId,lookup:async({resourceId,key},signal)=>(await api.deals.getReferralCredit({dealId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,refresh:q.reload});
+  const c=q.data?.credit;
+  return <section><h4>Реферальные баллы</h4><p>Одно внутреннее начисление по принятому источнику выигранной сделки; не деньги, не платёж. Повторный выигрыш не создаёт второе начисление.</p>
+    <QueryNotice query={q}/>
+    {c?<p><AccountName accountId={c.partnerAccountId}/> · {c.points} баллов · программа v{String(c.programVersion)} · выигрыш v{String(c.wonDealVersion)} · {c.awardedBy} · {c.wonRequestId}</p>:q.data&&<p>{q.data.eligiblePoints===undefined?"Нет подтверждённого основания для начисления.":`Доступно к начислению: ${q.data.eligiblePoints} баллов`}</p>}
+    {canManage&&deal.status===DealStatus.WON&&q.data?.eligiblePoints!==undefined&&!c&&<Button disabled={mutation.busy||mutation.pending} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.deals.awardReferralCredit,{dealId:deal.dealId,expectedDealVersion:deal.version,precondition:{idempotencyKey:mutation.key}},deal.dealId),q.reload)}>Начислить баллы</Button>}
+    <MutationNotice state={mutation}/>
+  </section>;
+}
 export function DealPartners({deal,canManage,choices}:{deal:Deal;canManage:boolean;choices:ReturnType<typeof ownerChoices>}){
   const [partner,setPartner]=useState("");
   const [contribution,setContribution]=useState(PartnerContribution.SOURCE);
@@ -62,6 +73,7 @@ export function DealPartners({deal,canManage,choices}:{deal:Deal;canManage:boole
       <TextField label="Ссылка на источник регистрации" value={reference} onChange={event=>{setReference(event.target.value);mutation.changed();}} required/>
       <Button type="submit" disabled={busy||!partner||partner===deal.accountId||!reference.trim()}>Зарегистрировать партнёра</Button>
     </form>}
+    <ReferralCreditPanel key={deal.dealId} deal={deal} canManage={canManage}/>
     {canManage&&<PartnerProgramPanel/>}
     <DealPartnerGrants deal={deal} canManage={canManage} choices={choices} refreshRegistrations={list.reload}/>
     <MutationNotice state={mutation}/>

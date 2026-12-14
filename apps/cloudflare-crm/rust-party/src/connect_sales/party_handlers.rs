@@ -145,7 +145,8 @@ impl party_v3::PartyService for PartyV3Service {
             after,
             size as usize,
             filter,
-            wire_search(req.search)?,
+            crate::name_search::NameSearch::new(wire_search(req.search)?, req.tolerate_typos)
+                .map_err(ConnectError::invalid_argument)?,
         )
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;

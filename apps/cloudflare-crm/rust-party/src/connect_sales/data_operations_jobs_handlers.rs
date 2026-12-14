@@ -54,6 +54,53 @@ impl CustomerDataOperationsJobsV2Service {
         }
     }
 
+    fn sync_profile() -> csv_wire::SyncContractProfile {
+        use csv_wire::SyncContractOperation as Op;
+        csv_wire::SyncContractProfile {
+            schema_version: crm_customer_data_operations::sync_contract::SCHEMA_VERSION,
+            operations: vec![
+                Op::SYNC_CONTRACT_OPERATION_INBOUND_CHECKPOINT.into(),
+                Op::SYNC_CONTRACT_OPERATION_OUTBOUND_RECORD.into(),
+                Op::SYNC_CONTRACT_OPERATION_OUTBOUND_ACKNOWLEDGEMENT.into(),
+                Op::SYNC_CONTRACT_OPERATION_RECEIPT_RECOVERY.into(),
+            ],
+            external_delivery_authorized: false,
+            ..Default::default()
+        }
+    }
+
+    fn contract_wire(item: owner::Contract) -> csv_wire::SyncContract {
+        use crm_customer_data_operations::sync_contract::{SCHEMA_VERSION, SyncContractState};
+        csv_wire::SyncContract {
+            source_id: item.source_id,
+            schema_version: SCHEMA_VERSION,
+            revision: item.revision,
+            state: match item.state {
+                SyncContractState::Active => {
+                    csv_wire::SyncContractState::SYNC_CONTRACT_STATE_ACTIVE
+                }
+                SyncContractState::Suspended => {
+                    csv_wire::SyncContractState::SYNC_CONTRACT_STATE_SUSPENDED
+                }
+            }
+            .into(),
+            reason: item.reason,
+            actor: item.actor,
+            original_request_id: item.original_request_id,
+            operations: Self::sync_profile().operations,
+            external_delivery_authorized: false,
+            ..Default::default()
+        }
+    }
+
+    fn contract_pin(
+        schema: Option<u32>,
+        revision: Option<i64>,
+    ) -> std::result::Result<i64, ConnectError> {
+        crm_customer_data_operations::sync_contract::compatible(schema, revision)
+            .map_err(|error| ConnectError::invalid_argument(error.code))
+    }
+
     fn sync_checkpoint(item: owner::InboundCheckpoint) -> csv_wire::InboundSyncCheckpoint {
         csv_wire::InboundSyncCheckpoint {
             source_id: item.source_id,
@@ -198,6 +245,19 @@ impl CustomerDataOperationsJobsV2Service {
             expected_party_version: readback.expected_party_version,
             ..Default::default()
         }
+    }
+
+    async fn export_job_read_view(
+        &self,
+        job: &PartyExportJob,
+        chunk_count: u32,
+    ) -> std::result::Result<csv_wire::PartyExportJob, ConnectError> {
+        let mut view = Self::export_job_view(job, chunk_count);
+        view.privacy_stale =
+            owner::export_privacy_stale(&self.d1()?, &self.actor.tenant, job.job_id().as_str())
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        Ok(view)
     }
 
     fn export_job_view(job: &PartyExportJob, chunk_count: u32) -> csv_wire::PartyExportJob {
@@ -738,12 +798,153 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
     ) -> ServiceResult<csv_wire::GetInboundSyncCheckpointResponse> {
         let source = SourceSystemId::try_new(req.source_id.to_owned())
             .map_err(|error| ConnectError::invalid_argument(error.code))?;
-        let item = owner::inbound_checkpoint(&self.d1()?, &self.actor.tenant, source.as_str())
+        let input = req.to_owned_message();
+        if input.contract_revision.is_some_and(|version| version < 0) {
+            return Err(ConnectError::invalid_argument(
+                "CUSTOMER_DATA_SYNC_CONTRACT_REVISION_INVALID",
+            ));
+        }
+        let db = self.d1()?;
+        let contract = owner::read_contract(
+            &db,
+            &self.actor.tenant,
+            source.as_str(),
+            input.contract_revision,
+        )
+        .await
+        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+        .ok_or_else(|| ConnectError::not_found("CUSTOMER_DATA_SYNC_CONTRACT_NOT_FOUND"))?;
+        let item = owner::inbound_checkpoint(&db, &self.actor.tenant, source.as_str())
             .await
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
             .ok_or_else(|| ConnectError::not_found("IMPORT_SOURCE_NOT_FOUND"))?;
+        let reconciliation = owner::reconcile(&db, &self.actor.tenant, source.as_str())
+            .await
+            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        let quota = owner::sync_quota(&db, &self.actor.tenant)
+            .await
+            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        let invalid = || ConnectError::internal("CUSTOMER_DATA_SYNC_RECONCILIATION_INVALID");
         RpcResponse::ok(csv_wire::GetInboundSyncCheckpointResponse {
             checkpoint: Some(Self::sync_checkpoint(item)).into(),
+            contract: Some(Self::contract_wire(contract)).into(),
+            reconciliation: Some(csv_wire::SyncReconciliation {
+                latest_inbound_sequence: reconciliation
+                    .latest_sequence
+                    .parse()
+                    .map_err(|_| invalid())?,
+                latest_inbound_contract_revision: reconciliation
+                    .latest_revision
+                    .parse()
+                    .map_err(|_| invalid())?,
+                local_outbound_acknowledgements: reconciliation
+                    .acknowledged
+                    .parse()
+                    .map_err(|_| invalid())?,
+                current_unacknowledged_bindings: reconciliation
+                    .pending
+                    .parse()
+                    .map_err(|_| invalid())?,
+                indexed_privacy_blocked_bindings: reconciliation
+                    .privacy_blocked
+                    .parse()
+                    .map_err(|_| invalid())?,
+                indexed_lineage_blocked_bindings: reconciliation
+                    .lineage_blocked
+                    .parse()
+                    .map_err(|_| invalid())?,
+                bindings_without_indexed_block: reconciliation
+                    .without_indexed_block
+                    .parse()
+                    .map_err(|_| invalid())?,
+                external_outcome: csv_wire::SyncExternalOutcome::SYNC_EXTERNAL_OUTCOME_UNKNOWN
+                    .into(),
+                ..Default::default()
+            })
+            .into(),
+            supported_profile: Some(Self::sync_profile()).into(),
+            quota: Some(csv_wire::SyncCommitQuota {
+                limit: owner::SYNC_COMMIT_LIMIT,
+                used: quota.used,
+                reset_at_unix_seconds: quota.reset_at_unix_seconds,
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn change_sync_contract(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::ChangeSyncContractRequest>,
+    ) -> ServiceResult<csv_wire::ChangeSyncContractResponse> {
+        use crm_customer_data_operations::sync_contract::SyncContractState;
+        let input = req.to_owned_message();
+        let source = SourceSystemId::try_new(input.source_id)
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        let pre = input
+            .precondition
+            .as_option()
+            .ok_or_else(|| ConnectError::invalid_argument("precondition required"))?;
+        if !(8..=120).contains(&pre.idempotency_key.len()) {
+            return Err(ConnectError::invalid_argument("IDEMPOTENCY_KEY_REQUIRED"));
+        }
+        let key = pre.idempotency_key.clone();
+        let expected = pre.expected_version.ok_or_else(|| {
+            ConnectError::invalid_argument("CUSTOMER_DATA_SYNC_CONTRACT_REVISION_REQUIRED")
+        })?;
+        Self::contract_pin(Some(input.schema_version), Some(expected))?;
+        if let Some(imported) = input.imported_profile.as_option() {
+            let supported = Self::sync_profile();
+            if imported.schema_version != supported.schema_version
+                || imported.operations != supported.operations
+                || imported.external_delivery_authorized
+            {
+                return Err(ConnectError::invalid_argument(
+                    "CUSTOMER_DATA_SYNC_CONTRACT_PROFILE_INCOMPATIBLE",
+                ));
+            }
+        }
+        let desired = match input.state {
+            buffa::EnumValue::Known(csv_wire::SyncContractState::SYNC_CONTRACT_STATE_ACTIVE) => {
+                SyncContractState::Active
+            }
+            buffa::EnumValue::Known(csv_wire::SyncContractState::SYNC_CONTRACT_STATE_SUSPENDED) => {
+                SyncContractState::Suspended
+            }
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "CUSTOMER_DATA_SYNC_CONTRACT_STATE_INVALID",
+                ));
+            }
+        };
+        let saved = owner::change_contract(
+            &self.d1()?,
+            &self.actor,
+            owner::ChangeInput {
+                source: source.as_str(),
+                expected,
+                schema: input.schema_version,
+                desired,
+                reason: &input.reason,
+                key: &key,
+                trace: &self.request_id,
+            },
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("CUSTOMER_DATA_SYNC_CONTRACT_UNAVAILABLE"))?
+        .map_err(|failure| failure.connect("ChangeSyncContract", &self.request_id))?;
+        let receipt = Self::receipt(
+            &self.request_id,
+            saved.evidence.revision,
+            saved.replayed,
+            saved.original_request_id,
+        );
+        RpcResponse::ok(csv_wire::ChangeSyncContractResponse {
+            contract: Some(Self::contract_wire(saved.evidence)).into(),
+            receipt: Some(receipt).into(),
             ..Default::default()
         })
     }
@@ -756,6 +957,8 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
     ) -> ServiceResult<csv_wire::CommitInboundSyncCheckpointResponse> {
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let contract_revision =
+            Self::contract_pin(input.contract_schema_version, input.contract_revision)?;
         let source_id = SourceSystemId::try_new(input.source_id)
             .map_err(|error| ConnectError::invalid_argument(error.code))?;
         let next_cursor = ExternalPartyIdentifierDigest::try_from_sha256(input.next_cursor_sha256)
@@ -778,6 +981,7 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
                 import_job_version: input.import_job_version,
                 mapping_version,
                 artifact_sha256,
+                contract_revision,
             },
             &key,
             &self.request_id,
@@ -807,13 +1011,12 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         let source = SourceSystemId::try_new(req.source_id.to_owned())
             .map_err(|error| ConnectError::invalid_argument(error.code))?;
         let db = self.d1()?;
-        if owner::inbound_checkpoint(&db, &self.actor.tenant, source.as_str())
+        let pin = req.to_owned_message();
+        let revision = Self::contract_pin(pin.contract_schema_version, pin.contract_revision)?;
+        owner::require_contract(&db, &self.actor.tenant, source.as_str(), revision)
             .await
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
-            .is_none()
-        {
-            return Err(ConnectError::not_found("IMPORT_SOURCE_NOT_FOUND"));
-        }
+            .map_err(|failure| failure.connect("ListOutboundSyncRecords", &self.request_id))?;
         if !req.page.page_token.is_empty() {
             ExternalPartyIdentifierDigest::try_from_sha256(req.page.page_token.to_owned())
                 .map_err(|error| ConnectError::invalid_argument(error.code))?;
@@ -879,6 +1082,8 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
     ) -> ServiceResult<csv_wire::AcknowledgeOutboundSyncRecordResponse> {
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let contract_revision =
+            Self::contract_pin(input.contract_schema_version, input.contract_revision)?;
         SourceSystemId::try_new(&input.source_id)
             .map_err(|error| ConnectError::invalid_argument(error.code))?;
         TargetPartyId::try_new(&input.party_id)
@@ -904,6 +1109,7 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
             },
             &key,
             &self.request_id,
+            contract_revision,
         )
         .await
         .map_err(|_| ConnectError::unavailable("CUSTOMER_DATA_SYNC_OUTBOUND_UNAVAILABLE"))?
@@ -1363,7 +1569,7 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
         .map_err(|failure| failure.connect("CreatePartyExportJob", &self.request_id))?;
         RpcResponse::ok(csv_wire::CreatePartyExportJobResponse {
-            export_job: Some(Self::export_job_view(&job, 0)).into(),
+            export_job: Some(self.export_job_read_view(&job, 0).await?).into(),
             receipt: Some(Self::receipt(
                 &self.request_id,
                 job.version(),
@@ -1402,7 +1608,7 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         RpcResponse::ok(csv_wire::StartPartyExportExecutionResponse {
-            export_job: Some(Self::export_job_view(&job, chunks)).into(),
+            export_job: Some(self.export_job_read_view(&job, chunks).await?).into(),
             receipt: Some(Self::receipt(
                 &self.request_id,
                 job.version(),
@@ -1441,7 +1647,7 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         RpcResponse::ok(csv_wire::CancelPartyExportJobResponse {
-            export_job: Some(Self::export_job_view(&job, chunks)).into(),
+            export_job: Some(self.export_job_read_view(&job, chunks).await?).into(),
             receipt: Some(Self::receipt(
                 &self.request_id,
                 job.version(),
@@ -1489,7 +1695,7 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
                 }),
         };
         RpcResponse::ok(csv_wire::GetPartyExportJobResponse {
-            export_job: Some(Self::export_job_view(&job, chunks)).into(),
+            export_job: Some(self.export_job_read_view(&job, chunks).await?).into(),
             confirmed_mutation: confirmed_mutation.into(),
             ..Default::default()
         })
@@ -1535,7 +1741,7 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
             )
             .await
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
-            export_jobs.push(Self::export_job_view(item, chunks));
+            export_jobs.push(self.export_job_read_view(item, chunks).await?);
         }
         RpcResponse::ok(csv_wire::ListPartyExportJobsResponse {
             export_jobs,

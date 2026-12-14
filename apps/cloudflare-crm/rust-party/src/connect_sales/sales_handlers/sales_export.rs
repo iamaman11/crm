@@ -378,7 +378,14 @@ fn fact(csv: &mut Csv, f: &sale_wire::SalesQuotaFact) -> ExportResult<()> {
 }
 
 fn forecast(csv: &mut Csv, f: &sale_wire::SalesForecastSource) -> ExportResult<()> {
-    let section = "forecast_source";
+    forecast_section(csv, "forecast_source", f)
+}
+
+fn forecast_section(
+    csv: &mut Csv,
+    section: &str,
+    f: &sale_wire::SalesForecastSource,
+) -> ExportResult<()> {
     let id = &f.deal_id;
     use sale_wire::SalesForecastDisposition as D;
     let disposition = if f.disposition == D::SALES_FORECAST_DISPOSITION_INCLUDED {
@@ -393,6 +400,10 @@ fn forecast(csv: &mut Csv, f: &sale_wire::SalesForecastSource) -> ExportResult<(
         "missing_amount"
     } else if f.disposition == D::SALES_FORECAST_DISPOSITION_OTHER_CURRENCY {
         "other_currency"
+    } else if f.disposition == D::SALES_FORECAST_DISPOSITION_OUTSIDE_PERIOD {
+        "outside_period"
+    } else if f.disposition == D::SALES_FORECAST_DISPOSITION_OUTSIDE_SCOPE {
+        "outside_scope"
     } else {
         return Err(malformed());
     };
@@ -402,6 +413,7 @@ fn forecast(csv: &mut Csv, f: &sale_wire::SalesForecastSource) -> ExportResult<(
         [
             ("deal_version", n(f.deal_version)),
             ("pipeline_id", t(&f.pipeline_id)),
+            ("stage_id", t(f.stage_id.as_deref().unwrap_or(""))),
             (
                 "expected_close_date",
                 t(date(f.expected_close_date.as_option())),
@@ -451,6 +463,39 @@ fn forecast(csv: &mut Csv, f: &sale_wire::SalesForecastSource) -> ExportResult<(
         "credited_territory",
         f.credited_territory.as_option(),
     )
+}
+
+fn bridge_row(csv: &mut Csv, row: &sale_wire::SalesForecastBridgeRow) -> ExportResult<()> {
+    csv.fields(
+        "forecast_bridge",
+        &row.deal_id,
+        [
+            ("open_delta_minor_units", n(&row.open_delta_minor_units)),
+            (
+                "weighted_delta_minor_units_times_basis_points",
+                n(&row.weighted_delta_minor_units_times_basis_points),
+            ),
+            (
+                "amount_effect_minor_units_times_basis_points",
+                opt(row.amount_effect_minor_units_times_basis_points.as_deref()),
+            ),
+            (
+                "probability_effect_minor_units_times_basis_points",
+                opt(row
+                    .probability_effect_minor_units_times_basis_points
+                    .as_deref()),
+            ),
+            ("baseline_available", t(row.baseline.as_option().is_some())),
+            ("selected_available", t(row.selected.as_option().is_some())),
+        ],
+    )?;
+    if let Some(source) = row.baseline.as_option() {
+        forecast_section(csv, "bridge_baseline_source", source)?;
+    }
+    if let Some(source) = row.selected.as_option() {
+        forecast_section(csv, "bridge_selected_source", source)?;
+    }
+    Ok(())
 }
 
 fn score_metadata(
@@ -647,6 +692,21 @@ fn history_csv_window(
                 ("pipeline_id", t(&stage.pipeline_id)),
                 ("stage_id", t(&stage.stage_id)),
                 ("catalog_version", opt(stage.catalog_version)),
+                ("entered_count", n(stage.entered_count)),
+                ("moved_out_count", n(stage.moved_out_count)),
+                ("advanced_count", n(stage.advanced_count)),
+                ("returned_count", n(stage.returned_count)),
+                ("won_count", n(stage.won_count)),
+                ("lost_count", n(stage.lost_count)),
+                ("open_at_cutoff_count", n(stage.open_at_cutoff_count)),
+                ("conversion_numerator", n(stage.conversion_numerator)),
+                ("conversion_denominator", n(stage.conversion_denominator)),
+                (
+                    "conversion_basis_points",
+                    opt(stage.conversion_basis_points),
+                ),
+                ("loss_basis_points", opt(stage.loss_basis_points)),
+                ("retention_basis_points", opt(stage.retention_basis_points)),
             ],
         )?;
         history_csv_duration(
@@ -710,6 +770,168 @@ fn history_csv_deal(csv: &mut Csv, deal: &sale_wire::SalesHistoricalDeal) -> Exp
     Ok(())
 }
 
+fn business_field(
+    value: buffa::EnumValue<sale_wire::BusinessReportField>,
+) -> ExportResult<&'static str> {
+    use sale_wire::BusinessReportField as Value;
+    match value {
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_COUNT) => Ok("order_count"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_VALUE) => Ok("order_value"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_MARGIN) => Ok("order_margin"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_REFUND_INTENT) => {
+            Ok("order_refund_intent")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_RECOGNIZED_REVENUE) => {
+            Ok("order_recognized_revenue")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_SERVICE_BACKLOG) => {
+            Ok("service_backlog")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_SERVICE_REOPENED) => {
+            Ok("service_reopened")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_SERVICE_SLA_BREACHED) => {
+            Ok("service_sla_breached")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_PROJECT_ACTIVE) => {
+            Ok("project_active")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_PROJECT_OVERDUE) => {
+            Ok("project_overdue")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_PROJECT_OBSERVED_SECONDS) => {
+            Ok("project_observed_seconds")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_RENEWED) => {
+            Ok("retention_renewed")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_TERMINATED) => {
+            Ok("retention_terminated")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_UNKNOWN) => {
+            Ok("retention_unknown")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_KNOWN_PERCENT) => {
+            Ok("retention_known_percent")
+        }
+        _ => Err(malformed()),
+    }
+}
+
+fn business_owner(
+    value: buffa::EnumValue<sale_wire::BusinessReportOwner>,
+) -> ExportResult<&'static str> {
+    use sale_wire::BusinessReportOwner as Value;
+    match value {
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_OWNER_ORDERS) => Ok("orders"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_OWNER_SUPPORT) => Ok("support"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_OWNER_PROJECTS) => Ok("projects"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_OWNER_RETENTION) => Ok("retention"),
+        _ => Err(malformed()),
+    }
+}
+
+fn business_unit(
+    value: buffa::EnumValue<sale_wire::BusinessReportUnit>,
+) -> ExportResult<&'static str> {
+    use sale_wire::BusinessReportUnit as Value;
+    match value {
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_UNIT_COUNT) => Ok("count"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_UNIT_MINOR_UNITS) => Ok("minor_units"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_UNIT_SECONDS) => Ok("seconds"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_UNIT_PERCENT) => Ok("percent"),
+        _ => Err(malformed()),
+    }
+}
+
+fn business_coverage(
+    value: buffa::EnumValue<sale_wire::BusinessReportCoverage>,
+) -> ExportResult<&'static str> {
+    use sale_wire::BusinessReportCoverage as Value;
+    match value {
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_COVERAGE_COMPLETE) => Ok("complete"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_COVERAGE_INCOMPLETE) => Ok("incomplete"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_COVERAGE_UNSUPPORTED_SCOPE) => {
+            Ok("unsupported_scope")
+        }
+        _ => Err(malformed()),
+    }
+}
+
+fn business_csv(csv: &mut Csv, report: &sale_wire::GetBusinessReportResponse) -> ExportResult<()> {
+    let selection = report.selection.as_option().ok_or_else(malformed)?;
+    csv.fields(
+        "business_scope",
+        "",
+        [
+            (
+                "account_id",
+                t(selection.account_id.as_deref().unwrap_or("")),
+            ),
+            ("start_unix_seconds", n(selection.start_unix_seconds)),
+            (
+                "end_exclusive_unix_seconds",
+                n(selection.end_exclusive_unix_seconds),
+            ),
+            ("independent_owner_reads", t(true)),
+        ],
+    )?;
+    for (index, field) in selection.fields.iter().enumerate() {
+        csv.field(
+            "business_selection",
+            &index.to_string(),
+            "field",
+            t(business_field(*field)?),
+        )?;
+    }
+    for source in &report.sources {
+        let id = business_owner(source.owner)?;
+        csv.fields(
+            "business_source",
+            id,
+            [
+                ("coverage", t(business_coverage(source.coverage)?)),
+                ("current_state", t(source.current_state)),
+                (
+                    "formula_version",
+                    t(source.formula_version.as_deref().unwrap_or("")),
+                ),
+                (
+                    "source_fingerprint",
+                    t(source.source_fingerprint.as_deref().unwrap_or("")),
+                ),
+                (
+                    "observed_seconds",
+                    opt(source.observed_at.as_option().map(|value| value.seconds)),
+                ),
+                (
+                    "observed_nanos",
+                    opt(source.observed_at.as_option().map(|value| value.nanos)),
+                ),
+            ],
+        )?;
+    }
+    for (index, metric) in report.metrics.iter().enumerate() {
+        let id = index.to_string();
+        csv.fields(
+            "business_metric",
+            &id,
+            [
+                ("field", t(business_field(metric.field)?)),
+                ("owner", t(business_owner(metric.owner)?)),
+                ("unit", t(business_unit(metric.unit)?)),
+                (
+                    "currency_code",
+                    t(metric.currency_code.as_deref().unwrap_or("")),
+                ),
+                ("known", t(metric.exact_value.is_some())),
+                ("value", opt(metric.exact_value.as_deref())),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 impl SalesV2Service {
     pub(super) async fn export_analytics(
         &self,
@@ -719,12 +941,15 @@ impl SalesV2Service {
         match input.scope.as_ref() {
             Some(Scope::Report(scope)) => {
                 let kind = input.kind;
-                let compare = kind == Kind::SALES_ANALYTICS_EXPORT_KIND_COMPARISON;
+                let bridge_export = kind == Kind::SALES_ANALYTICS_EXPORT_KIND_FORECAST_BRIDGE;
+                let compare = bridge_export || kind == Kind::SALES_ANALYTICS_EXPORT_KIND_COMPARISON;
                 let actual = kind == Kind::SALES_ANALYTICS_EXPORT_KIND_REPORT_ACTUALS;
                 let sources = kind == Kind::SALES_ANALYTICS_EXPORT_KIND_REPORT_FORECAST;
+                let selected = kind == Kind::SALES_ANALYTICS_EXPORT_KIND_REPORT_METRICS;
                 if (!compare
                     && !actual
                     && !sources
+                    && !selected
                     && kind != Kind::SALES_ANALYTICS_EXPORT_KIND_REPORT)
                     || compare != scope.baseline_report_id.is_some()
                 {
@@ -733,12 +958,106 @@ impl SalesV2Service {
                 let mut request = sale_wire::GetSalesPerformanceReportRequest {
                     report_id: scope.report_id.clone(),
                     baseline_report_id: scope.baseline_report_id.clone(),
-                    page_size: if actual || sources { 100 } else { 1 },
+                    page_size: if actual || sources || bridge_export {
+                        100
+                    } else {
+                        1
+                    },
                     ..Default::default()
                 };
                 let mut page = self.read_performance_report(request.clone()).await?;
                 let r = page.report.as_option().ok_or_else(malformed)?;
+                if selected {
+                    if r.metric_fields.is_empty() {
+                        return Err(invalid());
+                    }
+                    csv.fields(
+                        "report",
+                        &r.report_id,
+                        [
+                            ("formula_version", n(r.formula_version)),
+                            ("captured_at_unix_nanos", n(r.captured_at_unix_nanos)),
+                            ("event_sequence", n(r.event_sequence)),
+                            (
+                                "quota_id",
+                                t(&r.quota.as_option().ok_or_else(malformed)?.quota_id),
+                            ),
+                            (
+                                "quota_version",
+                                n(r.quota.as_option().ok_or_else(malformed)?.version),
+                            ),
+                        ],
+                    )?;
+                    for metric in &page.metrics {
+                        use sale_wire::SalesReportMetricField as Field;
+                        let key = match metric.field {
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_TARGET) => {
+                                "target"
+                            }
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_NET) => "net",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_REMAINING) => {
+                                "remaining"
+                            }
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_ATTAINMENT,
+                            ) => "attainment",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_WON_COUNT) => {
+                                "won_count"
+                            }
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_LOST_COUNT,
+                            ) => "lost_count",
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_OPEN_FORECAST,
+                            ) => "open_forecast",
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_WEIGHTED_FORECAST,
+                            ) => "weighted_forecast",
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_WEIGHTED_COVERAGE,
+                            ) => "weighted_coverage",
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_UNKNOWN_HISTORY_COUNT,
+                            ) => "unknown_history_count",
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_OTHER_CURRENCY_COUNT,
+                            ) => "other_currency_count",
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_RECIPIENT_COUNT,
+                            ) => "recipient_count",
+                            _ => return Err(malformed()),
+                        };
+                        use sale_wire::SalesReportMetricUnit as Unit;
+                        let unit = match metric.unit {
+                            buffa::EnumValue::Known(Unit::SALES_REPORT_METRIC_UNIT_MINOR_UNITS) => {
+                                "minor_units"
+                            }
+                            buffa::EnumValue::Known(
+                                Unit::SALES_REPORT_METRIC_UNIT_WEIGHTED_MINOR_UNITS,
+                            ) => "minor_units_times_basis_points",
+                            buffa::EnumValue::Known(
+                                Unit::SALES_REPORT_METRIC_UNIT_BASIS_POINTS,
+                            ) => "basis_points",
+                            buffa::EnumValue::Known(Unit::SALES_REPORT_METRIC_UNIT_COUNT) => {
+                                "count"
+                            }
+                            _ => return Err(malformed()),
+                        };
+                        csv.field(
+                            "metric",
+                            &r.report_id,
+                            key,
+                            opt(metric.exact_value.as_deref()),
+                        )?;
+                        csv.field("metric_unit", &r.report_id, key, t(unit))?;
+                        if let Some(currency) = &metric.currency_code {
+                            csv.field("metric_currency", &r.report_id, key, t(currency))?;
+                        }
+                    }
+                    return Ok(csv.finish("crm-sales-report-metrics.csv"));
+                }
                 report(&mut csv, "report", r)?;
+                let actual_candidate_count = r.actual_candidate_count;
                 csv.field(
                     "metadata",
                     "",
@@ -753,11 +1072,72 @@ impl SalesV2Service {
                     )?;
                 }
                 let mut count = 0usize;
+                if bridge_export {
+                    let mut open = 0i128;
+                    let mut weighted = 0i128;
+                    let expected = page
+                        .comparison
+                        .as_option()
+                        .and_then(|value| value.delta.as_option())
+                        .map(|delta| {
+                            Ok::<_, ConnectError>((
+                                delta
+                                    .open_minor_units
+                                    .parse::<i128>()
+                                    .map_err(|_| malformed())?,
+                                delta
+                                    .weighted_minor_units_times_basis_points
+                                    .parse::<i128>()
+                                    .map_err(|_| malformed())?,
+                            ))
+                        })
+                        .transpose()?;
+                    let expected = expected.ok_or_else(invalid)?;
+                    {
+                        loop {
+                            let bridge = page
+                                .comparison
+                                .as_option()
+                                .and_then(|value| value.forecast_bridge.as_option())
+                                .ok_or_else(incomplete)?;
+                            count += bridge.rows.len();
+                            if count > MAX_DETAIL {
+                                return Err(capacity());
+                            }
+                            for row in &bridge.rows {
+                                let delta_open = row
+                                    .open_delta_minor_units
+                                    .parse::<i128>()
+                                    .map_err(|_| malformed())?;
+                                let delta_weighted = row
+                                    .weighted_delta_minor_units_times_basis_points
+                                    .parse::<i128>()
+                                    .map_err(|_| malformed())?;
+                                open = open.checked_add(delta_open).ok_or_else(malformed)?;
+                                weighted =
+                                    weighted.checked_add(delta_weighted).ok_or_else(malformed)?;
+                                bridge_row(&mut csv, row)?;
+                            }
+                            if bridge.next_deal_id.is_empty() {
+                                break;
+                            }
+                            if bridge.rows.is_empty() || count >= MAX_DETAIL {
+                                return Err(capacity());
+                            }
+                            request.forecast_after = bridge.next_deal_id.clone();
+                            page = self.read_performance_report(request.clone()).await?;
+                        }
+                        if (open, weighted) != expected {
+                            return Err(incomplete());
+                        }
+                        csv.field("metadata", "", "bridge_source_count", n(count))?;
+                    }
+                }
                 if actual || sources {
                     if actual && !page.actual_history_available {
                         return Err(incomplete());
                     }
-                    if actual && r.actual_candidate_count > MAX_DETAIL as u64 {
+                    if actual && actual_candidate_count > MAX_DETAIL as u64 {
                         return Err(capacity());
                     }
                     loop {
@@ -806,7 +1186,9 @@ impl SalesV2Service {
                     }
                     csv.field("metadata", "", "source_count", n(count))?;
                 }
-                let filename = if compare {
+                let filename = if bridge_export {
+                    "crm-sales-forecast-bridge.csv"
+                } else if compare {
                     "crm-sales-comparison.csv"
                 } else if actual {
                     "crm-sales-actuals.csv"
@@ -920,6 +1302,7 @@ impl SalesV2Service {
                     [
                         ("as_of_unix_nanos", n(snapshot.as_of_unix_nanos)),
                         ("revision", n(snapshot.revision)),
+                        ("formula_version", n(snapshot.formula_version)),
                         ("scope_sha256_hex", t(&snapshot.scope_sha256_hex)),
                         ("time_zone", t(&request.time_zone)),
                         (
@@ -980,6 +1363,16 @@ impl SalesV2Service {
                     csv.field("metadata", "", "source_count", n(count))?;
                     Ok(csv.finish("crm-sales-history-deals.csv"))
                 }
+            }
+            Some(Scope::BusinessReport(scope)) => {
+                if input.kind != Kind::SALES_ANALYTICS_EXPORT_KIND_BUSINESS_REPORT {
+                    return Err(invalid());
+                }
+                let report = self.business_report(scope.as_ref().clone()).await?;
+                business_csv(&mut csv, &report)?;
+                let mut result = csv.finish("crm-business-report.csv");
+                result.business_report = Some(report).into();
+                Ok(result)
             }
             None => Err(invalid()),
         }

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
-import { TaskPriority, TaskService } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
+import { chromium } from "playwright";
+import { expect } from "playwright/test";
+import { MemberRole, MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import { TaskPriority, TaskService, TaskStatus } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
-import { decodeFixtureDetail, fixtureRpc, fixtureRpcError, fixtureRpcRace } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import { collectFixturePages, decodeFixtureDetail, fixtureRpc, fixtureRpcError, fixtureRpcRace, fixtureRpcPath, decodeFixtureRpcOutput } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { record, records } from "../../scripts/json-boundary.mts";
 import { formatRpcFailure } from "../../scripts/rpc-error-response.mts";
@@ -183,6 +186,48 @@ export async function verifyWorkforce({dispatch,sql,jwt,accountId,admin,viewer,t
  assert.equal((await fixtureRpc(dispatch,task.listTasks,invitedJwt,{assignedToMe:true,
    page:{pageSize:100}})).body.tasks.some(t=>t.taskId===delegatedTask),false);
 
+ // C275: filter by the signed owner and OPEN before LIMIT, across all pages.
+ const minePrefix="SK07 personal pages "+randomUUID();
+ const ownIds=[randomUUID(),randomUUID(),randomUUID()];
+ const otherId=randomUUID(),closedId=randomUUID();
+ const due={seconds:BigInt(Date.parse("2030-01-03T12:00:00Z")/1000),nanos:0};
+ for(const taskId of [...ownIds,otherId,closedId]){
+   await fixtureRpc(dispatch,task.createTask,admin,{taskId,accountId,subject:minePrefix+" "+taskId,
+     priority:TaskPriority.NORMAL,assigneeEmail:taskId===otherId?"native-a@example.test":"native-viewer@example.test",
+     dueAt:due,precondition:{idempotencyKey:"mine-create-"+taskId}});
+ }
+ await fixtureRpc(dispatch,task.completeTask,viewer,{taskId:closedId,
+   precondition:{expectedVersion:1n,idempotencyKey:"mine-close-"+closedId}});
+ const readMine=async(token:string)=>collectFixturePages(async pageToken=>{
+   const response=await fixtureRpc(dispatch,task.listTasks,token,{assignedToMe:true,status:TaskStatus.OPEN,
+     search:minePrefix,page:{pageSize:1,pageToken}});
+   return {items:response.body.tasks,nextPageToken:response.body.pageInfo?.nextPageToken};
+ });
+ const beforeMine=await readMine(viewer);
+ assert.deepEqual(beforeMine.map(t=>t.taskId),[...ownIds].sort());
+ assert.ok(beforeMine.every(t=>t.status===TaskStatus.OPEN&&t.owner?.owner.case==="assigneeIdentity"&&
+   t.owner.owner.value==="native-viewer@example.test"));
+ const changedId=ownIds[1]!;
+ const newDue={seconds:due.seconds+3600n,nanos:0};
+ await fixtureRpc(dispatch,task.updateTask,admin,{taskId:changedId,dueAt:{operation:{case:"set",value:newDue}},
+   precondition:{expectedVersion:1n,idempotencyKey:"mine-reschedule-"+changedId}});
+ const auditMine=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a");
+ const fresh=await readMine(jwt("native-viewer@example.test"));
+ assert.deepEqual(fresh.map(t=>t.taskId),[...ownIds].sort());
+ assert.equal(fresh.find(t=>t.taskId===changedId)?.dueAt?.seconds,newDue.seconds);
+ assert.equal(fresh.find(t=>t.taskId===changedId)?.dueAt?.nanos,0);
+ assert.equal(fresh.find(t=>t.taskId===changedId)?.version,2n);
+ assert.deepEqual((await readMine(admin)).map(t=>t.taskId),[otherId]);
+ assert.deepEqual(await readMine(tenantB),[]);
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"),auditMine);
+ console.log(JSON.stringify({event:"crm.native-w10c-personal-open-tasks",result:"PASS",pages:3,
+   signed_owner:true,closed_and_other_owner_excluded:true,reschedule_readback:true,tenant_denial:true,no_read_audit:true}));
+ // Close only these isolated fixture tasks so later workload scenarios retain their original scope.
+ for(const taskId of ownIds)await fixtureRpc(dispatch,task.completeTask,viewer,{taskId,
+   precondition:{expectedVersion:taskId===changedId?2n:1n,idempotencyKey:"mine-clean-"+taskId}});
+ await fixtureRpc(dispatch,task.completeTask,admin,{taskId:otherId,
+   precondition:{expectedVersion:1n,idempotencyKey:"mine-clean-"+otherId}});
+
  // Personal writes use the signed viewer, not administrator impersonation.
  const personalReminder={taskId:delegatedTask,reminderAt:{seconds:1860000000n,nanos:0},
    precondition:{expectedVersion:2n,idempotencyKey:"sk07-own-reminder"}};
@@ -217,6 +262,13 @@ export async function verifyWorkforce({dispatch,sql,jwt,accountId,admin,viewer,t
    precondition:{idempotencyKey:"sk07-race-assign-"+raceCreateId}};
  const raceUpdate={taskId:raceUpdateId,assigneeEmail:assignee,
    precondition:{expectedVersion:1n,idempotencyKey:"sk07-race-assign-"+raceUpdateId}};
+ // C293: the same signed member discovers the exact original Task before
+ // the committed access revocation; an old discovery result is not a grant.
+ const discovered=(await fixtureRpc(dispatch,task.listTasks,invitedJwt,{
+   search:raceUpdateId,page:{pageSize:1}
+ })).body.tasks;
+ assert.equal(discovered.length,1);
+ assert.equal(discovered[0]?.taskId,raceUpdateId);
  const [createRace,updateRace,deactivate]=await Promise.all([
    fixtureRpcRace(dispatch,task.createTask,admin,raceCreate),
    fixtureRpcRace(dispatch,task.updateTask,admin,raceUpdate),
@@ -249,6 +301,15 @@ export async function verifyWorkforce({dispatch,sql,jwt,accountId,admin,viewer,t
  }
  assert.equal(deactivate.body.member?.active,false);
  assert.equal((await fixtureRpcError(dispatch,member.getMyMembership,invitedJwt,{})).status,401);
+ const revokedReadAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a");
+ assert.equal((await fixtureRpcError(dispatch,task.getTask,invitedJwt,{taskId:raceUpdateId})).status,401);
+ assert.equal((await fixtureRpcError(dispatch,task.listTasks,invitedJwt,{
+   search:raceUpdateId,page:{pageSize:1}
+ })).status,401);
+ assert.equal((await fixtureRpc(dispatch,task.getTask,admin,{taskId:raceUpdateId})).body.task?.taskId,raceUpdateId);
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"),revokedReadAudit);
+ console.log(JSON.stringify({event:"crm.native-w10c-search-revoked-member",result:"PASS",
+   original_discovery:true,committed_revocation:true,source_read_denied:true,search_denied:true,source_retained:true,no_read_audit:true}));
  assert.equal((await fixtureRpcError(dispatch,task.createTask,admin,{
    ...delegatedCreate,taskId:"sk07-task-inactive",assigneeEmail:assignee,
    precondition:{idempotencyKey:"sk07-task-inactive"}
@@ -517,4 +578,110 @@ export async function verifyWorkforce({dispatch,sql,jwt,accountId,admin,viewer,t
    await sql("DROP TRIGGER fixture_member_interposed_head");
  }
  console.log(JSON.stringify({event:"crm.native-member-exact-receipt",result:"PASS",fresh_version:2,head_version:3,replay:true}));
+}
+
+/** A fresh signed human, not a pre-existing administrator, follows the actual guide. */
+export async function verifyNewEmployeeGuide({dispatch,sql,jwt,admin,viewer,tenantB,base,sourceSha}:
+ Pick<WorkforceFixture,"dispatch"|"sql"|"jwt"|"admin"|"viewer"|"tenantB">&{base:string;sourceSha:string}) {
+ const email="onboarding-"+randomUUID()+"@example.test";
+ const employee=jwt(email),title="Onboarding Party "+randomUUID();
+ const member=MemberService.method,party=PartyService.method;
+ // Unknown signed humans have an existing isolated-workspace enrollment
+ // path. Inspect fixture D1 without authenticating the new employee first.
+ const enrollment=()=>sql("SELECT tenant_id,role,active,version FROM crm_users WHERE email=?",email);
+ assert.deepEqual(await enrollment(),[]);
+ const tenantsBefore=await sql("SELECT COUNT(*) AS n FROM crm_tenants");
+ const provision=await fixtureRpc(dispatch,member.provisionMember,admin,{
+   email,role:MemberRole.ADMIN,precondition:{idempotencyKey:randomUUID()}});
+ assert.equal(provision.status,200);
+ assert.equal(provision.body.member?.email,email);
+ assert.equal(provision.body.member?.version,1n);
+ assert.equal(provision.body.member?.active,true);
+ assert.deepEqual(await enrollment(),[{tenant_id:"tenant-a",role:"admin",active:1,version:1}]);
+ const audit=()=>sql("SELECT id,action,subject_id,actor,request_id FROM crm_audit WHERE tenant_id=? ORDER BY id","tenant-a");
+ const browser=await chromium.launch({headless:true});
+ try {
+   const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":employee},viewport:{width:390,height:844}});
+   const page=await context.newPage();
+   const before=await audit();
+   const firstMembership=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(member.getMyMembership)&&response.request().method()==="POST");
+   await page.goto(base+"/#workday");
+   const signedLogin=await firstMembership;
+   assert.equal(signedLogin.status(),200);
+   const login=decodeFixtureRpcOutput(member.getMyMembership,new Uint8Array(await signedLogin.body())).member;
+   assert.equal(login?.email,email);
+   assert.equal(login?.role,MemberRole.ADMIN);
+   assert.equal(login?.active,true);
+   assert.equal(login?.version,1n);
+   assert.deepEqual(await enrollment(),[{tenant_id:"tenant-a",role:"admin",active:1,version:1}]);
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_tenants"),tenantsBefore);
+   await page.getByText("Как начать работу",{exact:true}).click();
+   const guide=page.getByRole("region",{name:"Первые шаги в CRM",exact:true});
+   await guide.getByRole("link",{name:"Создать участника",exact:true}).click();
+   await expect(page.getByRole("heading",{name:"Люди и организации",exact:true})).toBeVisible();
+   assert.deepEqual(await audit(),before);
+   const createButton=page.getByRole("button",{name:"Создать участника",exact:true});
+   const panel=page.getByRole("dialog",{name:"Новый участник",exact:true});
+   await createButton.focus();await page.keyboard.press("Enter");
+   await expect(panel).toBeVisible();
+   await expect(panel.getByRole("button",{name:"Закрыть панель",exact:true})).toBeFocused();
+   const name=panel.getByRole("textbox",{name:"Имя или название",exact:true});
+   const kind=panel.getByRole("combobox",{name:"Тип",exact:true});
+   const save=panel.getByRole("button",{name:"Сохранить участника",exact:true});
+   const cancel=panel.getByRole("button",{name:"Отмена",exact:true});
+   for(const target of [name,kind,save,cancel]){
+     await page.keyboard.press("Tab");await expect(target).toBeFocused();
+   }
+   await page.keyboard.press("Enter");await expect(panel).toHaveCount(0);
+   await expect(createButton).toBeFocused();
+   assert.deepEqual(await audit(),before);
+   await page.keyboard.press("Enter");
+   await expect(panel).toBeVisible();
+   const mobileBounds=await panel.evaluate(element=>({width:element.getBoundingClientRect().width,viewport:innerWidth,document:document.documentElement.scrollWidth}));
+   assert.ok(mobileBounds.width>=mobileBounds.viewport-2&&mobileBounds.width<=mobileBounds.viewport+1&&mobileBounds.document<=mobileBounds.viewport+1,JSON.stringify(mobileBounds));
+   await kind.selectOption(String(PartyKind.PERSON));
+   await name.fill(title);
+   await save.scrollIntoViewIfNeeded();await expect(save).toBeInViewport();
+   const creation=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(party.createParty)&&response.request().method()==="POST");
+   await page.getByRole("button",{name:"Сохранить участника",exact:true}).click();
+   const created=await creation;
+   assert.equal(created.status(),200);
+   const result=decodeFixtureRpcOutput(party.createParty,new Uint8Array(await created.body()));
+   assert.ok(result.party?.partyId&&result.receipt?.requestId);
+   const partyId=result.party.partyId;
+   await expect(page.getByRole("dialog")).toHaveCount(0);
+   const search=page.getByLabel("Поиск участников",{exact:true});
+   await search.fill(title);await search.press("Enter");
+   const card=page.locator("section").filter({has:page.getByRole("heading",{name:title,exact:true})});
+   await expect(card.getByText("ID: "+partyId,{exact:true})).toBeVisible();
+   const direct=card.getByRole("link",{name:"Открыть карточку участника",exact:true});
+   await expect(direct).toHaveAttribute("href","#parties?partyId="+encodeURIComponent(partyId));
+   await direct.scrollIntoViewIfNeeded();await expect(direct).toBeInViewport();
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),"mobile saved Party page must not overflow horizontally");
+   const originalRead=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(party.getParty)&&response.request().method()==="POST");
+   await direct.click();
+   const response=await originalRead;assert.equal(response.status(),200);
+   const opened=decodeFixtureRpcOutput(party.getParty,new Uint8Array(await response.body())).party;
+   assert.equal(opened?.partyId,partyId);assert.equal(opened?.displayName,title);
+   await expect(page.getByRole("heading",{name:title,exact:true})).toBeVisible();
+   await page.reload();
+   await expect(page.getByText("ID: "+partyId,{exact:true})).toBeVisible();
+   assert.deepEqual((await fixtureRpc(dispatch,party.getParty,viewer,{partyId})).body.party,opened);
+   assert.equal((await fixtureRpcError(dispatch,party.getParty,tenantB,{partyId})).status,404);
+   const after=await audit();
+   assert.equal(after.length,before.length+1);
+   const original=after.filter(row=>row.subject_id===partyId&&row.action==="parties.create");
+   assert.equal(original.length,1);assert.equal(original[0]?.actor,email);
+   assert.equal(original[0]?.request_id,result.receipt.requestId);
+   const revokedMember=await fixtureRpc(dispatch,member.updateMember,admin,{
+     email,active:false,precondition:{expectedVersion:1n,idempotencyKey:randomUUID()}});
+   assert.equal(revokedMember.body.member?.active,false);
+   assert.deepEqual(await enrollment(),[{tenant_id:"tenant-a",role:"admin",active:0,version:2}]);
+   const revoked=await audit();
+   assert.equal((await fixtureRpcError(dispatch,party.getParty,employee,{partyId})).status,401);
+   assert.equal((await fixtureRpc(dispatch,party.getParty,admin,{partyId})).body.party?.partyId,partyId);
+   assert.deepEqual(await audit(),revoked);
+   console.log(JSON.stringify({event:"crm.browser-w10c-new-employee-guide",result:"PASS",source_sha:sourceSha,
+     fresh_membership:true,first_browser_login:true,original_tenant:true,mobile:true,mobile_keyboard_order:true,cancel_focus_return:true,main_action_and_result_in_viewport:true,guide:true,original_party:true,reload:true,one_employee_audit:true,tenant_denial:true,revocation:true}));
+ } finally {await browser.close();}
 }

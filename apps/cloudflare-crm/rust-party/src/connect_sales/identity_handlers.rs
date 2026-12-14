@@ -278,10 +278,19 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
             return Err(ConnectError::invalid_argument("page_size exceeds 100"));
         }
         let after = &req.page.page_token;
+        let phone_scope =
+            req.contact_kind == identity_wire::SharedContactKind::SHARED_CONTACT_KIND_PHONE;
         let (first, second) = if after.is_empty() {
             (String::new(), String::new())
         } else {
-            let (first, second): (String, String) = serde_json::from_str(after)
+            let cursor: &str = if phone_scope {
+                after.strip_prefix("phone:").ok_or_else(|| {
+                    ConnectError::invalid_argument("invalid page_token for phone scope")
+                })?
+            } else {
+                after
+            };
+            let (first, second): (String, String) = serde_json::from_str(cursor)
                 .map_err(|_| ConnectError::invalid_argument("invalid page_token"))?;
             PartyV3Service::valid_id(&first)?;
             PartyV3Service::valid_id(&second)?;
@@ -294,11 +303,28 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
             .env
             .d1("DB")
             .map_err(|_| ConnectError::internal("D1 unavailable"))?;
+        let contact_kind = match req.contact_kind {
+            buffa::EnumValue::Known(
+                identity_wire::SharedContactKind::SHARED_CONTACT_KIND_UNSPECIFIED,
+            )
+            | buffa::EnumValue::Known(
+                identity_wire::SharedContactKind::SHARED_CONTACT_KIND_EMAIL,
+            ) => crm_contact_points::ContactPointKind::Email,
+            buffa::EnumValue::Known(
+                identity_wire::SharedContactKind::SHARED_CONTACT_KIND_PHONE,
+            ) => crm_contact_points::ContactPointKind::Phone,
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "IDENTITY_CONTACT_KIND_INVALID",
+                ));
+            }
+        };
         let candidates = match identity_resolution::candidates_typed(
             &db,
             &self.actor.tenant,
             (&first, &second),
             size as usize,
+            contact_kind,
         )
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
@@ -318,16 +344,27 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                 both_contacts_verified: candidate.both_verified,
                 first_contact_version: candidate.first_contact_version,
                 second_contact_version: candidate.second_contact_version,
+                contact_kind: match contact_kind {
+                    crm_contact_points::ContactPointKind::Phone => {
+                        identity_wire::SharedContactKind::SHARED_CONTACT_KIND_PHONE.into()
+                    }
+                    _ => identity_wire::SharedContactKind::SHARED_CONTACT_KIND_EMAIL.into(),
+                },
                 ..Default::default()
             });
         }
         let next = if candidates.len() > size as usize {
             let last = &candidates[size as usize - 1];
-            serde_json::to_string(&(
+            let cursor = serde_json::to_string(&(
                 last.first.party_id().as_str(),
                 last.second.party_id().as_str(),
             ))
-            .map_err(|_| ConnectError::internal("candidate cursor unavailable"))?
+            .map_err(|_| ConnectError::internal("candidate cursor unavailable"))?;
+            if phone_scope {
+                format!("phone:{cursor}")
+            } else {
+                cursor
+            }
         } else {
             String::new()
         };
@@ -520,6 +557,45 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                 source_version: input.source_party_version,
                 survivor_version: input.survivor_party_version,
                 reason: input.reason,
+                reviewed_links: input
+                    .reviewed_links
+                    .into_iter()
+                    .map(|link| {
+                        let resource_kind = match link.kind {
+                            buffa::EnumValue::Known(
+                                identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_CASE,
+                            ) => identity_resolution::UnmergeLinkKind::AccountCase,
+                            buffa::EnumValue::Known(
+                                identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_CONTRACT,
+                            ) => identity_resolution::UnmergeLinkKind::AccountContract,
+                            buffa::EnumValue::Known(
+                                identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_DEAL,
+                            ) => identity_resolution::UnmergeLinkKind::AccountDeal,
+                            buffa::EnumValue::Known(
+                                identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_DOCUMENT,
+                            ) => identity_resolution::UnmergeLinkKind::AccountDocument,
+                            buffa::EnumValue::Known(
+                                identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_ORDER,
+                            ) => identity_resolution::UnmergeLinkKind::AccountOrder,
+                            buffa::EnumValue::Known(
+                                identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_SUPPORT_CASE,
+                            ) => identity_resolution::UnmergeLinkKind::SupportCase,
+                            _ => {
+                                return Err(ConnectError::invalid_argument(
+                                    "IDENTITY_UNMERGE_LINK_KIND_INVALID",
+                                ));
+                            }
+                        };
+                        Ok(identity_resolution::UnmergeLinkReference {
+                            resource_kind,
+                            resource_id: link.resource_id,
+                            party_id: link.party_id,
+                            account_id: link.account_id,
+                            resource_version: link.resource_version,
+                            account_version: link.account_version,
+                        })
+                    })
+                    .collect::<std::result::Result<Vec<_>, ConnectError>>()?,
             },
             &pre.idempotency_key,
             &self.request_id,
@@ -592,10 +668,95 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                     ..Default::default()
                 },
             );
+        let size = if req.page.page_size == 0 {
+            100
+        } else {
+            req.page.page_size
+        };
+        if size > 100 {
+            return Err(ConnectError::invalid_argument(
+                "review page_size exceeds 100",
+            ));
+        }
+        let token = &req.page.page_token;
+        let after: (String, String, String) = if token.is_empty() {
+            (String::new(), String::new(), String::new())
+        } else {
+            let value: (String, String, String) = serde_json::from_str(token)
+                .map_err(|_| ConnectError::invalid_argument("invalid review page_token"))?;
+            if !matches!(
+                value.0.as_str(),
+                "account_case"
+                    | "account_contract"
+                    | "account_deal"
+                    | "account_document"
+                    | "account_order"
+                    | "support_case"
+            ) {
+                return Err(ConnectError::invalid_argument("invalid review page_token"));
+            }
+            PartyV3Service::valid_id(&value.1)?;
+            PartyV3Service::valid_id(&value.2)?;
+            value
+        };
+        let review = identity_resolution::unmerge_link_review(
+            &db,
+            &self.actor.tenant,
+            &operation,
+            (&after.0, &after.1, &after.2),
+            size as usize,
+        )
+        .await
+        .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
+        let link_review = identity_wire::UnmergeLinkReview {
+            links: review
+                .links
+                .into_iter()
+                .map(|link| identity_wire::UnmergeLinkReference {
+                    kind: match link.resource_kind {
+                        identity_resolution::UnmergeLinkKind::AccountCase => {
+                            identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_CASE
+                        }
+                        identity_resolution::UnmergeLinkKind::AccountContract => {
+                            identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_CONTRACT
+                        }
+                        identity_resolution::UnmergeLinkKind::AccountDeal => {
+                            identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_DEAL
+                        }
+                        identity_resolution::UnmergeLinkKind::AccountDocument => {
+                            identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_DOCUMENT
+                        }
+                        identity_resolution::UnmergeLinkKind::AccountOrder => {
+                            identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_ORDER
+                        }
+                        identity_resolution::UnmergeLinkKind::SupportCase => {
+                            identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_SUPPORT_CASE
+                        }
+                    }
+                    .into(),
+                    resource_id: link.resource_id,
+                    party_id: link.party_id,
+                    account_id: link.account_id,
+                    resource_version: link.resource_version,
+                    account_version: link.account_version,
+                    ..Default::default()
+                })
+                .collect(),
+            complete: review.complete,
+            committed: review.committed,
+            original_snapshot_available: snapshot.is_some(),
+            ..Default::default()
+        };
         RpcResponse::ok(identity_wire::GetMergeOperationResponse {
             operation: Some(Self::merge_wire(&operation)).into(),
             confirmed_mutation: confirmed_mutation.into(),
             original_reference_snapshot: snapshot.into(),
+            link_review: Some(link_review).into(),
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: review.next,
+                ..Default::default()
+            })
+            .into(),
             ..Default::default()
         })
     }

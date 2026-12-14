@@ -5,6 +5,11 @@ import {verifyDataQualityStewardship,verifyDataQualityBrowser} from "./data-qual
 import {verifyKnowledge} from "./knowledge.mts";
 import {verifySearchDiscoveryScale} from "./search-discovery-scale.mts";
 import {verifyConsent,verifyConsentCustomerScope} from "./consent.mts";
+import {verifyPurposeContact} from "./purpose-contact.mts";
+import {verifyCadenceVersions} from "./cadence.mts";
+import {verifyCadenceEnrollment} from "./cadence-enrollment.mts";
+import {verifyMarketingSegments} from "./marketing-segment.mts";
+import {verifyMarketingCampaign} from "./marketing-campaign.mts";
 import {verifyTelegramAccountStorage} from "./communications-migration.mts";
 import {verifyTelegramAccountRpc} from "./telegram-accounts.mts";
 import {verifyExternalCalendar} from "./external-calendar.mts";
@@ -34,10 +39,12 @@ import {verifyServiceAnalytics} from "./service-analytics.mts";
 import {verifyServiceAnalyticsUpgrade} from "./service-analytics-upgrade.mts";
 import {verifyServicePublicRepliesUpgrade} from "./service-public-replies-upgrade.mts";
 import {verifySalesForecastUpgrade} from "./sales-forecast-upgrade.mts";
+import {verifyForecastBridgeUpgrade} from "./forecast-bridge-upgrade.mts";
 import {verifyServiceDepthUpgrade} from "./service-depth-upgrade.mts";
 import {verifyServiceRoutingUpgrade} from "./service-routing-upgrade.mts";
 import {verifyRecentInteractions} from "./interaction-recent.mts";
 import {verifyInteractions} from "./interactions.mts";
+import {verifyNoteCollaboration} from "./note-collaboration.mts";
 import {verifyAutomation} from "./automation.mts";
 import {verifyWorkspaceAdmin} from "./workspace-admin.mts";
 import {verifyAutomationApprovals} from "./automation-approvals.mts";
@@ -55,6 +62,9 @@ import {verifySubscriptionsUpgrade} from "./subscriptions-upgrade.mts";
 import {verifyBuyerLifecycleUpgrade} from "./buyer-lifecycle-upgrade.mts";
 import {verifyCatalogPricebook} from "./catalog.mts";
 import {verifyCustomerSuccess} from "./customer-success.mts";
+import {verifyRetentionPortfolioScale} from "./retention-portfolio.mts";
+import {verifyScheduledReportDelivery} from "./report-delivery.mts";
+import {verifyBusinessReport} from "./business-report.mts";
 import {verifyCustomerSuccessRenewals} from "./customer-success-renewals.mts";
 import {verifyCustomerSuccessRenewalUpgrade} from "./customer-success-renewal-upgrade.mts";
 import {typedBrowser} from "./typed-browser.mts";
@@ -65,14 +75,14 @@ import {verifySalesLeads} from "./sales-leads.mts";
 import {verifySalesCreate} from "./sales-create.mts";
 import {verifySalesUpdate} from "./sales-update.mts";
 import {verifySalesPages} from "./sales-pages.mts";
-import {verifySalesCoverage} from "./sales-coverage.mts";
+import {verifySalesCoverage,verifyTerritoryBoundary} from "./sales-coverage.mts";
 import {verifySalesAdvance} from "./sales-advance.mts";
 import {verifySalesSearch} from "./sales-search.mts";
 import {verifySalesBoard} from "./sales-board.mts";
 import {verifySalesStageRules} from "./sales-stage-rules.mts";
 import {verifySalesOwner} from "./sales-owner.mts";
 import {verifyPartyAccountSearch} from "./party-account-search.mts";
-import {verifyWorkforce} from "./workforce.mts";
+import {verifyWorkforce,verifyNewEmployeeGuide} from "./workforce.mts";
 import {verifySalesLinkedTasks} from "./sales-linked-tasks.mts";
 import {verifyLifecycle} from "./lifecycle.mts";
 import {verifyCustomerReadParity} from "./customer-read-parity.mts";
@@ -160,7 +170,7 @@ const {dealOther,dealLast}=await verifySalesPages({
 });
 await verifySalesSearch({dispatch:rpcFetch,sql,viewer,tenantB,accountId,dealId,dealOther,dealLast});
 await verifySalesBoard({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,dealLast});
-await verifySalesScale({dispatch:rpcFetch,cwd,accountId,viewer,admin,sql,statement,batch,describeQueryPlan});
+await verifySalesScale({dispatch:rpcFetch,cwd,accountId,viewer,admin,sql,statement,batch,describeQueryPlan,base,sourceSha});
 assert.equal((await fixtureRpcError(rpcFetch,sales.listStageDeals,tenantB,{
   pipelineId:"pipeline.enterprise",stageId:"lead"
 })).status,404,"tenant B cannot read tenant A pipeline");
@@ -319,6 +329,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyServiceRoutingUpgrade(cwd);
  await verifyCustomerSuccessRenewalUpgrade(cwd);
  await verifySalesForecastUpgrade(cwd);
+ await verifyForecastBridgeUpgrade(cwd);
  const forecastReviewerEmail="native-forecast-reviewer@example.test";
  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",forecastReviewerEmail,"tenant-a","admin");
  const forecastReviewer=jwt(forecastReviewerEmail);
@@ -484,7 +495,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
 
  // Keep this write-heavy fixture last: it creates a bounded set of Parties and
  // proves the durable CSV job path without changing earlier acceptance fixtures.
- await verifyCustomerDataOperationsJobs({dispatch:rpcFetch,sql,admin,viewer});
+ await verifyCustomerDataOperationsJobs({dispatch:rpcFetch,sql,admin,viewer,tenantB});
  await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)","tenant-privacy-data","Privacy data fixture");
  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
    "privacy-data-admin@example.test","tenant-privacy-data","admin",
@@ -499,6 +510,20 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    admin:jwt("privacy-import-min-admin@example.test"),viewer:jwt("privacy-import-min-viewer@example.test")});
  // The scale fixture must run after all tests that assume smaller datasets.
  await verifyConsentCustomerScope({dispatch:rpcFetch,sql,admin,viewer});
+ await verifyCadenceVersions({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha});
+ await verifyCadenceEnrollment({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,sourceSha,runScheduled:async(offsetMs=0)=>{
+   const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Date.now()+offsetMs)});
+   assert.equal(result.outcome,"ok");
+ }});
+ await verifyMarketingSegments({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha});
+ await verifyMarketingCampaign({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha,base,runScheduled:async(offsetMs=0)=>{
+   const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Date.now()+offsetMs)});
+   assert.equal(result.outcome,"ok");
+ }});
+ await verifyPurposeContact({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha,runScheduled:async()=>{
+   const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()});
+   assert.equal(result.outcome,"ok");
+ }});
   // Identity scale is independent of the legacy tenant A bounded CSV fixtures.
   await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)","tenant-identity-scale","Identity scale fixture");
   await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
@@ -517,5 +542,27 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   // Preserve all preceding acceptance assertions and the final compiled RPC
   // coverage check; do not erase or hide any committed schedule evidence.
   await verifyProjectsFieldWork({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,base,sourceSha,runScheduled});
+  const territoryTenant="tenant-territory-boundary",territoryAdmin="territory-boundary-admin@example.test",territoryViewer="territory-boundary-viewer@example.test";
+  await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)",territoryTenant,"Territory boundary fixture");
+  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
+    territoryAdmin,territoryTenant,"admin",territoryViewer,territoryTenant,"viewer");
+  await verifyTerritoryBoundary({dispatch:rpcFetch,sql,admin:jwt(territoryAdmin),viewer:jwt(territoryViewer),tenantB,
+    tenant:territoryTenant,adminEmail:territoryAdmin,viewerEmail:territoryViewer,sourceSha,base});
+  await verifyNoteCollaboration({dispatch:rpcFetch,sql,jwt,admin,viewer,tenantB,otherAccountId:accountNextId,base,sourceSha});
+  await verifyNewEmployeeGuide({dispatch:rpcFetch,sql,jwt,admin,viewer,tenantB,base,sourceSha});
+  // Independent signed tenant; preserve earlier bounded business fixtures.
+  await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)","tenant-retention-scale","Retention portfolio scale fixture");
+  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
+    "retention-scale-admin@example.test","tenant-retention-scale","admin",
+    "retention-scale-viewer@example.test","tenant-retention-scale","viewer");
+  await verifyRetentionPortfolioScale({dispatch:rpcFetch,sql,
+    admin:jwt("retention-scale-admin@example.test"),viewer:jwt("retention-scale-viewer@example.test"),tenantB});
+  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1),(?,?,?,1)",
+    "report-delivery-viewer@example.test","tenant-a","viewer",
+    "report-delivery-stale@example.test","tenant-a","viewer",
+    "report-delivery-inactive@example.test","tenant-a","viewer");
+  await verifyBusinessReport({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId});
+  await verifyScheduledReportDelivery({dispatch:rpcFetch,sql,admin,viewer:jwt("report-delivery-viewer@example.test"),
+    stale:jwt("report-delivery-stale@example.test"),inactive:jwt("report-delivery-inactive@example.test"),tenantB,runScheduled});
 
 });

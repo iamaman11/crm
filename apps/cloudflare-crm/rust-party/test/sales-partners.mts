@@ -114,6 +114,40 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
   // Both operations use the same D1 commit boundary. A registration that
   // loses to revocation cannot append an event or its audit.
   const winner=loser===a?b:a;
+  // Original registration and decision events, not inferred commercial revenue.
+  const from=first.body.registration?.registeredAt;
+  const accepted=result.find(x=>x.registrationId===influence.registrationId)?.decidedAt;
+  assert.ok(from&&accepted);
+  const eventNanos=(value:{seconds:bigint;nanos:number})=>value.seconds*1000000000n+BigInt(value.nanos);
+  const start=eventNanos(from),end=eventNanos(accepted)+1n;
+  const scope={partnerAccountId:loser.partnerAccountId,startUnixNanos:start,endExclusiveUnixNanos:end};
+  const auditBefore=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  const source=(await fixtureRpc(dispatch,rpc.getPartnerPerformance,admin,{...scope,page:{pageSize:1}})).body;
+  assert.equal(source.sourceCount,2n);
+  assert.equal(source.sourced?.registered,1n);
+  assert.equal(source.sourced?.rejected,1n);
+  assert.equal(source.sourced?.accepted,0n);
+  assert.equal(source.influenced?.registered,1n);
+  assert.equal(source.influenced?.accepted,1n);
+  assert.ok(source.pageInfo?.nextPageToken);
+  const next=(await fixtureRpc(dispatch,rpc.getPartnerPerformance,viewer,{...scope,page:{pageSize:1,pageToken:source.pageInfo.nextPageToken}})).body;
+  assert.deepEqual(next.sourced,source.sourced);
+  assert.deepEqual(next.influenced,source.influenced);
+  assert.deepEqual([...source.registrations,...next.registrations].map(x=>x.registrationId).sort(),[loser.registrationId,influence.registrationId].sort());
+  assert.equal(next.pageInfo?.nextPageToken??"","");
+  const winnerResult=(await fixtureRpc(dispatch,rpc.getPartnerPerformance,viewer,{...scope,partnerAccountId:winner.partnerAccountId})).body;
+  assert.equal(winnerResult.sourced?.accepted,1n);
+  assert.equal(winnerResult.influenced?.accepted,0n);
+  const cutoff=(await fixtureRpc(dispatch,rpc.getPartnerPerformance,viewer,{...scope,endExclusiveUnixNanos:eventNanos(accepted)})).body;
+  assert.equal(cutoff.influenced?.accepted,0n);
+  assert.equal(cutoff.influenced?.registeredPendingAtEnd,1n);
+  const decisionOnly=(await fixtureRpc(dispatch,rpc.getPartnerPerformance,viewer,{...scope,startUnixNanos:eventNanos(accepted)})).body;
+  assert.equal(decisionOnly.influenced?.accepted,1n);
+  assert.equal(decisionOnly.influenced?.registered,0n);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getPartnerPerformance,tenantB,scope)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getPartnerPerformance,viewer,{...scope,startUnixNanos:end})).status,400);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),auditBefore);
+  console.log(JSON.stringify({event:"crm.wave10.partner-performance",result:"PASS",source_influence_separate:true,period_boundary:true,decision_cohort:true,keyset:true,tenant:true,read_only:true}));
   const raceGrantId="partner-grant-"+randomUUID();
   await fixtureRpc(dispatch,rpc.issueDealPartnerGrant,admin,{...issue,grantId:raceGrantId,partnerAccountId:winner.partnerAccountId,precondition:key()});
   const raceRegistration={...register(winner.partnerAccountId,PartnerContribution.INFLUENCE),grant:{grantId:raceGrantId,version:1n}};
@@ -206,6 +240,36 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
       assert.equal(await page.getByRole("button",{name:"Подать регистрацию",exact:true}).count(),0);
       assert.equal((await sql("SELECT COUNT(*) n FROM crm_users WHERE tenant_id=? AND email=?","tenant-a",browserPartnerSubject))[0]?.n,0);
     } finally {await partnerContext.close();}
+    const analyticsContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},timezoneId:"UTC",viewport:{width:390,height:844}});
+    try{
+      const page=await analyticsContext.newPage();
+      const audit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+      await page.goto(base+"/#insights");
+      const panel=page.getByRole("region",{name:"Эффективность партнёров",exact:true});
+      const run=async()=>{
+        const select=panel.getByLabel("Партнёр для аналитики",{exact:true});
+        await select.locator("option").filter({hasText:/./}).first().waitFor({state:"attached"});
+        await select.selectOption(loser.partnerAccountId);
+        await panel.getByLabel("Партнёр: начало UTC",{exact:true}).fill(new Date(Number(start/1000000n)).toISOString().slice(0,23));
+        await panel.getByLabel("Партнёр: конец UTC (не включительно)",{exact:true}).fill(new Date(Number((end+999999n)/1000000n)).toISOString().slice(0,23));
+        const response=page.waitForResponse(r=>r.url().endsWith("/crm.sales.v2.DealService/GetPartnerPerformance"));
+        await panel.getByRole("button",{name:"Рассчитать эффективность партнёра",exact:true}).click();
+        assert.equal((await response).status(),200);
+        const metrics=panel.getByRole("region",{name:"Показатели участия партнёра",exact:true});
+        const influenceRow=metrics.getByRole("row").filter({hasText:"Влияние"});
+        await influenceRow.waitFor();
+        assert.deepEqual(await influenceRow.getByRole("cell").allTextContents(),["1","1","0","0"]);
+        const links=panel.getByRole("region",{name:"Источники показателей партнёра",exact:true}).getByRole("link",{name:"Открыть сделку "+partnerDealId,exact:true});
+        await links.first().waitFor();
+        assert.equal(await links.count(),2);
+      };
+      await run();
+      await page.reload();
+      await page.setViewportSize({width:1280,height:720});
+      await run();
+      assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),audit);
+      console.log(JSON.stringify({event:"crm.browser.partner-performance",result:"PASS",mobile:true,desktop:true,reload_fresh_read:true,viewer:true,read_only:true}));
+    }finally{await analyticsContext.close();}
   } finally {await browser.close();}
   console.log(JSON.stringify({event:"crm.browser.partner-grant",result:"PASS",issue:true,revoke:true,reload:true,mobile:true,external_portal:true}));
   // A partner outside crm_users receives only the explicitly granted Deal capability.

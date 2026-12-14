@@ -8,7 +8,7 @@ import {TaskPriority,TaskService} from "../../../../packages/client/gen/crm/acti
 import {MemberRole,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {CasePriority,CaseService,CaseDepthService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {KnowledgeService,ArticleRevisionStatus} from "../../../../packages/client/gen/crm/knowledge/v2/article_pb.js";
-import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace,decodeFixtureRpcOutput} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {BrowserSql} from "./browser-boundaries.mts";
 
@@ -33,9 +33,11 @@ export async function verifyServiceDepth({dispatch,sql,admin,viewer,tenantB,jwt}
   await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId,displayName:"Depth "+suffix,kind:PartyKind.ORGANIZATION,precondition:pre()});
   await fixtureRpc(dispatch,c.createQueue,admin,{queueId,teamId,name:"Depth "+suffix,precondition:pre()});
   const accountId=randomUUID(),taskId=randomUUID(),otherAccountId=randomUUID(),otherTaskId=randomUUID();
+  const taskOwner={owner:{case:"assigneeIdentity" as const,value:identity}};
+  const taskDue={seconds:BigInt(Date.parse("2030-01-11T12:00:00Z")/1000),nanos:0};
   for(const [id,task] of [[accountId,taskId],[otherAccountId,otherTaskId]] as const){
     await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId:id,primaryPartyId:partyId,name:"Depth "+id,precondition:pre()});
-    await fixtureRpc(dispatch,TaskService.method.createTask,admin,{taskId:task,accountId:id,subject:"Depth next action "+task,priority:TaskPriority.NORMAL,precondition:pre()});
+    await fixtureRpc(dispatch,TaskService.method.createTask,admin,{taskId:task,accountId:id,subject:"Depth next action "+task,priority:TaskPriority.NORMAL,owner:taskOwner,dueAt:taskDue,precondition:pre()});
   }
   const caseId=randomUUID(),parent=randomUUID(),major=randomUUID();
   for(const id of [caseId,parent,major]){
@@ -43,6 +45,7 @@ export async function verifyServiceDepth({dispatch,sql,admin,viewer,tenantB,jwt}
       caseId:id,partyId,accountId,queueId,subject,description:"Depth fixture",priority:CasePriority.NORMAL,precondition:pre(),
     })).body.case?.version,1n);
   }
+  const originalCases=await Promise.all([caseId,parent,major].map(async id=>(await fixtureRpc(dispatch,c.getCase,viewer,{caseId:id})).body.case));
   const link={caseId,relatedCaseId:parent,kind:"parent",caseVersion:1n,relatedCaseVersion:1n,active:true,reason:"Parent reason",precondition:pre()};
   assert.equal((await fixtureRpcError(dispatch,d.setCaseRelationship,viewer,link)).status,403);
   assert.equal((await fixtureRpcError(dispatch,d.setCaseRelationship,tenantB,link)).status,404);
@@ -56,6 +59,21 @@ export async function verifyServiceDepth({dispatch,sql,admin,viewer,tenantB,jwt}
   for(const kind of ["duplicate","major_incident"]){
     assert.equal((await fixtureRpc(dispatch,d.setCaseRelationship,admin,{...link,relatedCaseId:major,kind,precondition:pre()})).body.record?.kind,kind);
   }
+  // C112: both original case coordinates remain intact, and the main
+  // incident is independently readable from either side of the relationship.
+  const linkedCases=(await fixtureRpc(dispatch,d.listCaseRelationships,viewer,{caseId:major})).body.records;
+  for(const kind of ["duplicate","major_incident"]){
+    const records=linkedCases.filter(e=>e.kind===kind);
+    assert.equal(records.length,1);
+    assert.equal(records[0]?.caseId,caseId);
+    assert.equal(records[0]?.relatedCaseId,major);
+    assert.equal(records[0]?.caseVersion,1n);
+    assert.equal(records[0]?.relatedCaseVersion,1n);
+    assert.equal(records[0]?.active,true);
+  }
+  assert.deepEqual(await Promise.all([caseId,parent,major].map(async id=>(await fixtureRpc(dispatch,c.getCase,viewer,{caseId:id})).body.case)),originalCases);
+  console.log(JSON.stringify({event:"crm.native-w10c-case-duplicate-incident",result:"PASS",original_cases_unchanged:true,
+    duplicate_and_major_links:true,original_versions:true}));
   const detached={...link,active:false,reason:"Detach",precondition:pre(1n)};
   assert.equal((await fixtureRpc(dispatch,d.setCaseRelationship,admin,detached)).body.record?.active,false);
   assert.equal((await fixtureRpc(dispatch,d.listCaseRelationships,viewer,{caseId:parent})).body.records.length,2);
@@ -78,7 +96,17 @@ export async function verifyServiceDepth({dispatch,sql,admin,viewer,tenantB,jwt}
   assert.equal((await fixtureRpcError(dispatch,d.changeCaseSwarm,admin,{...escalated,taskId:otherTaskId,precondition:pre(1n)})).status,403);
   const escalation=(await fixtureRpc(dispatch,d.changeCaseSwarm,admin,escalated)).body.record;
   assert.equal(escalation?.kind,"escalate");assert.equal(escalation?.taskId,taskId);
-  assert.equal((await fixtureRpc(dispatch,TaskService.method.getTask,admin,{taskId})).body.task?.version,1n);
+  const escalationTask=(await fixtureRpc(dispatch,TaskService.method.getTask,viewer,{taskId})).body.task;
+  assert.equal(escalationTask?.version,1n);
+  assert.deepEqual(escalationTask?.owner?.owner,taskOwner.owner);
+  assert.equal(escalationTask?.dueAt?.seconds,taskDue.seconds);
+  assert.equal(escalationTask?.dueAt?.nanos,taskDue.nanos);
+  const escalationRead=(await fixtureRpc(dispatch,d.listCaseSwarmEvents,viewer,{caseId})).body.records;
+  assert.deepEqual(escalationRead.map(e=>e.kind),["join","escalate"]);
+  assert.equal(escalationRead[0]?.participantIdentity,identity);
+  assert.deepEqual(escalationRead[1],escalation);
+  console.log(JSON.stringify({event:"crm.native-w10c-escalation-owner-due",result:"PASS",original_task:true,
+    participant:true,owner:true,due_at:true}));
   assert.equal((await fixtureRpc(dispatch,d.changeCaseSwarm,admin,{...join,kind:"leave",reason:"Done",precondition:pre(2n)})).body.record?.version,3n);
   assert.deepEqual((await fixtureRpc(dispatch,d.listCaseSwarmEvents,viewer,{caseId})).body.records.map(e=>e.kind),["join","escalate","leave"]);
   assert.equal((await fixtureRpcError(dispatch,d.listCaseSwarmEvents,tenantB,{caseId})).status,404);
@@ -168,26 +196,66 @@ export async function verifyBrowserServiceDepth({page,sql,tenantA,caseId,adminId
   await mutate(panel.getByRole("button",{name:"Сохранить связь",exact:true}),d.setCaseRelationship);
   await expect(panel.getByText(/Browser depth relationship/).first()).toBeVisible();
   const team=String((await sql("SELECT team_id FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0]?.team_id);
-  await panel.getByLabel("Участник сотрудничества",{exact:true}).selectOption(adminIdentity);
   await panel.getByLabel("Команда участника",{exact:true}).selectOption(team);
+  await panel.getByLabel("Участник сотрудничества",{exact:true}).selectOption(adminIdentity);
   await panel.getByLabel("Причина участия или эскалации",{exact:true}).fill("Browser depth expert");
   await mutate(panel.getByRole("button",{name:"Сохранить участие",exact:true}),d.changeCaseSwarm);
   await expect(panel.getByText(/Browser depth expert/)).toBeVisible();
+  await panel.getByLabel("Действие участника",{exact:true}).selectOption("escalate");
+  await panel.getByLabel("Участник сотрудничества",{exact:true}).selectOption(adminIdentity);
+  const taskSelect=panel.getByLabel("Связанная задача клиента",{exact:true});
+  const taskOption=taskSelect.locator("option").filter({hasText:/Browser Task/}).first();
+  await expect(taskOption).toHaveCount(1);
+  const linkedTaskId=await taskOption.getAttribute("value");assert.ok(linkedTaskId);
+  await taskSelect.selectOption(linkedTaskId);
+  await panel.getByLabel("Причина участия или эскалации",{exact:true}).fill("Browser depth escalation");
+  await panel.getByLabel("Следующее действие",{exact:true}).fill("Complete linked task");
+  await mutate(panel.getByRole("button",{name:"Сохранить участие",exact:true}),d.changeCaseSwarm);
+  const escalationRow=panel.getByRole("listitem").filter({hasText:"Browser depth escalation"});
+  await expect(escalationRow.getByRole("link",{name:/Browser Task/})).toHaveAttribute("href",new RegExp("taskId="+linkedTaskId+"$"));
+  await expect(escalationRow).toContainText(adminIdentity);
+  await expect(escalationRow).toContainText("Ответственный:");
+  await expect(escalationRow).toContainText("срок");
+  await expect(escalationRow).not.toContainText("не подтверждены");
+  assert.equal((await sql("SELECT task_id FROM crm_support_swarm_events WHERE tenant=? AND case_id=? AND kind='escalate'",tenantA,caseId))[0]?.task_id,linkedTaskId);
   await panel.getByLabel("Поиск по контексту обращения",{exact:true}).fill("Depth KB");
   await panel.getByLabel("Язык статьи",{exact:true}).fill("en");
   await panel.getByRole("button",{name:"Найти статьи",exact:true}).click();
+  const suggestionReply=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(d.recordKnowledgeSuggestion)&&response.request().method()==="POST");
   await mutate(panel.getByRole("button",{name:"Записать рекомендацию",exact:true}).first(),d.recordKnowledgeSuggestion);
+  const original=decodeFixtureRpcOutput(d.recordKnowledgeSuggestion,new Uint8Array(await (await suggestionReply).body())).record;
+  assert.ok(original&&original.caseId===caseId);
+  const originalHref="#knowledge?"+new URLSearchParams({articleId:original.articleId,locale:original.locale,revisionId:original.revisionId}).toString();
+  const recommendation=panel.getByRole("link",{name:"Открыть рекомендованную редакцию",exact:true}).and(panel.locator("a[href="+JSON.stringify(originalHref)+"]"));
+  await expect(recommendation).toBeVisible();
+  const readAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+  const articleRead=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(k.getArticleRevision)&&response.request().method()==="POST");
+  await recommendation.click();
+  const articleResponse=await articleRead;
+  assert.equal(articleResponse.status(),200);
+  const article=decodeFixtureRpcOutput(k.getArticleRevision,new Uint8Array(await articleResponse.body())).revision;
+  assert.ok(article?.content&&article.revisionId===original.revisionId&&article.articleId===original.articleId&&article.locale===original.locale);
+  assert.equal(article.status,ArticleRevisionStatus.PUBLISHED);
+  await expect(page.getByText("ID редакции: "+original.revisionId,{exact:true})).toBeVisible();
+  await expect(page.getByText(article.content.body,{exact:true})).toBeVisible();
+  await reloadDocument();
+  await expect(page.getByText("ID редакции: "+original.revisionId,{exact:true})).toBeVisible();
+  await page.goBack();
+  await expect(recommendation).toBeVisible();
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),readAudit);
+  checkpoint("W10C P383 saved suggestion opens exact published revision, reload and Back, no read audit");
   await expect(panel.getByRole("button",{name:"Сохранить результат статьи",exact:true})).toBeVisible();
   await panel.getByLabel(/^Результат Depth KB/).selectOption("solved");
   await mutate(panel.getByRole("button",{name:"Сохранить результат статьи",exact:true}),d.recordKnowledgeOutcome);
   await expect(panel.getByText(/Статья решила вопрос/).first()).toBeVisible();
-  const surveyId=randomUUID();
-  await page.getByLabel("ID опроса",{exact:true}).fill(surveyId);
-  await page.getByLabel("Вопрос опроса",{exact:true}).fill("Browser depth survey");
+  const surveyQuestion="Browser depth survey "+randomUUID();
+  await page.getByLabel("Вопрос опроса",{exact:true}).fill(surveyQuestion);
   await mutate(page.getByRole("button",{name:"Сохранить версию опроса",exact:true}),d.saveFeedbackSurvey);
   await expect(page.getByText(/Browser depth survey.*версия 1/)).toBeVisible();
   await panel.getByRole("button",{name:"Обновить расширенную карточку",exact:true}).click();
-  await panel.getByLabel("Активный опрос",{exact:true}).selectOption(surveyId);
+  const surveySelect=panel.getByLabel("Активный опрос",{exact:true});
+  await surveySelect.selectOption({label:"CSAT (1–5) · "+surveyQuestion});
+  const surveyId=await surveySelect.inputValue();assert.ok(surveyId);
   await panel.getByLabel("Ключ респондента",{exact:true}).fill("Browser respondent");
   await panel.getByLabel("Оценка ответа",{exact:true}).fill("5");
   await panel.getByLabel("Комментарий ответа",{exact:true}).fill("Browser depth feedback");
@@ -199,7 +267,11 @@ export async function verifyBrowserServiceDepth({page,sql,tenantA,caseId,adminId
     await expect(panel.getByText(text,{exact:false}).first()).toBeVisible();
   }
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_feedback_responses WHERE tenant=? AND case_id=? AND survey_id=?",tenantA,caseId,surveyId))[0]?.n,1);
+  await expect(escalationRow).toContainText("Ответственный:");
+  await expect(escalationRow).toContainText("срок");
+  await expect(escalationRow).not.toContainText("не подтверждены");
   checkpoint("service-depth-relationship-swarm-knowledge-feedback-reload");
+  return surveyId;
 }
 export async function verifyBrowserServiceDepthViewer(page:Page,base:string,caseId:string){
   await page.goto(base+"/#service?caseId="+encodeURIComponent(caseId));

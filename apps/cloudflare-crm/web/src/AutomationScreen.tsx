@@ -7,6 +7,7 @@ import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,newId,dateMillisText} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {taskHref} from "./routes";
+import type {AutomationRunSelection} from "./routes";
 import {allMembers,humanMember} from "./memberCatalog";
 import {allTeams} from "./teamCatalog";
 import {AccountPicker} from "./Pickers";
@@ -839,6 +840,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Следующий такт Cron автоматически сверит исходный Task receipt и продолжит тот же запуск.":["The next Cron tick will reconcile the original Task receipt and resume the same run.","Kolejny cykl Cron uzgodni pierwotne potwierdzenie zadania i wznowi to samo uruchomienie."],
   "Task receipt":["Task receipt","Potwierdzenie zadania"],
   "История автоматизации":["Automation history","Historia automatyzacji"],
+  "Открыт точный исходный запуск.":["Opened the exact original run.","Otwarto dokładne pierwotne uruchomienie."],
   "Запуски":["Runs","Uruchomienia"],
   "Фильтр по правилу:":["Rule filter:","Filtr reguły:"],
   "Сбросить":["Reset","Resetuj"],
@@ -2008,7 +2010,7 @@ function ExistingTaskPicker({accountId,taskId,version,disabled,locale,onSelect,o
   </div>;
 }
 
-export function AutomationScreen({initialRuleId="",initialInteractionId="",initialScheduleAccountId="",locale="ru-RU",initialHistoryView="",workspace}:{initialRuleId?:string;initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string;initialHistoryView?:string;workspace?:WorkspaceSettings|undefined}) {
+export function AutomationScreen({initialRuleId="",initialInteractionId="",initialScheduleAccountId="",locale="ru-RU",initialHistoryView="",workspace,initialRun}:{initialRuleId?:string;initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string;initialHistoryView?:string;workspace?:WorkspaceSettings|undefined;initialRun?:AutomationRunSelection}) {
   const processTextLabel=workspace?.values?.processTextField??"";
   const processTextMaxLength=workspace?.values?.processTextMaxLength??240;
   const processNumberLabel=workspace?.values?.processNumberField??"";
@@ -2126,13 +2128,20 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
       (await api.automations.getAutomationDraft({ruleId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
     refresh:async()=>{if(draftCursor==="")await drafts.reload();else setDraftCursor("");}
   });
-  const runs=useQuery(useCallback(async(signal:AbortSignal)=>
-    validRunVersion&&validPeriod?api.automations.listAutomationRuns({
+  const runs=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(initialRun){
+      const {ruleVersion,...source}=initialRun;
+      const response=await api.automations.getAutomationRun({...source,expectedRuleVersion:ruleVersion},{signal});
+      if(!response.run)throw Error("Исходный запуск не найден");
+      return {runs:[response.run],pageInfo:undefined,summary:undefined};
+    }
+    return validRunVersion&&validPeriod?api.automations.listAutomationRuns({
       ruleId:runFilter,status:runStatus,withHistoryErrors:historyErrorsOnly,withUnknownAdmissions:unknownAdmissionsOnly,awaitingMyApproval,lookupId,includeSummary,
       needsReconciliation:recoveryQueue==="reconcile",stoppedFailuresOnly:recoveryQueue==="stopped",...(runFilter&&runVersion?{ruleVersion:BigInt(runVersion)}:{}),
       ...(hasPeriod?{createdFromUnixMillis:BigInt(fromMillis),createdBeforeUnixMillis:BigInt(beforeMillis)}:{}),
       page:{pageSize:25,pageToken:runCursor}
-    },{signal}):undefined,[runFilter,runCursor,runStatus,runVersion,validRunVersion,historyErrorsOnly,unknownAdmissionsOnly,awaitingMyApproval,lookupId,recoveryQueue,includeSummary,hasPeriod,validPeriod,fromMillis,beforeMillis]));
+    },{signal}):undefined;
+  },[runFilter,runCursor,runStatus,runVersion,validRunVersion,historyErrorsOnly,unknownAdmissionsOnly,awaitingMyApproval,lookupId,recoveryQueue,includeSummary,hasPeriod,validPeriod,fromMillis,beforeMillis,initialRun]));
   const ruleMutation=useMutation({
     storageKey:"crm.automation.rule.pending.v1",
     lookup:async({resourceId,key},signal)=>
@@ -2337,7 +2346,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
         <RuleRevisionComparison locale={locale} key={"revision:"+rule.ruleId+":"+rule.version.toString()} current={rule} canWrite={isAdmin} pending={pending}
           onRestore={revision=>beginEdit(revision,"restore",rule)} onClone={revision=>beginEdit(revision,"clone")}/>
         <RuleSimulation key={"simulation:"+rule.ruleId+":"+rule.version.toString()} rule={rule} interactionId={interactionId} locale={locale}/>
-        <p><Button variant="secondary" disabled={runs.busy} onClick={()=>{
+        <p><Button variant="secondary" disabled={runs.busy||!!initialRun} onClick={()=>{
           setRunFilter(rule.ruleId);setLookupDraft("");setLookupId("");setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRecoveryQueue("all");setRunCursor("");
         }}>{tr("История этого правила")}</Button></p>
       </Card></section>)}
@@ -3002,6 +3011,8 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
     </section>}
     <section aria-label={tr("История автоматизации")}>
       <h2>{tr("Запуски")}</h2>
+      {initialRun&&<p>{tr("Открыт точный исходный запуск.")} <a href="#automation">{tr("Все запуски")}</a></p>}
+      {!initialRun&&<>
       <form aria-label={tr("Поиск запуска")} onSubmit={event=>{
         event.preventDefault();setLookupId(lookupDraft.trim());setRunCursor("");
       }}>
@@ -3049,6 +3060,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
       {runFilter&&<TextField label={tr("Закреплённая версия правила")} type="number" value={runVersion}
         onChange={event=>{setRunVersion(event.target.value);setRunCursor("");}}/>}
       {!validRunVersion&&<p role="alert">{tr("Укажите положительный целый номер версии.")}</p>}
+      </>}
       <QueryNotice query={runs}/>
       {runs.data?.summary&&<section aria-label={tr("Сводка запусков")}>
         <h3>{tr(runFilter?"Сводка по выбранному правилу и фильтрам":"Сводка по всем правилам и фильтрам")}</h3>

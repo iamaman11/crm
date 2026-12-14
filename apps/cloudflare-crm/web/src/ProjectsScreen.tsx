@@ -1,8 +1,8 @@
-import {useCallback,useState} from "react";
+import {useCallback,useRef,useState} from "react";
 import type {FormEvent} from "react";
 import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import {MemberRole,ProjectKind,ProjectStatus,ProjectRecordKind,AutomationTrigger,AutomationRunStatus,AutomationCalendarFrequency} from "@ultimate-crm/client/cloudflare";
-import type {Project,Milestone} from "@ultimate-crm/client/cloudflare";
+import {MemberRole,ProjectKind,ProjectStatus,ProjectRecordKind,AutomationTrigger,AutomationRunStatus,AutomationCalendarFrequency,TaskStatus,OperationalFieldKind} from "@ultimate-crm/client/cloudflare";
+import type {Project,Milestone,OperationalCaseField,OperationalCase,Task} from "@ultimate-crm/client/cloudflare";
 import {api,newId,field,dateText,timestamp} from "./api";
 import {useMutation,useQuery,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {AccountPicker,AccountName} from "./Pickers";
@@ -56,6 +56,7 @@ function ProjectSummary({project,selection,choices}:{project:Project;selection:P
   const complete=project.milestones.filter(m=>m.completedAt).length;
   return <Card title={project.details?.title??"Проект"}>
     <p>{statusLabel(project.status)} · {kindLabel(project.kind)} · этапы {complete}/{project.milestones.length}</p>
+    {project.operationalCase&&<p>Рабочее дело: {project.operationalCase.title} · v{project.operationalCase.typeVersion.toString()}</p>}
     <p>Клиент: <AccountName accountId={project.accountId}/> · {ownerLabel(project.details?.owner,choices)}</p>
     <p>Срок: {dateText(project.details?.deadline)} · обновлён {dateText(project.updatedAt)}</p>
     <a href={projectHref({...selection,projectId:project.projectId})}>Открыть проект</a>
@@ -102,7 +103,7 @@ function ProjectDates({rows,selection,timeline}:{rows:Project[];selection:Projec
 }
 function Portfolio({accountId}:{accountId:string}) {
   const q=useQuery(useCallback((signal:AbortSignal)=>api.projects.getProjectPortfolio(accountId?{accountId}:{},{signal}),[accountId]));
-  const v=q.data;
+  const v=!q.busy&&!q.error&&!q.stale?q.data:undefined;
   return <Card title="Портфель проектов"><QueryNotice query={q}/>{v&&<>
     <p>Всего: {v.projectCount.toString()} · активных {v.activeCount.toString()} · завершённых {v.completedCount.toString()} · просрочено {v.overdueCount.toString()}</p>
     <p>Этапы: {v.completedMilestoneCount.toString()}/{v.milestoneCount.toString()} · учтённое время: {v.observedSeconds===undefined?"неизвестно":v.observedSeconds.toString()+" с"}</p>
@@ -112,7 +113,7 @@ function Portfolio({accountId}:{accountId:string}) {
   </>}</Card>;
 }
 export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSelection}) {
-  const me=useStaff();const admin=me.data?.active===true&&me.data.role===MemberRole.ADMIN;
+  const me=useStaff();const admin=!me.busy&&!me.error&&!me.stale&&me.data?.active===true&&me.data.role===MemberRole.ADMIN;
   const owners=useOwners();const choices=owners.data?.choices??[];
   const [cursor,setCursor]=useState("");const [creating,setCreating]=useState(false);const [draftId,setDraftId]=useState(newId);
   const [portfolioRevision,setPortfolioRevision]=useState(0);
@@ -125,10 +126,13 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
       ...(selection.search?{search:selection.search}:{}),...(bounds.start?{deadlineAfter:bounds.start}:{}),
       ...(bounds.end?{deadlineBefore:bounds.end}:{})},{signal});
   },[selection.projectId,selection.accountId,selection.owner,selection.status,selection.search,selection.day,cursor]));
+  const selectedId=selection.projectId||selection.selectedProjectId||"";
   const detail=useQuery(useCallback(async(signal:AbortSignal)=>{
-    if(!selection.projectId)return undefined;
-    return (await api.projects.getProject({projectId:selection.projectId},{signal})).project;
-  },[selection.projectId]));
+    if(!selectedId)return undefined;
+    return (await api.projects.getProject({projectId:selectedId},{signal})).project;
+  },[selectedId]));
+  const selectedProject=!detail.busy&&!detail.error&&!detail.stale&&detail.data?.projectId===selectedId?detail.data:undefined;
+  const openedProject=!detail.error&&detail.data?.projectId===selection.projectId?detail.data:undefined;
   const refresh=async()=>{await Promise.all([list.reload(),detail.reload()]);setPortfolioRevision(v=>v+1);};
   const mutation=useMutation({storageKey:"crm.projects.pending.v1",lookup:async({resourceId,key},signal)=>{
     const [kind="",id=""]=resourceId.split("/");
@@ -139,12 +143,13 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
   },refresh});
   const busy=mutation.busy||mutation.pending;
   const setFilter=(patch:Partial<ProjectSelection>)=>{if(navigateTo(projectHref({...selection,...patch})))setCursor("");};
-  const rows=list.data?.projects??[];
+  const confirmedList=!list.busy&&!list.error&&!list.stale?list.data:undefined;
+  const rows=confirmedList?.projects??[];
   return <>
-    <PageHeader title={detail.data?.details?.title??"Проекты"} description="Проекты, этапы, ответственность, задачи, сроки и результат."/>
+    <PageHeader title={openedProject?.details?.title??"Проекты"} description="Проекты, этапы, ответственность, задачи, сроки и результат."/>
     <QueryNotice query={me}/><QueryNotice query={owners}/><MutationNotice state={mutation}/>
-    {selection.projectId?<><p><a href={projectHref({...selection,projectId:""})}>К портфелю</a></p><QueryNotice query={detail}/>
-      {detail.data&&<ProjectDetail project={detail.data} choices={choices} admin={admin} mutation={mutation} refresh={refresh}/>}</>:<>
+    {selection.projectId?<><p><a href={projectHref({...selection,projectId:"",selectedProjectId:selection.projectId})}>К портфелю</a></p><QueryNotice query={detail}/>
+      {openedProject&&<ProjectDetail key={openedProject.projectId} project={openedProject} choices={choices} admin={admin} current={!detail.busy&&!detail.error&&!detail.stale&&!me.busy&&!me.error&&!me.stale} mutation={mutation} refresh={refresh}/>}</>:<>
       <Portfolio key={portfolioRevision} accountId={selection.accountId}/>
       <AccountPicker label="Клиент: фильтр" required={false} value={selection.accountId} onSelect={accountId=>setFilter({accountId})}/>
       <FormGrid>
@@ -154,6 +159,16 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
       </FormGrid>
       <SearchField label="Поиск проектов" submitted={selection.search} onSearch={search=>setFilter({search})}/>
       <p>{views.map(v=><span key={v.value}><a aria-current={v.value===selection.view?"page":undefined} href={projectHref({...selection,view:v.value})}>{v.label}</a>{" · "}</span>)}</p>
+      {selection.selectedProjectId&&<section aria-label="Выбранный проект">
+        <h2>Выбранный проект</h2>
+        <p>Выбор сохраняется при смене представления. Это отдельное чтение исходного проекта, независимо от текущей страницы и фильтров.</p>
+        <QueryNotice query={{...detail,stale:false}}/>
+        {selectedProject&&<><p>{selectedProject.details?.title??"Проект"}</p>
+          <p>ID: {selectedProject.projectId}</p><p>Срок: {dateText(selectedProject.details?.deadline)}</p>
+          <p><a href={projectHref({...selection,projectId:selectedProject.projectId})}>Открыть выбранный проект</a></p>
+        </>}
+        <p><a href={projectHref({...selection,selectedProjectId:""})}>Снять выбор проекта</a></p>
+      </section>}
       {admin&&<Button disabled={busy} onClick={()=>{setCreating(!creating);mutation.changed();}}>Новый проект</Button>}
       {creating&&admin&&<Card title="Новый проект"><form key={draftId} onChange={mutation.changed} onSubmit={event=>{
         const data=form(event);void mutation.runIntent(()=>prepareMutation(api.projects.createProject,{
@@ -164,18 +179,56 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
         <SelectField label="Вид проекта" name="kind">{kinds.map(k=><option key={k} value={k}>{kindLabel(k)}</option>)}</SelectField>
         <DetailFields choices={choices}/><Button type="submit">Создать проект</Button>
       </fieldset></form></Card>}
+      <Button variant="secondary" disabled={busy||list.busy} onClick={()=>{setPortfolioRevision(v=>v+1);void list.reload().catch(()=>{});if(selection.selectedProjectId)void detail.reload().catch(()=>{});}}>Обновить проекты</Button>
       <QueryNotice query={list}/>
-      {!list.busy&&!list.error&&rows.length===0&&<p>Проектов не найдено.</p>}
-      {selection.view==="kanban"?<FormGrid>{statuses.map(status=><section key={status}><h2>{statusLabel(status)}</h2>
+      {confirmedList&&rows.length===0&&<p>Проектов не найдено.</p>}
+      {confirmedList&&(selection.view==="kanban"?<FormGrid>{statuses.map(status=><section key={status}><h2>{statusLabel(status)}</h2>
         {rows.filter(p=>p.status===status).map(p=><ProjectSummary key={p.projectId} project={p} selection={selection} choices={choices}/>)}</section>)}</FormGrid>:
       selection.view==="calendar"||selection.view==="timeline"?<ProjectDates rows={rows} selection={selection} timeline={selection.view==="timeline"}/>:
-      rows.map(p=><ProjectSummary key={p.projectId} project={p} selection={selection} choices={choices}/>)}
-      <Paging busy={list.busy} next={list.data?.pageInfo?.nextPageToken??""} onFirst={()=>setCursor("")} onNext={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}/>
+      rows.map(p=><ProjectSummary key={p.projectId} project={p} selection={selection} choices={choices}/>))}
+      {confirmedList&&<Paging busy={busy} next={confirmedList.pageInfo?.nextPageToken??""} onFirst={()=>setCursor("")} onNext={()=>setCursor(confirmedList.pageInfo?.nextPageToken??"")}/> }
     </>}
   </>;
 }
 
-function RecurringTasks({accountId,admin}:{accountId:string;admin:boolean}) {
+type RecurringLink=(task:Task,milestoneId:string)=>void;
+function RecurringRuns({project,ruleId,version,tasks,editable,busy,onLink}:{project:Project;ruleId:string;version:bigint;tasks:Task[]|undefined;editable:boolean;busy:boolean;onLink:RecurringLink}){
+  const [cursor,setCursor]=useState("");
+  const runs=useQuery(useCallback((signal:AbortSignal)=>api.automations.listAutomationRuns({ruleId,page:{pageSize:25,pageToken:cursor}},{signal}),[ruleId,cursor]));
+  const confirmed=!runs.busy&&!runs.error&&!runs.stale?runs.data:undefined;
+  const rows=confirmed?.runs.filter(run=>run.ruleVersion===version)??[];
+  const next=confirmed?.pageInfo?.nextPageToken??"";
+  const milestones=project.milestones.filter(m=>!m.completedAt);
+  return <section aria-label="Запуски расписания">
+    <QueryNotice query={{...runs,stale:false}}/>
+    <Button variant="secondary" disabled={runs.busy} onClick={()=>void runs.reload().catch(()=>{})}>Обновить запуски</Button>
+    <p>Запуски версии {version.toString()}. История разделена на страницы; прежние версии не смешиваются с текущей.</p>
+    {confirmed&&rows.length===0&&<p>{cursor||next?"На этой странице нет запусков текущей версии.":"Запусков текущей версии пока нет."}</p>}
+    {confirmed&&<ul>{rows.map(run=>{
+      const committed=run.status===AutomationRunStatus.COMMITTED&&!!run.taskId&&!!run.taskRequestId;
+      const task=committed?tasks?.find(t=>t.taskId===run.taskId&&t.accountId===project.accountId):undefined;
+      const linked=project.tasks.find(t=>t.taskId===run.taskId);
+      return <li key={run.sourceEventId+"/"+run.ruleVersion.toString()}>
+        {new Date(Number(run.createdAtUnixMillis)).toLocaleString("ru")} · {committed?
+          <a href={taskHref(run.taskId,project.accountId)}>Открыть созданную задачу</a>:
+          run.status===AutomationRunStatus.CANCELLED?"Отменён":run.status===AutomationRunStatus.NO_ACTION?"Без действия":"Ожидает подтверждения"}
+        {committed&&linked&&<p>Связана с этапом: {project.milestones.find(m=>m.milestoneId===linked.milestoneId)?.title??"Этап проекта"}</p>}
+        {committed&&!linked&&!task&&<p>Актуальная задача не подтверждена. Обновите связанные задачи.</p>}
+        {task&&<p>{task.subject} · версия {task.version.toString()} · срок {dateText(task.dueAt)}</p>}
+        {editable&&task&&!linked&&milestones.length>0&&<form onSubmit={event=>{
+          const data=form(event),milestoneId=field(data,"milestone");
+          if(!busy&&milestones.some(m=>m.milestoneId===milestoneId))onLink(task,milestoneId);
+        }}><fieldset disabled={busy}>
+          <SelectField label="Этап для периодической задачи" name="milestone" required><option value="">Выберите</option>{milestones.map(m=><option key={m.milestoneId} value={m.milestoneId}>{m.title}</option>)}</SelectField>
+          <Button type="submit">Связать периодическую задачу</Button>
+        </fieldset></form>}
+      </li>;
+    })}</ul>}
+    {confirmed&&<Paging busy={false} next={next} onFirst={()=>setCursor("")} onNext={()=>setCursor(next)}/>}
+  </section>;
+}
+function RecurringTasks({project,admin,tasks,editable,busy,onLink}:{project:Project;admin:boolean;tasks:Task[]|undefined;editable:boolean;busy:boolean;onLink:RecurringLink}) {
+  const accountId=project.accountId;
   const [ruleId,setRuleId]=useState("");
   const rules=useQuery(useCallback(async(signal:AbortSignal)=>{
     const rows=await allPages(async(pageToken)=>{
@@ -184,57 +237,127 @@ function RecurringTasks({accountId,admin}:{accountId:string;admin:boolean}) {
     });
     return rows.filter(r=>r.trigger===AutomationTrigger.SCHEDULE_DUE&&r.scheduleAccountId===accountId);
   },[accountId]));
-  const selected=rules.data?.find(r=>r.ruleId===ruleId);
-  const runs=useQuery(useCallback(async(signal:AbortSignal)=>{
-    if(!selected)return undefined;
-    const r=await api.automations.listAutomationRuns({ruleId:selected.ruleId,page:{pageSize:25,pageToken:""}},{signal});
-    // A previous rule version may have scheduled work for a different Account.
-    // Only the pinned current revision is represented here.
-    return r.runs.filter(run=>run.ruleVersion===selected.version);
-  },[selected]));
+  const confirmed=!rules.busy&&!rules.error&&!rules.stale?rules.data:undefined;
+  const selected=confirmed?.find(r=>r.ruleId===ruleId);
   return <section aria-label="Расписание задач клиента">
     <h3>Расписание задач клиента</h3>
-    <p>Повторяющиеся задачи создаёт штатный планировщик Activities. Созданные задачи можно связать с этапом проекта выше. Шаблон проекта применяется отдельно.</p>
+    <p>Повторяющиеся задачи создаёт штатный планировщик Activities. Подтверждённую задачу можно связать с открытым этапом проекта. Шаблон проекта применяется отдельно.</p>
     {admin&&<p><a href={scheduledTasksHref(accountId)}>Настроить повторяющуюся задачу</a></p>}
-    <QueryNotice query={rules}/>
-    {rules.data?.length===0&&<p>Нет расписаний для этого клиента.</p>}
-    <ul>{rules.data?.map(r=><li key={r.ruleId}>
+    <QueryNotice query={{...rules,stale:false}}/>
+    <Button variant="secondary" disabled={rules.busy} onClick={()=>void rules.reload().catch(()=>{})}>Обновить расписания</Button>
+    {confirmed?.length===0&&<p>Нет расписаний для этого клиента.</p>}
+    <ul>{confirmed?.map(r=><li key={r.ruleId}>
       {r.taskSubject} · {r.enabled?"активно":"отключено"} · {r.assigneeEmail} · {r.scheduleCalendarFrequency===AutomationCalendarFrequency.UNSPECIFIED?
         (r.scheduleIntervalSeconds===0n?"однократно":"каждые "+r.scheduleIntervalSeconds.toString()+" с"):
         ({[AutomationCalendarFrequency.DAILY]:"дни",[AutomationCalendarFrequency.WEEKLY]:"недели",[AutomationCalendarFrequency.MONTHLY]:"месяцы"}[r.scheduleCalendarFrequency])+" · интервал "+r.scheduleCalendarInterval.toString()+" · повторов "+r.scheduleCalendarCount.toString()}
       {" "}<Button variant="secondary" onClick={()=>setRuleId(r.ruleId===ruleId?"":r.ruleId)}>{r.ruleId===ruleId?"Скрыть запуски":"Показать запуски"}</Button>
     </li>)}</ul>
-    {selected&&<><QueryNotice query={runs}/><p>Запуски текущей версии среди последних 25 записей. Полная история — в автоматизации.</p>
-      {runs.data?.length===0&&<p>Запусков текущей версии пока нет.</p>}
-      <ul>{runs.data?.map(r=><li key={r.sourceEventId+"/"+r.ruleVersion.toString()}>{new Date(Number(r.createdAtUnixMillis)).toLocaleString("ru")} · {
-        r.status===AutomationRunStatus.COMMITTED&&r.taskRequestId?<a href={taskHref(r.taskId,accountId)}>Открыть созданную задачу</a>:
-        r.status===AutomationRunStatus.CANCELLED?"Отменён":r.status===AutomationRunStatus.NO_ACTION?"Без действия":"Ожидает подтверждения"}
-      </li>)}</ul></>}
+    {selected&&<RecurringRuns key={selected.ruleId+"/"+selected.version.toString()} project={project} ruleId={selected.ruleId} version={selected.version} tasks={tasks} editable={editable} busy={busy} onLink={onLink}/>}
   </section>;
 }
-function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Project;choices:Choices;admin:boolean;mutation:Mutation;refresh:()=>Promise<unknown>}) {
+
+type CaseField=Pick<OperationalCaseField,"fieldId"|"label"|"kind"|"required">;
+const fieldKinds=[OperationalFieldKind.TEXT,OperationalFieldKind.FLAG] as const;
+function CaseFieldEditor({initial,onChanged}:{initial:readonly CaseField[];onChanged:()=>void}) {
+  const [rows,setRows]=useState<CaseField[]>(()=>initial.map(f=>({...f})));
+  return <section aria-label="Поля типа рабочего дела">
+    <h4>Дополнительные поля рабочего дела</h4>
+    <p>Без дополнительных полей это обычный повторяемый шаблон. До 12 полей, текст до 240 байт или ответ «Да / Нет».</p>
+    {rows.map((row,index)=><FormGrid key={row.fieldId}>
+      <input type="hidden" name="caseFieldId" value={row.fieldId}/>
+      <TextField name={"caseLabel/"+row.fieldId} label={"Название поля "+(index+1)} required maxLength={120} defaultValue={row.label}/>
+      <SelectField name={"caseKind/"+row.fieldId} label={"Тип поля "+(index+1)} defaultValue={row.kind}>
+        <option value={OperationalFieldKind.TEXT}>Текст</option><option value={OperationalFieldKind.FLAG}>Да / Нет</option>
+      </SelectField>
+      <label><input type="checkbox" name={"caseRequired/"+row.fieldId} defaultChecked={row.required}/> Обязательное поле</label>
+      <Button type="button" variant="secondary" onClick={()=>{setRows(old=>old.filter(f=>f.fieldId!==row.fieldId));onChanged();}}>Удалить поле {index+1}</Button>
+    </FormGrid>)}
+    <Button type="button" variant="secondary" disabled={rows.length>=12} onClick={()=>{setRows(old=>[...old,{fieldId:newId(),label:"",kind:OperationalFieldKind.TEXT,required:false}]);onChanged();}}>Добавить поле рабочего дела</Button>
+  </section>;
+}
+function readCaseFields(data:FormData):CaseField[] {
+  return data.getAll("caseFieldId").map(raw=>{
+    const fieldId=String(raw);
+    return {fieldId,label:field(data,"caseLabel/"+fieldId),kind:enumValue(field(data,"caseKind/"+fieldId),fieldKinds,"Тип поля"),required:data.has("caseRequired/"+fieldId)};
+  });
+}
+function CaseIntake({fields}:{fields:readonly CaseField[]}) {
+  return <FormGrid>{fields.map(f=>f.kind===OperationalFieldKind.TEXT?
+    <TextField key={f.fieldId} label={f.label} name={"caseValue/"+f.fieldId} required={f.required} maxLength={240}/>:
+    <SelectField key={f.fieldId} label={f.label} name={"caseValue/"+f.fieldId} required={f.required}><option value="">Не указано</option><option value="yes">Да</option><option value="no">Нет</option></SelectField>)}</FormGrid>;
+}
+type CaseValue={fieldId:string;value:{case:"text";value:string}|{case:"flag";value:boolean}};
+function readCaseValues(fields:readonly CaseField[],data:FormData):CaseValue[] {
+  const result:CaseValue[]=[];
+  for(const f of fields){
+    const value=field(data,"caseValue/"+f.fieldId);
+    if(!value){if(f.required)throw Error("Заполните обязательное поле: "+f.label);continue;}
+    if(f.kind===OperationalFieldKind.TEXT){
+      if(new TextEncoder().encode(value).length>240)throw Error("Текст поля слишком длинный: "+f.label);
+      result.push({fieldId:f.fieldId,value:{case:"text",value}});
+    }else if(f.kind===OperationalFieldKind.FLAG&&(value==="yes"||value==="no")){
+      result.push({fieldId:f.fieldId,value:{case:"flag",value:value==="yes"}});
+    }else throw Error("Некорректное значение поля: "+f.label);
+  }
+  return result;
+}
+function OperationalCaseSummary({instance}:{instance:OperationalCase}){
+  return <Card title="Рабочее дело">
+    <p>Тип: {instance.title} · версия типа {instance.typeVersion.toString()}</p>
+    <p>Исходные значения зафиксированы при регистрации. Состояние, исполнители и этапы — в этом проекте.</p>
+    <dl>{instance.fields.map(f=>{
+      const value=instance.values.find(v=>v.fieldId===f.fieldId)?.value;
+      return <div key={f.fieldId}><dt>{f.label}</dt><dd>{value?.case==="text"?value.value:value?.case==="flag"?value.value?"Да":"Нет":"Не указано"}</dd></div>;
+    })}</dl>
+  </Card>;
+}
+
+function AppliedTemplate({application:a}:{application:Project["applications"][number]}) {
+  const [expanded,setExpanded]=useState(false);
+  const revision=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!expanded)return undefined;
+    const result=await api.projects.getWorkTemplate({templateId:a.templateId,version:a.templateVersion},{signal});
+    const template=result.template;
+    if(!template||template.templateId!==a.templateId||template.version!==a.templateVersion)throw Error("Редакция шаблона не подтверждена.");
+    return template;
+  },[expanded,a.templateId,a.templateVersion]));
+  const confirmed=expanded&&!revision.busy&&!revision.error&&!revision.stale?revision.data:undefined;
+  return <section aria-label={"Применение шаблона "+a.applicationId}>
+    <p>ID шаблона: {a.templateId} · версия {a.templateVersion.toString()} · период {a.periodKey}</p>
+    <Button variant="secondary" onClick={()=>setExpanded(value=>!value)}>{expanded?"Скрыть редакцию шаблона":"Открыть применённую редакцию"}</Button>
+    {expanded&&<><QueryNotice query={revision}/>{confirmed&&<p>Применённый шаблон: {confirmed.title} · v{confirmed.version.toString()}</p>}</>}
+  </section>;
+}
+
+function ProjectDetail({project:p,choices,admin,current,mutation,refresh}:{project:Project;choices:Choices;admin:boolean;current:boolean;mutation:Mutation;refresh:()=>Promise<unknown>}) {
   const busy=mutation.busy||mutation.pending;
-  const editable=admin&&p.status!==ProjectStatus.COMPLETED&&p.status!==ProjectStatus.CANCELLED;
+  const editable=admin&&current&&p.status!==ProjectStatus.COMPLETED&&p.status!==ProjectStatus.CANCELLED;
   const [milestoneId,setMilestoneId]=useState("");
   const [historyCursor,setHistoryCursor]=useState("");
+  const [grantCursor,setGrantCursor]=useState("");
   const [templateId,setTemplateId]=useState("");
   const [grantId,setGrantId]=useState(newId);
   const [draftMilestone,setDraftMilestone]=useState(newId);
   const [draftStream,setDraftStream]=useState(newId);
   const [draftRecord,setDraftRecord]=useState(newId);
+  const recordHeadings=useRef(new Map<string,HTMLHeadingElement>());
   const [draftObservation,setDraftObservation]=useState(newId);
   const [draftApplication,setDraftApplication]=useState(newId);
+  const [period,setPeriod]=useState("");
   const [draftTemplate,setDraftTemplate]=useState(newId);
   const templates=useQuery(useCallback(loadTemplates,[]));
   const history=useQuery(useCallback((signal:AbortSignal)=>api.projects.listProjectHistory({projectId:p.projectId,page:{pageSize:25,pageToken:historyCursor}},{signal}),[p.projectId,p.version,historyCursor]));
   const grants=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!admin)return undefined;
-    return api.projects.listProjectGrants({projectId:p.projectId,page:{pageSize:100,pageToken:""}},{signal});
-  },[admin,p.projectId,p.version]));
+    return api.projects.listProjectGrants({projectId:p.projectId,page:{pageSize:25,pageToken:grantCursor}},{signal});
+  },[admin,p.projectId,p.version,grantCursor]));
+  const confirmedHistory=!history.busy&&!history.error&&!history.stale?history.data:undefined;
+  const confirmedGrants=admin&&current&&!grants.busy&&!grants.error&&!grants.stale?grants.data:undefined;
   const tasks=useQuery(useCallback(async(signal:AbortSignal)=>allPages(async(pageToken)=>{
     const r=await api.tasks.listTasks({accountId:p.accountId,page:{pageSize:100,pageToken}},{signal});
     return {rows:r.tasks,next:r.pageInfo?.nextPageToken??""};
   }),[p.accountId,p.version]));
+  const confirmedTasks=!tasks.busy&&!tasks.error&&!tasks.stale?tasks.data:undefined;
   const submit=(make:()=>Change,after?:()=>void)=>void mutation.runIntent(()=>prepareMutation(api.projects.changeProject,{
     projectId:p.projectId,change:make(),precondition:{expectedVersion:p.version,idempotencyKey:mutation.key}
   },"project/"+p.projectId),async()=>{after?.();await refresh();});
@@ -243,23 +366,29 @@ function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Proje
   const transitions=p.status===ProjectStatus.PLANNED?[ProjectStatus.ACTIVE,ProjectStatus.CANCELLED]:
     p.status===ProjectStatus.ACTIVE?[ProjectStatus.PAUSED,ProjectStatus.COMPLETED,ProjectStatus.CANCELLED]:
     p.status===ProjectStatus.PAUSED?[ProjectStatus.ACTIVE,ProjectStatus.CANCELLED]:[];
-  const template=templates.data?.find(t=>t.templateId===templateId);
+  const confirmedTemplates=!templates.busy&&!templates.error&&!templates.stale?templates.data:undefined;
+  const template=confirmedTemplates?.find(t=>t.templateId===templateId);
+  const templateReady=!!confirmedTemplates&&(!templateId||!!template);
+  const appliedPeriod=template&&period?p.applications.find(a=>a.templateId===template.templateId&&a.periodKey===period):undefined;
   const saveTemplate=(data:FormData)=>void mutation.runIntent(()=>{
+    if(!templateReady)throw Error("Список шаблонов или выбранная редакция не подтверждены.");
     const target=template?.templateId??draftTemplate;
     const title=field(data,"title");
     return prepareMutation(api.projects.publishWorkTemplate,{
-      templateId:target,title,workstreams:p.workstreams.map(s=>({workstreamId:s.workstreamId,title:s.title})),
+      templateId:target,title,caseFields:readCaseFields(data),workstreams:p.workstreams.map(s=>({workstreamId:s.workstreamId,title:s.title})),
       milestones:p.milestones.map(m=>({milestoneId:m.milestoneId,workstreamId:m.workstreamId,title:m.title,dependencyIds:m.dependencyIds,
         checklist:m.checklist.map(c=>({itemId:c.itemId,title:c.title,completed:false}))})),
       precondition:{idempotencyKey:mutation.key,...(template?{expectedVersion:template.version}:{})}
     },"template/"+target);
   },async()=>{setDraftTemplate(newId());await templates.reload();});
+  const canIssueGrant=admin&&current&&!!confirmedGrants&&p.details?.customerVisible===true&&p.kind!==ProjectKind.INTERNAL_OPERATIONS&&p.status!==ProjectStatus.CANCELLED;
   const publishGrant=(data:FormData)=>void mutation.runIntent(()=>{
+    if(!canIssueGrant)throw Error("Актуальные разрешения проекта не подтверждены.");
     const expiresAt=timestamp(field(data,"expiresAt"));if(!expiresAt)throw Error("Укажите срок доступа");
     return prepareMutation(api.projects.changeProjectGrant,{grantId,change:{case:"issue",value:{projectId:p.projectId,subject:field(data,"subject"),expiresAt}},precondition:{idempotencyKey:mutation.key}},"grant/"+grantId);
   },async()=>{setGrantId(newId());await grants.reload();});
   return <>
-    <Card title="Состояние и ответственность"><p>{kindLabel(p.kind)} · {statusLabel(p.status)} · версия {p.version.toString()}</p>
+    <Card title="Состояние и ответственность"><p>ID: {p.projectId}</p><p>{kindLabel(p.kind)} · {statusLabel(p.status)} · версия {p.version.toString()}</p>
       <p>Клиент: <AccountName accountId={p.accountId}/> · {ownerLabel(p.details?.owner,choices)} · срок {dateText(p.details?.deadline)}</p>
       <p>{p.details?.description}</p>
       {editable&&<>{transitions.map(status=><Button key={status} disabled={busy} variant="secondary" onClick={()=>submit(()=>({case:"transition",value:status}))}>{statusLabel(status)}</Button>)}
@@ -267,7 +396,9 @@ function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Proje
           <fieldset disabled={busy}><DetailFields project={p} choices={choices}/><Button type="submit">Сохранить</Button></fieldset>
         </form></details></>}
     </Card>
+    {p.operationalCase&&<OperationalCaseSummary instance={p.operationalCase}/>}
     <Card title="Рабочие направления и этапы">
+      <QueryNotice query={tasks}/><Button variant="secondary" disabled={tasks.busy||busy} onClick={()=>void tasks.reload().catch(()=>{})}>Обновить связанные задачи</Button>
       {p.workstreams.length===0&&<p>Пока нет направлений.</p>}
       {p.workstreams.map(stream=><section key={stream.workstreamId}><h3>{stream.title}</h3>
         {p.milestones.filter(m=>m.workstreamId===stream.workstreamId).map(m=><div key={m.milestoneId}>
@@ -276,7 +407,13 @@ function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Proje
           <p>Зависимости: {m.dependencyIds.map(id=>p.milestones.find(x=>x.milestoneId===id)?.title??id).join(", ")||"нет"}</p>
           {m.checklist.map(c=><label key={c.itemId}><input type="checkbox" checked={c.completed} disabled={!editable||busy||!!m.completedAt}
             onChange={e=>submit(()=>({case:"setChecklist",value:{milestoneId:m.milestoneId,itemId:c.itemId,completed:e.target.checked}}))}/>{c.title}</label>)}
-          <ul>{p.tasks.filter(t=>t.milestoneId===m.milestoneId).map(t=><li key={t.taskId}><a href={taskHref(t.taskId,p.accountId)}>{tasks.data?.find(x=>x.taskId===t.taskId)?.subject??"Связанная задача"}</a> · исходная версия {t.linkedTaskVersion.toString()}</li>)}</ul>
+          <ul>{p.tasks.filter(t=>t.milestoneId===m.milestoneId).map(t=>{
+            const task=confirmedTasks?.find(x=>x.taskId===t.taskId);
+            return <li key={t.taskId}>{task?<a href={taskHref(t.taskId,p.accountId)}>{task.subject}</a>:<span>Связанная задача · {t.taskId}</span>}
+              {task?<p>{task.status===TaskStatus.COMPLETED?"Задача выполнена":"Задача открыта"} · Ответственный: {ownerLabel(task.owner,choices)} · срок {dateText(task.dueAt)} · текущая версия {task.version.toString()}</p>:<p>Актуальное состояние задачи не подтверждено.</p>}
+              <small>Исходная версия связи: {t.linkedTaskVersion.toString()}</small>
+            </li>;
+          })}</ul>
           {editable&&!m.completedAt&&<><Button variant="secondary" disabled={busy} onClick={()=>{setMilestoneId(m.milestoneId);mutation.changed();}}>Изменить этап</Button>{" "}
             {p.status===ProjectStatus.ACTIVE&&<Button disabled={busy} onClick={()=>submit(()=>({case:"completeMilestoneId",value:m.milestoneId}))}>Завершить этап</Button>}</>}
         </div>)}
@@ -292,22 +429,29 @@ function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Proje
               title:field(data,"title"),owner:requiredOwner(field(data,"owner")),...(deadline?{deadline}:{}),
               dependencyIds:data.getAll("dependencies").map(String),checklist:[...(selected?.checklist??[]),...checks],customerVisible:data.has("customerVisible")}};
           },()=>{setMilestoneId("");setDraftMilestone(newId());})}/></>}
-        <QueryNotice query={tasks}/><form onChange={mutation.changed} onSubmit={onForm(data=>{
-          const task=tasks.data?.find(t=>t.taskId===field(data,"task"));if(!task)throw Error("Выберите задачу");
+        <form onChange={mutation.changed} onSubmit={onForm(data=>{
+          const task=confirmedTasks?.find(t=>t.taskId===field(data,"task"));if(!task)throw Error("Выберите задачу");
           return {case:"linkTask",value:{milestoneId:field(data,"milestone"),taskId:task.taskId,expectedTaskVersion:task.version}};
-        })}><fieldset disabled={busy||tasks.busy||p.milestones.length===0}><FormGrid>
+        })}><fieldset disabled={busy||tasks.busy||!!tasks.error||p.milestones.length===0}><FormGrid>
           <SelectField label="Этап для задачи" name="milestone" required><option value="">Выберите</option>{p.milestones.filter(m=>!m.completedAt).map(m=><option key={m.milestoneId} value={m.milestoneId}>{m.title}</option>)}</SelectField>
-          <SelectField label="Существующая задача клиента" name="task" required><option value="">Выберите задачу</option>{tasks.data?.filter(t=>!p.tasks.some(x=>x.taskId===t.taskId)).map(t=><option key={t.taskId} value={t.taskId}>{t.subject}</option>)}</SelectField>
+          <SelectField label="Существующая задача клиента" name="task" required><option value="">Выберите задачу</option>{confirmedTasks?.filter(t=>!p.tasks.some(x=>x.taskId===t.taskId)).map(t=><option key={t.taskId} value={t.taskId}>{t.subject}</option>)}</SelectField>
         </FormGrid><Button type="submit">Связать задачу</Button> <a href={scopeHref("tasks",p.accountId)}>Создать или открыть задачи клиента</a></fieldset></form>
       </>}
     </Card>
     <Card title="Риски, проблемы и решения">
       {p.records.length===0&&<p>Нет зарегистрированных записей.</p>}
-      {p.records.map(r=><section key={r.recordId}><h3>{recordLabel(r.kind)}: {r.title}</h3><p>{r.description}</p>
-        <p>{ownerLabel(r.owner,choices)} · {dateText(r.createdAt)} · источник {p.records.find(x=>x.recordId===r.sourceRecordId)?.title??"—"}</p>
+      {p.records.map(r=>{
+        const source=p.records.find(x=>x.recordId===r.sourceRecordId);
+        return <section key={r.recordId}><h3 tabIndex={-1} ref={element=>{
+          if(element)recordHeadings.current.set(r.recordId,element);
+          else recordHeadings.current.delete(r.recordId);
+        }}>{recordLabel(r.kind)}: {r.title}</h3><p>{r.description}</p>
+        <p>ID: {r.recordId}</p>
+        <p>{ownerLabel(r.owner,choices)} · {dateText(r.createdAt)} · источник {source?.title??(r.sourceRecordId?"не подтверждён":"—")}</p>
+        {current&&source&&<Button variant="secondary" onClick={()=>recordHeadings.current.get(source.recordId)?.focus()}>Перейти к источнику: {source.title}</Button>}
         {r.resolvedAt?<p>{dateText(r.resolvedAt)}: {r.resolution}</p>:editable&&<form onChange={mutation.changed} onSubmit={onForm(data=>({case:"resolveRecord",value:{recordId:r.recordId,resolution:field(data,"reason")}}))}>
           <fieldset disabled={busy}><TextField label="Решение / результат" name="reason" required/><Button type="submit">Закрыть запись</Button></fieldset></form>}
-      </section>)}
+      </section>;})}
       {editable&&<form key={draftRecord} onChange={mutation.changed} onSubmit={onForm(data=>{
         const source=field(data,"source");
         return {case:"recordRiskIssueDecision",value:{recordId:draftRecord,kind:enumValue(field(data,"kind"),recordKinds,"Вид записи"),title:field(data,"title"),
@@ -332,33 +476,50 @@ function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Proje
         <TextField label="Валюта ISO 4217" name="currency" maxLength={3}/>
       </FormGrid><Button type="submit">Записать наблюдение</Button></fieldset></form>}
     </Card>
-    <Card title="Повторяемые работы и шаблоны"><RecurringTasks accountId={p.accountId} admin={admin}/><QueryNotice query={templates}/>
-      {p.applications.map(a=><p key={a.applicationId}>{templates.data?.find(t=>t.templateId===a.templateId)?.title??"Шаблон"} · версия {a.templateVersion.toString()} · период {a.periodKey}</p>)}
-      {admin&&<SelectField label="Шаблон" value={templateId} onChange={e=>{setTemplateId(e.target.value);mutation.changed();}}><option value="">Новый шаблон</option>{templates.data?.map(t=><option key={t.templateId} value={t.templateId}>{t.title} · v{t.version.toString()}</option>)}</SelectField>}
-      {admin&&<form onChange={mutation.changed} onSubmit={event=>saveTemplate(form(event))}><fieldset disabled={busy||p.milestones.length===0}>
+    <Card title="Повторяемые работы и шаблоны"><RecurringTasks project={p} admin={admin&&current} tasks={confirmedTasks} editable={editable&&current} busy={busy} onLink={(task,milestoneId)=>submit(()=>({case:"linkTask",value:{milestoneId,taskId:task.taskId,expectedTaskVersion:task.version}}))}/><QueryNotice query={templates}/>
+      {p.applications.map(a=><AppliedTemplate key={a.applicationId} application={a}/>)}
+      {admin&&<SelectField label="Шаблон" value={templateId} disabled={!confirmedTemplates||busy} onChange={e=>{setTemplateId(e.target.value);setPeriod("");mutation.changed();}}><option value="">Новый шаблон</option>{templateId&&!template&&<option value={templateId} disabled>Выбранная редакция не подтверждена</option>}{confirmedTemplates?.map(t=><option key={t.templateId} value={t.templateId}>{t.title} · v{t.version.toString()}{t.caseFields.length?" · тип рабочего дела":""}</option>)}</SelectField>}
+      {admin&&confirmedTemplates&&templateId&&!template&&<p>Выберите существующий шаблон или явно выберите новый.</p>}
+      {admin&&templateReady&&<form key={(template?.templateId??draftTemplate)+"/"+(template?.version.toString()??"0")} onChange={mutation.changed} onSubmit={event=>saveTemplate(form(event))}><fieldset disabled={busy||p.milestones.length===0}>
         <TextField label="Название версии шаблона" name="title" required key={templateId} defaultValue={template?.title??p.details?.title??""}/>
         <p>Сохранить направления, этапы, зависимости и незаполненные чек-листы из текущего проекта.</p>
+        <CaseFieldEditor initial={template?.caseFields??[]} onChanged={mutation.changed}/>
         <Button type="submit">Опубликовать {template?"новую версию":"шаблон"}</Button>
       </fieldset></form>}
-      {editable&&template&&<form key={draftApplication} onChange={mutation.changed} onSubmit={onForm(data=>({case:"applyTemplate",value:{
-        templateId:template.templateId,templateVersion:template.version,periodKey:field(data,"period"),applicationId:draftApplication
-      }}),()=>setDraftApplication(newId()))}><fieldset disabled={busy}><TextField label="Период выполнения" name="period" type="date" required/>
-        <Button type="submit">Применить выбранную версию</Button></fieldset></form>}
+      {editable&&template&&<form key={draftApplication+"/"+template.templateId+"/"+template.version.toString()} onChange={mutation.changed} onSubmit={onForm(data=>{
+        const chosenPeriod=field(data,"period");
+        if(!chosenPeriod||p.applications.some(a=>a.templateId===template.templateId&&a.periodKey===chosenPeriod))throw Error("Шаблон уже применён на этот период или период не указан.");
+        return {case:"applyTemplate",value:{templateId:template.templateId,templateVersion:template.version,periodKey:chosenPeriod,applicationId:draftApplication,caseValues:readCaseValues(template.caseFields,data)}};
+      },()=>{setDraftApplication(newId());setPeriod("");})}><fieldset disabled={busy||templates.busy||!!templates.error||template.caseFields.length>0&&(!!p.operationalCase||p.status!==ProjectStatus.PLANNED||p.workstreams.length>0||p.applications.length>0||p.records.length>0)}>
+        <TextField label={template.caseFields.length?"Дата регистрации рабочего дела":"Период выполнения"} name="period" type="date" required value={period} onChange={e=>setPeriod(e.target.value)}/>
+        {appliedPeriod&&<p role="status">Шаблон уже применён на этот период · версия {appliedPeriod.templateVersion.toString()} · применение {appliedPeriod.applicationId}. Выберите другой период.</p>}
+        <CaseIntake fields={template.caseFields}/>
+        <Button type="submit" disabled={!period||!!appliedPeriod}>{template.caseFields.length?"Зарегистрировать рабочее дело":"Применить выбранную версию"}</Button></fieldset>
+        {template.caseFields.length>0&&(!!p.operationalCase||p.status!==ProjectStatus.PLANNED||p.workstreams.length>0||p.applications.length>0||p.records.length>0)&&<p>Для нового рабочего дела создайте пустой проект со статусом «План».</p>}
+      </form>}
     </Card>
-    {admin&&<Card title="Клиентский доступ"><QueryNotice query={grants}/>
+    {admin&&<Card title="Клиентский доступ"><QueryNotice query={{...grants,stale:false}}/>
       <p>Только явно видимые проект и этапы, без внутренних описаний, задач и затрат. Ссылка не заменяет подписанную личность.</p>
-      {grants.data?.grants.map(g=><p key={g.grantId}>{g.subject} · до {dateText(g.expiresAt)} · {g.revokedAt?"отозван":"выдан"}{" "}
-        <a href={customerProjectHref(g.grantId)}>Клиентское представление</a>{" "}
-        {!g.revokedAt&&<Button disabled={busy} variant="secondary" onClick={()=>void mutation.runIntent(()=>prepareMutation(api.projects.changeProjectGrant,{
-          grantId:g.grantId,change:{case:"revoke",value:true},precondition:{expectedVersion:g.version,idempotencyKey:mutation.key}
-        },"grant/"+g.grantId),()=>grants.reload())}>Отозвать</Button>}</p>)}
+      <Button variant="secondary" disabled={grants.busy||busy} onClick={()=>void grants.reload().catch(()=>{})}>Обновить разрешения</Button>
+      {confirmedGrants?.grants.length===0&&<p>{grantCursor?"На этой странице разрешений нет.":"Клиентские разрешения не выданы."}</p>}
+      {confirmedGrants?.grants.map(g=><p key={g.grantId}>{g.subject} · до {dateText(g.expiresAt)} · {g.revokedAt?"отозван":"выдан"}{" "}
+        {!g.revokedAt&&<><a href={customerProjectHref(g.grantId)}>Клиентское представление</a>{" "}
+          <Button disabled={busy} variant="secondary" onClick={()=>void mutation.runIntent(()=>{
+            if(!confirmedGrants?.grants.some(row=>row.grantId===g.grantId&&row.version===g.version&&!row.revokedAt))throw Error("Актуальное разрешение не подтверждено.");
+            return prepareMutation(api.projects.changeProjectGrant,{
+              grantId:g.grantId,change:{case:"revoke",value:true},precondition:{expectedVersion:g.version,idempotencyKey:mutation.key}
+            },"grant/"+g.grantId);
+          },()=>grants.reload())}>Отозвать</Button></>}</p>)}
+      <Paging busy={grants.busy||busy} next={confirmedGrants?.pageInfo?.nextPageToken??""} onFirst={()=>setGrantCursor("")} onNext={()=>setGrantCursor(confirmedGrants?.pageInfo?.nextPageToken??"")}/>
       {p.details?.customerVisible&&p.kind!==ProjectKind.INTERNAL_OPERATIONS&&p.status!==ProjectStatus.CANCELLED&&<form key={grantId} onChange={mutation.changed} onSubmit={event=>publishGrant(form(event))}>
-        <fieldset disabled={busy}><TextField label="Подписанная email-личность клиента" name="subject" type="email" required/>
+        <fieldset disabled={busy||!canIssueGrant}><TextField label="Подписанная email-личность клиента" name="subject" type="email" required/>
           <TextField label="Доступ до" name="expiresAt" type="datetime-local" step="1" required/><Button type="submit">Выдать доступ</Button></fieldset></form>}
     </Card>}
-    <Card title="История проекта"><QueryNotice query={history}/>
-      {history.data?.entries.map(e=><p key={e.version.toString()}>v{e.version.toString()} · {e.action} · {dateText(e.occurredAt)} · {e.actor} · запрос {e.originalRequestId}</p>)}
-      <Paging busy={history.busy} next={history.data?.pageInfo?.nextPageToken??""} onFirst={()=>setHistoryCursor("")} onNext={()=>setHistoryCursor(history.data?.pageInfo?.nextPageToken??"")}/>
+    <Card title="История проекта"><QueryNotice query={{...history,stale:false}}/>
+      <Button variant="secondary" disabled={history.busy} onClick={()=>void history.reload().catch(()=>{})}>Обновить историю проекта</Button>
+      {confirmedHistory?.entries.length===0&&<p>На этой странице событий нет.</p>}
+      {confirmedHistory?.entries.map(e=><p key={e.version.toString()}>v{e.version.toString()} · {e.action} · {dateText(e.occurredAt)} · {e.actor} · запрос {e.originalRequestId}</p>)}
+      <Paging busy={history.busy} next={confirmedHistory?.pageInfo?.nextPageToken??""} onFirst={()=>setHistoryCursor("")} onNext={()=>setHistoryCursor(confirmedHistory?.pageInfo?.nextPageToken??"")}/>
     </Card>
   </>;
 }
@@ -376,8 +537,11 @@ function MilestoneEditor({project,selected,draftId,choices,disabled,onSubmit,onC
 }
 export function CustomerProjectScreen({grantId}:{grantId:string}) {
   const q=useQuery(useCallback((signal:AbortSignal)=>api.projects.getCustomerProject({grantId},{signal}),[grantId]));
-  return <main><PageHeader title={q.data?.project?.title??"Проект клиента"} description="Доступное состояние и этапы проекта."/><QueryNotice query={q}/>
-    {q.data?.project&&<Card title={statusLabel(q.data.project.status)}><p>Срок: {dateText(q.data.project.deadline)}</p>
-      <ul>{q.data.project.milestones.map((m,i)=><li key={i}>{m.title} · {dateText(m.deadline)} · {m.completed?"Завершён":"Открыт"}</li>)}</ul></Card>}
+  const project=!q.busy&&!q.error&&!q.stale?q.data?.project:undefined;
+  return <main><PageHeader title={project?.title??"Проект клиента"} description="Доступное состояние и этапы проекта."/>
+    <Button variant="secondary" disabled={q.busy} onClick={()=>void q.reload().catch(()=>{})}>Обновить проект клиента</Button>
+    <QueryNotice query={q}/>
+    {project&&<Card title={statusLabel(project.status)}><p>Срок: {dateText(project.deadline)}</p>
+      <ul>{project.milestones.map((m,i)=><li key={i}>{m.title} · {dateText(m.deadline)} · {m.completed?"Завершён":"Открыт"}</li>)}</ul></Card>}
   </main>;
 }

@@ -1,6 +1,6 @@
 import {useCallback,useState} from "react";
 import {Button,TextField,ScrollTable} from "@ultimate-crm/ui";
-import {SalesForecastAction,SalesForecastDecision} from "@ultimate-crm/client/cloudflare";
+import {SalesForecastAction,SalesForecastDecision,SalesPerformanceComparisonStatus} from "@ultimate-crm/client/cloudflare";
 import type {SalesForecastRevision,SalesPerformanceReport} from "@ultimate-crm/client/cloudflare";
 import {api} from "./api";
 import {MutationNotice,QueryNotice,prepareMutation,useMutation,useQuery} from "./hooks";
@@ -38,6 +38,7 @@ export function SalesForecastGovernance({report,isAdmin}:{report:SalesPerformanc
   const currencyCode=quota?.configuration?.target?.currencyCode??"";
   const [after,setAfter]=useState(0n);
   const [selected,setSelected]=useState<bigint>();
+  const [baseline,setBaseline]=useState<bigint>();
   const [commit,setCommit]=useState("0");
   const [best,setBest]=useState("0");
   const [reason,setReason]=useState("");
@@ -51,17 +52,19 @@ export function SalesForecastGovernance({report,isAdmin}:{report:SalesPerformanc
     return api.deals.getSalesForecast({quotaId,afterVersion:after,pageSize:25},{signal});
   },[quotaId,after]));
   const historical=useQuery(useCallback(async(signal:AbortSignal)=>{
-    if(!quotaId||selected===undefined)return undefined;
-    return api.deals.getSalesForecast({quotaId,version:selected,pageSize:1},{signal});
-  },[quotaId,selected]));
+    if(!quotaId||(selected===undefined&&baseline===undefined))return undefined;
+    return api.deals.getSalesForecast({quotaId,...(selected===undefined?{}:{version:selected}),...(baseline===undefined?{}:{baselineVersion:baseline}),pageSize:1},{signal});
+  },[quotaId,selected,baseline]));
   const mutation=useMutation({
     storageKey:"crm.sales.forecast.pending.v1",readOnlyRecovery:true,
     lookup:async({resourceId,key},signal)=>(await api.deals.getSalesForecast({quotaId:resourceId,receiptIdempotencyKey:key,pageSize:1},{signal})).confirmedMutation,
     refresh:async()=>{await query.reload();}
   });
   const head=query.data?.forecast;
+  const comparison=historical.data?.comparison;
+  const compared=historical.data?.forecast;
   const disabled=mutation.busy||mutation.pending||query.busy||!!query.error;
-  const refresh=async()=>{setSelected(undefined);setDecisionReason("");await query.reload();};
+  const refresh=async()=>{setSelected(undefined);setBaseline(undefined);setDecisionReason("");await query.reload();};
   const canSubmit=isAdmin&&query.data?.canSubmit&&!!quota&&!!currencyCode&&quota.configuration?.published&&!quota.configuration.archived;
   return <section aria-label="Согласование прогноза">
     <h5>Согласование прогноза</h5>
@@ -87,9 +90,26 @@ export function SalesForecastGovernance({report,isAdmin}:{report:SalesPerformanc
       {query.data.allowedActions.map(action=><Button key={action} disabled={disabled||!decisionReason.trim()} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.deals.decideSalesForecast,{quotaId,action,reason:decisionReason.trim(),precondition:{idempotencyKey:mutation.key,expectedVersion:head.version}},quotaId),refresh)}>{actions[action]}</Button>)}
     </section>}
     <h6>Неизменяемая история решений</h6>
-    <ul>{query.data?.history.map(r=><li key={r.version.toString()}><Button variant="secondary" onClick={()=>setSelected(r.version)}>Версия {r.version.toString()} · {statuses[r.status]} · {r.actor}</Button></li>)}</ul>
+    <ul>{query.data?.history.map(r=><li key={r.version.toString()}><Button variant="secondary" onClick={()=>setSelected(r.version)}>Версия {r.version.toString()} · {statuses[r.status]} · {r.actor}</Button> <Button variant="secondary" onClick={()=>setBaseline(r.version)}>База v{r.version.toString()}</Button></li>)}</ul>
+    <p>Выбранная версия: {selected?.toString()??"текущая"} · База: {baseline?.toString()??"не выбрана"}</p>
+    {selected!==undefined&&<Button variant="secondary" onClick={()=>setSelected(undefined)}>Текущая версия</Button>}
+    {baseline!==undefined&&<Button variant="secondary" onClick={()=>setBaseline(undefined)}>Сбросить базу</Button>}
     {after>0n&&<Button variant="secondary" onClick={()=>setAfter(0n)}>Первая страница истории</Button>}
     {!!query.data?.nextAfterVersion&&<Button variant="secondary" onClick={()=>setAfter(query.data?.nextAfterVersion??0n)}>Следующая страница истории</Button>}
-    {selected!==undefined&&<section aria-label="Сравнение с предыдущей версией"><QueryNotice query={historical}/>{historical.data?.forecast&&<Revision revision={historical.data.forecast}/>}</section>}
+    {(selected!==undefined||baseline!==undefined)&&<section aria-label="Сравнение с предыдущей версией">
+      <QueryNotice query={historical}/>
+      {selected!==undefined&&compared?.version===selected&&<Revision revision={compared}/>}
+      {comparison?.baseline&&comparison.baseline.version===baseline&&compared&&
+        (selected===undefined||compared.version===selected)&&<section aria-label="Изменение сценариев прогноза">
+          <h6>Сценарии: v{compared.version.toString()} минус v{comparison.baseline.version.toString()}</h6>
+          {comparison.status!==SalesPerformanceComparisonStatus.COMPARABLE?<p>Разные формулы или серии: сравнение неприменимо.</p>:<>
+            <p>Валюта {currencyCode}. Изменение фактического взвешенного прогноза: {comparison.factualWeightedDeltaMinorUnitsTimesBasisPoints} × 1/10000 минимальной единицы.</p>
+            <p>Ручная поправка выделена отдельно; отсутствующий сценарий не считается нулём.</p>
+            <ScrollTable label="Изменение сценариев прогноза"><table><thead><tr><th>Сценарий</th><th>Базовая поправка / причина</th><th>Выбранная поправка / причина</th><th>Изменение поправки × 10000</th><th>Итоговое изменение × 10000</th></tr></thead>
+              <tbody>{comparison.scenarios.map(s=><tr key={s.name}><th scope="row">{s.name}</th><td>{s.baseline?.adjustment? s.baseline.adjustment.adjustmentMinorUnits+" · "+s.baseline.adjustment.reason:"Нет сценария"}</td><td>{s.selected?.adjustment?s.selected.adjustment.adjustmentMinorUnits+" · "+s.selected.adjustment.reason:"Нет сценария"}</td><td>{s.adjustmentDeltaMinorUnitsTimesBasisPoints??"Не применимо"}</td><td>{s.totalDeltaMinorUnitsTimesBasisPoints??"Не применимо"}</td></tr>)}</tbody>
+            </table></ScrollTable>
+          </>}
+        </section>}
+    </section>}
   </section>;
 }

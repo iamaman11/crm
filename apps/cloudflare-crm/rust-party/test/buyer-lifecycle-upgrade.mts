@@ -167,5 +167,72 @@ export async function verifyBuyerLifecycleUpgrade(cwd:string,seed:Seed){
       order_events:seed.orderEvents.length,settlement_events:seed.settlementEvents.length,
       return_intents:seed.returnIntentEvents.length,document_templates:seed.documentTemplates.length,
       document_events:seed.documentEvents.length,receipts_and_audit:true,reapply:true,foreign_key_check:true}));
+
+    // W10B: extend this already-populated original-owner upgrade fixture
+    // through the complete frozen W9 ledger, then apply only reserved 0091.
+    const frozenNames=readdirSync(source).filter(name=>/^\d{4}.*\.sql$/.test(name)&&Number(name.slice(0,4))<=89).sort();
+    assert.equal(frozenNames.length,87,"exact frozen W9 migration count");
+    assert.ok(frozenNames.at(-1)?.startsWith("0089_"));
+    for(const name of frozenNames.filter(name=>![...names,target].includes(name)))
+      copyFileSync(join(source,name),join(migrations,name));
+    await worker.applyD1Migrations("DB");
+    assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),frozenNames);
+    assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+
+    // Reproduce two pre-0091 template revisions through the original SQL
+    // guards and receipt/audit triggers, without inventing overwritten text.
+    const tenant=String(seed.tenant.id),actor="w10b-upgrade-admin@example.test",templateId="w10b-upgrade-template";
+    await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?, 'admin',1)",actor,tenant);
+    await sql(`INSERT INTO crm_message_templates(tenant,template_id,channel,locale,title,subject,body,enabled,version,actor_identity,request_id,idem_key,command_digest)
+      VALUES(?,?,'email','pl-PL','Historical','Subject v1','Body v1',1,1,?,?,?,?)`,tenant,templateId,actor,
+      "w10b-template-v1","w10b-template-v1","1".repeat(64));
+    await sql(`UPDATE crm_message_templates SET title='Current',subject='Subject v2',body='Body v2',version=2,
+      actor_identity=?,request_id=?,idem_key=?,command_digest=? WHERE tenant=? AND template_id=? AND version=1`,
+      actor,"w10b-template-v2","w10b-template-v2","2".repeat(64),tenant,templateId);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_message_composition_receipts WHERE tenant=?",tenant))[0]?.n,2);
+    const pre091Tables=(await sql("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'crm_%' ORDER BY name")).map(row=>String(row.name));
+    // SQLite quote() preserves exact integer and text values (including
+    // nanosecond timestamps) before crossing D1's JS-number boundary.
+    const exactSnapshot=async()=>Object.fromEntries(await Promise.all(pre091Tables.map(async name=>{
+      assert.match(name,/^crm_[a-z0-9_]+$/);
+      const columns=(await sql("PRAGMA table_info("+name+")")).map(row=>String(row.name));
+      const projection=columns.map(column=>{
+        assert.match(column,/^[a-zA-Z0-9_]+$/);
+        return 'quote("'+column+'") AS "'+column+'"';
+      }).join(",");
+      return [name,(await sql("SELECT "+projection+" FROM "+name)).map(row=>JSON.stringify(row)).sort()] as const;
+    })));
+    const prior091=await exactSnapshot();
+    const growthMigration="0091_wave10_sales_growth.sql";
+    copyFileSync(join(source,growthMigration),join(migrations,growthMigration));
+    await worker.applyD1Migrations("DB");
+    assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),[...frozenNames,growthMigration]);
+    assert.deepEqual(await exactSnapshot(),prior091,"0091 must preserve every original owner table, receipt and audit exactly");
+    const versionRows=()=>sql("SELECT version,title,subject,body,enabled,request_id FROM crm_message_template_versions WHERE tenant=? AND template_id=? ORDER BY version",tenant,templateId);
+    const migrated=[{version:2,title:"Current",subject:"Subject v2",body:"Body v2",enabled:1,request_id:"w10b-template-v2"}];
+    assert.deepEqual(await versionRows(),migrated,"Only the real current pre-0091 template can be backfilled");
+    assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+    await worker.applyD1Migrations("DB");
+    assert.deepEqual(await exactSnapshot(),prior091);
+    assert.deepEqual(await versionRows(),migrated);
+    assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),[...frozenNames,growthMigration]);
+
+    await sql(`UPDATE crm_message_templates SET title='Next',subject='Subject v3',body='Body v3',version=3,
+      actor_identity=?,request_id=?,idem_key=?,command_digest=? WHERE tenant=? AND template_id=? AND version=2`,
+      actor,"w10b-template-v3","w10b-template-v3","3".repeat(64),tenant,templateId);
+    const retained=[...migrated,{version:3,title:"Next",subject:"Subject v3",body:"Body v3",enabled:1,request_id:"w10b-template-v3"}];
+    assert.deepEqual(await versionRows(),retained);
+    assert.deepEqual(await sql("SELECT version FROM crm_message_template_available_versions WHERE tenant=? AND template_id=? ORDER BY version",tenant,templateId),[{version:2},{version:3}]);
+    await assert.rejects(()=>sql("UPDATE crm_message_template_versions SET body='rewritten' WHERE tenant=? AND template_id=? AND version=2",tenant,templateId),/IMMUTABLE/);
+    await assert.rejects(()=>sql("DELETE FROM crm_message_template_versions WHERE tenant=? AND template_id=? AND version=2",tenant,templateId),/RETAINED/);
+    await sql(`UPDATE crm_message_templates SET enabled=0,version=4,actor_identity=?,request_id=?,idem_key=?,command_digest=?
+      WHERE tenant=? AND template_id=? AND version=3`,actor,"w10b-template-v4","w10b-template-v4","4".repeat(64),tenant,templateId);
+    assert.deepEqual(await sql("SELECT version FROM crm_message_template_available_versions WHERE tenant=? AND template_id=?",tenant,templateId),[]);
+    assert.deepEqual((await versionRows()).slice(0,2),retained);
+    assert.equal((await versionRows()).length,3);
+    assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+    console.log(JSON.stringify({event:"crm.wave10.sales-growth.populated-d1-upgrade",result:"PASS",prior_migrations:frozenNames.length,
+      preserved_tables:pre091Tables.length,exact_sql_values:true,commercial_history:true,receipt_audit:true,backfill_current_only:true,
+      template_revisions:true,disabled_template_fence:true,immutable:true,reapply:true,foreign_key_check:true}));
   }finally{try{await harness.close();}finally{rmSync(root,{recursive:true,force:true});}}
 }

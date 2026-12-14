@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import {fromBinary} from "@bufbuild/protobuf";
 import {expect} from "playwright/test";
 import type {APIResponse,Dialog,Page,Response,Route} from "playwright";
 import type {BrowserSql} from "./browser-boundaries.mts";
 import {matchesRpcPath} from "./browser-boundaries.mts";
-import {PhoneChannelsService} from "../../../../packages/client/gen/crm/communications/v2/phone_channels_pb.js";
+import {PhoneChannelsService,CallMediaState,PhoneObservationDisposition} from "../../../../packages/client/gen/crm/communications/v2/phone_channels_pb.js";
 import {fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {phoneSmsSource,phoneCallSource,phoneSmsLabel,phoneBody,phoneReplySource,phoneReplyBrowserThread} from "./phone-channels.mts";
+import {personalizedPartyName,personalizedPartyId,personalizedFallback} from "./message-composition.mts";
 type Options={
   page:Page;viewerPage:Page;foreignPage:Page;base:string;tenantA:string;sql:BrowserSql;
   navigate:(hash:string,title:string)=>Promise<unknown>;reloadDocument:()=>Promise<unknown>;
@@ -22,14 +24,22 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   await expect(page.getByText("Прочитано",{exact:true})).toBeVisible();
   await expect(page.getByText("Есть противоречивые события источника — требуется сверка.",{exact:true})).toBeVisible();
   await expect(page.getByText("Приём событий остановлен. История сохранена.",{exact:true})).toBeVisible();
-  // Wait for the exact deep-linked record, not a transient copy in the
-  // concurrently loaded timeline. The other SMS has a different history.
-  const foundSms=page.getByText(phoneBody,{exact:true}).locator(
+  // Open the history of the exact SMS under test, not the first record
+  // in the thread: another SMS has independent status evidence.
+  const smsRecord=page.getByText(phoneBody,{exact:true}).locator(
     "xpath=parent::div[preceding-sibling::h3[1][normalize-space(.)='Найденное сообщение']]");
-  await expect(foundSms).toHaveCount(1);
-  await foundSms.getByRole("button",{name:"История статусов",exact:true}).click();
-  await expect(foundSms.getByText("Запоздалое событие",{exact:true})).toBeVisible();
-  await expect(foundSms.getByText("Конфликт",{exact:true}).first()).toBeVisible();
+  await expect(smsRecord).toHaveCount(1);
+  const historyMethod=PhoneChannelsService.method.listPhoneEventEvidence;
+  const historyResponse=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(historyMethod))&&r.request().method()==="POST");
+  await smsRecord.getByRole("button",{name:"История статусов",exact:true}).click();
+  const history=await historyResponse;
+  assert.equal(history.status(),200);
+  const historyBody=fromBinary(historyMethod.output,new Uint8Array(await history.body()));
+  assert.ok(historyBody.events.some(e=>e.providerEventId==="sms-2"&&e.disposition===PhoneObservationDisposition.OLDER));
+  assert.ok(historyBody.events.some(e=>e.providerEventId==="sms-conflict"&&e.disposition===PhoneObservationDisposition.CONFLICT));
+  checkpoint("W9D SMS exact record typed history");
+  await expect(smsRecord.getByText("Запоздалое событие",{exact:true})).toBeVisible();
+  await expect(smsRecord.getByText("Конфликт",{exact:true}).first()).toBeVisible();
   await reloadDocument();
   await expect(page.getByText(phoneBody,{exact:true})).toHaveCount(1);
   checkpoint("W9D SMS observed status history and reload");
@@ -80,6 +90,24 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   checkpoint("W9D SMS authorized composer mounted");
   await composer.getByRole("button",{name:"Шаблоны и подпись",exact:true}).click();
   const catalog=composer.getByRole("region",{name:"Каталог шаблонов и подпись",exact:true});
+  const personalized=catalog.getByRole("listitem").filter({hasText:"W10 personalized SMS"});
+  await personalized.getByRole("button",{name:"Персонализировать",exact:true}).click();
+  const insertPersonalized=personalized.getByRole("button",{name:"Вставить персонализированный шаблон",exact:true});
+  await expect(personalized.getByText("Использован резервный текст",{exact:true})).toBeVisible();
+  await insertPersonalized.click();
+  await expect(replyBody).toHaveValue(personalizedFallback);
+  await replyBody.fill("");
+  await personalized.getByRole("searchbox",{name:"Поиск: Участник для подстановки",exact:true}).fill(personalizedPartyName);
+  await personalized.getByRole("button",{name:"Найти",exact:true}).click();
+  const recipient=personalized.getByRole("combobox",{name:"Участник для подстановки",exact:true});
+  await expect(recipient.getByRole("option",{name:personalizedPartyName,exact:true})).toHaveCount(1);
+  await recipient.selectOption(personalizedPartyId);
+  await expect(personalized.getByText("Имя подставлено",{exact:true})).toBeVisible();
+  await insertPersonalized.click();
+  await expect(replyBody).toHaveValue("Hello, "+personalizedPartyName+"!");
+  await replyBody.fill("");
+  await personalized.getByRole("button",{name:"Закрыть персонализацию",exact:true}).click();
+  checkpoint("W10 personalized template missing and selected Party preview, no send");
   const template=catalog.getByRole("listitem").filter({hasText:"W9D support SMS"});
   await expect(template).toHaveCount(1);
   await template.getByRole("button",{name:"Вставить шаблон",exact:true}).click();
@@ -167,22 +195,84 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   const media=(await sql("SELECT thread_id,record_id FROM crm_phone_events WHERE tenant=? AND source_id=? AND provider_event_id='media-call-ended'",tenantA,phoneCallSource))[0];
   assert.ok(media?.thread_id&&media.record_id);
   const mediaHash=threadHash(phoneCallSource,media);
-  await navigate(mediaHash,"SMS и звонки");
-  await page.getByRole("button",{name:"Материалы звонка",exact:true}).click();
-  await expect(page.getByText("Ссылка зарегистрирована источником",{exact:true})).toBeVisible();
-  await expect(page.getByText("Сведения доступны только указанному сотруднику.",{exact:true})).toBeVisible();
-  await expect(page.getByText(/browser-media-reference-fixture/)).toHaveCount(0);
+  // Read only booleans from the existing synthetic grant, never emit
+  // identities, policy contents or provider metadata in diagnostics.
+  const grantState=await sql("SELECT a.revoked=0 AS live,a.access_until>CAST(? AS INTEGER) AS unexpired,COALESCE(u.active=1 AND u.version=a.reader_version,0) AS reader_current,COALESCE(p.revision=a.policy_revision,0) AS policy_current,EXISTS(SELECT 1 FROM crm_call_media_observations o WHERE o.tenant=a.tenant AND o.authorization_id=a.authorization_id) AS observed FROM crm_call_media_authorizations a LEFT JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=a.reader_identity LEFT JOIN crm_sms_reply_policy p ON p.tenant=a.tenant AND p.thread_id=a.thread_id WHERE a.tenant=? AND a.authorization_id='w9-call-browser-media'",String(BigInt(Date.now())*1000000n),tenantA);
+  console.log(JSON.stringify({event:"crm.browser.call-media.preflight",grant_exists:grantState.length===1,...(grantState.length===1?grantState[0]:{})}));
+  assert.deepEqual(grantState,[{live:1,unexpired:1,reader_current:1,policy_current:1,observed:1}]);
+  const listMedia=PhoneChannelsService.method.listCallMedia;
+  const openMedia=async(target:Page,reader:boolean)=>{
+    const selected=target.getByRole("region",{name:"Найденное сообщение",exact:true});
+    const section=selected.getByRole("region",{name:"Материалы звонка",exact:true});
+    await expect(section).toBeVisible();
+    await expect(target.getByRole("region",{name:"Материалы звонка",exact:true})).toHaveCount(1);
+    const response=target.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(listMedia))&&r.request().method()==="POST");
+    await section.getByRole("button",{name:"Материалы звонка",exact:true}).click();
+    const read=await response;
+    assert.equal(read.status(),200);
+    const input=read.request().postDataBuffer();assert.ok(input);
+    const requested=fromBinary(listMedia.input,input);
+    assert.equal(requested.threadId,String(media.thread_id));assert.equal(requested.recordId,String(media.record_id));
+    const body=fromBinary(listMedia.output,new Uint8Array(await read.body()));
+    const reference=body.references.find(r=>r.authorizationId==="w9-call-browser-media");
+    console.log(JSON.stringify({event:"crm.browser.call-media.projection",reader,found:!!reference,state:reference?.state??null,has_reference:!!reference?.providerArtifactId}));
+    assert.equal(reference?.state,CallMediaState.OBSERVED);
+    assert.equal(reference?.providerArtifactId,reader?"browser-media-reference-fixture":undefined);
+    await expect(section.getByText("Ссылка зарегистрирована источником",{exact:true})).toBeVisible();
+    if(reader){
+      await expect(section.getByText(/browser-media-reference-fixture/)).toBeVisible();
+      await expect(section.getByRole("button",{name:"Отозвать доступ",exact:true})).toHaveCount(0);
+    }else{
+      await expect(section.getByText("Сведения доступны только указанному сотруднику.",{exact:true})).toBeVisible();
+      await expect(section.getByText(/browser-media-reference-fixture/)).toHaveCount(0);
+    }
+  };
+  // Force the general history to arrive before the exact record. The selected
+  // call must not mount in history then disappear during a user interaction.
+  const timeline=PhoneChannelsService.method.listPhoneTimeline;
+  const timelinePath=fixtureRpcPath(timeline);
+  const timelineRoute="**"+timelinePath;
+  let releaseExact=()=>{};
+  const heldExact=new Promise<void>(resolve=>{releaseExact=resolve;});
+  const holdExact=async(route:Route)=>{
+    const bytes=route.request().postDataBuffer();assert.ok(bytes);
+    const request=fromBinary(timeline.input,bytes);
+    if(request.threadId===String(media.thread_id)&&request.entryId===String(media.record_id))await heldExact;
+    await route.continue();
+  };
+  await page.route(timelineRoute,holdExact);
+  try{
+    const generalResponse=page.waitForResponse(response=>{
+      if(!matchesRpcPath(response,timelinePath)||response.request().method()!=="POST")return false;
+      const bytes=response.request().postDataBuffer();if(!bytes)return false;
+      const request=fromBinary(timeline.input,bytes);
+      return request.threadId===String(media.thread_id)&&!request.entryId;
+    });
+    await navigate(mediaHash,"SMS и звонки");
+    const generalRead=await generalResponse;assert.equal(generalRead.status(),200);
+    const generalBody=fromBinary(timeline.output,new Uint8Array(await generalRead.body()));
+    assert.ok(generalBody.entries.some(entry=>entry.value.case==="observation"&&entry.value.value.recordId===String(media.record_id)));
+    const history=page.getByRole("region",{name:"Записи диалога",exact:true});
+    await expect(history.getByText("Загрузка…",{exact:true})).toHaveCount(0);
+    await expect(history).toHaveAttribute("aria-busy","true");
+    await expect(history.getByRole("region",{name:"Материалы звонка",exact:true})).toHaveCount(0);
+    releaseExact();
+    await expect(page.getByRole("region",{name:"Найденное сообщение",exact:true}).getByRole("region",{name:"Материалы звонка",exact:true})).toBeVisible();
+    await expect(history).toHaveAttribute("aria-busy","false");
+    await expect(history.getByRole("region",{name:"Материалы звонка",exact:true})).toHaveCount(0);
+  }finally{releaseExact();await page.unroute(timelineRoute,holdExact);}
+  checkpoint("W9D exact call remains stable with delayed exact timeline read");
+  await openMedia(page,false);
+  checkpoint("W9D call media admin redaction and typed projection");
   await viewerPage.goto(base+"/#"+mediaHash);
-  await viewerPage.getByRole("button",{name:"Материалы звонка",exact:true}).click();
-  await expect(viewerPage.getByText(/browser-media-reference-fixture/)).toBeVisible();
-  await expect(viewerPage.getByRole("button",{name:"Отозвать доступ",exact:true})).toHaveCount(0);
+  await openMedia(viewerPage,true);
   checkpoint("W9D call media scoped visibility");
   const mediaRevoke=PhoneChannelsService.method.revokeCallMedia;
   const revokeResponse=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(mediaRevoke))&&r.request().method()==="POST");
   await page.getByRole("listitem").filter({hasText:"Ссылка зарегистрирована источником"}).getByRole("button",{name:"Отозвать доступ",exact:true}).click();
   await assertMutation(await revokeResponse,mediaRevoke.name);
   await viewerPage.reload();
-  await viewerPage.getByRole("button",{name:"Материалы звонка",exact:true}).click();
+  await viewerPage.getByRole("region",{name:"Найденное сообщение",exact:true}).getByRole("button",{name:"Материалы звонка",exact:true}).click();
   await expect(viewerPage.getByText(/browser-media-reference-fixture/)).toHaveCount(0);
   await expect(viewerPage.getByText("Разрешение отозвано",{exact:true})).toHaveCount(2);
   checkpoint("W9D unified SMS and call history, individual read and scoped call media reference revoke/reload");

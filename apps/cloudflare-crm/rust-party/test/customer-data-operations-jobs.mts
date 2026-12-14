@@ -128,7 +128,7 @@ async function executeAllRows(dispatch:RpcDispatch,admin:string,job:NonNullable<
   return current;
 }
 
-export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewer}:JobFixture){
+export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewer,tenantB}:JobFixture&{tenantB:string}){
   const count=async(query:string,...params:(string|number|null|ArrayBuffer)[])=>{
     const [row]=await sql(query,...params);
     if(!row||typeof row.n!=="number")throw new Error("D1 count must be numeric");
@@ -713,6 +713,103 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(outboundProof?.resourceVersion,outgoing.partyVersion);
   assert.equal(outboundProof?.originalRequestId,acknowledged.body.receipt?.originalRequestId);
   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeOutboundProofAudit);
+  const contractRequest={sourceId,schemaVersion:1,state:1,reason:"Pin supported local sync",precondition:{expectedVersion:0n,idempotencyKey:"sync-contract-native-pin"}};
+  assert.equal(initialSync.body.contract?.revision,0n);
+  assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,viewer,contractRequest)).body.code,"permission_denied");
+  assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,admin,{...contractRequest,schemaVersion:2})).body.code,"invalid_argument");
+  await sql("CREATE TRIGGER fixture_fail_contract_audit BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.sync.contract.change' BEGIN SELECT RAISE(ABORT,'fixture contract audit unavailable'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,admin,contractRequest)).body.code,"unavailable");
+    assert.equal((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.contract?.revision,0n);
+  }finally{await sql("DROP TRIGGER fixture_fail_contract_audit");}
+  const pinnedContract=await fixtureRpc(dispatch,sync.changeSyncContract,admin,contractRequest);
+  assert.equal(pinnedContract.body.contract?.revision,1n);
+  assert.equal(pinnedContract.body.contract?.externalDeliveryAuthorized,false);
+  const localProfile=(await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.supportedProfile!;
+  assert.equal(localProfile.schemaVersion,1);
+  assert.deepEqual(localProfile.operations,[1,2,3,4]);
+  assert.equal(localProfile.externalDeliveryAuthorized,false);
+  assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,admin,{...contractRequest,state:2,importedProfile:{...localProfile,externalDeliveryAuthorized:true},precondition:{expectedVersion:1n,idempotencyKey:"sync-contract-invalid-profile"}})).body.code,"invalid_argument");
+  assert.equal((await fixtureRpc(dispatch,sync.changeSyncContract,admin,contractRequest)).body.receipt?.replayed,true);
+  const pinnedProof=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{sourceId,receiptIdempotencyKey:contractRequest.precondition.idempotencyKey})).body.confirmedMutation;
+  assert.equal(pinnedProof?.originalRequestId,pinnedContract.body.receipt?.originalRequestId);
+  assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,admin,{sourceId})).body.code,"aborted");
+  const pin={contractSchemaVersion:1,contractRevision:1n};
+  assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,...pin,contractSchemaVersion:99})).body.code,"invalid_argument");
+  const managed=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,...pin,page:{pageSize:1}})).body.records[0];
+  assert.ok(managed);
+  const managedAck={sourceId,externalIdSha256:managed.externalIdSha256,partyId:managed.partyId,partyVersion:managed.partyVersion,envelopeSha256:managed.envelopeSha256,...pin,precondition:{idempotencyKey:"sync-managed-native-ack"}};
+  const managedReceipt=(await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,managedAck)).body.receipt;
+  assert.equal((await sql("SELECT contract_revision FROM crm_customer_data_sync_outbound WHERE tenant='tenant-a' AND idem_key=?",managedAck.precondition.idempotencyKey))[0]?.contract_revision,1);
+  const suspend={...contractRequest,state:2,reason:"Review source",precondition:{expectedVersion:1n,idempotencyKey:"sync-contract-native-suspend"}};
+  assert.equal((await fixtureRpc(dispatch,sync.changeSyncContract,admin,suspend)).body.contract?.revision,2n);
+  assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,contractSchemaVersion:1,contractRevision:2n})).body.code,"failed_precondition");
+  assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{...managedAck,contractRevision:2n,precondition:{idempotencyKey:"sync-managed-new-suspended"}})).body.code,"failed_precondition");
+  const recovery=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{sourceId,receiptIdempotencyKey:managedAck.precondition.idempotencyKey})).body.confirmedMutation;
+  assert.equal(recovery?.originalRequestId,managedReceipt?.originalRequestId);
+  assert.deepEqual((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId,contractRevision:1n})).body.contract,pinnedContract.body.contract);
+  assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,admin,{...suspend,precondition:{expectedVersion:1n,idempotencyKey:"sync-contract-stale-native"}})).body.code,"aborted");
+  assert.equal((await fixtureRpc(dispatch,sync.changeSyncContract,admin,{...contractRequest,reason:"Resume",importedProfile:localProfile,precondition:{expectedVersion:2n,idempotencyKey:"sync-contract-native-resume"}})).body.contract?.revision,3n);
+  const reconciled=(await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body;
+  assert.equal(reconciled.contract?.revision,3n);
+  assert.equal(reconciled.reconciliation?.latestInboundSequence,1n);
+  assert.equal(reconciled.reconciliation?.latestInboundContractRevision,0n);
+  assert.equal(reconciled.reconciliation?.localOutboundAcknowledgements,2n);
+  assert.equal(reconciled.reconciliation?.externalOutcome,1);
+  assert.equal((await fixtureRpcError(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId:"missing-source"})).body.code,"not_found");
+  // Prepare an independent actual import in tenant B before saturating tenant A.
+  const registeredB=await fixtureRpc(dispatch,PartyCsvService.method.registerPartyImportSource,tenantB,{
+    displayName:"Independent sync quota source",precondition:{idempotencyKey:"sync-quota-b-source"}});
+  const sourceB=registeredB.body.source?.sourceId;assert.ok(sourceB);
+  const bytesB=new TextEncoder().encode("party_id,kind,display_name\r\nquota-tenant-b,person,Independent Quota B\r\n");
+  const artifactB=await uploadArtifact(dispatch,tenantB,bytesB,"sync-quota-b-artifact");
+  let jobB=await createImportJob(dispatch,tenantB,artifactB,sourceB,"Independent sync quota source","sync-quota-b-job","sync-quota-b-job-create");
+  jobB=await validateAllRows(dispatch,tenantB,jobB,"sync-quota-b-validate");
+  jobB=(await fixtureRpc(dispatch,sync.finalizePartyImportValidation,tenantB,{importJobId:jobB.importJobId,expectedVersion:jobB.version,precondition:{idempotencyKey:"sync-quota-b-finalize"}})).body.importJob!;
+  jobB=await executeAllRows(dispatch,tenantB,jobB,"sync-quota-b-execute");
+  assert.equal(jobB.status,ImportJobStatus.COMPLETED);
+  const bInput={sourceId:sourceB,expectedSequence:0n,previousCursorSha256:"",nextCursorSha256:"b".repeat(64),importJobId:jobB.importJobId,importJobVersion:jobB.version,mappingVersionId:jobB.mappingVersionId,artifactSha256:jobB.sourceSha256Hex,precondition:{idempotencyKey:"sync-quota-b-commit"}};
+  const bBefore=(await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,tenantB,{sourceId:sourceB})).body.quota;
+  assert.ok(bBefore);
+  assert.equal(bBefore.limit,120);
+  const quotaPin={contractSchemaVersion:1,contractRevision:3n};
+  const pending=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,...quotaPin,page:{pageSize:2}})).body.records;
+  assert.equal(pending.length,2);
+  const quotaAck=(record:typeof pending[number],idempotencyKey:string)=>({
+    sourceId,...quotaPin,externalIdSha256:record.externalIdSha256,partyId:record.partyId,partyVersion:record.partyVersion,envelopeSha256:record.envelopeSha256,precondition:{idempotencyKey}});
+  const allowed=quotaAck(pending[0]!,"sync-quota-a-last-allowed"),blocked=quotaAck(pending[1]!,"sync-quota-a-blocked");
+  // Fixture-only seed of the counter, not fabricated journal entries. Use a
+  // fresh minute if close to the boundary, to avoid a time-dependent test.
+  const clock=(await sql("SELECT unixepoch()%60 AS second"))[0]?.second;
+  assert.equal(typeof clock,"number");
+  if(Number(clock)>=55)await new Promise(resolve=>setTimeout(resolve,(60-Number(clock))*1000+100));
+  await sql("INSERT INTO crm_customer_data_sync_quota(tenant,minute,used) VALUES('tenant-a',unixepoch()/60,119) ON CONFLICT(tenant) DO UPDATE SET minute=excluded.minute,used=excluded.used");
+  const quotaState=async()=>(await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.quota;
+  assert.equal((await quotaState())?.used,119);
+  const beforeQuotaAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+  await sql("CREATE TRIGGER fixture_fail_quota_audit BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.sync.outbound.acknowledge' BEGIN SELECT RAISE(ABORT,'quota audit rollback'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,allowed)).body.code,"unavailable");
+    assert.equal((await quotaState())?.used,119);
+  }finally{await sql("DROP TRIGGER fixture_fail_quota_audit");}
+  assert.equal((await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,allowed)).body.receipt?.replayed,false);
+  assert.equal((await quotaState())?.used,120);
+  assert.equal((await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,allowed)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,blocked)).body.code,"resource_exhausted");
+  const quotaInbound={...inbound,...quotaPin,expectedSequence:1n,previousCursorSha256:inbound.nextCursorSha256,nextCursorSha256:"c".repeat(64),precondition:{idempotencyKey:"sync-quota-a-blocked-inbound"}};
+  assert.equal((await fixtureRpcError(dispatch,sync.commitInboundSyncCheckpoint,admin,quotaInbound)).body.code,"resource_exhausted");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_customer_data_sync_receipts WHERE tenant='tenant-a' AND key IN (?,?)",blocked.precondition.idempotencyKey,quotaInbound.precondition.idempotencyKey),0);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeQuotaAudit+1);
+  assert.equal((await fixtureRpc(dispatch,sync.commitInboundSyncCheckpoint,tenantB,bInput)).body.checkpoint?.sequence,1n);
+  assert.equal((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,tenantB,{sourceId:sourceB})).body.quota?.used,1);
+  assert.equal((await quotaState())?.used,120);
+  // Expire the fixture window; the next original write resets the bounded row.
+  await sql("UPDATE crm_customer_data_sync_quota SET minute=minute-1 WHERE tenant='tenant-a'");
+  assert.equal((await quotaState())?.used,0);
+  assert.equal((await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,blocked)).body.receipt?.replayed,false);
+  assert.equal((await quotaState())?.used,1);
+  console.log(JSON.stringify({event:"crm.wave10.sync-quota",result:"PASS",atomic_rollback:true,committed_only:true,tenant_isolation:true,receipt_replay:true,minute_reset:true}));
+  console.log(JSON.stringify({event:"crm.native-sync-contract-lifecycle",result:"PASS",version_pin:true,viewer_denied:true,audit_rollback:true,replay:true,archive:true,suspend_resume:true,provider_delivery:false}));
   console.log(JSON.stringify({event:"crm.native-w8-internal-sync",result:"PASS",inbound_complete_only:true,cursor_cas:true,replay:true,
     audit_atomic:true,viewer_denied:true,outbound_versioned:true,local_edit_reappears:true,provider_delivery:false}));
   const listedImportJobs=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportJobs,admin,{
@@ -817,13 +914,17 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.ok(own&&other&&typeof own.party_id==="string"&&typeof other.party_id==="string");
   const ownParty=own.party_id;
   assert.notEqual(ownParty,other.party_id);
+  const pin={contractSchemaVersion:1,contractRevision:1n};
+  const contractRequest={sourceId,schemaVersion:1,state:1,reason:"Pin privacy evidence source",precondition:{expectedVersion:0n,idempotencyKey:"privacy-data-contract-pin"}};
+  assert.equal((await fixtureRpc(dispatch,CustomerDataOperationsService.method.changeSyncContract,admin,contractRequest)).body.contract?.revision,1n);
   const inboundKey="privacy-data-inbound-checkpoint";
   const inbound=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.commitInboundSyncCheckpoint,admin,{
-    sourceId,expectedSequence:0n,previousCursorSha256:"",nextCursorSha256:"d".repeat(64),
+    sourceId,...pin,expectedSequence:0n,previousCursorSha256:"",nextCursorSha256:"d".repeat(64),
     importJobId:job.importJobId,importJobVersion:job.version,mappingVersionId:job.mappingVersionId,
     artifactSha256:job.sourceSha256Hex,precondition:{idempotencyKey:inboundKey},
   })).body.checkpoint;
   assert.equal(inbound?.sequence,1n);
+  assert.equal((await sql("SELECT contract_revision FROM crm_customer_data_sync_inbound WHERE tenant=? AND idem_key=?",tenant,inboundKey))[0]?.contract_revision,1);
   const contact=ContactPointService.method,privacy=PrivacyCaseService.method;
   const contactPointId="privacy-data-contact";
   await fixtureRpc(dispatch,contact.createContactPoint,admin,{
@@ -904,7 +1005,7 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   // Approved processing restriction suppresses only the original subject's
   // outbound envelope; the other source-bound person remains available.
   const sync=CustomerDataOperationsService.method;
-  const beforeRestriction=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records;
+  const beforeRestriction=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,...pin,page:{pageSize:25}})).body.records;
   const originalEnvelope=beforeRestriction.find(row=>row.partyId===ownParty);
   assert.ok(originalEnvelope?.envelopeSha256);
   const restrictionCase="privacy-data-sync-restriction";
@@ -929,10 +1030,43 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
     caseId:restrictionCase,planId:restrictionPlan.privacyCase?.actionPlanId??"",planDigest:restrictionPlan.planDigest,
     precondition:{expectedVersion:6n,idempotencyKey:"approve-"+restrictionCase}});
   const restrictionId=restrictionCase+"-effect";
-  await fixtureRpc(dispatch,privacy.placeCommunicationRestriction,admin,{
+  // C298: the first actual owner requests after the confirmed restriction
+  // must already enforce it, without a cache refresh, retry or sleep.
+  // This is a proposed native fixture budget, not a production latency SLO.
+  const nativeObservationBudgetMs=2000;
+  const restrictionStarted=performance.now();
+  const placed=await fixtureRpc(dispatch,privacy.placeCommunicationRestriction,admin,{
     restrictionId,privacyCaseId:restrictionCase,expectedPrivacyCaseVersion:7n,
     approvedPlanId:restrictionPlan.privacyCase?.actionPlanId??"",approvedPlanDigest:restrictionPlan.planDigest,
     scope:PrivacyRestrictionScope.PROCESSING_AND_COMMUNICATION,precondition:{idempotencyKey:"place-"+restrictionId}});
+  const restrictionConfirmed=performance.now();
+  assert.equal(placed.body.restriction?.status,"active");
+  assert.ok(placed.body.receipt);
+  const [firstOutbound,firstDownload]=await Promise.all([
+    fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})
+      .then(response=>({response,observedAt:performance.now()})),
+    fixtureRpcError(dispatch,ordinaryExportMethods.getPartyExportArtifactChunk,admin,ordinaryDownload)
+      .then(response=>({response,observedAt:performance.now()})),
+  ]);
+  const firstRecords=firstOutbound.response.body.records;
+  const firstBlocked=firstRecords.find(row=>row.partyId===ownParty);
+  assert.equal(firstBlocked?.blockedReason,"PRIVACY_PROCESSING_RESTRICTED");
+  assert.equal(firstBlocked?.displayName,"");
+  assert.equal(firstBlocked?.envelopeSha256,"");
+  assert.equal(firstBlocked?.kind,0);
+  assert.deepEqual(firstRecords.find(row=>row.partyId===other.party_id),beforeRestriction.find(row=>row.partyId===other.party_id));
+  assert.equal(firstDownload.response.body.code,"not_found");
+  const outboundObservedMs=firstOutbound.observedAt-restrictionConfirmed;
+  const downloadObservedMs=firstDownload.observedAt-restrictionConfirmed;
+  const maximumObservedMs=Math.max(outboundObservedMs,downloadObservedMs);
+  const metric={event:"crm.native-w10c-privacy-restriction-freshness",
+    result:maximumObservedMs<=nativeObservationBudgetMs?"PASS":"FAIL",
+    native_budget_ms:nativeObservationBudgetMs,placement_ms:Math.ceil(restrictionConfirmed-restrictionStarted),
+    outbound_after_confirmation_ms:Math.ceil(outboundObservedMs),download_after_confirmation_ms:Math.ceil(downloadObservedMs),
+    end_to_end_ms:Math.ceil(Math.max(firstOutbound.observedAt,firstDownload.observedAt)-restrictionStarted),
+    first_read_enforced:true,other_subject_unchanged:true,external_delivery:false};
+  console.log(JSON.stringify(metric));
+  assert.ok(maximumObservedMs<=nativeObservationBudgetMs,"First signed restriction observation exceeded the native fixture budget");
   // A second validation-only job has the same authoritative source identity
   // for two existing subjects and a third as-yet-unresolved identifier.
   const secondBytes=new TextEncoder().encode("party_id,kind,display_name\r\n"+
@@ -998,22 +1132,35 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.deepEqual(await sql("SELECT key FROM crm_customer_data_operation_receipts WHERE tenant=? AND key=?",
     tenant,restrictedExecution.precondition.idempotencyKey),[]);
 
-  const blocked=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records;
+  const blocked=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,...pin,page:{pageSize:25}})).body.records;
   const blockedSubject=blocked.find(row=>row.partyId===ownParty);
   assert.equal(blockedSubject?.blockedReason,"PRIVACY_PROCESSING_RESTRICTED");
   assert.equal(blockedSubject?.displayName,"");
   assert.equal(blockedSubject?.envelopeSha256,"");
   assert.equal(blockedSubject?.kind,0);
+  const blockedReconciliation=(await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.reconciliation;
+  assert.ok(blockedReconciliation);
+  assert.equal(blockedReconciliation.currentUnacknowledgedBindings,BigInt(blocked.length));
+  assert.equal(blockedReconciliation.indexedPrivacyBlockedBindings,1n);
+  assert.equal(blockedReconciliation.indexedLineageBlockedBindings,0n);
+  assert.equal(blockedReconciliation.bindingsWithoutIndexedBlock,BigInt(blocked.length-1));
+  assert.equal(blockedReconciliation.externalOutcome,1);
   assert.deepEqual(blocked.find(row=>row.partyId===other.party_id),beforeRestriction.find(row=>row.partyId===other.party_id));
   assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{
-    sourceId,externalIdSha256:originalEnvelope.externalIdSha256,partyId:ownParty,partyVersion:originalEnvelope.partyVersion,
+    sourceId,...pin,externalIdSha256:originalEnvelope.externalIdSha256,partyId:ownParty,partyVersion:originalEnvelope.partyVersion,
     envelopeSha256:originalEnvelope.envelopeSha256,precondition:{idempotencyKey:"privacy-data-sync-restricted-ack"}
   })).body.code,"failed_precondition");
   assert.deepEqual(await sql("SELECT party_id FROM crm_customer_data_sync_outbound WHERE tenant=?",tenant),[]);
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),blockedAudit);
   await fixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,{
     restrictionId,precondition:{expectedVersion:1n,idempotencyKey:"release-"+restrictionId}});
-  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records,beforeRestriction);
+  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,...pin,page:{pageSize:25}})).body.records,beforeRestriction);
+  const releasedReconciliation=(await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.reconciliation;
+  assert.ok(releasedReconciliation);
+  assert.equal(releasedReconciliation.indexedPrivacyBlockedBindings,0n);
+  assert.equal(releasedReconciliation.indexedLineageBlockedBindings,0n);
+  assert.equal(releasedReconciliation.bindingsWithoutIndexedBlock,BigInt(beforeRestriction.length));
+  assert.equal(releasedReconciliation.externalOutcome,1);
   assert.deepEqual((await fixtureRpc(dispatch,ordinaryExportMethods.getPartyExportArtifactChunk,admin,ordinaryDownload)).body.chunkBytes,
     priorExportChunk);
   console.log(JSON.stringify({event:"crm.native-w8-processing-restriction-outbound-sync",result:"PASS",subject_only:true,values_withheld:true,ack_denied:true,read_only:true,released:true,external_delivery:false}));
@@ -1049,16 +1196,19 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   const ownSelection=selection.find(row=>row.party_id===ownParty);
   const otherSelection=selection.find(row=>row.party_id===other.party_id);
   assert.ok(ownSelection&&otherSelection);
-  const outbound=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records;
+  const outbound=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.listOutboundSyncRecords,admin,{sourceId,...pin,page:{pageSize:25}})).body.records;
   const ownOutbound=outbound.find(record=>record.partyId===ownParty);
   const otherOutbound=outbound.find(record=>record.partyId===other.party_id);
   assert.ok(ownOutbound&&otherOutbound);
   for(const [index,record] of [ownOutbound,otherOutbound].entries()){
     assert.equal((await fixtureRpc(dispatch,CustomerDataOperationsService.method.acknowledgeOutboundSyncRecord,admin,{
-      sourceId,externalIdSha256:record.externalIdSha256,partyId:record.partyId,partyVersion:record.partyVersion,
+      sourceId,...pin,externalIdSha256:record.externalIdSha256,partyId:record.partyId,partyVersion:record.partyVersion,
       envelopeSha256:record.envelopeSha256,precondition:{idempotencyKey:"privacy-data-sync-ack-"+index}
     })).body.acknowledgement?.partyId,record.partyId);
   }
+  assert.deepEqual((await sql("SELECT contract_revision FROM crm_customer_data_sync_outbound WHERE tenant=? ORDER BY idem_key",tenant)).map(row=>row.contract_revision),[1,1]);
+  // Archived contract evidence must remain verifiable after suspension.
+  assert.equal((await fixtureRpc(dispatch,CustomerDataOperationsService.method.changeSyncContract,admin,{...contractRequest,state:2,reason:"Suspend after sync",precondition:{expectedVersion:1n,idempotencyKey:"privacy-data-contract-suspend"}})).body.contract?.revision,2n);
   // Created but unvalidated: exact original source binding is sufficient
   // for reference discovery; a same-name unresolved source remains excluded.
   const unvalidatedArtifact=await uploadArtifact(dispatch,admin,secondBytes,"privacy-data-source-unvalidated");
@@ -1182,13 +1332,32 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.deepEqual({...repeated,holdEvaluatedAtUnixNanos:preview.holdEvaluatedAtUnixNanos},preview);
   assert.equal((await fixtureRpcError(dispatch,privacy.previewOwnPrivacyScope,viewer,{caseId})).body.code,"permission_denied");
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),before);
-  // An unbound upload is not attributed from a display name or leaked as a
-  // subject artifact. It keeps discovery incomplete until classified.
-  const unboundArtifact=await uploadArtifact(dispatch,admin,bytes,"privacy-data-unbound");
+  // A byte-verified copy of a bound source must be discovered through
+  // opaque evidence, even before a new import job exists. It is not a new
+  // row attribution and must not expose the shared artifact ID.
+  const aliasArtifact=await uploadArtifact(dispatch,admin,bytes,"privacy-data-known-alias");
+  const withAlias=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
+  const aliasRef=sharedRef(ownParty,"source-artifact-reference",aliasArtifact);
+  const aliasEvidence=withAlias.resources.filter(row=>row.resourceId===aliasRef);
+  assert.equal(aliasEvidence.length,1);
+  assert.equal(aliasEvidence[0]?.evidenceClass,"immutable_required_evidence");
+  assert.ok(!withAlias.resources.some(row=>row.resourceId===aliasArtifact||
+    row.resourceId===sharedRef(String(other.party_id),"source-artifact-reference",aliasArtifact)));
+  assert.deepEqual(withAlias.resources.filter(row=>row.resourceType==="crm.customer-data-operations.import-source-row"),rawRows);
+  // Different content, even with the same display name, cannot establish
+  // subject identity without an original mapping; discovery stays partial.
+  const unknownBytes=new TextEncoder().encode("party_id,kind,display_name\r\n"+
+    "unclassified-person,person,Privacy Person One\r\n");
+  const unboundArtifact=await uploadArtifact(dispatch,admin,unknownBytes,"privacy-data-unbound");
+  const beforeUnboundRead=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant);
   const withUnbound=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
   assert.equal(withUnbound.owners.find(o=>o.ownerModuleId==="crm.customer-data-operations")?.partial,true);
   assert.ok(!withUnbound.resources.some(row=>row.resourceId===unboundArtifact||
     row.resourceId===sharedRef(ownParty,"source-artifact-reference",unboundArtifact)));
+  assert.deepEqual(withUnbound.resources,withAlias.resources);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),beforeUnboundRead);
+  console.log(JSON.stringify({event:"crm.native-w10c-privacy-alias-classification",result:"PASS",
+    verified_alias_opaque:true,unknown_content_excluded:true,no_duplicate_rows:true,read_only:true}));
   const partialCaptureId="privacy-data-partial-capture";
   const partialCapture=await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
     captureId:partialCaptureId,caseId,expectedCaseVersion:3n,
@@ -1307,6 +1476,152 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     precondition:{idempotencyKey:"privacy-min-import-contact"}});
   await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{
     contactPointId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-min-import-verify"}});
+  const exportMethods=CustomerDataExportService.method;
+  const exportId="privacy-min-shared-export";
+  const createdExport=(await fixtureRpc(dispatch,exportMethods.createPartyExportJob,admin,{
+    exportJobId:exportId,kindFilter:PartyExportKind.PERSON,maximumResources:2,
+    precondition:{idempotencyKey:exportId+"-create"}
+  })).body.exportJob;
+  assert.ok(createdExport);
+  const oldExportStart={exportJobId:exportId,expectedVersion:createdExport.version,
+    precondition:{idempotencyKey:exportId+"-start"}};
+  const oldExport=(await fixtureRpc(dispatch,exportMethods.startPartyExportExecution,admin,oldExportStart)).body.exportJob;
+  assert.equal(oldExport?.status,PartyExportJobStatus.COMPLETED);
+  assert.equal(oldExport?.privacyStale,false);
+  const readCsv=async(exportJobId:string,chunkCount:number)=>{
+    const chunks:Buffer[]=[];
+    for(let chunkIndex=0;chunkIndex<chunkCount;chunkIndex++){
+      const row=(await fixtureRpc(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{exportJobId,chunkIndex})).body;
+      chunks.push(Buffer.from(row.chunkBytes));
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  };
+  assert.ok(oldExport);
+  const oldCsv=await readCsv(exportId,oldExport.chunkCount);
+  assert.ok(oldCsv.includes("Personal import name")&&oldCsv.includes("Other customer name"));
+  const oldExportBytes=await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? ORDER BY chunk_index",tenant,exportId);
+  const oldExportStages=await sql("SELECT * FROM crm_customer_data_export_stages WHERE tenant=? AND job_id=? ORDER BY manifest_position",tenant,exportId);
+  const oldExportOutcomes=await sql("SELECT * FROM crm_customer_data_export_outcomes WHERE tenant=? AND job_id=? ORDER BY manifest_position",tenant,exportId);
+  const [ownExportRow]=await sql("SELECT s.manifest_position,json_extract(e.state,'$.stage_id') AS stage_id,json_extract(o.state,'$.artifact_chunk_index') AS chunk_index FROM crm_customer_data_export_selection s JOIN crm_customer_data_export_stages e ON e.tenant=s.tenant AND e.job_id=s.job_id AND e.manifest_position=s.manifest_position JOIN crm_customer_data_export_outcomes o ON o.tenant=s.tenant AND o.job_id=s.job_id AND o.manifest_position=s.manifest_position WHERE s.tenant=? AND s.job_id=? AND s.party_id=?",tenant,exportId,own.party_id);
+  assert.ok(ownExportRow);
+  assert.ok(typeof ownExportRow.chunk_index==="number"&&Number.isSafeInteger(ownExportRow.chunk_index));
+  const ownChunkRef="export-row-chunk-"+createHash("sha256").update(JSON.stringify([
+    "customer-data-export-row-chunk/v1",tenant,exportId,ownExportRow.manifest_position,ownExportRow.chunk_index])).digest("hex");
+  await assert.rejects(sql("DELETE FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? AND chunk_index=?",tenant,exportId,ownExportRow.chunk_index),/CUSTOMER_DATA_EXPORT_CHUNK_IMMUTABLE/);
+  // A duplicate stored before the approved decision and an unfinished
+  // duplicate must also respect the content fence after that decision.
+  const sourceMethods=CustomerDataOperationsSourceService.method;
+  const duplicate=await uploadArtifact(dispatch,admin,bytes,"privacy-min-existing-duplicate");
+  const pendingInput={expectedSizeBytes:BigInt(bytes.length),expectedSha256:sha256(bytes),
+    precondition:{idempotencyKey:"privacy-min-pending-create"}};
+  const pending=(await fixtureRpc(dispatch,sourceMethods.createPartyImportSourceArtifact,admin,pendingInput)).body.sourceArtifact;
+  assert.ok(pending);
+  const pendingChunk={artifactId:pending.artifactId,chunkIndex:1,chunkSha256:sha256(bytes),chunkBytes:bytes,
+    precondition:{idempotencyKey:"privacy-min-pending-chunk"}};
+
+  // A verified, subsequently cancelled access case owns a separate exact
+  // subject CSV. Its payload is not the shared export above.
+  const accessCase="privacy-min-bound-access";
+  await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+    caseId:accessCase,kind:PrivacyCaseKind.ACCESS,precondition:{idempotencyKey:accessCase+"-create"}});
+  await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+    caseId:accessCase,precondition:{expectedVersion:1n,idempotencyKey:accessCase+"-submit"}});
+  await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+    caseId:accessCase,partyId:own.party_id,contactPointId,precondition:{expectedVersion:2n,idempotencyKey:accessCase+"-verify"}});
+  const incompleteAliasPreview=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:accessCase})).body;
+  assert.equal(incompleteAliasPreview.owners.find(owner=>owner.ownerModuleId==="crm.customer-data-operations")?.partial,true,
+    "A declared digest without its complete bytes is not attribution proof");
+  await fixtureRpc(dispatch,sourceMethods.appendPartyImportSourceChunk,admin,pendingChunk);
+  const split=(await fixtureRpc(dispatch,sourceMethods.createPartyImportSourceArtifact,admin,{
+    expectedSizeBytes:BigInt(bytes.length),expectedSha256:sha256(bytes),
+    precondition:{idempotencyKey:"privacy-min-split-create"}})).body.sourceArtifact;
+  assert.ok(split);
+  const splitAt=40;
+  for(const [index,chunk] of [bytes.slice(0,splitAt),bytes.slice(splitAt)].entries()){
+    await fixtureRpc(dispatch,sourceMethods.appendPartyImportSourceChunk,admin,{
+      artifactId:split.artifactId,chunkIndex:index+1,chunkSha256:sha256(chunk),chunkBytes:chunk,
+      precondition:{idempotencyKey:"privacy-min-split-"+index}});
+  }
+  await fixtureRpc(dispatch,sourceMethods.finalizePartyImportSourceArtifact,admin,{
+    artifactId:split.artifactId,precondition:{idempotencyKey:"privacy-min-split-finalize"}});
+  const knownAliasPreview=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:accessCase})).body;
+  assert.equal(knownAliasPreview.owners.find(owner=>owner.ownerModuleId==="crm.customer-data-operations")?.partial,false,
+    "Complete verified aliases of the known bound source do not hide rows");
+  const sharedSourceRef=(id:string)=>"data-evidence-"+createHash("sha256").update(JSON.stringify([
+    "customer-data-subject-shared-reference/v1",tenant,own.party_id,"source-artifact-reference",id])).digest("hex");
+  for(const id of [artifactId,duplicate,pending.artifactId,split.artifactId]){
+    assert.ok(knownAliasPreview.resources.some(resource=>
+      resource.resourceType==="crm.customer-data-operations.source-artifact-reference"&&resource.resourceId===sharedSourceRef(id)));
+    assert.ok(!knownAliasPreview.resources.some(resource=>resource.resourceId===id),"Raw source artifact ID is not a subject reference");
+  }
+  const boundExportId="privacy-min-bound-export";
+  const boundCreated=(await fixtureRpc(dispatch,exportMethods.createPartyExportJob,admin,{
+    exportJobId:boundExportId,kindFilter:PartyExportKind.PERSON,maximumResources:1,
+    privacyCaseId:accessCase,expectedPrivacyCaseVersion:3n,precondition:{idempotencyKey:boundExportId+"-create"}})).body.exportJob;
+  assert.ok(boundCreated);
+  const boundExport=(await fixtureRpc(dispatch,exportMethods.startPartyExportExecution,admin,{
+    exportJobId:boundExportId,expectedVersion:boundCreated.version,
+    precondition:{idempotencyKey:boundExportId+"-start"}})).body.exportJob;
+  assert.ok(boundExport);
+  assert.equal(boundExport.status,PartyExportJobStatus.COMPLETED);
+  assert.equal(boundExport.chunkCount,2);
+  assert.ok((await readCsv(boundExportId,boundExport.chunkCount)).includes("Personal import name"));
+  const boundChunks=await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? ORDER BY chunk_index",tenant,boundExportId);
+  const boundStages=await sql("SELECT * FROM crm_customer_data_export_stages WHERE tenant=? AND job_id=?",tenant,boundExportId);
+  const boundOutcomes=await sql("SELECT * FROM crm_customer_data_export_outcomes WHERE tenant=? AND job_id=?",tenant,boundExportId);
+  // Historical durable input for the rare exclusion between selection and
+  // execution. Seed a separate canonical completed job; no existing job,
+  // trigger, receipt or source row is modified. Read it through the real owner
+  // before performing the normal Privacy discovery and completion RPCs.
+  const headerOnlyId="privacy-min-bound-header-only";
+  const headerOnlyArtifact="cdo-export-artifact-"+createHash("sha256").update(headerOnlyId).digest("hex");
+  const headerRecord=boundChunks[0];assert.ok(headerRecord);
+  assert.ok(typeof headerRecord.chunk_sha256==="string"&&typeof headerRecord.chunk_hex==="string"&&typeof headerRecord.size_bytes==="number");
+  assert.ok(Number.isSafeInteger(headerRecord.size_bytes)&&headerRecord.size_bytes>0);
+  const [selected]=await sql("SELECT party_resource_version FROM crm_customer_data_export_selection WHERE tenant=? AND job_id=?",tenant,boundExportId);
+  assert.ok(selected&&typeof selected.party_resource_version==="number"&&Number.isSafeInteger(selected.party_resource_version));
+  const u64=(value:bigint)=>{const bytes=Buffer.alloc(8);bytes.writeBigUInt64BE(value);return bytes;};
+  const u32=(value:number)=>{const bytes=Buffer.alloc(4);bytes.writeUInt32BE(value);return bytes;};
+  const domainDigest=(domain:string,...parts:Buffer[])=>{
+    const hash=createHash("sha256").update(domain);
+    for(const part of parts)hash.update(u64(BigInt(part.length))).update(part);
+    return hash.digest("hex");
+  };
+  const idBytes=Buffer.from(headerOnlyId);
+  const selectionId="cdo-export-selection-"+domainDigest("crm.customer-data-operations.party-export-selection-item/v1",idBytes,u32(1));
+  const outcomeId="cdo-export-outcome-"+domainDigest("crm.customer-data-operations.party-export-execution-outcome/v1",idBytes,u32(1));
+  const manifest=domainDigest("crm.customer-data-operations.party-export-selection-manifest/v1",
+    idBytes,u64(1n),u32(1),Buffer.from(own.party_id),u64(BigInt(selected.party_resource_version)));
+  await sql("INSERT INTO crm_customer_data_export_jobs(tenant,id,state,status,version,actor,idem_key,idem_digest,request_id) "+
+    "SELECT tenant,?,json_set(state,'$.job_id',?,'$.selection.manifest_sha256',?,'$.artifact.file_id',?,'$.artifact.content_sha256',?,'$.artifact.size_bytes',CAST(? AS INTEGER),'$.reconciliation.emitted_rows',0,'$.reconciliation.excluded_version_changed',1,'$.reconciliation.redacted_fields',0),status,version,actor,?,?,? FROM crm_customer_data_export_jobs WHERE tenant=? AND id=?",
+    headerOnlyId,headerOnlyId,manifest,headerOnlyArtifact,headerRecord.chunk_sha256,headerRecord.size_bytes,
+    headerOnlyId+"-historical",createHash("sha256").update(headerOnlyId+"-historical").digest("hex"),headerOnlyId+"-historical",tenant,boundExportId);
+  await sql("INSERT INTO crm_customer_data_export_selection(tenant,job_id,manifest_position,party_id,party_resource_version,state) "+
+    "SELECT tenant,?,manifest_position,party_id,party_resource_version,json_set(state,'$.item_id',?,'$.export_job_id',?) FROM crm_customer_data_export_selection WHERE tenant=? AND job_id=?",
+    headerOnlyId,selectionId,headerOnlyId,tenant,boundExportId);
+  await sql("INSERT INTO crm_customer_data_export_outcomes(tenant,job_id,manifest_position,state) "+
+    "SELECT tenant,?,manifest_position,json_set(state,'$.outcome_id',?,'$.export_job_id',?,'$.outcome_kind','excluded_version_changed','$.artifact_chunk_index',NULL,'$.chunk_sha256',NULL,'$.chunk_size_bytes',NULL,'$.redacted_fields',0) FROM crm_customer_data_export_outcomes WHERE tenant=? AND job_id=?",
+    headerOnlyId,outcomeId,headerOnlyId,tenant,boundExportId);
+  await sql("INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)",
+    tenant,headerOnlyId,0,headerRecord.chunk_sha256,headerRecord.chunk_hex,headerRecord.size_bytes);
+  // D1 binds JavaScript numbers as numeric values; JSON persistence requires
+  // a canonical integer token, not a REAL such as 42.0. Keep nanosecond
+  // timestamps in SQL, avoiding a lossy JS JSON parse/stringify round trip.
+  const [headerState]=await sql("SELECT json_type(state,'$.artifact.size_bytes') AS size_type,"+
+    "json_extract(state,'$.artifact.size_bytes') AS size_bytes,"+
+    "json_extract(state,'$.reconciliation.emitted_rows') AS emitted,"+
+    "json_extract(state,'$.reconciliation.excluded_version_changed') AS excluded,"+
+    "json_extract(state,'$.reconciliation.redacted_fields') AS redacted "+
+    "FROM crm_customer_data_export_jobs WHERE tenant=? AND id=?",tenant,headerOnlyId);
+  assert.deepEqual(headerState,{size_type:"integer",size_bytes:headerRecord.size_bytes,emitted:0,excluded:1,redacted:0});
+  console.log(JSON.stringify({event:"crm.native-w10c-header-only-fixture",canonical_integer:true,reconciled:true}));
+  const headerJob=(await fixtureRpc(dispatch,exportMethods.getPartyExportJob,admin,{exportJobId:headerOnlyId})).body.exportJob;
+  assert.ok(headerJob);assert.equal(headerJob.artifactId,headerOnlyArtifact);assert.equal(headerJob.chunkCount,1);
+  assert.equal(await readCsv(headerOnlyId,1),Buffer.from(headerRecord.chunk_hex,"hex").toString("utf8"));
+  const headerOutcomes=await sql("SELECT * FROM crm_customer_data_export_outcomes WHERE tenant=? AND job_id=?",tenant,headerOnlyId);
+  const headerChunks=await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=?",tenant,headerOnlyId);
+  await fixtureRpc(dispatch,privacy.cancelPrivacyCase,admin,{
+    caseId:accessCase,precondition:{expectedVersion:3n,idempotencyKey:accessCase+"-cancel"}});
   const caseId="privacy-min-import-case";
   await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
     caseId,kind:PrivacyCaseKind.ERASURE,precondition:{idempotencyKey:caseId+"-create"}});
@@ -1328,18 +1643,69 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     precondition:{expectedVersion:6n,idempotencyKey:caseId+"-approve"}});
   const finish={caseId,planDigest:plan.planDigest,acceptPartial:true,
     precondition:{expectedVersion:7n,idempotencyKey:caseId+"-finish"}};
-  const sourceBefore=await sql("SELECT * FROM crm_customer_data_source_chunks WHERE tenant=? AND artifact_id=? ORDER BY chunk_index",tenant,artifactId);
+  const sourceRows=()=>sql("SELECT * FROM crm_customer_data_source_chunks WHERE tenant=? ORDER BY artifact_id,chunk_index",tenant);
+  const sourceBefore=await sourceRows();
+  const originalSourceRef="import-source-row-"+createHash("sha256").update(JSON.stringify([
+    "customer-data-import-source-row/v1",tenant,job.importJobId,1])).digest("hex");
+  // The original Privacy retention codec stores resource versions as decimal
+  // strings. JSON extraction has no SQLite column affinity: a numeric literal
+  // does not match the canonical text. Both source and export guards use text.
+  const approvedEvidence=await sql("SELECT json_extract(i.value,'$.resource_id') AS resource_id,"+
+    "json_extract(i.value,'$.resource_type') AS resource_type,json_type(i.value,'$.resource_version') AS version_type,"+
+    "json_extract(i.value,'$.resource_version') AS resource_version,"+
+    "json_extract(i.value,'$.resource_version')=1 AS numeric_match,"+
+    "json_extract(i.value,'$.resource_version')='1' AS canonical_match "+
+    "FROM crm_privacy_plan_approvals v JOIN json_each(v.retention_state,'$.items') i "+
+    "WHERE v.tenant=? AND v.case_id=? AND json_extract(i.value,'$.owner_module_id')='crm.customer-data-operations' "+
+    "AND json_extract(i.value,'$.resource_type') IN ('crm.customer-data-operations.import-source-row','crm.customer-data-operations.export-execution-stage','crm.customer-data-operations.export-row-chunk','crm.customer-data-operations.subject-export-artifact') "+
+    "AND json_extract(i.value,'$.final_action') IN ('anonymize','delete') AND json_extract(i.value,'$.legal_hold') IS NULL",
+    tenant,caseId);
+  assert.ok(approvedEvidence.some(row=>row.resource_id===originalSourceRef));
+  assert.ok(approvedEvidence.some(row=>row.resource_type==="crm.customer-data-operations.export-row-chunk"));
+  assert.ok(approvedEvidence.some(row=>row.resource_type==="crm.customer-data-operations.subject-export-artifact"));
+  for(const item of approvedEvidence){
+    assert.equal(item.version_type,"text");
+    assert.equal(item.resource_version,"1");
+    assert.equal(item.numeric_match,0);
+    assert.equal(item.canonical_match,1);
+  }
+  console.log(JSON.stringify({event:"crm.native-w10c-privacy-canonical-version",text_version:true,source_and_export:true}));
   const receiptsBefore=await sql("SELECT * FROM crm_customer_data_operation_receipts WHERE tenant=? ORDER BY key",tenant);
-  await sql("CREATE TRIGGER fixture_fail_import_minimize BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.import.row.privacy.minimize' BEGIN SELECT RAISE(ABORT,'fixture atomic failure'); END");
+  await sql("CREATE TRIGGER fixture_fail_import_minimize BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.import.row.privacy.minimize' BEGIN SELECT RAISE(ABORT,'FIXTURE_IMPORT_MINIMIZE_ABORT'); END");
   try{
     assert.ok((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,finish)).status>=400);
     assert.deepEqual(await rows(),before);
     assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_import_row_minimizations WHERE tenant=?",tenant))[0]?.n,0);
+    assert.equal(await readCsv(exportId,oldExport.chunkCount),oldCsv,"Rollback must not withdraw a still-authorized artifact");
+    assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_export_row_dispositions WHERE tenant=?",tenant))[0]?.n,0);
+    assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_stages WHERE tenant=? AND job_id=? ORDER BY manifest_position",tenant,exportId),oldExportStages);
+    assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? ORDER BY chunk_index",tenant,boundExportId),boundChunks);
+    assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_stages WHERE tenant=? AND job_id=?",tenant,boundExportId),boundStages);
   }finally{await sql("DROP TRIGGER fixture_fail_import_minimize");}
+  assert.deepEqual(await sourceRows(),sourceBefore);
+  assert.deepEqual(await sql("SELECT * FROM crm_privacy_source_dispositions WHERE tenant=?",tenant),[]);
+  // Fault at the new original source owner audit must roll back *all* effects.
+  await sql("CREATE TRIGGER fixture_fail_source_minimize BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.import.source_row.privacy.minimize' BEGIN SELECT RAISE(ABORT,'FIXTURE_SOURCE_MINIMIZE_ABORT'); END");
+  try{
+    assert.ok((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,finish)).status>=400);
+    assert.deepEqual(await sourceRows(),sourceBefore);
+    assert.deepEqual(await rows(),before);
+    assert.deepEqual(await sql("SELECT * FROM crm_privacy_source_dispositions WHERE tenant=?",tenant),[]);
+    assert.deepEqual(await sql("SELECT * FROM crm_privacy_source_row_dispositions WHERE tenant=?",tenant),[]);
+    assert.deepEqual(await sql("SELECT * FROM crm_privacy_export_row_dispositions WHERE tenant=?",tenant),[]);
+  }finally{await sql("DROP TRIGGER fixture_fail_source_minimize");}
+  await sql("CREATE TRIGGER fixture_fail_header_dispose BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.export.header.privacy.dispose' BEGIN SELECT RAISE(ABORT,'FIXTURE_HEADER_DISPOSE_ABORT'); END");
+  try{
+    assert.ok((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,finish)).status>=400);
+    assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=?",tenant,headerOnlyId),headerChunks);
+    assert.deepEqual(await sql("SELECT * FROM crm_privacy_export_row_dispositions WHERE tenant=?",tenant),[]);
+    assert.deepEqual(await sourceRows(),sourceBefore);
+    assert.deepEqual(await rows(),before);
+  }finally{await sql("DROP TRIGGER fixture_fail_header_dispose");}
   const completed=(await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,finish)).body;
   assert.equal(completed.privacyCase?.status,PrivacyCaseStatus.PARTIALLY_COMPLETED);
   assert.ok(!completed.completion?.unresolved.some(item=>item.resourceId===own.row_id));
-  assert.ok(completed.completion?.unresolved.some(item=>item.resourceType==="crm.customer-data-operations.import-source-row"));
+  assert.ok(!completed.completion?.unresolved.some(item=>item.resourceId===originalSourceRef));
   const after=await rows();
   assert.deepEqual(after[1],other);
   assert.equal(after[0]?.version,Number(own.version)+1);
@@ -1347,7 +1713,41 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   assert.equal(after[0]?.party_id,own.party_id);
   assert.ok(!String(after[0]?.state).includes("Personal import name"));
   assert.ok(String(after[0]?.state).includes("privacy_minimized"));
-  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_source_chunks WHERE tenant=? AND artifact_id=? ORDER BY chunk_index",tenant,artifactId),sourceBefore);
+  const sourceAfter=await sourceRows();
+  const allAliases=[artifactId,duplicate,pending.artifactId,split.artifactId];
+  const header="party_id,kind,display_name\r\n";
+  const otherLine="keep-subject,person,Other customer name\r\n";
+  const aliasBytes=(id:string)=>Buffer.concat(sourceAfter.filter(row=>row.artifact_id===id)
+    .map(row=>Buffer.from(String(row.chunk_hex),"hex")));
+  const minimized=aliasBytes(artifactId);
+  assert.equal(minimized.length,bytes.length);
+  assert.ok(minimized.toString("utf8").startsWith(header));
+  assert.ok(minimized.toString("utf8").endsWith(otherLine));
+  assert.ok(!minimized.toString("utf8").includes("erase-subject"));
+  assert.ok(!minimized.toString("utf8").includes("Personal import name"));
+  for(const id of allAliases)assert.deepEqual(aliasBytes(id),minimized);
+  for(const chunk of sourceAfter){
+    assert.equal(hex(sha256(Buffer.from(String(chunk.chunk_hex),"hex"))),chunk.chunk_sha256);
+    assert.equal(chunk.size_bytes,Buffer.from(String(chunk.chunk_hex),"hex").length);
+  }
+  const [disposition]=await sql("SELECT state,revision FROM crm_privacy_source_dispositions WHERE tenant=?",tenant);
+  assert.ok(disposition);
+  assert.equal(disposition.revision,1);
+  const evidence=JSON.parse(String(disposition.state));
+  assert.equal(evidence.original_sha256,hex(sha256(bytes)));
+  assert.equal(evidence.result_sha256,hex(sha256(minimized)));
+  assert.equal(evidence.aliases.length,allAliases.length);
+  assert.ok(!String(disposition.state).includes("Personal import name"));
+  assert.ok(!String(disposition.state).includes("Other customer name"));
+  assert.deepEqual(await sql("SELECT row_id,row_position,party_id,case_id FROM crm_privacy_source_row_dispositions WHERE tenant=?",tenant),
+    [{row_id:originalSourceRef,row_position:1,party_id:own.party_id,case_id:caseId}]);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND action='customer_data.import.source_row.privacy.minimize' AND subject_id=?",tenant,originalSourceRef))[0]?.n,1);
+  const originalChunk=sourceBefore.find(row=>row.artifact_id===artifactId);
+  assert.ok(originalChunk);
+  await assert.rejects(sql("UPDATE crm_customer_data_source_chunks SET chunk_hex=?,chunk_sha256=? WHERE tenant=? AND artifact_id=? AND chunk_index=?",
+    String(originalChunk.chunk_hex),String(originalChunk.chunk_sha256),tenant,artifactId,Number(originalChunk.chunk_index)),
+    /CUSTOMER_DATA_SOURCE_CHUNK_IMMUTABLE/);
+  await assert.rejects(sql("DELETE FROM crm_privacy_source_dispositions WHERE tenant=?",tenant),/SOURCE_PRIVACY_EVIDENCE_IMMUTABLE/);
   assert.deepEqual(await sql("SELECT * FROM crm_customer_data_operation_receipts WHERE tenant=? ORDER BY key",tenant),receiptsBefore);
   assert.equal((await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,finish)).body.receipt?.replayed,true);
   await assert.rejects(sql("UPDATE crm_customer_data_import_rows SET state=json_set(state,'$.prepared_party.display_name','Personal import name','$.version',version+1),version=version+1 WHERE tenant=? AND job_id=? AND row_id=?",tenant,job.importJobId,own.row_id));
@@ -1355,5 +1755,124 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     importJobId:job.importJobId,page:{pageSize:10}})).body;
   assert.ok(read.importRows.some(row=>row.importRowId===own.row_id&&row.displayName==="privacy_minimized"));
   assert.ok(read.importRows.some(row=>row.importRowId===other.row_id&&row.displayName==="Other customer name"));
-  console.log(JSON.stringify({event:"crm.native-w8-privacy-import-minimization",result:"PASS",original_result_preserved:true,atomic_rollback:true,other_subject_unchanged:true,shared_source_unresolved:true,no_resurrection:true}));
+  assert.equal(completed.completion?.partyMinimized,true);
+  const stale=(await fixtureRpc(dispatch,exportMethods.getPartyExportJob,admin,{exportJobId:exportId})).body.exportJob;
+  assert.equal(stale?.privacyStale,true);
+  assert.equal(stale?.status,PartyExportJobStatus.COMPLETED,"Historical execution outcome must not be rewritten");
+  assert.equal(stale?.contentSha256Hex,oldExport.contentSha256Hex);
+  for(let chunkIndex=0;chunkIndex<oldExport.chunkCount;chunkIndex++){
+    assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{exportJobId:exportId,chunkIndex})).body.code,"not_found");
+  }
+  const replay=(await fixtureRpc(dispatch,exportMethods.startPartyExportExecution,admin,oldExportStart)).body;
+  assert.equal(replay.receipt?.replayed,true);assert.equal(replay.exportJob?.privacyStale,true);
+  assert.equal((await fixtureRpcError(dispatch,exportMethods.startPartyExportExecution,admin,{
+    exportJobId:exportId,expectedVersion:oldExport.version,precondition:{idempotencyKey:exportId+"-stale"}
+  })).body.code,"failed_precondition");
+  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? ORDER BY chunk_index",tenant,exportId),oldExportBytes.filter(row=>row.chunk_index!==ownExportRow.chunk_index));
+  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_stages WHERE tenant=? AND job_id=? ORDER BY manifest_position",tenant,exportId),oldExportStages.filter(row=>row.manifest_position!==ownExportRow.manifest_position));
+  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_outcomes WHERE tenant=? AND job_id=? ORDER BY manifest_position",tenant,exportId),oldExportOutcomes);
+  assert.ok(!completed.completion?.unresolved.some(item=>item.resourceId===ownChunkRef||item.resourceId===ownExportRow.stage_id));
+  const dispositions=await sql("SELECT * FROM crm_privacy_export_row_dispositions WHERE tenant=? AND job_id=?",tenant,exportId);
+  assert.equal(dispositions.length,1);
+  assert.equal(dispositions[0]?.case_id,caseId);
+  assert.equal(dispositions[0]?.chunk_index,ownExportRow.chunk_index);
+  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=?",tenant,boundExportId),[]);
+  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_stages WHERE tenant=? AND job_id=?",tenant,boundExportId),[]);
+  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_outcomes WHERE tenant=? AND job_id=?",tenant,boundExportId),boundOutcomes);
+  assert.ok(!completed.completion?.unresolved.some(item=>item.resourceId===boundExport.artifactId));
+  const [boundDisposition]=await sql("SELECT state FROM crm_privacy_export_row_dispositions WHERE tenant=? AND job_id=?",tenant,boundExportId);
+  assert.ok(boundDisposition);
+  const boundEvidence=JSON.parse(String(boundDisposition.state));
+  assert.equal(boundEvidence.artifact_id,boundExport.artifactId);
+  assert.equal(boundEvidence.artifact_sha256,boundExport.contentSha256Hex);
+  assert.equal(boundEvidence.effects.length,3);
+  assert.ok(!String(boundDisposition.state).includes("Personal import name"));
+  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=?",tenant,headerOnlyId),[]);
+  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_stages WHERE tenant=? AND job_id=?",tenant,headerOnlyId),[]);
+  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_outcomes WHERE tenant=? AND job_id=?",tenant,headerOnlyId),headerOutcomes);
+  assert.ok(!completed.completion?.unresolved.some(item=>item.resourceId===headerOnlyArtifact));
+  const [headerDisposition]=await sql("SELECT state,chunk_index FROM crm_privacy_export_row_dispositions WHERE tenant=? AND job_id=?",tenant,headerOnlyId);
+  assert.ok(headerDisposition);assert.equal(headerDisposition.chunk_index,0);
+  const headerEvidence=JSON.parse(String(headerDisposition.state));
+  assert.equal(headerEvidence.artifact_id,headerOnlyArtifact);assert.equal(headerEvidence.outcome_id,outcomeId);
+  assert.equal(headerEvidence.effects.length,1);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND action='customer_data.export.header.privacy.dispose' AND subject_id=?",tenant,headerOnlyArtifact))[0]?.n,1);
+  assert.equal((await fixtureRpc(dispatch,exportMethods.getPartyExportJob,admin,{exportJobId:headerOnlyId})).body.exportJob?.privacyStale,true);
+  assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{exportJobId:headerOnlyId,chunkIndex:0})).body.code,"not_found");
+  await assert.rejects(sql("INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)",
+    tenant,headerOnlyId,0,headerRecord.chunk_sha256,headerRecord.chunk_hex,headerRecord.size_bytes),/EXPORT_ROW_PRIVACY_DISPOSED/);
+  assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{
+    exportJobId:boundExportId,chunkIndex:0})).body.code,"not_found");
+  const boundHeader=boundChunks[0];
+  assert.ok(boundHeader);
+  assert.ok(typeof boundHeader.chunk_sha256==="string"&&typeof boundHeader.chunk_hex==="string"&&typeof boundHeader.size_bytes==="number"&&Number.isSafeInteger(boundHeader.size_bytes));
+  await assert.rejects(sql("INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)",
+    tenant,boundExportId,0,boundHeader.chunk_sha256,boundHeader.chunk_hex,boundHeader.size_bytes),/EXPORT_ROW_PRIVACY_DISPOSED/);
+  assert.ok(!String(dispositions[0]?.state).includes("Personal import name"));
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND action='customer_data.export.row.privacy.dispose' AND subject_id=?",tenant,ownChunkRef))[0]?.n,1);
+  await assert.rejects(sql("DELETE FROM crm_privacy_export_row_dispositions WHERE tenant=? AND job_id=?",tenant,exportId),/EXPORT_ROW_PRIVACY_EVIDENCE_IMMUTABLE/);
+  const oldChunk=oldExportBytes.find(row=>row.chunk_index===ownExportRow.chunk_index);
+  assert.ok(oldChunk);
+  assert.ok(typeof oldChunk.chunk_index==="number"&&Number.isSafeInteger(oldChunk.chunk_index)&&typeof oldChunk.chunk_sha256==="string"&&typeof oldChunk.chunk_hex==="string"&&typeof oldChunk.size_bytes==="number"&&Number.isSafeInteger(oldChunk.size_bytes));
+  await assert.rejects(sql("INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)",
+    tenant,exportId,oldChunk.chunk_index,oldChunk.chunk_sha256,oldChunk.chunk_hex,oldChunk.size_bytes),/EXPORT_ROW_PRIVACY_DISPOSED|CUSTOMER_DATA_EXPORT_CHUNK_ORDER_CONFLICT/);
+  assert.equal((await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.validatePartyImportSourceBatch,admin,{
+    artifactId,startRowPosition:1,maxRows:10
+  })).body.code,"failed_precondition");
+  await assert.rejects(sql("UPDATE crm_customer_data_import_jobs SET status=status WHERE tenant=? AND id=?",tenant,job.importJobId),/CUSTOMER_DATA_SOURCE_PRIVACY_STALE/);
+  assert.equal((await fixtureRpcError(dispatch,sourceMethods.validatePartyImportSourceBatch,admin,{
+    artifactId:duplicate,startRowPosition:1,maxRows:10
+  })).body.code,"failed_precondition");
+  const staleCounts=await sql("SELECT COUNT(*) AS n FROM crm_customer_data_source_artifacts WHERE tenant=?",tenant);
+  assert.equal((await fixtureRpcError(dispatch,sourceMethods.createPartyImportSourceArtifact,admin,{
+    ...pendingInput,precondition:{idempotencyKey:"privacy-min-reupload-create"}
+  })).body.code,"failed_precondition");
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_customer_data_source_artifacts WHERE tenant=?",tenant),staleCounts);
+  assert.equal((await fixtureRpc(dispatch,sourceMethods.createPartyImportSourceArtifact,admin,pendingInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpc(dispatch,sourceMethods.appendPartyImportSourceChunk,admin,pendingChunk)).body.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,sourceMethods.appendPartyImportSourceChunk,admin,{
+    ...pendingChunk,precondition:{idempotencyKey:"privacy-min-pending-new-chunk"}
+  })).body.code,"failed_precondition");
+  assert.equal((await fixtureRpcError(dispatch,sourceMethods.finalizePartyImportSourceArtifact,admin,{
+    artifactId:pending.artifactId,precondition:{idempotencyKey:"privacy-min-pending-finalize"}
+  })).body.code,"failed_precondition");
+  await assert.rejects(sql("UPDATE crm_customer_data_source_artifacts SET finalized=1 WHERE tenant=? AND id=?",tenant,pending.artifactId),/CUSTOMER_DATA_SOURCE_PRIVACY_STALE/);
+  const freshId="privacy-min-current-export";
+  const fresh=(await fixtureRpc(dispatch,exportMethods.createPartyExportJob,admin,{
+    exportJobId:freshId,kindFilter:PartyExportKind.PERSON,maximumResources:2,precondition:{idempotencyKey:freshId+"-create"}
+  })).body.exportJob;
+  assert.ok(fresh);
+  const current=(await fixtureRpc(dispatch,exportMethods.startPartyExportExecution,admin,{
+    exportJobId:freshId,expectedVersion:fresh.version,precondition:{idempotencyKey:freshId+"-start"}
+  })).body.exportJob;
+  assert.ok(current);assert.equal(current.privacyStale,false);
+  const newCsv=await readCsv(freshId,current.chunkCount);
+  assert.ok(!newCsv.includes("Personal import name")&&newCsv.includes("Other customer name"));
+  // A later original-owner discovery validates the minimized evidence at v2,
+  // not a fabricated live payload. Other retained evidence is not erased.
+  const nextCase=caseId+"-followup";
+  await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+    caseId:nextCase,kind:PrivacyCaseKind.ERASURE,precondition:{idempotencyKey:nextCase+"-create"}});
+  await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+    caseId:nextCase,precondition:{expectedVersion:1n,idempotencyKey:nextCase+"-submit"}});
+  await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+    caseId:nextCase,partyId:own.party_id,contactPointId,precondition:{expectedVersion:2n,idempotencyKey:nextCase+"-verify"}});
+  await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+    caseId:nextCase,captureId:nextCase+"-observation",expectedCaseVersion:3n,precondition:{idempotencyKey:nextCase+"-capture"}});
+  const followup=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:nextCase})).body;
+  assert.ok(followup.resources.some(row=>row.resourceType==="crm.customer-data-operations.import-source-row"&&
+    row.resourceId===originalSourceRef&&row.resourceVersion===2n&&row.evidenceClass==="immutable_required_evidence"));
+  assert.ok(followup.resources.some(row=>row.resourceType==="crm.customer-data-operations.subject-export-artifact"&&
+    row.resourceId===boundExport.artifactId&&row.resourceVersion===2n&&row.evidenceClass==="immutable_required_evidence"));
+  assert.ok(followup.resources.some(row=>row.resourceType==="crm.customer-data-operations.subject-export-artifact"&&
+    row.resourceId===headerOnlyArtifact&&row.resourceVersion===2n&&row.evidenceClass==="immutable_required_evidence"));
+  assert.ok(followup.resources.some(row=>row.resourceType==="crm.customer-data-operations.export-row-chunk"&&
+    row.resourceId===ownChunkRef&&row.resourceVersion===2n&&row.evidenceClass==="immutable_required_evidence"));
+
+
+  assert.equal((await fixtureRpc(dispatch,exportMethods.getPartyExportJob,admin,{exportJobId:exportId})).body.exportJob?.privacyStale,true);
+  console.log(JSON.stringify({event:"crm.native-w10c-privacy-shared-artifacts",result:"PASS",old_export_access_withdrawn:true,
+    same_digest_source_denied:true,new_upload_denied:true,pending_upload_fenced:true,actual_other_subject_preserved:true,source_payload_minimized:true,all_verified_aliases_minimized:true,
+    fresh_export_safe:true,original_receipt_replay:true,atomic_rollback:true}));
+  console.log(JSON.stringify({event:"crm.native-w8-privacy-import-minimization",result:"PASS",original_result_preserved:true,atomic_rollback:true,other_subject_unchanged:true,shared_source_exact_row_minimized:true,no_resurrection:true}));
 }

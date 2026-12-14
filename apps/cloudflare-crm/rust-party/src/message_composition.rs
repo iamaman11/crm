@@ -1,4 +1,5 @@
-//! Reusable plain text for human composition. No template execution or send.
+//! Reusable text and literal recipient preview for human composition.
+//! No executable expressions or send.
 use super::{access::Actor, bind, telegram_messages};
 use serde::Deserialize;
 use wasm_bindgen::JsValue;
@@ -303,6 +304,124 @@ impl Template {
         self.version.parse().map_err(|_| Error::Storage)
     }
 }
+/// Read an exact retained edition. No reconstruction of overwritten text.
+pub(super) async fn template_revision(
+    db: &D1Database,
+    tenant: &str,
+    template_id: &str,
+    channel: Channel,
+    version: i64,
+    include_disabled: bool,
+) -> Result<Option<Template>> {
+    id(template_id)?;
+    if version <= 0 {
+        return Err(Error::Invalid);
+    }
+    statement(db,"SELECT v.template_id,v.locale,v.title,v.subject,v.body,v.enabled,CAST(v.version AS TEXT) version FROM crm_message_template_versions v JOIN crm_message_templates t ON t.tenant=v.tenant AND t.template_id=v.template_id WHERE v.tenant=? AND v.template_id=? AND v.channel=? AND v.version=CAST(? AS INTEGER) AND ((v.enabled=1 AND t.enabled=1) OR ?=1)",
+        &[j(tenant),j(template_id),j(channel.name()),number(version),JsValue::from_f64(if include_disabled {1.0} else {0.0})])?
+        .first::<Template>(None).await.map_err(|_|Error::Storage)
+}
+pub(super) async fn get_template_revision(
+    env: &Env,
+    actor: &Actor,
+    template_id: &str,
+    channel: Channel,
+    version: i64,
+    preview: bool,
+) -> Result<Option<Template>> {
+    let db = db(env)?;
+    human(&db, actor).await?;
+    if actor.role == "admin" {
+        human_admin(&db, actor).await?;
+    }
+    template_revision(
+        &db,
+        &actor.tenant,
+        template_id,
+        channel,
+        version,
+        actor.role == "admin" && !preview,
+    )
+    .await
+}
+
+const RECIPIENT_TOKEN: &str = "{{recipient_name|";
+
+// One pass: neither an authored fallback nor the Party name is evaluated.
+fn render_recipient(text: &str, name: Option<&str>) -> (String, bool) {
+    let mut result = String::new();
+    let mut rest = text;
+    let mut used = false;
+    while let Some((before, token)) = rest.split_once(RECIPIENT_TOKEN) {
+        let Some((fallback, after)) = token.split_once("}}") else {
+            break;
+        };
+        result.push_str(before);
+        result.push_str(name.unwrap_or(fallback));
+        used |= name.is_some();
+        rest = after;
+    }
+    result.push_str(rest);
+    (result, used)
+}
+
+pub(super) struct Preview {
+    pub subject: Option<String>,
+    pub body: String,
+    pub recipient_name_used: bool,
+}
+
+pub(super) async fn preview_template(
+    env: &Env,
+    actor: &Actor,
+    channel: Channel,
+    template: &Template,
+    party_id: &str,
+) -> Result<Preview> {
+    let db = db(env)?;
+    human(&db, actor).await?;
+    let name = if party_id.is_empty() {
+        None
+    } else {
+        id(party_id)?;
+        if let Some(party) = super::parties::stored(&db, &actor.tenant, party_id)
+            .await
+            .map_err(|_| Error::Storage)?
+        {
+            if super::parties::privacy_minimized(&db, &actor.tenant, party_id)
+                .await
+                .map_err(|_| Error::Storage)?
+            {
+                None
+            } else {
+                Some(party.display_name().to_owned())
+            }
+        } else {
+            None
+        }
+    };
+    let name = name
+        .as_deref()
+        .filter(|value| !value.trim().is_empty() && !value.chars().any(char::is_control));
+    let (body, body_used) = render_recipient(&template.body, name);
+    let (subject, subject_used) = template.subject.as_deref().map_or((None, false), |text| {
+        let (rendered, used) = render_recipient(text, name);
+        (Some(rendered), used)
+    });
+    if !valid_text(&body, channel.limit(), false)
+        || subject
+            .as_ref()
+            .is_some_and(|s| s.len() > 998 || s.chars().any(char::is_control))
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(Preview {
+        subject,
+        body,
+        recipient_name_used: body_used || subject_used,
+    })
+}
+
 pub(super) struct Page<T> {
     pub items: Vec<T>,
     pub next: String,
@@ -453,6 +572,29 @@ pub(super) async fn get_signature(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recipient_preview_is_literal_and_has_explicit_fallback() {
+        let text = "Hello {{recipient_name|friend}} / {{recipient_name|guest}}";
+        assert_eq!(
+            render_recipient(text, None),
+            ("Hello friend / guest".into(), false)
+        );
+        assert_eq!(
+            render_recipient(text, Some("Ada")),
+            ("Hello Ada / Ada".into(), true)
+        );
+        assert_eq!(
+            render_recipient(
+                "{{recipient_name|friend}}",
+                Some("{{recipient_name|not evaluated}}")
+            ),
+            ("{{recipient_name|not evaluated}}".into(), true)
+        );
+        assert_eq!(
+            render_recipient("x {{unknown}} {{recipient_name|unfinished", None),
+            ("x {{unknown}} {{recipient_name|unfinished".into(), false)
+        );
+    }
     #[test]
     fn canonical_locale_and_text() {
         for value in ["ru", "en-US", "pl-PL", "zh-Hant-TW", "es-419"] {

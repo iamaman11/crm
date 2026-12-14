@@ -28,6 +28,8 @@ mod activity_scheduled;
 #[cfg(feature = "native")]
 mod activity_tasks;
 #[cfg(feature = "native")]
+mod cadence_enrollments;
+#[cfg(feature = "native")]
 mod catalog;
 #[cfg(feature = "native")]
 mod communication_preferences;
@@ -67,7 +69,13 @@ mod identity_resolution;
 #[cfg(feature = "native")]
 mod knowledge;
 #[cfg(feature = "native")]
+mod marketing_campaigns;
+#[cfg(feature = "native")]
+mod marketing_segments;
+#[cfg(feature = "native")]
 mod message_composition;
+#[cfg(feature = "native")]
+mod name_search;
 #[cfg(feature = "native")]
 mod orders;
 #[cfg(feature = "native-ci")]
@@ -79,7 +87,11 @@ mod phone_channels;
 #[cfg(feature = "native")]
 mod projects;
 #[cfg(feature = "native")]
+mod purpose_contact;
+#[cfg(feature = "native")]
 mod sales_activities_link;
+#[cfg(feature = "native")]
+mod sales_cadences;
 #[cfg(feature = "native")]
 mod sales_contract;
 #[cfg(feature = "native")]
@@ -93,6 +105,7 @@ mod sales_performance;
 mod sales_pipelines;
 #[cfg(feature = "native")]
 mod sales_quotes;
+mod sales_report_delivery;
 mod sales_routing;
 #[cfg(feature = "native")]
 mod sales_territories;
@@ -665,9 +678,39 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.communications.v2.PurposeContactService/QueuePurposeContact",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PurposeContactService/CancelPurposeContact",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PurposeContactService/GetPurposeContact",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PurposeContactService/ListPurposeContacts",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.communications.v2.MessageCompositionService/SaveMessageTemplate",
         RpcPolicy {
             permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.MessageCompositionService/GetMessageTemplateVersion",
+        RpcPolicy {
+            permission: RpcPermission::Read,
         },
     ),
     (
@@ -1547,6 +1590,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/ChangeSyncContract",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.customer_data_operations.v2.CustomerDataOperationsService/CommitInboundSyncCheckpoint",
         RpcPolicy {
             permission: RpcPermission::Write,
@@ -1920,6 +1969,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.customer_success.v2.CustomerSuccessService/ListHealthSnapshots",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/GetRetentionPortfolio",
         RpcPolicy {
             permission: RpcPermission::Read,
         },
@@ -2855,6 +2910,48 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.DealService/RevokeSalesReportRecipient",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/ScheduleSalesReportDelivery",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/ListSalesReportDeliveries",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/SaveBusinessReportDefinition",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/GetBusinessReportDefinition",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/ListBusinessReportDefinitions",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/GetBusinessReport",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.sales.v2.DealService/GetSalesPerformanceReport",
         RpcPolicy {
             permission: RpcPermission::Read,
@@ -3053,6 +3150,150 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.MarketingCampaignService/RecordCampaignCost",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/GetCampaignCost",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/ListCampaignCosts",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/GetCampaignHierarchyTotals",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/RecordCampaignEvent",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/GetCampaignEvent",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/GetCampaignCohortSummary",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/GetCampaignDealAttribution",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/RecordCampaignAdObservation",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/ListCampaignAdObservations",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/ListCampaignLineage",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/PublishMarketingCampaign",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/GetMarketingCampaign",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/ListMarketingCampaigns",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingSegmentService/CaptureMarketingSegment",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingSegmentService/GetMarketingSegment",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingSegmentService/ListMarketingSegments",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.CadenceEnrollmentService/EnrollCadence",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.CadenceEnrollmentService/ChangeCadenceEnrollment",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.CadenceEnrollmentService/GetCadenceEnrollment",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.CadenceEnrollmentService/ListCadenceEnrollments",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.SalesCadenceService/PublishCadenceVersion",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.SalesCadenceService/GetCadenceVersion",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.SalesCadenceService/ListCadenceVersions",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.sales.v2.DealService/CreateDeal",
         RpcPolicy {
             permission: RpcPermission::Write,
@@ -3096,6 +3337,18 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.sales.v2.DealService/ListDealEvents",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/AwardReferralCredit",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/GetReferralCredit",
         RpcPolicy {
             permission: RpcPermission::Read,
         },
@@ -3156,6 +3409,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.sales.v2.DealService/GetPartnerPortal",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/GetPartnerPerformance",
         RpcPolicy {
             permission: RpcPermission::Read,
         },
@@ -3500,6 +3759,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         "/crm.orders.v2.OrderService/ListOrders",
         RpcPolicy {
             permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/ExportOrderEconomics",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
         },
     ),
     (
@@ -4162,6 +4427,17 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, ctx: ScheduleContext) {
     #[cfg(feature = "native")]
     let scheduled_at = event.schedule();
     activity_scheduled::scheduled(event, &env, ctx).await;
+    #[cfg(feature = "native")]
+    if scheduled_at.is_finite()
+        && scheduled_at > 0.0
+        && let Some(nanos) = (scheduled_at as i64).checked_mul(1_000_000)
+        && let Ok(db) = env.d1("DB")
+        && sales_report_delivery::dispatch(&db, nanos.max(now_nanos()))
+            .await
+            .is_err()
+    {
+        console_error!("CRM_SALES_REPORT_DELIVERY_DISPATCH_UNCONFIRMED");
+    }
     #[cfg(feature = "native")]
     if scheduled_at.is_finite()
         && scheduled_at > 0.0

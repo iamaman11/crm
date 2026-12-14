@@ -138,6 +138,10 @@ export function PartyScreen({initialPartyId=""}:{initialPartyId?:string}) {
     try {const result=await api.partyRecords.getParty({partyId:id});setSelected(result.party);setEditorOpen(true);mutation.changed();}
     catch(error){await mutation.reportError(error);}
   };
+  const closeEditor=()=>{
+    if(mutation.busy||mutation.pending)return;
+    setEditorOpen(false);setSelected(undefined);mutation.changed();
+  };
   return <>
     <PageHeader title="Люди и организации" description="Исходные участники клиентских отношений." actions={<Button disabled={mutation.busy||mutation.pending} onClick={()=>{setSelected(undefined);setEditorOpen(true);mutation.changed();}}>Создать участника</Button>}/>
     {initialPartyId?<><a href="#parties">К списку участников</a>{" · "}<a href={reviewHref(initialPartyId)}>Повторно проверить качество</a>{" · "}<Button variant="secondary" onClick={()=>openQualityFromParty(initialPartyId)}>Оценить качество данных</Button></>:<>
@@ -155,6 +159,7 @@ export function PartyScreen({initialPartyId=""}:{initialPartyId?:string}) {
     <div>{(initialPartyId?(focused.data?[focused.data]:[]):query.data?.parties??[]).map(p=><Card key={p.partyId} title={p.displayName}>
       <p>{p.kind===PartyKind.PERSON?"Человек":p.kind===PartyKind.ORGANIZATION?"Организация":"Неизвестный тип"} · версия {p.version.toString()}</p>
       <p><small>ID: {p.partyId}</small></p>
+      {!initialPartyId&&!query.busy&&!query.error&&!query.stale&&<><a href={partyHref(p.partyId)}>Открыть карточку участника</a>{" · "}</>}
       <Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>void edit(p.partyId)}>Редактировать</Button>{" "}
       <Button variant="secondary" onClick={()=>openAccountFromParty(p.partyId)}>Создать клиента</Button>{" "}
       <a href={serviceHref({partyId:p.partyId})}>Обращения</a>{" · "}
@@ -165,7 +170,7 @@ export function PartyScreen({initialPartyId=""}:{initialPartyId?:string}) {
     {initialPartyId&&!focused.busy&&!focused.error&&!focused.data&&<p>Участник не найден.</p>}
     {!initialPartyId&&<Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy}
       onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/> }
-    <RecordPanel open={editorOpen} title={selected?"Изменить участника":"Новый участник"} onClose={()=>{if(mutation.busy||mutation.pending)return;setEditorOpen(false);setSelected(undefined);}}>
+    <RecordPanel open={editorOpen} title={selected?"Изменить участника":"Новый участник"} onClose={closeEditor}>
       <form key={selected?selected.partyId+selected.version: draftId} onChange={mutation.changed} onSubmit={event=>{
         event.preventDefault();const data=new FormData(event.currentTarget);
         void mutation.runIntent(()=>selected?prepareMutation(api.partyRecords.updateParty,{
@@ -182,7 +187,7 @@ export function PartyScreen({initialPartyId=""}:{initialPartyId?:string}) {
           {!selected&&<SelectField label="Тип" name="kind" defaultValue="2"><option value={PartyKind.PERSON}>Человек</option><option value={PartyKind.ORGANIZATION}>Организация</option></SelectField>}
         </FormGrid>
         <Button type="submit" disabled={mutation.busy||mutation.pending}>Сохранить участника</Button>{" "}
-        {selected&&<Button type="button" variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>{setEditorOpen(false);setSelected(undefined);mutation.changed();}}>Отмена</Button>}
+        <Button type="button" variant="secondary" disabled={mutation.busy||mutation.pending} onClick={closeEditor}>Отмена</Button>
       </form>
       <MutationNotice state={mutation}/>
     </RecordPanel>

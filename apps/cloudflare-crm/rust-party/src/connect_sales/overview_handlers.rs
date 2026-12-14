@@ -118,7 +118,7 @@ impl Customer360V2Service {
                 || key.len() != 20
                 || !key.bytes().all(|byte| byte.is_ascii_digit())
                 || key.parse::<i64>().ok().filter(|value| *value > 0).is_none()
-                || !matches!(source.as_str(), "interaction" | "deal" | "case")
+                || !matches!(source.as_str(), "interaction" | "deal" | "case" | "project")
                 || version <= 0
                 || resource.contains('/')
                 || resource.trim() != resource
@@ -153,6 +153,7 @@ impl Customer360V2Service {
                     "interaction" => Source::ACCOUNT_TIMELINE_SOURCE_INTERACTION,
                     "deal" => Source::ACCOUNT_TIMELINE_SOURCE_DEAL,
                     "case" => Source::ACCOUNT_TIMELINE_SOURCE_CASE,
+                    "project" => Source::ACCOUNT_TIMELINE_SOURCE_PROJECT,
                     _ => return Err(ConnectError::internal("CUSTOMER_TIMELINE_SOURCE_INVALID")),
                 };
                 let at = row

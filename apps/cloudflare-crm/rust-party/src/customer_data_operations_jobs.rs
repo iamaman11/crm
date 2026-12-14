@@ -12,6 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
 
+#[path = "customer_data_source_privacy.rs"]
+mod source_privacy;
+
 const MAX_SOURCE_BYTES: usize = 262_144;
 const MAX_SOURCE_CHUNK_BYTES: usize = 16_384;
 const MAX_SOURCE_CHUNKS: u32 = 16;
@@ -202,11 +205,13 @@ async fn source_bytes(
         }
         bytes.extend_from_slice(&decoded);
     }
+    let disposed = source_privacy::current_digest(db, tenant, &artifact).await?;
+    let expected = disposed.as_deref().unwrap_or(&artifact.expected_sha256_hex);
     if bytes.len() != artifact.received_size_bytes as usize
         || bytes.len() > MAX_SOURCE_BYTES
-        || (artifact.finalized
+        || ((artifact.finalized || disposed.is_some())
             && (bytes.len() as u64 != artifact.expected_size_bytes
-                || hex(Sha256::digest(&bytes)) != artifact.expected_sha256_hex))
+                || hex(Sha256::digest(&bytes)) != expected))
     {
         return Err(worker::Error::RustError(
             "CUSTOMER_DATA_SOURCE_ARTIFACT_INTEGRITY_FAILED".into(),
@@ -305,6 +310,9 @@ pub(super) async fn create_source_artifact(
         };
         return Ok(Ok((artifact, true, old.original_request_id)));
     }
+    if source_content_privacy_stale(db, &actor.tenant, expected_size, expected_sha256).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+    }
     let id = format!(
         "cdo-source-{}",
         digest(&format!(
@@ -357,6 +365,9 @@ pub(super) async fn create_source_artifact(
                     )
                 })?;
             return Ok(Ok((artifact, true, old.original_request_id)));
+        }
+        if source_content_privacy_stale(db, &actor.tenant, expected_size, expected_sha256).await? {
+            return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
         }
         return Err(worker::Error::RustError(
             "CUSTOMER_DATA_SOURCE_ARTIFACT_CREATE_UNCONFIRMED".into(),
@@ -412,6 +423,9 @@ pub(super) async fn append_source_chunk(
     let Some(artifact) = source_artifact(db, &actor.tenant, artifact_id).await? else {
         return Ok(Err(missing("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND")));
     };
+    if source_privacy_stale(db, &actor.tenant, artifact_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+    }
     if artifact.finalized {
         return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_ARTIFACT_FINALIZED")));
     }
@@ -497,6 +511,9 @@ pub(super) async fn append_source_chunk(
                 })?;
             return Ok(Ok((artifact, true, old.original_request_id)));
         }
+        if source_privacy_stale(db, &actor.tenant, artifact_id).await? {
+            return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+        }
         return Err(worker::Error::RustError(
             "CUSTOMER_DATA_SOURCE_CHUNK_APPEND_UNCONFIRMED".into(),
         ));
@@ -567,6 +584,9 @@ pub(super) async fn finalize_source_artifact(
     let Some(artifact) = source_artifact(db, &actor.tenant, artifact_id).await? else {
         return Ok(Err(missing("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND")));
     };
+    if source_privacy_stale(db, &actor.tenant, artifact_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+    }
     if artifact.received_size_bytes != artifact.expected_size_bytes
         || artifact.next_chunk_index <= 1
     {
@@ -620,6 +640,9 @@ pub(super) async fn finalize_source_artifact(
                 })?;
             return Ok(Ok((artifact, true, old.original_request_id)));
         }
+        if source_privacy_stale(db, &actor.tenant, artifact_id).await? {
+            return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+        }
         return Err(worker::Error::RustError(
             "CUSTOMER_DATA_SOURCE_FINALIZE_UNCONFIRMED".into(),
         ));
@@ -631,6 +654,40 @@ pub(super) async fn finalize_source_artifact(
         })?;
     Ok(Ok((refreshed, false, request_id.to_owned())))
 }
+async fn source_content_privacy_stale(
+    db: &D1Database,
+    tenant: &str,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT 1 AS present FROM crm_customer_data_privacy_stale_source_artifacts v
+         JOIN crm_customer_data_source_artifacts a ON a.tenant=v.tenant AND a.id=v.artifact_id
+         WHERE a.tenant=? AND a.expected_sha256=? AND a.expected_size_bytes=? LIMIT 1",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(expected_sha256),
+            JsValue::from_f64(expected_size as f64),
+        ],
+    )?
+    .first::<ExistingRow>(None)
+    .await?
+    .is_some())
+}
+
+async fn source_privacy_stale(db: &D1Database, tenant: &str, artifact_id: &str) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT 1 AS present FROM crm_customer_data_privacy_stale_source_artifacts
+         WHERE tenant=? AND artifact_id=? LIMIT 1",
+        &[JsValue::from_str(tenant), JsValue::from_str(artifact_id)],
+    )?
+    .first::<ExistingRow>(None)
+    .await?
+    .is_some())
+}
+
 pub(super) struct SourceBatchInfo {
     pub parsed_rows: u32,
     pub next_row_position: u32,
@@ -654,6 +711,9 @@ pub(super) async fn validate_source_batch(
         return Ok(Err(precondition(
             "CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FINALIZED",
         )));
+    }
+    if source_privacy_stale(db, tenant, artifact_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
     }
     let bytes = source_bytes(db, tenant, artifact_id, true).await?;
     let profile = ImportParserProfile::csv_v1(b',', b'"').map_err(sdk_error)?;
@@ -748,6 +808,9 @@ pub(super) async fn create_import_job(
     }
     if !parties::import_source_exists(db, &actor.tenant, source_id).await? {
         return Ok(Err(missing("IMPORT_SOURCE_NOT_FOUND")));
+    }
+    if source_privacy_stale(db, &actor.tenant, artifact_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
     }
     let bytes = source_bytes(db, &actor.tenant, artifact_id, true).await?;
     let parsed = match parse_import_source(&bytes, &parser_profile) {
@@ -1026,6 +1089,9 @@ pub(super) async fn validate_import_rows(
     let Some(record) = import_job_record(db, &actor.tenant, job_id).await? else {
         return Ok(Err(missing("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND")));
     };
+    if source_privacy_stale(db, &actor.tenant, &record.artifact_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+    }
     let mut job = decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
     if job.version() != expected_version {
         return Ok(Err(conflict("CUSTOMER_DATA_IMPORT_JOB_VERSION_CONFLICT")));
@@ -1411,6 +1477,9 @@ pub(super) async fn finalize_import_validation(
     let Some(record) = import_job_record(db, &actor.tenant, job_id).await? else {
         return Ok(Err(missing("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND")));
     };
+    if source_privacy_stale(db, &actor.tenant, &record.artifact_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+    }
     let mut job = decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
     if job.version() != expected_version {
         return Ok(Err(conflict("CUSTOMER_DATA_IMPORT_JOB_VERSION_CONFLICT")));
@@ -1508,6 +1577,9 @@ pub(super) async fn start_import_execution(
     let Some(record) = import_job_record(db, &actor.tenant, job_id).await? else {
         return Ok(Err(missing("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND")));
     };
+    if source_privacy_stale(db, &actor.tenant, &record.artifact_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+    }
     let mut job = decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
     if job.version() != expected_version {
         return Ok(Err(conflict("CUSTOMER_DATA_IMPORT_JOB_VERSION_CONFLICT")));
@@ -2625,6 +2697,22 @@ async fn ordinary_export_restricted(db: &D1Database, tenant: &str, job_id: &str)
     .is_some())
 }
 
+pub(super) async fn export_privacy_stale(
+    db: &D1Database,
+    tenant: &str,
+    job_id: &str,
+) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT 1 AS present FROM crm_customer_data_stale_privacy_export_jobs
+         WHERE tenant=? AND job_id=? LIMIT 1",
+        &[JsValue::from_str(tenant), JsValue::from_str(job_id)],
+    )?
+    .first::<ExistingRow>(None)
+    .await?
+    .is_some())
+}
+
 pub(super) async fn start_export_execution(
     db: &D1Database,
     actor: &access::Actor,
@@ -2685,6 +2773,9 @@ pub(super) async fn start_export_execution(
             Err(failure) => return Ok(Err(failure)),
         }
     }
+    if export_privacy_stale(db, &actor.tenant, job_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_EXPORT_PRIVACY_STALE")));
+    }
     if ordinary_export_restricted(db, &actor.tenant, job_id).await? {
         return Ok(Err(precondition("PRIVACY_PROCESSING_RESTRICTED")));
     }
@@ -2743,7 +2834,7 @@ pub(super) async fn start_export_execution(
                 "",
                 maximum_resources + 1,
                 kind_filter,
-                "",
+                super::name_search::NameSearch::default(),
             )
             .await?
             .0
@@ -3229,6 +3320,8 @@ pub(super) async fn get_export_artifact_chunk(
        WHERE k.tenant=? AND k.job_id=? AND k.chunk_index=? AND j.status='completed'
        AND NOT EXISTS(SELECT 1 FROM crm_customer_data_restricted_export_jobs r
         WHERE r.tenant=j.tenant AND r.job_id=j.id)
+       AND NOT EXISTS(SELECT 1 FROM crm_customer_data_stale_privacy_export_jobs v
+        WHERE v.tenant=j.tenant AND v.job_id=j.id)
        AND (json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL OR EXISTS(
          SELECT 1 FROM crm_privacy_case_records c
          WHERE c.tenant=j.tenant
@@ -3388,6 +3481,47 @@ struct PrivacyExportExecutionRow {
     chunk_sha256: Option<String>,
     chunk_hex: Option<String>,
     size_bytes: Option<i64>,
+    disposed_state: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ExportRowDisposition {
+    job_id: String,
+    manifest_position: u32,
+    stage_id: String,
+    chunk_id: String,
+    chunk_index: u32,
+    chunk_sha256: String,
+    size_bytes: u64,
+}
+
+#[derive(Deserialize)]
+struct HeaderOnlyExportDisposition {
+    job_id: String,
+    manifest_position: u32,
+    chunk_index: u32,
+    outcome_id: String,
+    artifact_id: String,
+    artifact_sha256: String,
+    artifact_size: u64,
+    header_sha256: String,
+    header_size: u64,
+}
+
+fn export_row_chunk_id(tenant: &str, item: &PartyExportSelectionItem, index: u32) -> String {
+    format!(
+        "export-row-chunk-{}",
+        digest(
+            &json!([
+                "customer-data-export-row-chunk/v1",
+                tenant,
+                item.job_id().as_str(),
+                item.manifest_position(),
+                index,
+            ])
+            .to_string()
+        )
+    )
 }
 
 /// Exact per-subject export evidence. Mixed jobs and entire mixed artifacts
@@ -3404,7 +3538,11 @@ fn privacy_export_execution_inventory(
     let invalid =
         || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_EXPORT_EVIDENCE_INVALID".into());
     let Some(outcome_state) = row.outcome_state else {
-        if row.stage_state.is_some() || row.stage_sha256.is_some() || row.chunk_index.is_some() {
+        if row.stage_state.is_some()
+            || row.stage_sha256.is_some()
+            || row.chunk_index.is_some()
+            || row.disposed_state.is_some()
+        {
             return Err(invalid());
         }
         return Ok(Vec::new());
@@ -3415,11 +3553,11 @@ fn privacy_export_execution_inventory(
     {
         return Err(invalid());
     }
-    let reference = |kind, id: &str, evidence, retention| {
+    let reference = |kind, id: &str, version, evidence, retention| {
         ScopeResource::new(
             kind,
             RecordId::try_new(id).map_err(|_| invalid())?,
-            1,
+            version,
             DataClass::Personal,
             evidence,
             RetentionPolicyId::try_new(retention).map_err(|_| invalid())?,
@@ -3429,6 +3567,7 @@ fn privacy_export_execution_inventory(
     let mut resources = vec![reference(
         "crm.customer-data-operations.export-execution-outcome",
         outcome.outcome_id().as_str(),
+        1,
         EvidenceClass::ImmutableRequiredEvidence,
         EXPORT_EXECUTION_OUTCOME_STATE_RETENTION_POLICY_ID,
     )?];
@@ -3438,6 +3577,46 @@ fn privacy_export_execution_inventory(
             chunk_sha256,
             chunk_size_bytes,
         } => {
+            if let Some(disposed) = row.disposed_state.as_deref() {
+                let proof: ExportRowDisposition =
+                    serde_json::from_str(disposed).map_err(|_| invalid())?;
+                let expected_stage = PartyExportExecutionStageId::for_job_position(
+                    item.job_id(),
+                    item.manifest_position(),
+                )
+                .map_err(sdk_error)?;
+                if proof.job_id != item.job_id().as_str()
+                    || proof.manifest_position != item.manifest_position()
+                    || proof.stage_id != expected_stage.as_str()
+                    || proof.chunk_id != export_row_chunk_id(tenant, item, *artifact_chunk_index)
+                    || proof.chunk_index != *artifact_chunk_index
+                    || proof.chunk_sha256 != *chunk_sha256
+                    || proof.size_bytes != *chunk_size_bytes
+                    || row.stage_state.is_some()
+                    || row.stage_sha256.is_some()
+                    || row.chunk_index.is_some()
+                    || row.chunk_sha256.is_some()
+                    || row.chunk_hex.is_some()
+                    || row.size_bytes.is_some()
+                {
+                    return Err(invalid());
+                }
+                resources.push(reference(
+                    "crm.customer-data-operations.export-execution-stage",
+                    &proof.stage_id,
+                    2,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    EXPORT_EXECUTION_STAGE_STATE_RETENTION_POLICY_ID,
+                )?);
+                resources.push(reference(
+                    "crm.customer-data-operations.export-row-chunk",
+                    &proof.chunk_id,
+                    2,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    EXPORT_EXECUTION_STAGE_STATE_RETENTION_POLICY_ID,
+                )?);
+                return Ok(resources);
+            }
             let stage = decode_export_execution_stage_state(
                 row.stage_state.as_deref().ok_or_else(invalid)?.as_bytes(),
             )
@@ -3468,35 +3647,45 @@ fn privacy_export_execution_inventory(
             resources.push(reference(
                 "crm.customer-data-operations.export-execution-stage",
                 stage.stage_id().as_str(),
+                1,
                 EvidenceClass::RetainMinimizedEvidence,
                 EXPORT_EXECUTION_STAGE_STATE_RETENTION_POLICY_ID,
             )?);
             // The opaque chunk reference is tied to the exact original
             // outcome, not a content hash that may leak personal data.
-            let opaque = format!(
-                "export-row-chunk-{}",
-                digest(
-                    &json!([
-                        "customer-data-export-row-chunk/v1",
-                        tenant,
-                        item.job_id().as_str(),
-                        item.manifest_position(),
-                        artifact_chunk_index,
-                    ])
-                    .to_string()
-                )
-            );
+            let opaque = export_row_chunk_id(tenant, item, *artifact_chunk_index);
             resources.push(reference(
                 "crm.customer-data-operations.export-row-chunk",
                 &opaque,
+                1,
                 EvidenceClass::DestroyableSubjectData,
                 EXPORT_EXECUTION_STAGE_STATE_RETENTION_POLICY_ID,
             )?);
         }
         PartyExportExecutionOutcomeKind::Excluded(_) => {
-            if row.stage_state.is_some() || row.stage_sha256.is_some() || row.chunk_index.is_some()
+            if row.stage_state.is_some()
+                || row.stage_sha256.is_some()
+                || row.chunk_index.is_some()
+                || row.chunk_sha256.is_some()
+                || row.chunk_hex.is_some()
+                || row.size_bytes.is_some()
             {
                 return Err(invalid());
+            }
+            if let Some(disposed) = row.disposed_state.as_deref() {
+                let proof: HeaderOnlyExportDisposition =
+                    serde_json::from_str(disposed).map_err(|_| invalid())?;
+                if proof.job_id != item.job_id().as_str()
+                    || proof.manifest_position != item.manifest_position()
+                    || proof.chunk_index != 0
+                    || proof.outcome_id != outcome.outcome_id().as_str()
+                    || proof.artifact_id.is_empty()
+                    || proof.artifact_sha256 != proof.header_sha256
+                    || proof.artifact_size != proof.header_size
+                    || proof.header_size == 0
+                {
+                    return Err(invalid());
+                }
             }
         }
     }
@@ -3720,16 +3909,18 @@ async fn privacy_source_row_inventory(
     let invalid =
         || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_SOURCE_EVIDENCE_INVALID".into());
     let mut pages = 0u32;
-    let mut unresolved_source_data = before.unbound > 0;
+    let mut unresolved_source_data = false;
     let mut observed_jobs = 0u64;
     let mut observed_versions = 0u64;
     let retention =
         RetentionPolicyId::try_new(IMPORT_ROW_STATE_RETENTION_POLICY_ID).map_err(|_| invalid())?;
     let mut resources = Vec::new();
     let mut evidence = Sha256::new();
-    evidence.update(b"customer-data-privacy-source-rows/v3");
+    evidence.update(b"customer-data-privacy-source-rows/v5");
     let mut subject_jobs = BTreeMap::new();
     let mut subject_artifacts = BTreeSet::new();
+    let mut known_content = BTreeSet::new();
+    let mut subject_content = BTreeSet::new();
     let mut after_job = String::new();
     loop {
         let jobs = bind(
@@ -3762,20 +3953,56 @@ async fn privacy_source_row_inventory(
             observed_jobs = observed_jobs.checked_add(1).ok_or_else(invalid)?;
             observed_versions = observed_versions.checked_add(version).ok_or_else(invalid)?;
             let bytes = source_bytes(db, tenant, &row.artifact_id, true).await?;
-            if hex(Sha256::digest(&bytes)) != job.source().content_sha256() {
+            let artifact = source_artifact(db, tenant, &row.artifact_id)
+                .await?
+                .ok_or_else(invalid)?;
+            if artifact.expected_sha256_hex != job.source().content_sha256()
+                || artifact.expected_size_bytes != bytes.len() as u64
+            {
                 return Err(invalid());
             }
+            let content = (job.source().content_sha256().to_owned(), bytes.len() as u64);
+            known_content.insert(content.clone());
             let parsed =
                 parse_import_source(&bytes, job.source().parser_profile()).map_err(sdk_error)?;
             if parsed.row_count() != job.source().row_count() {
                 return Err(invalid());
             }
             let before_rows = resources.len();
+            let disposed = source_privacy::disposed_rows(db, tenant, &job).await?;
             // The mapping is pinned to the original immutable bytes. Every
             // row is either exactly attributed or explicitly unresolved.
             let mut candidates = Vec::new();
             let mut digests = BTreeSet::new();
             for source_row in parsed.rows() {
+                if let Some(owner) = disposed.get(&source_row.row_position) {
+                    if source_row
+                        .columns
+                        .values()
+                        .any(|value| !value.trim().is_empty())
+                    {
+                        return Err(invalid());
+                    }
+                    if owner == party_id {
+                        resources.push(
+                            ScopeResource::new(
+                                "crm.customer-data-operations.import-source-row",
+                                RecordId::try_new(source_privacy::row_id(
+                                    tenant,
+                                    &row.id,
+                                    source_row.row_position,
+                                ))
+                                .map_err(|_| invalid())?,
+                                2,
+                                DataClass::Personal,
+                                EvidenceClass::ImmutableRequiredEvidence,
+                                retention.clone(),
+                            )
+                            .map_err(|_| invalid())?,
+                        );
+                    }
+                    continue;
+                }
                 let external = job
                     .mapping()
                     .source_external_id_column()
@@ -3802,18 +4029,7 @@ async fn privacy_source_row_inventory(
                     Some(owner) if owner != party_id => continue,
                     Some(_) => {}
                 }
-                let opaque = format!(
-                    "import-source-row-{}",
-                    digest(
-                        &json!([
-                            "customer-data-import-source-row/v1",
-                            tenant,
-                            job.job_id().as_str(),
-                            position,
-                        ])
-                        .to_string()
-                    )
-                );
+                let opaque = source_privacy::row_id(tenant, &row.id, position);
                 resources.push(
                     ScopeResource::new(
                         "crm.customer-data-operations.import-source-row",
@@ -3831,6 +4047,7 @@ async fn privacy_source_row_inventory(
                     return Err(invalid());
                 }
                 subject_artifacts.insert(row.artifact_id.clone());
+                subject_content.insert(content);
                 evidence.update(
                     serde_json::to_vec(&(
                         &row.source_id,
@@ -3849,6 +4066,77 @@ async fn privacy_source_row_inventory(
         }
     }
     if observed_jobs != before.jobs || observed_versions != before.job_versions {
+        return Err(worker::Error::RustError(
+            "CUSTOMER_DATA_PRIVACY_SOURCE_INVENTORY_CHANGED".into(),
+        ));
+    }
+    // An unbound upload is not automatically an unknown source: every
+    // complete, byte-verified alias of an already observed original content
+    // has exactly the same row attribution under the bound job mappings.
+    // Incomplete or unknown content stays unresolved; the declared SHA alone
+    // is never authority to classify its bytes.
+    let mut observed_unbound = 0u64;
+    let mut after_artifact = String::new();
+    if before.unbound > 0 {
+        loop {
+            let aliases = bind(
+                db,
+                "SELECT a.id,a.expected_size_bytes,a.expected_sha256,a.received_size_bytes,a.next_chunk_index,a.finalized
+                 FROM crm_customer_data_source_artifacts a
+                 WHERE a.tenant=? AND a.id>? AND NOT EXISTS(
+                  SELECT 1 FROM crm_customer_data_import_jobs j WHERE j.tenant=a.tenant AND j.artifact_id=a.id)
+                 ORDER BY a.id LIMIT 100",
+                &[JsValue::from_str(tenant), JsValue::from_str(&after_artifact)],
+            )?
+            .all()
+            .await?
+            .results::<SourceArtifactRow>()?;
+            pages = pages.checked_add(1).ok_or_else(invalid)?;
+            let terminal = aliases.len() < 100;
+            for row in aliases {
+                let alias = artifact_snapshot(row)?;
+                if alias.id <= after_artifact {
+                    return Err(invalid());
+                }
+                after_artifact = alias.id.clone();
+                observed_unbound = observed_unbound.checked_add(1).ok_or_else(invalid)?;
+                let content = (alias.expected_sha256_hex.clone(), alias.expected_size_bytes);
+                if alias.received_size_bytes != alias.expected_size_bytes
+                    || alias.next_chunk_index <= 1
+                    || !known_content.contains(&content)
+                {
+                    unresolved_source_data = true;
+                    continue;
+                }
+                let bytes = source_bytes(db, tenant, &alias.id, false).await?;
+                let current = source_privacy::current_digest(db, tenant, &alias).await?;
+                if bytes.len() as u64 != alias.expected_size_bytes
+                    || hex(Sha256::digest(&bytes))
+                        != current.as_deref().unwrap_or(&alias.expected_sha256_hex)
+                {
+                    unresolved_source_data = true;
+                    continue;
+                }
+                if subject_content.contains(&content) {
+                    subject_artifacts.insert(alias.id.clone());
+                    evidence.update(
+                        serde_json::to_vec(&(
+                            "verified-content-alias/v1",
+                            &alias.id,
+                            &content,
+                            alias.finalized,
+                            alias.next_chunk_index,
+                        ))
+                        .map_err(|_| invalid())?,
+                    );
+                }
+            }
+            if terminal {
+                break;
+            }
+        }
+    }
+    if observed_unbound != before.unbound {
         return Err(worker::Error::RustError(
             "CUSTOMER_DATA_PRIVACY_SOURCE_INVENTORY_CHANGED".into(),
         ));
@@ -3875,6 +4163,7 @@ struct PrivacyDataCensus {
     artifacts: u64,
     finalized_artifacts: u64,
     artifact_chunks: u64,
+    source_dispositions: u64,
     bindings: u64,
     binding_versions: u64,
     import_rows: u64,
@@ -3885,6 +4174,7 @@ struct PrivacyDataCensus {
     stages: u64,
     outcomes: u64,
     export_chunks: u64,
+    export_row_dispositions: u64,
     receipts: u64,
     inbound: u64,
     outbound: u64,
@@ -3905,6 +4195,7 @@ async fn privacy_data_census(db: &D1Database, tenant: &str) -> Result<PrivacyDat
          (SELECT COUNT(*) FROM crm_customer_data_source_artifacts WHERE tenant=?1) AS artifacts,
          (SELECT COUNT(*) FROM crm_customer_data_source_artifacts WHERE tenant=?1 AND finalized=1) AS finalized_artifacts,
          (SELECT COUNT(*) FROM crm_customer_data_source_chunks WHERE tenant=?1) AS artifact_chunks,
+         (SELECT COUNT(*) FROM crm_privacy_source_dispositions WHERE tenant=?1) AS source_dispositions,
          (SELECT COUNT(*) FROM crm_party_source_identities WHERE tenant=?1) AS bindings,
          (SELECT COALESCE(SUM(party_version),0) FROM crm_party_source_identities WHERE tenant=?1) AS binding_versions,
          (SELECT COUNT(*) FROM crm_customer_data_import_rows WHERE tenant=?1) AS import_rows,
@@ -3915,6 +4206,7 @@ async fn privacy_data_census(db: &D1Database, tenant: &str) -> Result<PrivacyDat
          (SELECT COUNT(*) FROM crm_customer_data_export_stages WHERE tenant=?1) AS stages,
          (SELECT COUNT(*) FROM crm_customer_data_export_outcomes WHERE tenant=?1) AS outcomes,
          (SELECT COUNT(*) FROM crm_customer_data_export_chunks WHERE tenant=?1) AS export_chunks,
+         (SELECT COUNT(*) FROM crm_privacy_export_row_dispositions WHERE tenant=?1) AS export_row_dispositions,
          (SELECT COUNT(*) FROM crm_customer_data_operation_receipts WHERE tenant=?1) AS receipts,
          (SELECT COUNT(*) FROM crm_customer_data_sync_inbound WHERE tenant=?1) AS inbound,
          (SELECT COUNT(*) FROM crm_customer_data_sync_outbound WHERE tenant=?1) AS outbound,
@@ -4028,6 +4320,343 @@ pub(super) async fn prepare_privacy_import_minimization(
         "attempt_state": attempt_state,
         "outcome_state": outcome_state
     })))
+}
+
+/// Prepare completed export rows with both approved owner actions, and
+/// require separate artifact approval for subject-bound exports. The completion transaction verifies the exact live row again and
+/// destroys the two payload copies together; the original outcome stays intact.
+pub(super) async fn prepare_privacy_export_row_dispositions(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    retention: &crm_customer_privacy::PrivacyRetentionDecisionSet,
+    at: i64,
+) -> Result<(Vec<serde_json::Value>, BTreeSet<u32>)> {
+    use crm_customer_privacy::{
+        PlannedPrivacyAction, PrivacyOwnerActionAttempt, PrivacyOwnerActionOutcome,
+        PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    let invalid =
+        || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_EXPORT_EVIDENCE_INVALID".into());
+    let mut states = Vec::new();
+    let mut settled = BTreeSet::new();
+    let mut after = String::new();
+    loop {
+        let rows = bind(
+            db,
+            "SELECT s.job_id,s.manifest_position,s.party_resource_version,s.state,
+              o.state AS outcome_state,e.state AS stage_state,e.row_sha256 AS stage_sha256,
+              c.chunk_index,c.chunk_sha256,c.chunk_hex,c.size_bytes,NULL AS disposed_state
+             FROM crm_customer_data_export_selection s
+             JOIN crm_customer_data_export_jobs j ON j.tenant=s.tenant AND j.id=s.job_id
+             JOIN crm_customer_data_export_outcomes o ON o.tenant=s.tenant AND o.job_id=s.job_id AND o.manifest_position=s.manifest_position
+             JOIN crm_customer_data_export_stages e ON e.tenant=s.tenant AND e.job_id=s.job_id AND e.manifest_position=s.manifest_position
+             JOIN crm_customer_data_export_chunks c ON c.tenant=o.tenant AND c.job_id=o.job_id
+              AND c.chunk_index=json_extract(o.state,'$.artifact_chunk_index')
+             WHERE s.tenant=? AND s.party_id=? AND s.job_id>? AND j.status='completed'
+              AND (json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL
+               OR json_extract(j.state,'$.specification.scope.privacy_subject.party_id')=s.party_id)
+             ORDER BY s.job_id LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<PrivacySelectionRow>()?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let item =
+                decode_export_selection_item_state(row.state.as_bytes()).map_err(sdk_error)?;
+            if item.job_id().as_str() != row.job_id
+                || item.party_id().as_str() != party_id
+                || item.manifest_position() != row.manifest_position
+                || item.party_resource_version() != row.party_resource_version
+                || row.job_id <= after
+            {
+                return Err(invalid());
+            }
+            after = row.job_id.clone();
+            let index = row.execution.chunk_index.ok_or_else(invalid)?;
+            let chunk_id = export_row_chunk_id(tenant, &item, index);
+            let stage_id = PartyExportExecutionStageId::for_job_position(
+                item.job_id(),
+                item.manifest_position(),
+            )
+            .map_err(sdk_error)?;
+            let find = |kind: &str, id: &str, action| {
+                retention.items().iter().find(|entry| {
+                    entry.owner_module_id().as_str() == MODULE_ID
+                        && entry.resource_type() == kind
+                        && entry.resource_id().as_str() == id
+                        && entry.resource_version() == 1
+                        && entry.final_action() == action
+                        && entry.legal_hold().is_none()
+                })
+            };
+            let Some(stage) = find(
+                "crm.customer-data-operations.export-execution-stage",
+                stage_id.as_str(),
+                PlannedPrivacyAction::Anonymize,
+            ) else {
+                continue;
+            };
+            let Some(chunk) = find(
+                "crm.customer-data-operations.export-row-chunk",
+                &chunk_id,
+                PlannedPrivacyAction::Delete,
+            ) else {
+                continue;
+            };
+            let chunk_sha256 = row.execution.chunk_sha256.clone().ok_or_else(invalid)?;
+            let size_bytes = row.execution.size_bytes.ok_or_else(invalid)?;
+            // Decode and compare the actual original bytes, not just IDs.
+            privacy_export_execution_inventory(tenant, &item, row.execution)?;
+            let job = read_export_job(db, tenant, &row.job_id)
+                .await?
+                .ok_or_else(invalid)?;
+            let mut entries = vec![stage, chunk];
+            let mut artifact_id = None;
+            let mut artifact_sha256 = None;
+            let mut artifact_size = None;
+            let mut header_sha256 = None;
+            let mut header_size = None;
+            if let Some(subject) = job.specification().scope().privacy_subject() {
+                if subject.party_id().as_str() != party_id || index != 1 {
+                    return Err(invalid());
+                }
+                let artifact = job.artifact().ok_or_else(invalid)?;
+                let Some(artifact_action) = find(
+                    "crm.customer-data-operations.subject-export-artifact",
+                    artifact.artifact_id().as_str(),
+                    PlannedPrivacyAction::Delete,
+                ) else {
+                    continue;
+                };
+                let items = export_selection_items(db, tenant, &row.job_id).await?;
+                let chunks = export_chunks(db, tenant, &row.job_id).await?;
+                if items.len() != 1
+                    || items[0] != item
+                    || chunks.len() != 2
+                    || chunks[0].chunk_index != 0
+                    || chunks[1].chunk_index != i64::from(index)
+                {
+                    return Err(invalid());
+                }
+                let header = unhex(&chunks[0].chunk_hex)?;
+                let payload = unhex(&chunks[1].chunk_hex)?;
+                if header != export_header(&job)?
+                    || hex(Sha256::digest(&header)) != chunks[0].chunk_sha256
+                    || header.len() != chunks[0].size_bytes as usize
+                    || hex(Sha256::digest(&payload)) != chunk_sha256
+                    || payload.len() != size_bytes as usize
+                {
+                    return Err(invalid());
+                }
+                let mut bytes = header;
+                bytes.extend_from_slice(&payload);
+                if bytes.len() as u64 != artifact.size_bytes()
+                    || hex(Sha256::digest(&bytes)) != artifact.content_sha256()
+                {
+                    return Err(invalid());
+                }
+                artifact_id = Some(artifact.artifact_id().as_str().to_owned());
+                artifact_sha256 = Some(artifact.content_sha256().to_owned());
+                artifact_size = Some(artifact.size_bytes());
+                header_sha256 = Some(chunks[0].chunk_sha256.clone());
+                header_size = Some(chunks[0].size_bytes);
+                entries.push(artifact_action);
+            }
+            let mut effects = Vec::new();
+            for entry in entries {
+                let attempt = PrivacyOwnerActionAttempt::build(
+                    retention.tenant_id().clone(),
+                    retention.privacy_case_id().clone(),
+                    retention.action_plan_id().clone(),
+                    *retention.action_plan_digest(),
+                    retention.decision_id().clone(),
+                    *retention.digest(),
+                    entry,
+                    1,
+                    retention.evaluated_at_unix_nanos(),
+                )
+                .map_err(sdk_error)?;
+                let outcome = PrivacyOwnerActionOutcome::record(
+                    &attempt,
+                    PrivacyOwnerOutcomeStatus::Succeeded,
+                    None,
+                    at,
+                )
+                .map_err(sdk_error)?;
+                effects.push(json!({
+                    "attempt_state": String::from_utf8(encode_owner_action_attempt_state(&attempt).map_err(sdk_error)?).map_err(|_| invalid())?,
+                    "outcome_state": String::from_utf8(encode_owner_action_outcome_state(&outcome).map_err(sdk_error)?).map_err(|_| invalid())?,
+                }));
+                if !settled.insert(entry.sequence()) {
+                    return Err(invalid());
+                }
+            }
+            states.push(json!({
+                "job_id": row.job_id,
+                "manifest_position": row.manifest_position,
+                "stage_id": stage_id.as_str(),
+                "chunk_id": chunk_id,
+                "chunk_index": index,
+                "chunk_sha256": chunk_sha256,
+                "size_bytes": size_bytes,
+                "artifact_id": artifact_id,
+                "artifact_sha256": artifact_sha256,
+                "artifact_size": artifact_size,
+                "header_sha256": header_sha256,
+                "header_size": header_size,
+                "effects": effects
+            }));
+        }
+        if terminal {
+            break;
+        }
+    }
+    // A subject-bound export may finish with an excluded selection and
+    // only the CSV header. It has no row payload or execution stage to erase.
+    // The artifact itself still needs its own approved disposal and proof.
+    let mut after = String::new();
+    loop {
+        #[derive(Deserialize)]
+        struct HeaderRow {
+            job_id: String,
+            manifest_position: u32,
+            state: String,
+            outcome_state: String,
+        }
+        let rows = bind(
+            db,
+            "SELECT s.job_id,s.manifest_position,s.state,o.state AS outcome_state
+             FROM crm_customer_data_export_selection s
+             JOIN crm_customer_data_export_jobs j ON j.tenant=s.tenant AND j.id=s.job_id
+             JOIN crm_customer_data_export_outcomes o ON o.tenant=s.tenant AND o.job_id=s.job_id
+              AND o.manifest_position=s.manifest_position
+             WHERE s.tenant=? AND s.party_id=? AND s.job_id>? AND j.status='completed'
+              AND json_extract(j.state,'$.specification.scope.privacy_subject.party_id')=s.party_id
+              AND json_extract(o.state,'$.outcome_kind') IN
+               ('excluded_not_visible','excluded_version_changed','excluded_unavailable')
+              AND NOT EXISTS(SELECT 1 FROM crm_privacy_export_row_dispositions d
+               WHERE d.tenant=s.tenant AND d.job_id=s.job_id)
+             ORDER BY s.job_id LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<HeaderRow>()?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let item =
+                decode_export_selection_item_state(row.state.as_bytes()).map_err(sdk_error)?;
+            let outcome = decode_export_execution_outcome_state(row.outcome_state.as_bytes())
+                .map_err(sdk_error)?;
+            if row.job_id <= after
+                || item.job_id().as_str() != row.job_id
+                || item.party_id().as_str() != party_id
+                || item.manifest_position() != row.manifest_position
+                || outcome.job_id() != item.job_id()
+                || outcome.manifest_position() != item.manifest_position()
+                || !matches!(outcome.kind(), PartyExportExecutionOutcomeKind::Excluded(_))
+            {
+                return Err(invalid());
+            }
+            after = row.job_id.clone();
+            let job = read_export_job(db, tenant, &row.job_id)
+                .await?
+                .ok_or_else(invalid)?;
+            let artifact = job.artifact().ok_or_else(invalid)?;
+            let Some(entry) = retention.items().iter().find(|entry| {
+                entry.owner_module_id().as_str() == MODULE_ID
+                    && entry.resource_type()
+                        == "crm.customer-data-operations.subject-export-artifact"
+                    && entry.resource_id().as_str() == artifact.artifact_id().as_str()
+                    && entry.resource_version() == 1
+                    && entry.final_action() == PlannedPrivacyAction::Delete
+                    && entry.legal_hold().is_none()
+            }) else {
+                continue;
+            };
+            let items = export_selection_items(db, tenant, &row.job_id).await?;
+            let chunks = export_chunks(db, tenant, &row.job_id).await?;
+            if items.len() != 1
+                || items[0] != item
+                || chunks.len() != 1
+                || chunks[0].chunk_index != 0
+            {
+                return Err(invalid());
+            }
+            let header = unhex(&chunks[0].chunk_hex)?;
+            if header != export_header(&job)?
+                || hex(Sha256::digest(&header)) != chunks[0].chunk_sha256
+                || header.len() != chunks[0].size_bytes as usize
+                || header.len() as u64 != artifact.size_bytes()
+                || chunks[0].chunk_sha256 != artifact.content_sha256()
+            {
+                return Err(invalid());
+            }
+            let attempt = PrivacyOwnerActionAttempt::build(
+                retention.tenant_id().clone(),
+                retention.privacy_case_id().clone(),
+                retention.action_plan_id().clone(),
+                *retention.action_plan_digest(),
+                retention.decision_id().clone(),
+                *retention.digest(),
+                entry,
+                1,
+                retention.evaluated_at_unix_nanos(),
+            )
+            .map_err(sdk_error)?;
+            let effect = PrivacyOwnerActionOutcome::record(
+                &attempt,
+                PrivacyOwnerOutcomeStatus::Succeeded,
+                None,
+                at,
+            )
+            .map_err(sdk_error)?;
+            if !settled.insert(entry.sequence()) {
+                return Err(invalid());
+            }
+            states.push(json!({
+                "job_id": row.job_id,
+                "manifest_position": row.manifest_position,
+                "chunk_index": 0,
+                "outcome_id": outcome.outcome_id().as_str(),
+                "artifact_id": artifact.artifact_id().as_str(),
+                "artifact_sha256": artifact.content_sha256(),
+                "artifact_size": artifact.size_bytes(),
+                "header_sha256": chunks[0].chunk_sha256,
+                "header_size": chunks[0].size_bytes,
+                "effects": [{
+                    "attempt_state": String::from_utf8(encode_owner_action_attempt_state(&attempt).map_err(sdk_error)?).map_err(|_| invalid())?,
+                    "outcome_state": String::from_utf8(encode_owner_action_outcome_state(&effect).map_err(sdk_error)?).map_err(|_| invalid())?
+                }]
+            }));
+        }
+        if terminal {
+            break;
+        }
+    }
+    Ok((states, settled))
+}
+
+pub(super) async fn prepare_privacy_source_dispositions(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    retention: &crm_customer_privacy::PrivacyRetentionDecisionSet,
+    at: i64,
+) -> Result<(Vec<serde_json::Value>, BTreeSet<u32>)> {
+    source_privacy::prepare(db, tenant, party_id, retention, at).await
 }
 
 pub(super) struct PrivacyImportDisclosure {
@@ -4313,12 +4942,13 @@ pub(super) async fn privacy_scope_inventory(
             db,
             "SELECT s.job_id,s.manifest_position,s.party_resource_version,s.state,
               o.state AS outcome_state,e.state AS stage_state,e.row_sha256 AS stage_sha256,
-              c.chunk_index,c.chunk_sha256,c.chunk_hex,c.size_bytes
+              c.chunk_index,c.chunk_sha256,c.chunk_hex,c.size_bytes,d.state AS disposed_state
              FROM crm_customer_data_export_selection s
              LEFT JOIN crm_customer_data_export_outcomes o ON o.tenant=s.tenant AND o.job_id=s.job_id AND o.manifest_position=s.manifest_position
              LEFT JOIN crm_customer_data_export_stages e ON e.tenant=s.tenant AND e.job_id=s.job_id AND e.manifest_position=s.manifest_position
              LEFT JOIN crm_customer_data_export_chunks c ON c.tenant=o.tenant AND c.job_id=o.job_id
               AND c.chunk_index=json_extract(o.state,'$.artifact_chunk_index')
+             LEFT JOIN crm_privacy_export_row_dispositions d ON d.tenant=s.tenant AND d.job_id=s.job_id AND d.manifest_position=s.manifest_position
              WHERE s.tenant=? AND s.party_id=? AND s.job_id>?
              ORDER BY s.job_id LIMIT ?",
             &[
@@ -4355,7 +4985,8 @@ pub(super) async fn privacy_scope_inventory(
                 )
                 .map_err(|_| invalid())?,
             );
-            let emitted = row.execution.chunk_index.is_some();
+            let emitted =
+                row.execution.chunk_index.is_some() || row.execution.disposed_state.is_some();
             resources.extend(privacy_export_execution_inventory(
                 tenant,
                 &item,
@@ -4457,6 +5088,47 @@ pub(super) async fn privacy_scope_inventory(
                     return Err(invalid());
                 }
                 let chunks = export_chunks(db, tenant, &row.id).await?;
+                #[derive(Deserialize)]
+                struct DisposedArtifact {
+                    artifact_id: String,
+                    artifact_sha256: String,
+                    artifact_size: u64,
+                }
+                let disposed = bind(
+                    db,
+                    "SELECT json_extract(state,'$.artifact_id') AS artifact_id,
+                     json_extract(state,'$.artifact_sha256') AS artifact_sha256,
+                     json_extract(state,'$.artifact_size') AS artifact_size
+                     FROM crm_privacy_export_row_dispositions WHERE tenant=? AND job_id=?
+                      AND json_extract(state,'$.artifact_id') IS NOT NULL",
+                    &[JsValue::from_str(tenant), JsValue::from_str(&row.id)],
+                )?
+                .first::<DisposedArtifact>(None)
+                .await?;
+                if let Some(proof) = disposed {
+                    if proof.artifact_id != artifact.artifact_id().as_str()
+                        || proof.artifact_sha256 != artifact.content_sha256()
+                        || proof.artifact_size != artifact.size_bytes()
+                        || !chunks.is_empty()
+                    {
+                        return Err(invalid());
+                    }
+                    resources.push(
+                        ScopeResource::new(
+                            "crm.customer-data-operations.subject-export-artifact",
+                            RecordId::try_new(proof.artifact_id).map_err(|_| invalid())?,
+                            2,
+                            DataClass::Personal,
+                            EvidenceClass::ImmutableRequiredEvidence,
+                            RetentionPolicyId::try_new(artifact.retention_policy_id())
+                                .map_err(|_| invalid())?,
+                        )
+                        .map_err(|_| invalid())?,
+                    );
+                    subject_exports.insert(row.id.clone());
+                    after_job = row.id;
+                    continue;
+                }
                 let mut bytes = Vec::new();
                 for (index, chunk) in chunks.iter().enumerate() {
                     let part = unhex(&chunk.chunk_hex)?;
@@ -4516,6 +5188,7 @@ pub(super) async fn privacy_scope_inventory(
     struct InventoryInbound {
         source_id: String,
         sequence: i64,
+        contract_revision: i64,
         cursor_sha256: String,
         previous_cursor_sha256: String,
         import_job_id: String,
@@ -4531,7 +5204,7 @@ pub(super) async fn privacy_scope_inventory(
     loop {
         let rows = bind(
             db,
-            "SELECT i.source_id,i.sequence,i.cursor_sha256,i.previous_cursor_sha256,
+            "SELECT i.source_id,i.sequence,i.contract_revision,i.cursor_sha256,i.previous_cursor_sha256,
              i.import_job_id,i.import_job_version,i.mapping_version_id,i.artifact_sha256,
              i.idem_digest,i.request_id,r.state AS receipt_state,r.digest AS receipt_digest,
              r.original_request_id AS receipt_trace
@@ -4565,7 +5238,7 @@ pub(super) async fn privacy_scope_inventory(
             let job = read_import_job(db, tenant, &row.import_job_id)
                 .await?
                 .ok_or_else(invalid)?;
-            let expected_digest = digest(
+            let legacy_digest = digest(
                 &json!([
                     "sync-inbound-v1",
                     row.source_id,
@@ -4579,7 +5252,10 @@ pub(super) async fn privacy_scope_inventory(
                 ])
                 .to_string(),
             );
+            let expected_digest =
+                sync_contract::operation_digest(&legacy_digest, row.contract_revision);
             if row.sequence <= 0
+                || row.contract_revision < 0
                 || (row.source_id.as_str(), row.sequence)
                     <= (inbound_after_source.as_str(), inbound_after_sequence)
                 || ExternalPartyIdentifierDigest::try_from_sha256(&row.cursor_sha256).is_err()
@@ -4641,6 +5317,7 @@ pub(super) async fn privacy_scope_inventory(
     #[derive(Deserialize)]
     struct InventoryOutbound {
         source_id: String,
+        contract_revision: i64,
         external_id_sha256: String,
         party_id: String,
         party_version: i64,
@@ -4654,7 +5331,7 @@ pub(super) async fn privacy_scope_inventory(
     loop {
         let rows = bind(
             db,
-            "SELECT o.source_id,o.external_id_sha256,o.party_id,o.party_version,o.envelope_sha256,
+            "SELECT o.source_id,o.contract_revision,o.external_id_sha256,o.party_id,o.party_version,o.envelope_sha256,
              o.idem_digest,o.request_id,r.state AS receipt_state,r.digest AS receipt_digest,
              r.original_request_id AS receipt_trace
              FROM crm_customer_data_sync_outbound o
@@ -4679,8 +5356,11 @@ pub(super) async fn privacy_scope_inventory(
             let evidence: OutboundAcknowledgement =
                 serde_json::from_str(row.receipt_state.as_deref().ok_or_else(invalid)?)
                     .map_err(|_| invalid())?;
-            let expected_digest = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
-            if row.idem_digest != expected_digest
+            let legacy_digest = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
+            let expected_digest =
+                sync_contract::operation_digest(&legacy_digest, row.contract_revision);
+            if row.contract_revision < 0
+                || row.idem_digest != expected_digest
                 || row.receipt_digest.as_deref() != Some(row.idem_digest.as_str())
                 || row.receipt_trace.as_deref() != Some(row.request_id.as_str())
                 || evidence.source_id != row.source_id
@@ -4839,6 +5519,40 @@ pub(super) async fn privacy_scope_inventory(
 // Source-scoped synchronization journals. Existing import jobs retain all
 // row/conflict outcomes; acknowledgements never mutate original Parties.
 use super::d1_write::{Confirmation, OwnerFailure, Receipt};
+mod sync_contract;
+pub(super) use sync_contract::{
+    ChangeInput, Contract, change_contract, read_contract, reconcile, require_contract,
+};
+
+// One bounded counter per tenant, shared by new inbound commits and outbound
+// acknowledgements. Reads, receipt replays and failed writes do not consume it.
+pub(super) const SYNC_COMMIT_LIMIT: u32 = 120;
+
+#[derive(Deserialize)]
+pub(super) struct SyncQuota {
+    pub(super) used: u32,
+    pub(super) reset_at_unix_seconds: i64,
+}
+
+pub(super) async fn sync_quota(db: &D1Database, tenant: &str) -> Result<SyncQuota> {
+    bind(
+        db,
+        "SELECT COALESCE((SELECT used FROM crm_customer_data_sync_quota
+         WHERE tenant=? AND minute=unixepoch()/60),0) used,
+         (unixepoch()/60+1)*60 reset_at_unix_seconds",
+        &[JsValue::from_str(tenant)],
+    )?
+    .first::<SyncQuota>(None)
+    .await?
+    .ok_or_else(sync_invalid)
+}
+
+fn sync_quota_exhausted() -> OwnerFailure {
+    OwnerFailure::domain(
+        "CUSTOMER_DATA_SYNC_QUOTA_EXHAUSTED",
+        ErrorCode::ResourceExhausted,
+    )
+}
 
 #[derive(Clone, Debug, serde::Serialize, Deserialize)]
 pub(super) struct InboundCheckpoint {
@@ -4875,6 +5589,7 @@ pub(super) struct InboundSyncInput {
     pub(super) import_job_version: i64,
     pub(super) mapping_version: MappingVersionId,
     pub(super) artifact_sha256: ExternalPartyIdentifierDigest,
+    pub(super) contract_revision: i64,
 }
 
 pub(super) struct OutboundSyncRecord {
@@ -4957,8 +5672,14 @@ pub(super) async fn sync_receipt_proof(
            AND o.party_version=json_extract(r.state,'$.party_version')
            AND o.idem_key=r.key AND o.idem_digest=r.digest
            AND o.request_id=r.original_request_id
-         WHERE r.tenant=? AND r.key=? AND o.source_id=?",
+         WHERE r.tenant=? AND r.key=? AND o.source_id=?
+         UNION ALL
+         SELECT revision AS resource_version,request_id AS original_request_id
+         FROM crm_customer_data_sync_contract_events WHERE tenant=? AND idem_key=? AND source_id=?",
         &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(key),
+            JsValue::from_str(source),
             JsValue::from_str(tenant),
             JsValue::from_str(key),
             JsValue::from_str(source),
@@ -5019,7 +5740,7 @@ pub(super) async fn commit_inbound_sync(
     let tenant = actor.tenant.as_str();
     let source = input.source_id.as_str();
     let next = input.next_cursor.as_str();
-    let hash = digest(
+    let legacy_hash = digest(
         &json!([
             "sync-inbound-v1",
             source,
@@ -5033,8 +5754,12 @@ pub(super) async fn commit_inbound_sync(
         ])
         .to_string(),
     );
+    let hash = sync_contract::operation_digest(&legacy_hash, input.contract_revision);
     if let Some(saved) = sync_replay(db, tenant, key, &hash).await? {
         return Ok(saved);
+    }
+    if let Err(failure) = require_contract(db, tenant, source, input.contract_revision).await? {
+        return Ok(Err(failure));
     }
     if input.expected_sequence < 0
         || input.expected_sequence >= 9_007_199_254_740_991
@@ -5094,10 +5819,11 @@ pub(super) async fn commit_inbound_sync(
     };
     let result = bind(
         db,
-        "INSERT INTO crm_customer_data_sync_inbound(tenant,source_id,sequence,cursor_sha256,previous_cursor_sha256,import_job_id,import_job_version,mapping_version_id,artifact_sha256,idem_key,idem_digest,request_id,actor)
-         SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE
+        "INSERT INTO crm_customer_data_sync_inbound(tenant,source_id,sequence,cursor_sha256,previous_cursor_sha256,import_job_id,import_job_version,mapping_version_id,artifact_sha256,idem_key,idem_digest,request_id,actor,contract_revision)
+         SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER) WHERE
            COALESCE((SELECT MAX(sequence) FROM crm_customer_data_sync_inbound WHERE tenant=? AND source_id=?),0)=?
            AND COALESCE((SELECT cursor_sha256 FROM crm_customer_data_sync_inbound WHERE tenant=? AND source_id=? ORDER BY sequence DESC LIMIT 1),'')=?
+           AND NOT EXISTS(SELECT 1 FROM crm_customer_data_sync_quota WHERE tenant=?1 AND minute=unixepoch()/60 AND used>=120)
          ON CONFLICT DO NOTHING",
         &[
             JsValue::from_str(tenant), JsValue::from_str(source),
@@ -5106,6 +5832,7 @@ pub(super) async fn commit_inbound_sync(
             JsValue::from_f64(evidence.import_job_version as f64), JsValue::from_str(&evidence.mapping_version_id),
             JsValue::from_str(&evidence.artifact_sha256), JsValue::from_str(key), JsValue::from_str(&hash),
             JsValue::from_str(trace), JsValue::from_str(&actor.identity),
+            JsValue::from_str(&input.contract_revision.to_string()),
             JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_f64(input.expected_sequence as f64),
             JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(&input.previous_cursor),
         ],
@@ -5124,7 +5851,14 @@ pub(super) async fn commit_inbound_sync(
             original_request_id: trace.to_owned(),
         })),
         Ok(Confirmation::Replayed(saved)) => Ok(saved),
-        Err(failure) => Ok(Err(OwnerFailure::Write(failure))),
+        Err(failure) => {
+            if matches!(&failure, crate::diagnostics::MutationFailure::Rejected(_))
+                && sync_quota(db, tenant).await?.used >= SYNC_COMMIT_LIMIT
+            {
+                return Ok(Err(sync_quota_exhausted()));
+            }
+            Ok(Err(OwnerFailure::Write(failure)))
+        }
     }
 }
 
@@ -5245,13 +5979,18 @@ pub(super) async fn acknowledge_outbound_sync(
     evidence: OutboundAcknowledgement,
     key: &str,
     trace: &str,
+    contract_revision: i64,
 ) -> Result<std::result::Result<SyncSaved<OutboundAcknowledgement>, OwnerFailure>> {
     let tenant = actor.tenant.as_str();
-    let hash = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
+    let legacy_hash = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
+    let hash = sync_contract::operation_digest(&legacy_hash, contract_revision);
     if let Some(saved) = sync_replay(db, tenant, key, &hash).await? {
         return Ok(saved);
     }
     let source = evidence.source_id.as_str();
+    if let Err(failure) = require_contract(db, tenant, source, contract_revision).await? {
+        return Ok(Err(failure));
+    }
     let external = evidence.external_id_sha256.as_str();
     let row = bind(
         db,
@@ -5287,8 +6026,8 @@ pub(super) async fn acknowledge_outbound_sync(
     }
     let result = bind(
         db,
-        "INSERT INTO crm_customer_data_sync_outbound(tenant,source_id,external_id_sha256,party_id,party_version,envelope_sha256,idem_key,idem_digest,request_id,actor)
-         SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(
+        "INSERT INTO crm_customer_data_sync_outbound(tenant,source_id,external_id_sha256,party_id,party_version,envelope_sha256,idem_key,idem_digest,request_id,actor,contract_revision)
+         SELECT ?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER) WHERE EXISTS(
           SELECT 1 FROM crm_party_source_identities b JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
           WHERE b.tenant=? AND b.source_id=? AND b.external_id_sha256=? AND b.party_id=? AND p.version=?
             AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=b.tenant AND m.status='active'
@@ -5296,12 +6035,14 @@ pub(super) async fn acknowledge_outbound_sync(
             AND NOT EXISTS(SELECT 1 FROM crm_privacy_communication_restrictions p
              WHERE p.tenant=b.tenant AND p.party_id=b.party_id AND p.status='active'
              AND json_extract(p.state,'$.scope')='processing_and_communication'))
+         AND NOT EXISTS(SELECT 1 FROM crm_customer_data_sync_quota WHERE tenant=?1 AND minute=unixepoch()/60 AND used>=120)
          ON CONFLICT DO NOTHING",
         &[
             JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(external),
             JsValue::from_str(&evidence.party_id), JsValue::from_f64(evidence.party_version as f64),
             JsValue::from_str(&evidence.envelope_sha256), JsValue::from_str(key), JsValue::from_str(&hash),
             JsValue::from_str(trace), JsValue::from_str(&actor.identity),
+            JsValue::from_str(&contract_revision.to_string()),
             JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(external),
             JsValue::from_str(&evidence.party_id), JsValue::from_f64(evidence.party_version as f64),
         ],
@@ -5320,6 +6061,13 @@ pub(super) async fn acknowledge_outbound_sync(
             original_request_id: trace.to_owned(),
         })),
         Ok(Confirmation::Replayed(saved)) => Ok(saved),
-        Err(failure) => Ok(Err(OwnerFailure::Write(failure))),
+        Err(failure) => {
+            if matches!(&failure, crate::diagnostics::MutationFailure::Rejected(_))
+                && sync_quota(db, tenant).await?.used >= SYNC_COMMIT_LIMIT
+            {
+                return Ok(Err(sync_quota_exhausted()));
+            }
+            Ok(Err(OwnerFailure::Write(failure)))
+        }
     }
 }

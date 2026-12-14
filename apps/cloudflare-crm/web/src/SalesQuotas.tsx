@@ -7,7 +7,7 @@ import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from ".
 import {allPipelines} from "./salesPipelineCatalog";
 import {ownerValue,ownerWire} from "./ownerCatalog";
 import type {allOwners} from "./ownerCatalog";
-import {decimalUnits,minorUnits} from "./money";
+import {decimalDisplay,decimalUnits,minorUnits} from "./money";
 import {inputDate,parseDate} from "./calendarInput";
 import {dealHref,salesScorecardHref} from "./routes";
 import type {ScorecardFilters} from "./routes";
@@ -76,7 +76,7 @@ export function SalesQuotaWorkspace({isAdmin,choices,ownersUnavailable,territori
   };
   const select=(quota:SalesQuota)=>{setSelected(quota);setVersion(quota.version);setAsOf(undefined);setEventSequence(undefined);setAfter(undefined);};
   const labels=[{value:"tenant",label:"Вся организация",eligible:true},...choices,...territories.map(t=>({value:"territory:"+t.territoryId,label:"Территория: "+(t.configuration?.name??t.territoryId),eligible:!t.configuration?.archived}))];
-  const money=(value:string,code:string)=>catalog.data?decimalUnits(BigInt(value),code,catalog.data.currencies)+" "+code:"—";
+  const money=(value:string,code:string)=>catalog.data?decimalDisplay(BigInt(value),code,catalog.data.currencies)+" "+code:"—";
   const report=performance.data;
   const reportCurrency=report?.quota?.configuration?.target?.currencyCode;
   return <section aria-label="Коммерческие цели и план-факт">

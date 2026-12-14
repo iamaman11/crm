@@ -6,6 +6,7 @@ import type {BrowserFailurePhase, BrowserSql} from "./browser-boundaries.mts";
 import {number, record, records, string} from "../../scripts/json-boundary.mts";
 import {expect} from "playwright/test";
 import assert from "node:assert/strict";
+import {fromBinary} from "@bufbuild/protobuf";
 import {mkdirSync,writeFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {readFile} from "node:fs/promises";
@@ -28,12 +29,12 @@ import {verifyBrowserServiceAnalytics,verifyBrowserServiceAnalyticsViewer} from 
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyRelationshipService} from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
 import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
-import {TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
+import {TaskPriority,TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import {AutomationMigrationProfileSchema,AutomationService} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {fromJsonString,toJsonString} from "@bufbuild/protobuf";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {DomainErrorDetailSchema, MutationCommitOutcome} from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
-import {decodeFixtureDetail, decodeFixtureRpcOutput, fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {decodeFixtureDetail, decodeFixtureRpcOutput, encodeFixtureRpcInput, fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 import {ConsentAuthorizationService} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import {Customer360Service} from "../../../../packages/client/gen/crm/customer_360/v2/customer_360_pb.js";
@@ -97,7 +98,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
  mkdirSync(directory,{recursive:true});
  const browser=await chromium.launch({headless:true});
  closeBrowser=()=>browser.close();
- const context=await browser.newContext({extraHTTPHeaders:adminHeaders,timezoneId:"UTC"});
+ const context=await browser.newContext({extraHTTPHeaders:adminHeaders,timezoneId:"UTC",locale:"en-US"});
  watch(context);
  const page=await context.newPage();
  await installUiDiagnostics(page);
@@ -277,8 +278,36 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    };
    const createPartyRoute="**"+fixtureRpcPath(PartyService.method.createParty);
    await page.route(createPartyRoute,privateRoute);
-   await page.getByRole("button",{name:"Создать участника",exact:true}).click();
-   await page.getByLabel("Имя или название",{exact:true}).fill("Browser Party "+runId);
+   await page.setViewportSize({width:1280,height:720});
+   const createPartyButton=page.getByRole("button",{name:"Создать участника",exact:true});
+   const createPartyPanel=page.getByRole("dialog",{name:"Новый участник",exact:true});
+   const desktopPartyAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await createPartyButton.focus();
+   await page.keyboard.press("Enter");
+   await expect(createPartyPanel).toBeVisible();
+   const closePartyPanel=createPartyPanel.getByRole("button",{name:"Закрыть панель",exact:true});
+   const partyNameField=createPartyPanel.getByRole("textbox",{name:"Имя или название",exact:true});
+   const partyKindField=createPartyPanel.getByRole("combobox",{name:"Тип",exact:true});
+   const savePartyButton=createPartyPanel.getByRole("button",{name:"Сохранить участника",exact:true});
+   const cancelPartyButton=createPartyPanel.getByRole("button",{name:"Отмена",exact:true});
+   await expect(closePartyPanel).toBeFocused();
+   for(const target of [partyNameField,partyKindField,savePartyButton,cancelPartyButton]){
+     await page.keyboard.press("Tab");await expect(target).toBeFocused();
+   }
+   await page.keyboard.press("Shift+Tab");await expect(savePartyButton).toBeFocused();
+   await page.keyboard.press("Tab");await expect(cancelPartyButton).toBeFocused();
+   await page.keyboard.press("Enter");
+   await expect(createPartyPanel).toHaveCount(0);await expect(createPartyButton).toBeFocused();
+   await page.keyboard.press("Enter");await expect(createPartyPanel).toBeVisible();
+   await page.keyboard.press("Escape");await expect(createPartyPanel).toHaveCount(0);
+   await expect(createPartyButton).toBeFocused();
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),desktopPartyAudit);
+   assert.equal(privateHeaderRequests,0,"cancel and Escape must never create a Party");
+   await page.keyboard.press("Enter");
+   await expect(createPartyPanel).toBeVisible();
+   await partyNameField.fill("Browser Party "+runId);
+   await expect(savePartyButton).toBeInViewport();
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),"desktop Party page must not overflow horizontally");
    await mutation(page.getByRole("button",{name:"Сохранить участника",exact:true}),PartyService.method.createParty);
    await page.unroute(createPartyRoute,privateRoute);
    assert.equal(privateHeaderRequests,1,
@@ -294,6 +323,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      {kind:"query-string",request_id:firstMutationId,value:privateQuery});
    partyId=await firstId("crm_party_records","display_name","Browser Party "+runId);
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"' AND subject_id='"+partyId+"'"))[0]).n,1);
+   await expect(page.getByRole("heading",{name:"Browser Party "+runId,exact:true})).toBeVisible();
+   checkpoint("W10C C397/C398/P493/P495 desktop Party named dialog, keyboard tab order, cancel/Escape focus return, visible committed result");
    await reloadDocument();
    const skipLink=page.locator(".crm-skip-link");
    assert.equal(await skipLink.getAttribute("href"),"#main-content");
@@ -350,6 +381,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await assertUiPanel({page,panel:editorPanel,panelId:editorPanelId,title:"Изменить участника",
      expected:"closed",scenario:"party-edit-escape",evidenceDirectory:directory});
    assert.equal(await page.evaluate(()=>window.scrollY),scrollAtOpen,"closing a record must keep list scroll");
+   await expect(partyEdit).toBeFocused();
    await partyEdit.click();
    await page.getByRole("heading",{name:"Изменить участника",exact:true}).waitFor();
    assert.equal(await page.getByRole("dialog").count(),1);
@@ -361,6 +393,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    // blindly POST another CreateParty with a newly generated key.
    await page.getByRole("button",{name:"Создать участника",exact:true}).click();
    const s5aPartyName="S5a Recovery "+runId;
+   await page.getByLabel("Тип",{exact:true}).selectOption("1");
    await page.getByLabel("Имя или название",{exact:true}).fill(s5aPartyName);
    const s5aRoute=createPartyRoute;
    let s5aOriginalRequestId, s5aCreateCalls=0;
@@ -458,6 +491,28 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(new URL(await page.url()).hash,"#accounts/"+linkedAccountId,
      "accepted CreateAccount must replace draft URL with a permalink");
    checkpoint("Party -> shared CreateAccount: selected Party, dirty Cancel/Back and permalink");
+   const identityReadAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   const primaryPartyLink=page.getByText("Основной участник: Browser Updated "+runId,{exact:true})
+     .getByRole("link",{name:"Browser Updated "+runId,exact:true});
+   await expect(primaryPartyLink).toHaveAttribute("href","#parties?partyId="+encodeURIComponent(partyId));
+   await primaryPartyLink.click();
+   const organizationCard=page.locator("section").filter({has:page.getByRole("heading",{name:"Browser Updated "+runId,exact:true})});
+   await organizationCard.getByText("Организация · версия 2",{exact:true}).waitFor();
+   await organizationCard.getByText("ID: "+partyId,{exact:true}).waitFor();
+   await reloadDocument();
+   await organizationCard.getByText("Организация · версия 2",{exact:true}).waitFor();
+   await page.goBack();
+   await page.getByRole("heading",{name:"Карточка клиента",exact:true}).waitFor();
+   await expect(page).toHaveURL(base+"/#accounts/"+linkedAccountId);
+   await navigate("parties?partyId="+encodeURIComponent(s5aPartyId),"Люди и организации");
+   const personCard=page.locator("section").filter({has:page.getByRole("heading",{name:s5aPartyName,exact:true})});
+   await personCard.getByText("Человек · версия 1",{exact:true}).waitFor();
+   await personCard.getByText("ID: "+s5aPartyId,{exact:true}).waitFor();
+   await reloadDocument();
+   await personCard.getByText("Человек · версия 1",{exact:true}).waitFor();
+   await personCard.getByText("ID: "+s5aPartyId,{exact:true}).waitFor();
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),identityReadAudit);
+   checkpoint("W10C C32/C33 original Organization from Account and original Person permalink, reload and zero read audit");
    await navigate("relationships","Связи");
    await page.getByRole("button",{name:"Создать связь",exact:true}).click();
    await selectPagedPicker(page,"Первый участник",partyId);
@@ -495,6 +550,16 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("heading",{name:"browser_relation_"+runId,exact:true}).waitFor();
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
      relationFilterAuditBefore,"Relationship list filtering never writes audit");
+   const relationshipListPath="**"+fixtureRpcPath(PartyRelationshipService.method.listPartyRelationships);
+   await page.route(relationshipListPath,route=>route.abort("failed"));
+   await page.getByRole("button",{name:"Обновить связи",exact:true}).click();
+   await expect(relationHeading).toHaveCount(0);
+   await expect(page.getByText("Связей пока нет.",{exact:true})).toHaveCount(0);
+   await expect(page.getByRole("button",{name:"Создать связь",exact:true})).toBeDisabled();
+   await page.unroute(relationshipListPath);
+   await page.getByRole("button",{name:"Обновить связи",exact:true}).click();
+   await expect(relationHeading).toBeVisible();
+   assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]).n,relationFilterAuditBefore);
    checkpoint("M1-05 real status-filtered Relationship list preserves Party and D1 audit");
    // S-M1-A: the relationship must show authorized names, and its Party
    // permalink must load GetParty directly, not search the text index by ID.
@@ -736,6 +801,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByText("В очереди пока нет записей.",{exact:true})).toBeVisible();
    await page.getByLabel("Связь с Sales Deal",{exact:true}).selectOption({label:"Все"});
    await expect(page.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
+   const renewalReadAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await navigate("customer-success?accountId="+encodeURIComponent(accountId)+"&renewalId="+encodeURIComponent(renewalRecordId),"Успех клиента");
+   await expect(page.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
+   await reloadDocument();
+   await expect(page.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
+   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA),renewalReadAudit);
+   checkpoint("W10C exact renewal source route and reload, zero read mutations");
    checkpoint("Customer Success renewal coordination create, link filter and reload readback");
    const successReceipts=await sql(
      "SELECT resource_kind,version FROM crm_customer_success_receipts r WHERE r.tenant=? AND ("+
@@ -841,22 +913,46 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
 
    const reviewAgenda="Browser business review "+runId;
    const riskTitle="Browser risk playbook "+runId;
-   await page.getByLabel("Stakeholder Party ID",{exact:true}).fill(partyId);
-   await page.getByLabel("Stakeholder role",{exact:true}).selectOption({label:"Champion"});
-   await mutation(page.getByRole("button",{name:"Добавить Stakeholder",exact:true}),CustomerSuccessService.method.saveStakeholderMap);
-   const stakeholderSection=page.locator("section").filter({has:page.getByRole("heading",{name:"Stakeholder Maps",exact:true})});
-   await expect(stakeholderSection.locator(".crm-record-row").filter({hasText:partyId}).first()).toBeVisible();
+   await page.setViewportSize({width:390,height:844});
+   const stakeholderSection=page.locator("section").filter({has:page.getByRole("heading",{name:"Карта участников клиента",exact:true})});
+   await selectPagedPicker(page,"Участник карты",partyId);
+   await page.getByLabel("Роль участника карты",{exact:true}).selectOption({label:"Куратор клиента"});
+   await mutation(page.getByRole("button",{name:"Добавить участника карты",exact:true}),CustomerSuccessService.method.saveStakeholderMap);
+   const mappedParty=stakeholderSection.locator(".crm-record-row").filter({has:page.getByRole("link",{name:"Browser Updated "+runId,exact:true})});
+   await expect(mappedParty.first()).toBeVisible();
+   await expect(stakeholderSection.getByText(/Отсутствующие роли:.*Принимает решения/)).toBeVisible();
    await page.getByLabel("Дата встречи",{exact:true}).fill("2030-06-01T10:00");
-   await page.getByLabel("Участники Party IDs",{exact:true}).fill(partyId);
+   await selectPagedPicker(page,"Участник встречи",partyId);
+   await page.getByRole("button",{name:"Добавить участника встречи",exact:true}).click();
+   await expect(page.getByRole("list",{name:"Участники встречи"}).getByRole("listitem")).toHaveCount(1);
    await page.getByLabel("Повестка",{exact:true}).fill(reviewAgenda);
    await page.getByLabel("Результаты встречи",{exact:true}).fill("Progress confirmed");
    await page.getByLabel("Решения встречи",{exact:true}).fill("Continue rollout");
    await page.getByLabel("Риски встречи",{exact:true}).fill("Renewal risk");
    await page.getByLabel("Следующее действие встречи",{exact:true}).fill("Confirm next milestone");
-   await page.getByLabel("Follow-up Task IDs",{exact:true}).fill(successEvidenceTaskId);
-   await mutation(page.getByRole("button",{name:"Сохранить Business Review",exact:true}),CustomerSuccessService.method.saveCustomerReview);
-   const reviewSection=page.locator("section").filter({has:page.getByRole("heading",{name:"Business Reviews и Touch Plans",exact:true})});
-   await expect(reviewSection.locator(".crm-record-row").filter({hasText:reviewAgenda}).first()).toBeVisible();
+   await page.getByLabel("Задача после встречи",{exact:true}).selectOption(successEvidenceTaskId);
+   await page.getByRole("button",{name:"Добавить задачу встречи",exact:true}).click();
+   const selectedReviewTasks=page.getByRole("list",{name:"Задачи встречи"});
+   await expect(selectedReviewTasks.getByRole("link",{name:successEvidenceTaskName,exact:true})).toBeVisible();
+   await page.getByRole("button",{name:"Исключить задачу",exact:true}).click();
+   await expect(selectedReviewTasks.getByRole("listitem")).toHaveCount(0);
+   await page.getByLabel("Задача после встречи",{exact:true}).selectOption(successEvidenceTaskId);
+   await page.getByRole("button",{name:"Добавить задачу встречи",exact:true}).click();
+   await mutation(page.getByRole("button",{name:"Сохранить обзор",exact:true}),CustomerSuccessService.method.saveCustomerReview);
+   const reviewSection=page.locator("section").filter({has:page.getByRole("heading",{name:"Обзоры и план контактов",exact:true})});
+   const reviewRow=reviewSection.locator(".crm-record-row").filter({hasText:reviewAgenda}).first();
+   await expect(reviewRow).toBeVisible();
+   await expect(reviewRow.getByRole("link",{name:"Browser Updated "+runId,exact:true})).toBeVisible();
+   await expect(reviewRow.getByRole("link",{name:successEvidenceTaskName,exact:true})).toBeVisible();
+   const reviewAudit=record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]).n;
+   await reviewRow.getByRole("link",{name:successEvidenceTaskName,exact:true}).click();
+   await page.getByRole("heading",{name:"Карточка задачи",exact:true}).waitFor();
+   await page.goBack();
+   await expect(reviewRow.getByRole("link",{name:successEvidenceTaskName,exact:true})).toBeVisible();
+   await reloadDocument();
+   await expect(reviewRow.getByRole("link",{name:successEvidenceTaskName,exact:true})).toBeVisible();
+   assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]).n,reviewAudit);
+   await page.setViewportSize({width:1280,height:720});
    await page.getByLabel("Название Risk Playbook",{exact:true}).fill(riskTitle);
    await page.getByLabel("Порог Health Score",{exact:true}).fill("100");
    await page.getByLabel("Название задачи риска",{exact:true}).fill("Browser risk follow-up "+runId);
@@ -879,10 +975,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n),riskTaskCount);
    await reloadDocument();
    await expect(reviewSection.locator(".crm-record-row").filter({hasText:reviewAgenda}).first()).toBeVisible({timeout:10000});
-   await expect(stakeholderSection.locator(".crm-record-row").filter({hasText:partyId}).first()).toBeVisible({timeout:10000});
+   await expect(mappedParty.first()).toBeVisible({timeout:10000});
    const riskSection=page.locator("section").filter({has:page.getByRole("heading",{name:"Risk Playbooks",exact:true})});
    await expect(riskSection.locator(".crm-record-row").filter({hasText:riskSnapshot}).first()).toBeVisible({timeout:10000});
-   checkpoint("Customer Success Stakeholder Maps, Business Reviews and Risk Playbooks persist after reload without duplicate tasks");
+   checkpoint("W10C Customer Success named mobile participants/tasks, uncovered role, owner link Back/reload without writes, review/risk evidence and no duplicate tasks");
 
    await navigate("contacts","Контакты");
    await page.getByRole("button",{name:"Создать контакт",exact:true}).click();
@@ -1006,10 +1102,23 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
      overviewNavigationAudit,"Account360 and focused Get navigation may never write audit");
    checkpoint("M1-06 wrong-party, malformed and duplicate routes fail closed, no write");
-   await navigate("tasks","Задачи");
+   if(features.includes("native-ci")){
+     // W10C contextual onboarding: start at Workday and enter the real Task owner.
+     const onboardingReadAudit=record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]).n;
+     await navigate("workday","Рабочий день");
+     await page.getByText("Как начать работу",{exact:true}).click();
+     const workdayGuide=page.getByRole("region",{name:"Первые шаги в CRM"});
+     await workdayGuide.getByRole("link",{name:"Импортировать клиентские данные",exact:true}).waitFor();
+     await workdayGuide.getByRole("link",{name:"Создать первую задачу",exact:true}).click();
+     await page.getByRole("heading",{name:"Задачи",exact:true}).waitFor();
+     assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]).n,onboardingReadAudit,
+       "Contextual help and navigation are read-only");
+   }else await navigate("tasks","Задачи");
    await page.getByRole("button",{name:"Новая задача",exact:true}).click();
    await page.getByLabel("Тема задачи",{exact:true}).fill("Browser Task "+runId);
    await selectPagedPicker(page,"Клиент",accountId,"account");
+   const lifecycleDue="2030-06-03T12:00:00";
+   await page.getByLabel("Срок",{exact:true}).fill(lifecycleDue);
    await recoverOwnerWrite({
      owner:"task",method:TaskService.method.createTask,
      readMethod:TaskService.method.getTask,storageKey:"crm.task.pending.v1",
@@ -1020,6 +1129,17 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      value:"Browser Task "+runId});
    const taskId=await firstId("crm_activity_task_records","subject","Browser Task "+runId);
    const taskCard=page.locator("section").filter({has:page.getByRole("heading",{name:"Browser Task "+runId,exact:true})});
+   const guideTaskAudit=record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='activity_tasks.create'",tenantA,taskId))[0]).n;
+   assert.equal(guideTaskAudit,1);
+   await taskCard.getByRole("link",{name:"Открыть карточку задачи",exact:true}).click();
+   await page.getByRole("heading",{name:"Карточка задачи",exact:true}).waitFor();
+   await page.getByRole("heading",{name:"Browser Task "+runId,exact:true}).waitFor();
+   await reloadDocument();
+   await page.getByRole("heading",{name:"Browser Task "+runId,exact:true}).waitFor();
+   await page.goBack();
+   await page.getByRole("heading",{name:"Задачи",exact:true}).waitFor();
+   await taskCard.getByRole("link",{name:"Открыть карточку задачи",exact:true}).waitFor();
+   assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='activity_tasks.create'",tenantA,taskId))[0]).n,guideTaskAudit);
    // M1-08: signed React uses the existing original Task owner to set,
    // reschedule and no-op an existing Task reminder (not a second scheduler).
    await taskCard.getByRole("button",{name:"Назначить напоминание",exact:true}).click();
@@ -1043,10 +1163,54 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(await scheduledAudits(),2,"same-time no-op has no D1 audit or receipt");
    await reloadDocument();
    await page.getByRole("heading",{name:"Browser Task "+runId,exact:true}).waitFor();
-   await taskCard.getByText(/Напоминание:.*2030/).waitFor();
+   const lifecycleRead=async()=>{
+     const method=TaskService.method.getTask;
+     const reply=await page.request.post(base+fixtureRpcPath(method),{headers:{"content-type":"application/proto","connect-protocol-version":"1"},
+       data:Buffer.from(encodeFixtureRpcInput(method,{taskId}))});
+     assert.equal(reply.status(),200);
+     const response=decodeFixtureRpcOutput(method,new Uint8Array(await reply.body()));
+     assert.ok(response.task&&response.task.taskId===taskId);
+     return {...response.task,lastCompletedReminderAt:response.lastCompletedReminderAt};
+   };
+   const lifecycleDateText=(seconds:bigint,nanos:number)=>page.evaluate(
+     value=>new Date(Number(value.seconds)*1000+Math.floor(value.nanos/1000000)).toLocaleString(),
+     {seconds:seconds.toString(),nanos});
+   const beforeDone=await lifecycleRead();
+   assert.equal(beforeDone.status,1);
+   assert.equal(beforeDone.version,3n);
+   assert.equal(beforeDone.dueAt?.seconds,BigInt(Date.parse(lifecycleDue+"Z")/1000));
+   assert.equal(beforeDone.dueAt?.nanos,0);
+   assert.equal(beforeDone.reminderAt?.seconds,BigInt(Date.parse("2030-06-02T12:00:00Z")/1000));
+   assert.equal(beforeDone.reminderAt?.nanos,0);
+   assert.equal(beforeDone.lastCompletedReminderAt,undefined);
+   assert.ok(beforeDone.dueAt&&beforeDone.reminderAt);
+   const lifecycleDueText=await lifecycleDateText(beforeDone.dueAt.seconds,beforeDone.dueAt.nanos);
+   const lifecycleReminderText=await lifecycleDateText(beforeDone.reminderAt.seconds,beforeDone.reminderAt.nanos);
+   await taskCard.getByText("Напоминание: "+lifecycleReminderText,{exact:true}).waitFor();
+   await taskCard.getByText("Срок: "+lifecycleDueText+" · Открыта",{exact:true}).waitFor();
    checkpoint("M1-08 original Task ScheduleReminder set/reschedule/no-op/reload and D1 audit");
    await mutation(taskCard.getByRole("button",{name:"Выполнить задачу",exact:true}),TaskService.method.completeTask);
    assert.equal(record((await sql("SELECT json_extract(state,'$.status') AS status FROM crm_activity_task_records WHERE tenant='"+tenantSql+"' AND id='"+taskId+"'"))[0]).status,"completed");
+   const completedLifecycleAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await taskCard.getByRole("link",{name:"Открыть карточку задачи",exact:true}).click();
+   await page.getByRole("heading",{name:"Карточка задачи",exact:true}).waitFor();
+   await reloadDocument();
+   const afterDone=await lifecycleRead();
+   assert.equal(afterDone.version,4n);
+   assert.equal(afterDone.status,2);
+   assert.deepEqual(afterDone.dueAt,beforeDone.dueAt);
+   assert.equal(afterDone.reminderAt,undefined);
+   assert.deepEqual(afterDone.lastCompletedReminderAt,beforeDone.reminderAt);
+   assert.ok(afterDone.completedAt&&afterDone.completedAt.seconds>0n);
+   await taskCard.getByText("Срок: "+lifecycleDueText+" · Выполнена",{exact:true}).waitFor();
+   await taskCard.getByText("Напоминание: — · Активное напоминание сброшено",{exact:true}).waitFor();
+   await taskCard.getByText("Последнее назначенное напоминание: "+lifecycleReminderText,{exact:true}).waitFor();
+   await taskCard.getByText("Завершена: "+await lifecycleDateText(afterDone.completedAt.seconds,afterDone.completedAt.nanos),{exact:true}).waitFor();
+   await expect(taskCard.getByRole("button",{name:"Выполнить задачу",exact:true})).toHaveCount(0);
+   await page.goBack();
+   await page.getByRole("heading",{name:"Задачи",exact:true}).waitFor();
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),completedLifecycleAudit);
+   checkpoint("W10C F03-01 exact original last reminder and deadline after completion and reload; active reminder cleared");
    await search("Поиск: Фильтр по клиенту","Browser Account "+runId,AccountService.method.listAccounts);
    await page.getByLabel("Фильтр по клиенту",{exact:true})
      .locator('option[value="'+accountId+'"]').waitFor({state:"attached"});
@@ -1319,6 +1483,31 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(sk05BackAuditBefore,boardAuditBefore+3,
      "three SK-05 interactions must have exactly three new audit records");
    checkpoint("SK-05 React Account+Deal typed interaction history, authored facts, reload, ordering and D1 receipts");
+   if(features.includes("native-ci")){
+     const beforeLocale=await sql("SELECT state,version FROM crm_sales_deal_records WHERE tenant=? AND id=?",tenantA,dealId);
+     const beforeLocaleAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+     const localeContext=await browser.newContext({extraHTTPHeaders:adminHeaders,timezoneId:"UTC",locale:"pl-PL",viewport:{width:390,height:844}});
+     try{
+       const localized=await localeContext.newPage();
+       await localized.goto(base+"/#sales/"+dealId);
+       await localized.getByText("Сумма: 90071992547409,93 USD · вероятность: 37,45%",{exact:true}).waitFor();
+       const localizedHistory=localized.getByRole("region",{name:"История взаимодействий "+dealId});
+       const row=localizedHistory.getByRole("listitem").filter({hasText:laterCall});
+       const date=Date.parse("2026-05-19T12:30:00Z");
+       await expect(row).toContainText(new Date(date).toLocaleString("pl-PL",{timeZone:"UTC"}));
+       await localized.reload();
+       await localized.getByText("Сумма: 90071992547409,93 USD · вероятность: 37,45%",{exact:true}).waitFor();
+       await expect(row).toContainText(new Date(date).toLocaleString("pl-PL",{timeZone:"UTC"}));
+       const originalRow=dealAfterAccountNote.getByRole("listitem").filter({hasText:laterCall});
+       await expect(originalRow).toContainText(new Date(date).toLocaleString("en-US",{timeZone:"UTC"}));
+       await page.getByText("Сумма: 90071992547409.93 USD · вероятность: 37.45%",{exact:true}).waitFor();
+       await localized.getByText("Ожидаемое закрытие: 21.05.2030",{exact:true}).waitFor();
+       await page.getByText("Ожидаемое закрытие: 5/21/2030",{exact:true}).waitFor();
+       assert.deepEqual(await sql("SELECT state,version FROM crm_sales_deal_records WHERE tenant=? AND id=?",tenantA,dealId),beforeLocale);
+       assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),beforeLocaleAudit);
+     }finally{await localeContext.close();}
+     checkpoint("W10C locale-aware date, exact amount and percent in en-US/pl-PL native Chromium, unchanged source and audit");
+   }
    const dealContactLink=detailsFromBoard.getByRole("link",{
      name:"browser-"+runId+"@example.org",exact:true
    });
@@ -1612,7 +1801,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const dealCard=page.locator("section").filter({has:page.getByRole("heading",{name:"Browser Deal "+runId,exact:true})}).last();
    await dealCard.getByRole("button",{name:"Раскрыть карточку",exact:true}).click();
    await page.getByRole("region",{name:"Подробности сделки "+dealId}).getByText(
-     "Ожидаемое закрытие: 2030-05-21",{exact:true}).waitFor();
+     "Ожидаемое закрытие: 5/21/2030",{exact:true}).waitFor();
    await page.getByRole("button",{name:"Свернуть",exact:true}).last().click();
    // Force the exact LIVE race: GetDeal has loaded but ContactPoint choices
    // have not. A pending read must never turn an unchanged association
@@ -1748,6 +1937,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    // Closing is independent of stage movement: retain the real stage and do
    // not create a fictitious terminal stage or a second follow-up Task.
    const actualStage=record((await sql("SELECT json_extract(state,'$.stage.stage_id') AS stage FROM crm_sales_deal_records WHERE tenant='"+tenantSql+"' AND id='"+dealId+"'"))[0]).stage;
+   assert.equal(actualStage,ownStageIds[1],"Confirmed DnD must persist the exact target stage ID");
    const movedDealCard=page.locator("section").filter({has:page.getByRole("heading",{name:"Browser Deal "+runId,exact:true})}).last();
    await movedDealCard.getByRole("button",{name:"Завершить сделку",exact:true}).click();
    await page.getByRole("heading",{name:"Завершить сделку: Browser Deal "+runId,exact:true}).waitFor();
@@ -2015,11 +2205,20 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      exact:true})).toHaveCount(0);
    assert.equal(await page.getByRole("region",{name:"Аналитика воронки"}).innerText(),
      metricsBeforeSearch,"search must not mutate the selected Kanban metrics");
+   const movedDealLink=searchResults.getByRole("link",{name:"Полная страница",exact:true});
+   await expect(movedDealLink).toHaveAttribute("href","#sales/"+dealId);
+   const stageListSnapshot=record((await sql("SELECT version,json_extract(state,'$.stage.stage_id') AS stage "+
+     "FROM crm_sales_deal_records WHERE tenant='"+tenantSql+"' AND id='"+dealId+"'"))[0]);
+   assert.deepEqual(stageListSnapshot,{version:5,stage:actualStage});
+   const stageListAudit=record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n;
    page.on("request",trackOwnerCatalog);
    try {
-      await searchResults.getByRole("link",{name:"Полная страница",exact:true}).click();
+      await movedDealLink.click();
       await page.getByRole("heading",{name:"Карточка сделки",exact:true}).waitFor();
       await page.getByRole("heading",{name:"Browser Deal "+runId,exact:true}).waitFor();
+      assert.equal(new URL(page.url()).hash,"#sales/"+dealId);
+      await namedDetails.getByText("Воронка: Browser Pipeline "+runId+" · этап: Квалификация",{exact:true}).waitFor();
+      await namedHistory.getByText("Этап: Первичный контакт → Квалификация",{exact:true}).waitFor();
       assert.deepEqual(ownerCatalogRequests,[],
         "Opening the full Deal route must retain the mounted Sales owner catalog");
       await page.goBack();
@@ -2037,6 +2236,11 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await searchResults.getByRole("heading",{name:"Browser Deal "+runId,exact:true}).waitFor();
    await page.getByLabel("Найти сделку",{exact:true}).fill("No matching Deal "+runId);
    await page.getByRole("button",{name:"Найти сделку по названию",exact:true}).click();
+   assert.deepEqual(record((await sql("SELECT version,json_extract(state,'$.stage.stage_id') AS stage "+
+     "FROM crm_sales_deal_records WHERE tenant='"+tenantSql+"' AND id='"+dealId+"'"))[0]),stageListSnapshot);
+   assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
+     stageListAudit,"List/detail/Back/reload must not mutate the moved Deal or audit");
+   checkpoint("W10C C62/P314 confirmed DnD target, same Deal from list, persisted stage/history, Back/reload and zero read audit");
    await searchResults.getByText("Сделки по запросу не найдены.",{exact:true}).waitFor();
    await page.getByRole("button",{name:"Сбросить поиск сделок",exact:true}).click();
    await expect(searchResults).toHaveCount(0);
@@ -2070,6 +2274,23 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await foundAccounts.getByRole("link",{name:"Browser Account "+runId,exact:true}).waitFor();
    await foundDeals.getByRole("link",{name:"Browser Deal "+runId,exact:true}).waitFor();
    await foundTasks.getByRole("link",{name:"Browser Task "+runId,exact:true}).waitFor();
+   // An unavailable Party owner is an explicit error, not an empty result or
+   // a reason to suppress successful Account, Deal and Task owner reads.
+   const unavailablePartySearch="**"+fixtureRpcPath(PartyService.method.listParties);
+   await page.route(unavailablePartySearch,(route: Route)=>route.abort("failed"));
+   try {
+     await reloadDocument();
+     await foundParties.getByRole("button",{name:"Повторить чтение",exact:true}).waitFor();
+     await expect(foundParties.getByRole("link",{name:"Browser Updated "+runId,exact:true})).toHaveCount(0);
+     await expect(foundParties.getByText("Участники не найдены.",{exact:true})).toHaveCount(0);
+     await foundAccounts.getByRole("link",{name:"Browser Account "+runId,exact:true}).waitFor();
+     await foundDeals.getByRole("link",{name:"Browser Deal "+runId,exact:true}).waitFor();
+     await foundTasks.getByRole("link",{name:"Browser Task "+runId,exact:true}).waitFor();
+   } finally {
+     await page.unroute(unavailablePartySearch);
+   }
+   await foundParties.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+   await foundParties.getByRole("link",{name:"Browser Updated "+runId,exact:true}).waitFor();
    await foundTasks.getByRole("link",{name:"Browser Task "+runId,exact:true}).click();
    await page.getByRole("heading",{name:"Карточка задачи",exact:true}).waitFor();
    await page.getByRole("heading",{name:"Browser Task "+runId,exact:true}).waitFor();
@@ -2097,6 +2318,70 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("heading",{name:"Страница не найдена",exact:true}).waitFor();
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
      unifiedAuditBefore,"L-08 search, reload, links and malformed URLs must not write audit");
+   // The compact navigation uses the same governed original owners and the
+   // same History owner. Browser preferences persist references, not payloads.
+   let adminNavigationPreferences:Record<string,string>={};
+   if(!adminIdentity.startsWith("service:")){
+     await page.goto(base+"/#search?query="+encodeURIComponent(runId));
+     await page.getByRole("heading",{name:"Поиск по CRM",exact:true}).waitFor();
+     await expect(page.getByRole("button",{name:"Быстрый переход",exact:true})).toHaveAttribute("aria-keyshortcuts","Control+k Meta+k");
+     await page.keyboard.press("Control+k");
+     const palette=page.getByRole("dialog",{name:"Быстрый переход",exact:true});
+     const input=palette.getByLabel("Запрос быстрого поиска",{exact:true});
+     await input.fill("Browser Task "+runId);
+     await input.press("Enter");
+     const found=palette.getByRole("region",{name:"Результаты быстрого поиска",exact:true});
+     const taskName="Browser Task "+runId;
+     await expect(found.getByRole("link",{name:taskName,exact:true})).toBeVisible();
+     const pin=found.getByRole("button",{name:"В избранное: "+taskName,exact:true});
+     await expect(pin).toHaveAttribute("aria-pressed","false");
+     await pin.click();
+     const unpin=found.getByRole("button",{name:"Убрать из избранного: "+taskName,exact:true});
+     await expect(unpin).toBeVisible();
+     await expect(unpin).toHaveAttribute("aria-pressed","true");
+     const taskLink=found.getByRole("link",{name:taskName,exact:true});
+     await taskLink.focus();await page.keyboard.press("Enter");
+     await page.getByRole("heading",{name:"Карточка задачи",exact:true}).waitFor();
+     await page.getByRole("heading",{name:taskName,exact:true}).waitFor();
+     await page.goBack();
+     await page.getByRole("heading",{name:"Поиск по CRM",exact:true}).waitFor();
+     await expect(page.getByLabel("Поиск по CRM",{exact:true})).toHaveValue(runId);
+     await reloadDocument();
+     await page.getByRole("button",{name:"Быстрый переход",exact:true}).click();
+     const favorite=palette.getByRole("region",{name:"Избранное",exact:true});
+     await expect(favorite.getByRole("link",{name:taskName,exact:true})).toBeVisible();
+     const popular=palette.getByRole("region",{name:"Популярные в вашем поиске",exact:true});
+     await expect(popular.getByRole("link",{name:taskName,exact:true})).toBeVisible();
+     await expect(palette.getByRole("region",{name:"Недавние записи",exact:true}).getByRole("link",{name:taskName,exact:true})).toHaveCount(0);
+     await page.keyboard.press("Escape");
+     await expect(palette).toHaveCount(0);
+     adminNavigationPreferences=await page.evaluate(()=>Object.fromEntries(Object.entries(localStorage).filter(([key])=>key.startsWith("crm.navigation.v1."))));
+     assert.ok(Object.keys(adminNavigationPreferences).length>0);
+     assert.ok(!JSON.stringify(adminNavigationPreferences).includes(taskName),"No business label may be persisted in bookmarks");
+     assert.ok(!JSON.stringify(adminNavigationPreferences).includes("Browser Account "+runId));
+     // An injected inaccessible coordinate cannot supply a title or a link.
+     // Use an actual foreign account if supplied by the signed tenant fixture.
+     await page.evaluate(({id,title})=>{
+       const key=Object.keys(localStorage).find(key=>key.startsWith("crm.navigation.v1."));
+       if(!key)throw Error("Missing navigation preferences");
+       const state=JSON.parse(localStorage.getItem(key)??"{}");
+       state.recent=[{kind:"accounts",id,title},...(Array.isArray(state.recent)?state.recent:[])];
+       state.popular=[{ref:{kind:"accounts",id,title},count:100},...(Array.isArray(state.popular)?state.popular:[])];
+       localStorage.setItem(key,JSON.stringify(state));
+     },{id:foreignAccount?.id??"navigation-unavailable-"+runId,title:"Untrusted cached account label"});
+     await reloadDocument();
+     await page.getByRole("button",{name:"Быстрый переход",exact:true}).click();
+     await expect(palette.getByText(/^Некоторые сохранённые ссылки не подтверждены/)).toBeVisible();
+     await expect(palette.getByText("Untrusted cached account label",{exact:true})).toHaveCount(0);
+     await expect(popular.getByRole("link",{name:taskName,exact:true})).toBeVisible();
+     if(foreignAccount)await expect(popular.getByRole("link",{name:foreignAccount.name,exact:true})).toHaveCount(0);
+     if(foreignAccount)await expect(palette.getByRole("link",{name:foreignAccount.name,exact:true})).toHaveCount(0);
+     await expect(favorite.getByRole("link",{name:taskName,exact:true})).toBeVisible();
+     await page.keyboard.press("Escape");
+     assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
+       unifiedAuditBefore,"Navigation, original readback and browser bookmarks must not mutate D1");
+     checkpoint("W10C C276/C277/C278/C295/P501 keyboard navigation, Back/reload, browser favorites and personal popular search choices, no cached labels, unavailable owner coordinates hidden");
+   }
    await page.goto(base+"/#sales");
    await page.getByRole("heading",{name:"Сделки",exact:true}).waitFor();
    checkpoint("L-08 bounded four-owner Party/Account/Deal/Task discovery, native URL/Back/reload, empty/malformed, zero read audit");
@@ -2349,10 +2634,23 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await unverifiedEmail.selectOption(consentVerifiedContactId);
    const n06GrantPurpose="n06.newsletter."+runId;
    await grantPickerPanel.getByLabel("Цель согласия",{exact:true}).fill(n06GrantPurpose);
+   const consentGrantMethod=ConsentAuthorizationService.method.grantVerifiedEmailConsent;
+   const consentGrantReply=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(consentGrantMethod))&&r.request().method()==="POST");
    await mutation(grantPickerPanel.getByRole("button",{
      name:"Выдать согласие на email-коммуникацию",exact:true
-   }),ConsentAuthorizationService.method.grantVerifiedEmailConsent);
+   }),consentGrantMethod);
+   const consentGranted=decodeFixtureRpcOutput(consentGrantMethod,new Uint8Array(await (await consentGrantReply).body())).authorization;
+   assert.ok(consentGranted);
+   assert.equal(consentGranted.purpose,n06GrantPurpose);
+   assert.equal(consentGranted.channel,1);
+   assert.equal(consentGranted.legalBasisCode,adminIdentity.startsWith("service:")?"consent.test.agent":"consent.affirmative");
+   assert.ok(consentGranted.effectiveFromUnixNanos>0n);
+   const consentTime=(nanos:bigint)=>page.evaluate(value=>new Date(Number(BigInt(value)/1000000n)).toLocaleString("ru-RU"),nanos.toString());
+   const effectiveConsentTime=await consentTime(consentGranted.effectiveFromUnixNanos);
    const grantCard=page.locator("section").filter({hasText:n06GrantPurpose});
+   await grantCard.getByText("Канал: Email · Область: "+consentVerifiedContactId,{exact:true}).waitFor();
+   await expect(grantCard.getByText(/Основание:/)).toContainText("Основание: "+consentGranted.legalBasisCode);
+   await grantCard.getByText("Действует с: "+effectiveConsentTime,{exact:true}).waitFor();
    await grantCard.getByRole("button",{name:"Проверить разрешение",exact:true}).click();
    await grantCard.getByRole("heading",{name:"Контакт разрешён",exact:true}).waitFor();
    // W8 restriction uses the actual original Consent evaluator, not a
@@ -2369,6 +2667,14 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await selectPagedPicker(page,"Участник для ограничения",partyId);
    const restrictionCard=page.getByRole("article",{name:"Ограничение "+browserRestrictionId,exact:true});
    await expect(restrictionCard).toContainText("Действует");
+   const restrictionViewerContext=await browser.newContext({extraHTTPHeaders:viewerHeaders,timezoneId:"UTC",locale:"en-US"});
+   const restrictionViewer=await restrictionViewerContext.newPage();
+   await restrictionViewer.goto(base+"/#privacy?partyId="+encodeURIComponent(partyId));
+   const observedRestriction=restrictionViewer.getByRole("article",{name:"Ограничение "+browserRestrictionId,exact:true});
+   const restrictionRefresh=restrictionViewer.getByRole("button",{name:"Обновить ограничения участника",exact:true});
+   const restrictionPanel=restrictionViewer.locator("section").filter({has:restrictionRefresh}).last();
+   await expect(observedRestriction.getByText("Действует · версия 1",{exact:true})).toBeVisible();
+   await expect(observedRestriction.getByRole("button",{name:"Снять ограничение коммуникаций",exact:true})).toHaveCount(0);
    await navigate("consents","Коммуникации");
    await selectPagedPicker(page,"Фильтр по участнику",partyId);
    await grantCard.getByRole("button",{name:"Проверить разрешение",exact:true}).click();
@@ -2381,6 +2687,22 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await reloadDocument();
    await selectPagedPicker(page,"Участник для ограничения",partyId);
    await expect(restrictionCard).toContainText("Снято");
+   const readAuditBefore=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   try{
+     const restrictionPath="**"+fixtureRpcPath(PrivacyCaseService.method.listCommunicationRestrictions);
+     await restrictionViewer.route(restrictionPath,route=>route.abort("failed"));
+     try{
+       await restrictionRefresh.click();
+       await expect(restrictionPanel.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+       await expect(observedRestriction).toHaveCount(0);
+       await expect(restrictionPanel.getByText("Ограничений участника не найдено.",{exact:true})).toHaveCount(0);
+     }finally{await restrictionViewer.unroute(restrictionPath);}
+     await restrictionPanel.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+     await expect(observedRestriction.getByText("Снято · версия 2",{exact:true})).toBeVisible();
+     await expect(observedRestriction.getByRole("button",{name:"Снять ограничение коммуникаций",exact:true})).toHaveCount(0);
+     assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),readAuditBefore);
+   }finally{await restrictionViewerContext.close();}
+   checkpoint("W10C Privacy second signed viewer refresh shows exact release; failed read hides old restriction and false absence; no read audit");
    const restrictionAfter=record((await sql("SELECT version,status FROM crm_privacy_communication_restrictions WHERE tenant=? AND id=?",tenantA,browserRestrictionId))[0]);
    assert.equal(restrictionAfter.version,2);assert.equal(restrictionAfter.status,"released");
    assert.deepEqual((await sql("SELECT action FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid",tenantA,browserRestrictionId)).map(row=>row.action),
@@ -2390,7 +2712,26 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await grantCard.getByRole("button",{name:"Проверить разрешение",exact:true}).click();
    await grantCard.getByRole("heading",{name:"Контакт разрешён",exact:true}).waitFor();
    checkpoint("W8 Privacy communication restriction overrides existing Consent, release restores grant, Chromium reload and physical D1 audit");
-   await mutation(grantCard.getByRole("button",{name:"Отозвать согласие",exact:true}),ConsentAuthorizationService.method.withdrawConsentAuthorization);
+   const consentWithdrawMethod=ConsentAuthorizationService.method.withdrawConsentAuthorization;
+   const consentWithdrawReply=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(consentWithdrawMethod))&&r.request().method()==="POST");
+   await mutation(grantCard.getByRole("button",{name:"Отозвать согласие",exact:true}),consentWithdrawMethod);
+   const consentWithdrawn=decodeFixtureRpcOutput(consentWithdrawMethod,new Uint8Array(await (await consentWithdrawReply).body())).authorization;
+   assert.ok(consentWithdrawn&&consentWithdrawn.withdrawnAtUnixNanos!==undefined);
+   assert.equal(consentWithdrawn.authorizationId,consentGranted.authorizationId);
+   assert.equal(consentWithdrawn.purpose,n06GrantPurpose);
+   assert.equal(consentWithdrawn.channel,consentGranted.channel);
+   assert.equal(consentWithdrawn.legalBasisCode,consentGranted.legalBasisCode);
+   assert.equal(consentWithdrawn.effectiveFromUnixNanos,consentGranted.effectiveFromUnixNanos);
+   assert.ok(consentWithdrawn.withdrawnAtUnixNanos>=consentGranted.effectiveFromUnixNanos);
+   const withdrawnConsentTime=await consentTime(consentWithdrawn.withdrawnAtUnixNanos);
+   const consentMetadataAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await reloadDocument();
+   await selectPagedPicker(page,"Фильтр по участнику",partyId);
+   await grantCard.getByText("Канал: Email · Область: "+consentVerifiedContactId,{exact:true}).waitFor();
+   await expect(grantCard.getByText(/Основание:/)).toContainText("Основание: "+consentGranted.legalBasisCode);
+   await grantCard.getByText("Действует с: "+effectiveConsentTime+" · Отозвано: "+withdrawnConsentTime,{exact:true}).waitFor();
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),consentMetadataAudit);
+   checkpoint("W10C C42 original signed consent purpose/channel/basis and exact grant/withdraw times after reload");
    await grantCard.getByRole("button",{name:"Проверить разрешение",exact:true}).click();
    await grantCard.getByRole("heading",{name:"Контакт не разрешён",exact:true}).waitFor();
    await grantCard.getByText("Согласие отозвано",{exact:true}).waitFor();
@@ -2610,6 +2951,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await r4Card.getByRole("button",{name:"Открыть запрос",exact:true}).click();
    const caseEffect=page.getByRole("article",{name:"Исполнение "+caseEffectId});
    await expect(caseEffect.getByText("Коммуникации ограничены · версия 1",{exact:true})).toBeVisible();
+   await page.getByRole("button",{name:"Обновить ограничения по обращению",exact:true}).click();
+   await expect(caseEffect.getByText("Коммуникации ограничены · версия 1",{exact:true})).toBeVisible();
    await mutation(caseEffect.getByRole("button",{name:"Снять ограничение по обращению",exact:true}),PrivacyCaseService.method.releaseCommunicationRestriction);
    await expect(caseEffect.getByText("Ограничение снято · версия 2",{exact:true})).toBeVisible();
    assert.equal(record((await sql("SELECT version FROM crm_privacy_case_records WHERE tenant=? AND id=?",tenantA,r4CaseId))[0]).version,3);
@@ -2673,6 +3016,20 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByText("Сохранённый состав изменился. Перед планированием требуется новое наблюдение.",{exact:true})).toBeVisible();
    await expect(page.getByText("Изменились действующие Legal Hold.",{exact:true})).toBeVisible();
    await expect(page.getByText("Сверка не разрешает исполнение полного плана.",{exact:true})).toBeVisible();
+   const captureReadPattern="**"+fixtureRpcPath(PrivacyCaseService.method.getOwnPrivacyScopeCapture);
+   await page.route(captureReadPattern,route=>route.abort());
+   await page.getByRole("button",{name:"Сверить сохранённый состав с текущими данными",exact:true}).click();
+   await expect(page.getByRole("dialog").locator(".crm-feedback-danger")).toBeVisible();
+   await expect(page.getByText("Сохранённый неполный состав",{exact:true})).toHaveCount(0);
+   await expect(page.getByText("Актуальность сохранённого состава",{exact:true})).toHaveCount(0);
+   await expect(page.getByRole("button",{name:"Зафиксировать полный состав данных",exact:true})).toHaveCount(0);
+   await expect(page.getByRole("button",{name:"Сформировать план для утверждения",exact:true})).toHaveCount(0);
+   await expect(page.getByText("Сохранённых наблюдений нет.",{exact:true})).toHaveCount(0);
+   await page.unroute(captureReadPattern);
+   await page.getByRole("button",{name:"Открыть последнее сохранённое наблюдение",exact:true}).click();
+   await expect(page.getByText("Сохранённый неполный состав",{exact:true})).toBeVisible();
+   await page.getByRole("button",{name:"Сверить сохранённый состав с текущими данными",exact:true}).click();
+   await expect(page.getByText("Изменились действующие Legal Hold.",{exact:true})).toBeVisible();
    assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),auditBeforeCompare);
    await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
    await page.getByRole("dialog").waitFor({state:"hidden"});
@@ -2963,6 +3320,12 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await appliedFixture.getByRole("button",{name:"Перепроверить исходные данные",exact:true}).click();
    await expect(appliedFixture).toContainText("Текущее имя: Verified fixture name");
    await expect(appliedFixture).toContainText("Применено к участнику · версия 2");
+   await expect(appliedFixture).toContainText("Источник: профиль провайдера");
+   await expect(appliedFixture).toContainText("наблюдение:");
+   await expect(appliedFixture).toContainText("Зафиксированная цель: customer_profile_enrichment");
+   await expect(appliedFixture).toContainText("основание: consent.affirmative");
+   await expect(appliedFixture).toContainText("разрешённое использование:");
+   await expect(appliedFixture).toContainText("Исторические сведения о разрешении не означают разрешение на новую обработку.");
    await expect(appliedFixture.getByRole("button",{name:"Применить к участнику",exact:true})).toHaveCount(0);
    assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),beforeApplicationRead);
    checkpoint("W8 Enrichment actual Party application evidence after browser reload");
@@ -3169,6 +3532,36 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      {exact:true})).toHaveCount(0);
    await expect(page.getByRole("button",{name:"Подтвердить импорт",exact:true})).toHaveCount(0);
    checkpoint("CSV source registry survives reload; changed-byte reimport reuses Party; known-ID conflict blocks writes; schema errors remain distinct");
+
+   const provenanceAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await navigate("review","Качество и совпадения");
+   const verifyNameProvenance=async()=>{
+     const pair=page.locator("section").filter({has:page.getByRole("heading",{name:"Сравнить участников",exact:true})});
+     await selectPagedPicker(pair,"Первый участник",s5aPartyId);
+     await selectPagedPicker(pair,"Второй участник",sourceOnePartyId);
+     const method=IdentityResolutionService.method.compareParties;
+     const reply=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(method))&&r.request().method()==="POST");
+     await pair.getByRole("button",{name:"Сравнить",exact:true}).click();
+     const response=await reply;
+     assert.equal(response.status(),200);
+     const read=decodeFixtureRpcOutput(method,new Uint8Array(await response.body()));
+     assert.equal(read.displayNameReview?.rule,"prefer_source_authorship_v1");
+     assert.equal(read.displayNameReview?.outcome,"preferred");
+     assert.equal(read.displayNameReview?.preferredPartyId,sourceOnePartyId);
+     assert.equal(read.secondParty?.displayName,"Browser Source Person "+runId);
+     assert.ok(read.sourceFieldObservations.some(row=>row.partyId===sourceOnePartyId&&row.sourceId===browserSourceId&&row.fieldPath==="display_name"&&row.currentValueCreatedFromSource));
+     const recommendation=page.getByText(/^Приоритет имени \(prefer_source_authorship_v1\):/);
+     await expect(recommendation.getByRole("link",{name:"Browser Source Person "+runId,exact:true})).toHaveAttribute("href","#parties?partyId="+encodeURIComponent(sourceOnePartyId));
+     await expect(recommendation).toContainText("источник авторства: "+browserSourceId);
+     await expect(recommendation).toContainText("Наблюдение не означает авторство или подтверждение личности.");
+   };
+   await verifyNameProvenance();
+   await reloadDocument();
+   await verifyNameProvenance();
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),provenanceAudit);
+   checkpoint("W10C F01-01/C39 actual preferred name, original source, Rust rule, reload and zero read audit");
+   await page.goBack();
+   await page.getByLabel("Источник CSV (необязательно)",{exact:true}).waitFor();
 
    // Wave 3 durable jobs: exercise the actual DataScreen projection through
    // generated Connect RPCs, then verify the persisted job, artifact and audit in D1.
@@ -3661,10 +4054,178 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByLabel("Дата рабочего дня",{exact:true})).toHaveValue("2026-11-23");
    await reloadDocument();
    await workdayRecent.getByText(accountNote,{exact:true}).waitFor();
+   const recentMethod=InteractionService.method.listInteractions;
+   const recentReply=await page.request.post(base+fixtureRpcPath(recentMethod),{
+     headers:{"content-type":"application/proto","connect-protocol-version":"1"},
+     data:Buffer.from(encodeFixtureRpcInput(recentMethod,{accountId,page:{pageSize:25}}))});
+   assert.equal(recentReply.status(),200);
+   const originalInteractions=decodeFixtureRpcOutput(recentMethod,new Uint8Array(await recentReply.body())).interactions;
+   const originalNote=originalInteractions.find(item=>item.text===accountNote);
+   const originalCall=originalInteractions.find(item=>item.text===laterCall);
+   assert.ok(originalNote&&originalCall&&originalNote.accountId===accountId&&originalCall.dealId===dealId);
+   for(const original of [originalNote,originalCall]){
+     const row=workdayRecent.getByRole("listitem").filter({has:page.getByText(original.text,{exact:true})});
+     const link=row.getByRole("link",{name:"Открыть исходное взаимодействие",exact:true});
+     await expect(link).toHaveAttribute("href","#accounts/"+accountId+"?interactionId="+encodeURIComponent(original.interactionId));
+     await link.click();
+     const detail=page.getByRole("region",{name:original===originalNote?"Выбранная заметка":"Исходное взаимодействие",exact:true});
+     await expect(detail.getByText("ID: "+original.interactionId,{exact:true})).toBeVisible();
+     await expect(detail.getByText(original.text,{exact:true})).toBeVisible();
+     await reloadDocument();
+     await expect(detail.getByText("ID: "+original.interactionId,{exact:true})).toBeVisible();
+     if(original===originalCall){
+       const originalDealLink=detail.getByRole("link",{name:"Связанная сделка",exact:true});
+       await expect(originalDealLink).toHaveAttribute("href","#sales/"+dealId);
+       await originalDealLink.click();
+       await page.getByRole("heading",{name:"Карточка сделки",exact:true}).waitFor();
+       await page.goBack();
+       await expect(detail.getByText("ID: "+original.interactionId,{exact:true})).toBeVisible();
+     }
+     await page.goBack();
+     await page.getByRole("heading",{name:"Рабочий день",exact:true}).waitFor();
+     await expect(page.getByLabel("Дата рабочего дня",{exact:true})).toHaveValue("2026-11-23");
+     await workdayRecent.getByText(accountNote,{exact:true}).waitFor();
+   }
+   checkpoint("W10C F03-05 exact original note and call from Workday, linked Deal, Back/reload");
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
      workdayReadAudit,"SK-06 workday Task/Interaction reads and Back/reload must not write audit");
    await page.screenshot({path:resolve(directory,"crm-workday.png"),fullPage:true});
    checkpoint("SK-06 typed workday: due-before-LIMIT, linked Task/Account/Deal, recent across tenant, Back/reload, read-only");
+
+   if(features.includes("native-ci")){
+     // Three real original-owner tasks on a dedicated date. One response is
+     // lost AFTER commit, one version changes concurrently, one succeeds.
+     const bulkTasks=["Lost","Stale","Confirmed"].map(label=>({
+       taskId:crypto.randomUUID(),subject:"W10C bulk "+label+" "+runId}));
+     const [lost,stale,confirmed]=bulkTasks;
+     assert.ok(lost&&stale&&confirmed);
+     const dueAt={seconds:BigInt(Date.parse("2030-01-02T03:00:00Z")/1000),nanos:0};
+     const taskHeaders={"content-type":"application/proto","connect-protocol-version":"1"};
+     const create=TaskService.method.createTask;
+     for(const task of bulkTasks){
+       const reply=await page.request.post(base+fixtureRpcPath(create),{headers:taskHeaders,
+         data:Buffer.from(encodeFixtureRpcInput(create,{...task,accountId,priority:TaskPriority.NORMAL,
+           dueAt,precondition:{idempotencyKey:crypto.randomUUID()}}))});
+       await assertMutation(reply,create.name);
+     }
+     await page.setViewportSize({width:390,height:844});
+     await navigate("workday?date=2030-01-02","Рабочий день");
+     const group=page.getByRole("region",{name:"Массовое выполнение задач"});
+     for(const task of bulkTasks)
+       await page.getByRole("checkbox",{name:"Выбрать задачу "+task.subject,exact:true}).check();
+     const update=TaskService.method.updateTask;
+     const concurrent=await page.request.post(base+fixtureRpcPath(update),{headers:taskHeaders,
+       data:Buffer.from(encodeFixtureRpcInput(update,{taskId:stale.taskId,priority:TaskPriority.HIGH,
+         precondition:{expectedVersion:1n,idempotencyKey:crypto.randomUUID()}}))});
+     await assertMutation(concurrent,update.name);
+     const completePath="**"+fixtureRpcPath(TaskService.method.completeTask);
+     let attempts=0;
+     await page.route(completePath,async route=>{
+       const reply=await route.fetch();
+       attempts++;
+       if(attempts===1){await assertMutation(reply,"CompleteTask");await route.abort("failed");}
+       else if(attempts===2){assert.equal(reply.status(),409);await route.fulfill({response:reply});}
+       else {await assertMutation(reply,"CompleteTask");await route.fulfill({response:reply});}
+     });
+     await group.getByRole("button",{name:"Выполнить выбранные задачи (3)",exact:true}).click();
+     const outcome=(id:string)=>group.getByRole("list",{name:"Результаты по задачам"}).getByRole("listitem").filter({has:page.getByRole("link",{name:id,exact:true})});
+     await outcome(lost.taskId).getByText("Результат не подтверждён",{exact:true}).waitFor();
+     await outcome(stale.taskId).getByText("Отклонена",{exact:true}).waitFor();
+     await outcome(confirmed.taskId).getByText("Выполнена, подтверждено",{exact:true}).waitFor();
+     await expect(group.getByRole("button",{name:"Проверить квитанции",exact:true})).toBeEnabled();
+     assert.equal(attempts,3);
+     await page.unroute(completePath);
+     const beforeRecovery=await sql("SELECT subject_id,COUNT(*) n FROM crm_audit WHERE tenant_id=? AND action='activity_tasks.complete' AND subject_id IN (?,?,?) GROUP BY subject_id ORDER BY subject_id",
+       tenantA,lost.taskId,stale.taskId,confirmed.taskId);
+     assert.equal(beforeRecovery.length,2);
+     assert.ok(beforeRecovery.every(row=>row.n===1));
+     await reloadDocument();
+     await outcome(lost.taskId).getByText("Результат не подтверждён",{exact:true}).waitFor();
+     await expect(group.getByRole("button",{name:"Повторить неподтверждённые операции",exact:true})).toHaveCount(0);
+     await group.getByRole("button",{name:"Проверить квитанции",exact:true}).click();
+     await outcome(lost.taskId).getByText("Выполнена, подтверждено",{exact:true}).waitFor();
+     await outcome(stale.taskId).getByText("Отклонена",{exact:true}).waitFor();
+     assert.deepEqual(await sql("SELECT subject_id,COUNT(*) n FROM crm_audit WHERE tenant_id=? AND action='activity_tasks.complete' AND subject_id IN (?,?,?) GROUP BY subject_id ORDER BY subject_id",
+       tenantA,lost.taskId,stale.taskId,confirmed.taskId),beforeRecovery);
+     await group.getByRole("button",{name:"Закрыть результаты",exact:true}).click();
+     await expect(group.getByRole("list",{name:"Результаты по задачам"})).toHaveCount(0);
+     await page.getByRole("link",{name:stale.subject,exact:true}).waitFor();
+     const viewerContext=await browser.newContext({extraHTTPHeaders:viewerHeaders,timezoneId:"UTC",viewport:{width:390,height:844}});
+     try{
+       const viewerPage=await viewerContext.newPage();
+       await viewerPage.goto(base+"/#workday?date=2030-01-02");
+       await viewerPage.getByRole("link",{name:stale.subject,exact:true}).waitFor();
+       await viewerPage.getByText("Как начать работу",{exact:true}).click();
+       const viewerGuide=viewerPage.getByRole("region",{name:"Первые шаги в CRM"});
+       await viewerGuide.getByRole("link",{name:"Найти клиента или запись",exact:true}).waitFor();
+       await expect(viewerGuide.getByRole("link",{name:"Создать первую задачу",exact:true})).toHaveCount(0);
+       await expect(viewerGuide.getByRole("link",{name:"Импортировать клиентские данные",exact:true})).toHaveCount(0);
+       await viewerPage.getByText("Как начать работу",{exact:true}).click();
+       await viewerPage.getByRole("region",{name:"Массовое выполнение задач"}).waitFor();
+       await expect(viewerPage.getByRole("checkbox",{name:"Выбрать задачу "+stale.subject,exact:true})).toHaveCount(0);
+     }finally{await viewerContext.close();}
+     // The same workday preview also supports typed priority and assignment
+     // changes. The owner remains authoritative and each task gets its receipt.
+     const nextTask={taskId:crypto.randomUUID(),subject:"W10C bulk Reassign "+runId};
+     const nextCreated=await page.request.post(base+fixtureRpcPath(create),{headers:taskHeaders,
+       data:Buffer.from(encodeFixtureRpcInput(create,{...nextTask,accountId,priority:TaskPriority.NORMAL,
+         dueAt,precondition:{idempotencyKey:crypto.randomUUID()}}))});
+     await assertMutation(nextCreated,create.name);
+     // A second signed request creates a Task while the mobile workday is open.
+     // Refresh must reveal it without changing route/date or causing another write.
+     const workdayHash=new URL(page.url()).hash;
+     const refreshAudit=record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]).n;
+     await expect(page.getByRole("link",{name:nextTask.subject,exact:true})).toHaveCount(0);
+     await page.getByRole("button",{name:"Обновить рабочий день",exact:true}).click();
+     await page.getByRole("link",{name:nextTask.subject,exact:true}).waitFor();
+     await expect(page.getByLabel("Дата рабочего дня",{exact:true})).toHaveValue("2030-01-02");
+     assert.equal(new URL(page.url()).hash,workdayHash);
+     assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]).n,refreshAudit,
+       "refreshing the Workday after an independent write must remain read-only");
+     const preview=group.getByRole("region",{name:"Предварительный просмотр массового действия"});
+     const changeTasks=[stale,nextTask];
+     for(const task of changeTasks)
+       await page.getByRole("checkbox",{name:"Выбрать задачу "+task.subject,exact:true}).check();
+     await group.getByLabel("Массовое действие",{exact:true}).selectOption("priority");
+     await group.getByLabel("Новый приоритет задач",{exact:true}).selectOption(String(TaskPriority.URGENT));
+     await expect(preview.getByRole("listitem")).toHaveCount(2);
+     await expect(preview.getByText(/Высокий → Срочный/)).toHaveCount(1);
+     await expect(preview.getByText(/Обычный → Срочный/)).toHaveCount(1);
+     await preview.getByRole("button",{name:"Исключить: "+nextTask.subject,exact:true}).click();
+     await expect(preview.getByRole("listitem")).toHaveCount(1);
+     await page.getByRole("checkbox",{name:"Выбрать задачу "+nextTask.subject,exact:true}).check();
+     const beforeUpdate=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND action='activity_tasks.update' AND subject_id IN (?,?)",tenantA,stale.taskId,nextTask.taskId);
+     await group.getByRole("button",{name:"Изменить приоритет выбранных задач (2)",exact:true}).click();
+     for(const task of changeTasks)await outcome(task.taskId).getByText("Изменение подтверждено",{exact:true}).waitFor();
+     await expect(group.getByRole("button",{name:"Закрыть результаты",exact:true})).toBeEnabled();
+     const afterPriority=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND action='activity_tasks.update' AND subject_id IN (?,?)",tenantA,stale.taskId,nextTask.taskId);
+     assert.equal(Number(afterPriority[0]?.n),Number(beforeUpdate[0]?.n)+2);
+     await group.getByRole("button",{name:"Закрыть результаты",exact:true}).click();
+     for(const task of changeTasks)
+       await page.getByRole("checkbox",{name:"Выбрать задачу "+task.subject,exact:true}).check();
+     await group.getByLabel("Массовое действие",{exact:true}).selectOption("assign");
+     await group.getByLabel("Новый ответственный задач",{exact:true}).selectOption("actor:native-viewer@example.test");
+     await expect(preview.getByRole("listitem")).toHaveCount(2);
+     await group.getByRole("button",{name:"Назначить выбранные задачи (2)",exact:true}).click();
+     for(const task of changeTasks)await outcome(task.taskId).getByText("Изменение подтверждено",{exact:true}).waitFor();
+     await expect(group.getByRole("button",{name:"Закрыть результаты",exact:true})).toBeEnabled();
+     for(const task of changeTasks){
+       const get=TaskService.method.getTask;
+       const reply=await page.request.post(base+fixtureRpcPath(get),{headers:taskHeaders,
+         data:Buffer.from(encodeFixtureRpcInput(get,{taskId:task.taskId}))});
+       assert.equal(reply.status(),200);
+       const result=decodeFixtureRpcOutput(get,new Uint8Array(await reply.body()));
+       assert.equal(result.task?.priority,TaskPriority.URGENT);
+       assert.equal(result.task?.owner?.owner.case,"assigneeIdentity");
+       assert.equal(result.task?.owner?.owner.value,"native-viewer@example.test");
+     }
+     const afterAssign=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND action='activity_tasks.update' AND subject_id IN (?,?)",tenantA,stale.taskId,nextTask.taskId);
+     assert.equal(Number(afterAssign[0]?.n),Number(afterPriority[0]?.n)+2);
+     await group.getByRole("button",{name:"Закрыть результаты",exact:true}).click();
+     await page.setViewportSize({width:1280,height:720});
+     checkpoint("W10C mobile Workday bulk: preview and remove selection, mixed CAS outcomes, lost committed reply, receipt recovery after reload, priority and assignment readback, Viewer denied foreign owner");
+   }
+
 
    // SK-07: complete portfolio analysis from existing Sales owner metrics,
    // not the visible first Deal pages. Audited read-only, URL-owned period.
@@ -3712,6 +4273,11 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await historical.getByRole("button",{name:"Скачать историю CSV",exact:true}).click();
    assert.equal((await historySummaryDownload).suggestedFilename(),"crm-sales-history.csv");
    const historyCurrent=historical.getByRole("region",{name:"История выбранного периода",exact:true});
+   await historical.getByText(/формула v1 · ревизия источника/).waitFor();
+   await historyCurrent.getByRole("heading",{name:"Воронка и время на этапах",exact:true}).waitFor();
+   await historyCurrent.getByRole("columnheader",{name:"Вошло",exact:true}).waitFor();
+   await historyCurrent.getByRole("columnheader",{name:"Удержание на срез",exact:true}).waitFor();
+   await historyCurrent.getByRole("columnheader",{name:"Конверсия",exact:true}).waitFor();
    await historyCurrent.locator("details > summary").first().click();
    const historyDetailDownload=page.waitForEvent("download");
    await historyCurrent.getByRole("button",{name:"Скачать детализацию истории CSV",exact:true}).click();
@@ -3724,6 +4290,87 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByLabel("Конец периода",{exact:true})).toHaveValue("2026-11-30");
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
      intelligenceAudit,"Portfolio reads/compare/Back/reload must never write audit");
+   const business=page.getByRole("region",{name:"Межмодульный портфель",exact:true});
+   const economicsRead=page.waitForResponse(r=>r.url().endsWith("/crm.orders.v2.OrderService/ListOrders")&&r.request().method()==="POST");
+   const supportRead=page.waitForResponse(r=>r.url().endsWith("/crm.support.v2.CaseService/GetServiceReport")&&r.request().method()==="POST");
+   const projectRead=page.waitForResponse(r=>r.url().endsWith("/crm.projects.v2.ProjectService/GetProjectPortfolio")&&r.request().method()==="POST");
+   await business.getByRole("button",{name:"Рассчитать клиентский портфель",exact:true}).click();
+   for(const result of await Promise.all([economicsRead,supportRead,projectRead]))assert.equal(result.status(),200);
+   await expect(business.getByRole("region",{name:"Экономика портфеля по валютам",exact:true})).toBeVisible();
+   await expect(business.getByRole("link",{name:"Открыть источники обслуживания",exact:true})).toHaveAttribute("href",/^#service\?report=1/);
+   await expect(business.getByRole("link",{name:"Открыть портфель проектов",exact:true})).toHaveAttribute("href","#projects");
+   assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,intelligenceAudit);
+   await expect(business.getByRole("region",{name:"Портфель удержания",exact:true})).toContainText("Серверный срез");
+   const accountName=String((await sql("SELECT json_extract(state,'$.name') AS name FROM crm_account_records WHERE tenant=? AND id=?",tenantA,accountId))[0]?.name);
+   assert.ok(accountName&&accountName!=="undefined");
+   const portfolioAccountSearch=business.getByLabel("Поиск: Клиент портфеля",{exact:true});
+   await portfolioAccountSearch.fill(accountName);
+   await portfolioAccountSearch.press("Enter");
+   const picker=business.getByLabel("Клиент портфеля",{exact:true});
+   await picker.selectOption(accountId);
+   const latestSnapshot=String((await sql("SELECT id FROM crm_customer_success_health_snapshots WHERE tenant=? AND account_id=? ORDER BY created_at DESC,id DESC LIMIT 1",tenantA,accountId))[0]?.id);
+   assert.ok(latestSnapshot&&latestSnapshot!=="undefined");
+   const healthRead=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(CustomerSuccessService.method.listHealthSnapshots))&&r.request().method()==="POST");
+   await business.getByRole("button",{name:"Рассчитать клиентский портфель",exact:true}).click();
+   assert.equal((await healthRead).status(),200);
+   await expect(business.getByRole("region",{name:"Портфель удержания",exact:true})).toContainText(latestSnapshot);
+   const reportBuilder=business.getByRole("region",{name:"Конструктор межмодульного отчёта",exact:true});
+   await reportBuilder.getByLabel("Подтверждённая выручка",{exact:true}).check();
+   await reportBuilder.getByLabel("Доля продлений среди известных исходов",{exact:true}).check();
+   const businessRead=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(DealService.method.getBusinessReport))&&r.request().method()==="POST");
+   await reportBuilder.getByRole("button",{name:"Сформировать выбранные показатели",exact:true}).click();
+   assert.equal((await businessRead).status(),200);
+   const metricTable=reportBuilder.getByRole("region",{name:"Выбранные межмодульные показатели",exact:true});
+   await metricTable.getByRole("rowheader",{name:"Активные проекты",exact:true}).waitFor();
+   await expect(metricTable.getByRole("row").filter({hasText:"Доля продлений среди известных исходов"})).toContainText("Неизвестно / не применимо");
+   const coverageTable=reportBuilder.getByRole("region",{name:"Покрытие источников межмодульного отчёта",exact:true});
+   await expect(coverageTable.getByRole("row").filter({hasText:"Удержание"})).toContainText("Область не поддерживается");
+   await page.setViewportSize({width:390,height:844});
+   await expect(metricTable).toBeVisible();
+   assert.ok(await metricTable.evaluate(element=>element.clientWidth<=window.innerWidth));
+   await page.setViewportSize({width:1280,height:720});
+   await reportBuilder.getByLabel("Просроченные проекты",{exact:true}).check();
+   await expect(metricTable).toHaveCount(0);
+   checkpoint("W10D typed cross-owner report builder, unknown scope and mobile");
+   await expect(business.getByRole("link",{name:"Открыть исходные снимки Customer Success",exact:true})).toHaveAttribute("href","#customer-success?accountId="+encodeURIComponent(accountId));
+   assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,intelligenceAudit);
+   checkpoint("W10D cross-domain owner portfolio, exact source links and read-only D1");
+   const definitionName="Browser business definition "+runId;
+   await reportBuilder.getByLabel("Название межмодульного отчёта",{exact:true}).fill(definitionName);
+   await mutation(reportBuilder.getByRole("button",{name:"Сохранить конфигурацию отчёта",exact:true}),DealService.method.saveBusinessReportDefinition);
+   const definitions=business.getByRole("region",{name:"Сохранённые конфигурации межмодульных отчётов",exact:true});
+   const definitionRow=definitions.getByRole("row").filter({hasText:definitionName});
+   await definitionRow.waitFor();
+   const definitionDb=await sql("SELECT id,state FROM crm_sales_business_report_definitions WHERE tenant=? AND json_extract(state,'$.name')=?",tenantA,definitionName);
+   assert.equal(definitionDb.length,1);
+   const definitionId=String(definitionDb[0]?.id);
+   const definitionAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='sales.business_report.definition.save'",tenantA,definitionId);
+   assert.equal(definitionAudit[0]?.n,1);
+   await reloadDocument();
+   await definitionRow.getByRole("button",{name:"Открыть конфигурацию",exact:true}).click();
+   await expect(business.getByLabel("Клиент портфеля",{exact:true})).toHaveValue(accountId);
+   await expect(reportBuilder.getByLabel("Просроченные проекты",{exact:true})).toBeChecked();
+   await expect(reportBuilder.getByLabel("Подтверждённая выручка",{exact:true})).toBeChecked();
+   await expect(reportBuilder.getByLabel("Доля продлений среди известных исходов",{exact:true})).toBeChecked();
+   const definitionRead=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(DealService.method.getBusinessReport))&&r.request().method()==="POST");
+   await reportBuilder.getByRole("button",{name:"Сформировать выбранные показатели",exact:true}).click();
+   assert.equal((await definitionRead).status(),200);
+   await metricTable.getByRole("rowheader",{name:"Просроченные проекты",exact:true}).waitFor();
+   assert.deepEqual(await sql("SELECT id,state FROM crm_sales_business_report_definitions WHERE tenant=? AND id=?",tenantA,definitionId),definitionDb);
+   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='sales.business_report.definition.save'",tenantA,definitionId),definitionAudit);
+   const beforeBusinessExport=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA);
+   const businessDownloadPending=page.waitForEvent("download");
+   await reportBuilder.getByRole("button",{name:"Скачать межмодульный отчёт CSV",exact:true}).click();
+   const businessDownload=await businessDownloadPending;
+   assert.equal(businessDownload.suggestedFilename(),"crm-business-report.csv");
+   assert.equal(await businessDownload.failure(),null);
+   const businessCsv=await readFile(await businessDownload.path(),"utf8");
+   assert.ok(businessCsv.includes("business_source,retention,coverage,unsupported_scope\n"));
+   assert.ok(businessCsv.includes("business_scope,,independent_owner_reads,true\n"));
+   await expect(reportBuilder.getByText("Таблица обновлена точным срезом CSV.",{exact:false})).toBeVisible();
+   await expect(metricTable.getByRole("rowheader",{name:"Просроченные проекты",exact:true})).toBeVisible();
+   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA),beforeBusinessExport);
+   checkpoint("W10D saved cross-owner definition, reload, exact field order, authorized CSV and fresh read");
    await navigate("insights?start=2026-02-30&end=2026-03-01","Страница не найдена");
    await page.goBack();
    await page.getByRole("heading",{name:"Аналитика бизнеса",exact:true}).waitFor();
@@ -3778,6 +4425,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByLabel("Тема задачи",{exact:true}).fill(delegatedTitle);
    await selectPagedPicker(page,"Клиент",accountId,"account");
    await page.getByLabel("Назначить сотруднику",{exact:true}).selectOption(browserStaff);
+   await page.getByLabel("Срок",{exact:true}).fill("2030-01-04T11:00:00");
    await mutation(page.getByRole("button",{name:"Создать задачу",exact:true}),TaskService.method.createTask);
    const delegatedId=await firstId("crm_activity_task_records","subject",delegatedTitle);
    assert.ok(delegatedId);
@@ -3794,10 +4442,56 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByLabel("Ответственный: фильтр",{exact:true})).toHaveValue(browserStaff);
    await delegatedCard.getByRole("button",{name:"Редактировать задачу",exact:true}).click();
    await page.getByLabel("Переназначить задачу",{exact:true}).selectOption("native-viewer@example.test");
+   await page.getByLabel("Срок задачи: изменение",{exact:true}).selectOption("set");
+   const newPersonalDue="2030-01-04T13:00:00";
+   await page.getByLabel("Срок задачи",{exact:true}).fill(newPersonalDue);
    await mutation(page.getByRole("button",{name:"Сохранить изменения задачи",exact:true}),TaskService.method.updateTask);
    const delegatedState=record((await sql("SELECT version,json_extract(state,'$.owner.actor_id') AS owner "+
      "FROM crm_activity_task_records WHERE tenant='"+tenantSql+"' AND id='"+delegatedId+"'"))[0]);
    assert.deepEqual(delegatedState,{version:2,owner:"native-viewer@example.test"});
+   if(features.includes("native-ci")){
+     const readAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+     const personalContext=await browser.newContext({extraHTTPHeaders:viewerHeaders,timezoneId:"UTC",locale:"en-US"});
+     watch(personalContext);
+     try{
+       const personalPage=await personalContext.newPage();
+       await personalPage.goto(base+"/#workday?date=2030-01-04&scope=mine");
+       const get=TaskService.method.getTask;
+       const reply=await personalPage.request.post(base+fixtureRpcPath(get),{headers:{"content-type":"application/proto","connect-protocol-version":"1"},
+         data:Buffer.from(encodeFixtureRpcInput(get,{taskId:delegatedId}))});
+       assert.equal(reply.status(),200);
+       const task=decodeFixtureRpcOutput(get,new Uint8Array(await reply.body())).task;
+       assert.ok(task&&task.version===2n&&task.status===1);
+       assert.equal(task.assigneeIdentity,"native-viewer@example.test");
+       assert.equal(task.dueAt?.seconds,BigInt(Date.parse(newPersonalDue+"Z")/1000));
+       assert.equal(task.dueAt?.nanos,0);
+       const today=personalPage.getByRole("region",{name:"На выбранную дату",exact:true});
+       const ownRow=today.getByRole("listitem").filter({has:personalPage.getByRole("link",{name:delegatedTitle,exact:true})});
+       const formattedDue=await personalPage.evaluate(value=>new Date(value).toLocaleString(),newPersonalDue+"Z");
+       const findOwnRow=async()=>{
+         const next=today.getByRole("button",{name:"Следующие задачи: На выбранную дату",exact:true});
+         for(let index=0;index<20;index++){
+           await expect(ownRow.or(next).first()).toBeVisible();
+           if(await ownRow.count()){
+             await expect(ownRow).toContainText(formattedDue);return;
+           }
+           await next.click();
+         }
+         throw Error("Personal Workday fixture not found within 20 original pages");
+       };
+       await findOwnRow();
+       await ownRow.getByRole("link",{name:delegatedTitle,exact:true}).click();
+       await personalPage.getByRole("heading",{name:"Карточка задачи",exact:true}).waitFor();
+       await expect(personalPage.getByText("ID: "+delegatedId+" · версия 2",{exact:true})).toBeVisible();
+       await expect(personalPage.getByText("Ответственный: native-viewer@example.test",{exact:true})).toBeVisible();
+       await personalPage.goBack();
+       await findOwnRow();
+       await personalPage.reload();
+       await findOwnRow();
+       assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),readAudit);
+       checkpoint("W10C personal Workday fresh signed browser, revised deadline, exact task, Back/reload");
+     }finally{await flushHeaderReads();await personalContext.close();}
+   }
    assert.deepEqual((await sql("SELECT action FROM crm_audit WHERE tenant_id='"+tenantSql+
      "' AND subject_id='"+delegatedId+"' ORDER BY rowid")).map(x=>x.action),
      ["activity_tasks.create","activity_tasks.update"]);
@@ -4110,13 +4804,65 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      await reportRegion.getByRole("button",{name:"Предпросмотр покрытия цели"}).click();
      await reportRegion.getByRole("region",{name:"Текущий прогноз"}).getByRole("heading",{name:"Прогнозное покрытие остатка цели"}).waitFor();
      await reportRegion.getByLabel("Название отчёта",{exact:true}).fill(reportName);
+     await reportRegion.getByLabel("Фактическая сумма нетто",{exact:true}).check();
+     await reportRegion.getByLabel("Число адресных получателей (только администратор)",{exact:true}).check();
      await mutation(reportRegion.getByRole("button",{name:"Сохранить коммерческий отчёт",exact:true}),DealService.method.saveSalesPerformanceReport);
      const reportDetail=reportRegion.getByRole("region",{name:"Сохранённый коммерческий отчёт"});
      await reportDetail.getByRole("heading",{name:reportName,exact:true}).waitFor();
      await reportDetail.getByRole("link",{name:"Постоянная ссылка на отчёт",exact:true}).click();
      await reloadDocument();
      await reportDetail.getByRole("heading",{name:reportName,exact:true}).waitFor();
+     const metricRegion=reportDetail.getByRole("region",{name:"Выбранные показатели отчёта",exact:true});
+     await metricRegion.getByRole("rowheader",{name:"Фактическая сумма нетто",exact:true}).waitFor();
+     await metricRegion.getByRole("rowheader",{name:"Число адресных получателей (только администратор)",exact:true}).waitFor();
+     const metricDownloadPending=page.waitForEvent("download");
+     await reportDetail.getByRole("button",{name:"Скачать выбранные показатели CSV",exact:true}).click();
+     const metricDownload=await metricDownloadPending;
+     assert.equal(metricDownload.suggestedFilename(),"crm-sales-report-metrics.csv");
+     const metricCsv=await readFile(await metricDownload.path(),"utf8");
+     assert.ok(metricCsv.includes(",recipient_count,0\n"));
+     assert.ok(!metricCsv.includes(",gross_minor_units,"));
      assert.equal(record((await sql("SELECT COUNT(*) n FROM crm_sales_performance_reports WHERE tenant=? AND json_extract(state,'$.name')=?",tenantA,reportName))[0]).n,1);
+     const delivery=reportDetail.getByRole("region",{name:"Выдача отчёта по расписанию",exact:true});
+     const deliveryRecipient=delivery.getByLabel("Получатель отложенного отчёта",{exact:true});
+     await deliveryRecipient.locator('option[value="native-viewer@example.test"]').waitFor({state:"attached"});
+     await deliveryRecipient.selectOption("native-viewer@example.test");
+     // UTC browser context; keep this pending until the final isolated native
+     // Cron scenario, without advancing existing Automation fixture clocks.
+     const deliveryDue=new Date(Date.now()+300*86400000).toISOString().slice(0,16);
+     await delivery.getByLabel("Дата и время выдачи (местное время)",{exact:true}).fill(deliveryDue);
+     await mutation(delivery.getByRole("button",{name:"Запланировать выдачу отчёта",exact:true}),DealService.method.scheduleSalesReportDelivery);
+     await delivery.getByRole("cell",{name:"Ожидает срока",exact:true}).waitFor();
+     const reportHref=await reportDetail.getByRole("link",{name:"Постоянная ссылка на отчёт",exact:true}).getAttribute("href");
+     assert.ok(reportHref);
+     const deliveryRows=()=>sql("SELECT i.id,CAST(i.due_at AS TEXT) due_at,i.recipient_email FROM crm_sales_report_delivery_intents i JOIN crm_sales_performance_reports r ON r.tenant=i.tenant AND r.id=i.report_id WHERE i.tenant=? AND json_extract(r.state,'$.name')=?",tenantA,reportName);
+     const deliveryBefore=await deliveryRows();
+     assert.equal(deliveryBefore.length,1);
+     assert.equal(deliveryBefore[0]?.recipient_email,"native-viewer@example.test");
+     assert.equal(deliveryBefore[0]?.due_at,(BigInt(Date.parse(deliveryDue+"Z"))*1000000n).toString());
+     const deliveryAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='sales.report_delivery.schedule'",tenantA,String(deliveryBefore[0]?.id));
+     assert.equal(deliveryAudit[0]?.n,1);
+     await reloadDocument();
+     await delivery.getByRole("cell",{name:"Ожидает срока",exact:true}).waitFor();
+     await page.setViewportSize({width:390,height:844});
+     await expect(delivery.getByRole("cell",{name:"Ожидает срока",exact:true})).toBeVisible();
+     await page.setViewportSize({width:1280,height:720});
+     const deliveryViewer=await browser.newContext({extraHTTPHeaders:viewerHeaders,timezoneId:"UTC"});
+     watch(deliveryViewer);
+     try{
+       const vp=await deliveryViewer.newPage();
+       await vp.goto(new URL(reportHref,base).href);
+       const viewerMetrics=vp.getByRole("region",{name:"Выбранные показатели отчёта",exact:true});
+       await viewerMetrics.getByRole("rowheader",{name:"Фактическая сумма нетто",exact:true}).waitFor();
+       assert.equal(await viewerMetrics.getByRole("rowheader",{name:"Число адресных получателей (только администратор)",exact:true}).count(),0);
+       assert.equal(await vp.getByRole("button",{name:"Скачать выбранные показатели CSV",exact:true}).count(),0);
+       const region=vp.getByRole("region",{name:"Выдача отчёта по расписанию",exact:true});
+       await region.getByText("Нет доступных записей выдачи.",{exact:true}).waitFor();
+       assert.equal(await region.getByRole("button",{name:"Запланировать выдачу отчёта",exact:true}).count(),0);
+     }finally{await deliveryViewer.close();}
+     assert.deepEqual(await deliveryRows(),deliveryBefore);
+     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='sales.report_delivery.schedule'",tenantA,String(deliveryBefore[0]?.id)),deliveryAudit);
+     checkpoint("W10D scheduled report delivery typed UI, reload, mobile, viewer denial and D1");
      await quotaRegion.getByRole("row").filter({hasText:quotaName}).getByRole("button",{name:"План-факт",exact:true}).click();
      const secondReportName=reportName+" baseline";
      await reportRegion.getByLabel("Название отчёта",{exact:true}).fill(secondReportName);
@@ -4783,8 +5529,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      navigate,reloadDocument,checkpoint,selectPagedPicker,assertMutation});
    await verifyBrowserServiceSla({page,sql,tenantA,caseId:browserServiceCase.caseId,checkpoint,reloadDocument,assertMutation});
    // The writer's Knowledge/Service fixtures are native-only, not published tenants.
-   if(features.includes("native-ci"))await verifyBrowserServiceDepth({page,sql,tenantA,caseId:browserServiceCase.caseId,adminIdentity,checkpoint,reloadDocument,assertMutation});
-   if(features.includes("native-ci"))await verifyBrowserServiceAnalytics({page,sql,tenantA,caseId:browserServiceCase.caseId,checkpoint,reloadDocument,assertMutation});
+   if(features.includes("native-ci")){
+     const surveyId=await verifyBrowserServiceDepth({page,sql,tenantA,caseId:browserServiceCase.caseId,adminIdentity,checkpoint,reloadDocument,assertMutation});
+     await verifyBrowserServiceAnalytics({page,sql,tenantA,caseId:browserServiceCase.caseId,surveyId,checkpoint,reloadDocument,assertMutation});
+   }
    await navigate("parties?partyId="+encodeURIComponent(partyId),"Люди и организации");
    // The primary navigation also has an "Обращения" link. Assert the owner
    // card's link in main content, not the unfiltered navigation destination.
@@ -4827,6 +5575,324 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("heading",{name:"Карточка сделки",exact:true}).waitFor();
    checkpoint("S0-03 Lead create, qualify, convert and history after reload");
 
+   if(features.includes("native-ci")){
+     // P322: independent original Sales pipeline, explicit row-by-row
+     // checklist, one stale version, and one lost committed response.
+     const pipelineId=crypto.randomUUID(),sourceId=crypto.randomUUID(),targetId=crypto.randomUUID(),itemId=crypto.randomUUID();
+     const rpcHeaders={"content-type":"application/proto","connect-protocol-version":"1"};
+     const createPipeline=DealService.method.createPipeline;
+     const pipelineReply=await page.request.post(base+fixtureRpcPath(createPipeline),{headers:rpcHeaders,
+       data:Buffer.from(encodeFixtureRpcInput(createPipeline,{pipelineId,name:"W10C bulk pipeline "+runId,
+         stages:[{stageId:sourceId,name:"Bulk source",probabilityBasisPoints:1000,rules:{exitChecklist:[{itemId,label:"Проверено клиентом"}]}},
+           {stageId:targetId,name:"Bulk target",probabilityBasisPoints:4000}],
+         precondition:{idempotencyKey:crypto.randomUUID()}}))});
+     await assertMutation(pipelineReply,createPipeline.name);
+     const pipeline=decodeFixtureRpcOutput(createPipeline,new Uint8Array(await pipelineReply.body())).pipeline;
+     assert.ok(pipeline);
+     const source=pipeline.stages.find(stage=>stage.stageId===sourceId);
+     assert.ok(source);
+     const deals=["Lost","Stale","Confirmed"].map(label=>({dealId:crypto.randomUUID(),name:"W10C bulk deal "+label+" "+runId}));
+     const [lost,stale,confirmed]=deals;
+     assert.ok(lost&&stale&&confirmed);
+     const create=DealService.method.createDeal;
+     for(const deal of deals){
+       const reply=await page.request.post(base+fixtureRpcPath(create),{headers:rpcHeaders,
+         data:Buffer.from(encodeFixtureRpcInput(create,{...deal,accountId,stage:{pipelineId,stageId:sourceId,ordinal:source.ordinal},
+           ...(deal.dealId===stale.dealId?{amount:{currencyCode:"PLN",minorUnits:12345n}}:{}),
+           precondition:{idempotencyKey:crypto.randomUUID()}}))});
+       await assertMutation(reply,create.name);
+     }
+     await page.setViewportSize({width:390,height:844});
+     // The new pipeline was created outside the mounted Sales UI. The
+     // deep link must read the current catalogue without a document reload.
+     const catalogResponse=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(DealService.method.listPipelines)&&response.request().method()==="POST");
+     await navigate("sales?pipelineId="+encodeURIComponent(pipelineId),"Сделки");
+     assert.equal((await catalogResponse).status(),200);
+     await expect(page.getByLabel("Воронка продаж",{exact:true})).toHaveValue(pipelineId);
+     await expect(page.getByRole("region",{name:"Kanban — этапы и сделки",exact:true})).toBeVisible();
+     checkpoint("W10C bulk Sales deep link confirmed newly created pipeline without document reload");
+     const group=page.getByRole("region",{name:"Массовое перемещение сделок"});
+     const sortAudit=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA);
+     const sourceCards=page.getByRole("region",{name:"Этап Bulk source",exact:true})
+       .getByRole("heading",{name:/^W10C bulk deal /});
+     const orderControl=page.getByLabel("Порядок сделок на странице",{exact:true});
+     await page.getByRole("checkbox",{name:"Выбрать сделку "+lost.name,exact:true}).check();
+     await orderControl.selectOption("nameAsc");
+     await expect(sourceCards).toHaveText([confirmed.name,lost.name,stale.name]);
+     await orderControl.selectOption("nameDesc");
+     await expect(sourceCards).toHaveText([stale.name,lost.name,confirmed.name]);
+     await expect(page.getByRole("checkbox",{name:"Выбрать сделку "+lost.name,exact:true})).toBeChecked();
+     await expect(page.getByRole("checkbox",{name:"Выбрать сделку "+stale.name,exact:true})).not.toBeChecked();
+     assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA),sortAudit);
+     for(const deal of [stale,confirmed])await page.getByRole("checkbox",{name:"Выбрать сделку "+deal.name,exact:true}).check();
+     await group.getByLabel("Общий целевой этап",{exact:true}).selectOption(targetId);
+     const preview=group.getByRole("region",{name:"Предварительный просмотр перемещения"});
+     await expect(preview.getByRole("listitem")).toHaveCount(3);
+     const submit=group.getByRole("button",{name:"Переместить выбранные сделки (3)",exact:true});
+     await expect(submit).toBeDisabled();
+     for(const deal of deals)await preview.getByRole("checkbox",{name:"Проверено клиентом — "+deal.name,exact:true}).check();
+     await expect(submit).toBeEnabled();
+     const update=DealService.method.updateDeal;
+     const staleReply=await page.request.post(base+fixtureRpcPath(update),{headers:rpcHeaders,
+       data:Buffer.from(encodeFixtureRpcInput(update,{dealId:stale.dealId,probabilityBasisPoints:1900,
+         precondition:{expectedVersion:1n,idempotencyKey:crypto.randomUUID()}}))});
+     await assertMutation(staleReply,update.name);
+     const path="**"+fixtureRpcPath(DealService.method.advanceStage);
+     let attempts=0;
+     await page.route(path,async route=>{
+       const reply=await route.fetch();
+       attempts++;
+       if(attempts===1){recordResponse(reply);await assertMutation(reply,"AdvanceStage");await route.abort("failed");}
+       else if(attempts===2){assert.equal(reply.status(),409);await route.fulfill({response:reply});}
+       else {await assertMutation(reply,"AdvanceStage");await route.fulfill({response:reply});}
+     });
+     await submit.click();
+     const outcome=(id:string)=>group.getByRole("list",{name:"Результаты перемещения сделок"}).getByRole("listitem").filter({has:page.getByRole("link",{name:id,exact:true})});
+     await outcome(lost.dealId).getByText("Результат не подтверждён",{exact:true}).waitFor();
+     await outcome(stale.dealId).getByText("Отклонена",{exact:true}).waitFor();
+     await outcome(confirmed.dealId).getByText("Этап изменён, подтверждено",{exact:true}).waitFor();
+     await expect(group.getByRole("button",{name:"Проверить квитанции перемещения",exact:true})).toBeEnabled();
+     assert.equal(attempts,3);
+     await page.unroute(path);
+     const audit=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA);
+     await reloadDocument();
+     await outcome(lost.dealId).getByText("Результат не подтверждён",{exact:true}).waitFor();
+     await expect(group.getByRole("button",{name:"Повторить неподтверждённые переходы",exact:true})).toHaveCount(0);
+     await group.getByRole("button",{name:"Проверить квитанции перемещения",exact:true}).click();
+     await outcome(lost.dealId).getByText("Этап изменён, подтверждено",{exact:true}).waitFor();
+     await expect(group.getByRole("button",{name:"Закрыть результаты перемещения",exact:true})).toBeEnabled();
+     assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA),audit);
+     for(const deal of deals){
+       const get=DealService.method.getDeal;
+       const reply=await page.request.post(base+fixtureRpcPath(get),{headers:rpcHeaders,
+         data:Buffer.from(encodeFixtureRpcInput(get,{dealId:deal.dealId}))});
+       assert.equal(reply.status(),200);
+       const result=decodeFixtureRpcOutput(get,new Uint8Array(await reply.body())).deal;
+       assert.equal(result?.stage?.stageId,deal.dealId===stale.dealId?sourceId:targetId);
+       assert.equal(result?.version,2n);
+     }
+     await group.getByRole("button",{name:"Закрыть результаты перемещения",exact:true}).click();
+     const board=page.getByRole("region",{name:"Kanban — этапы и сделки"});
+     const sourceRegion=board.getByRole("region",{name:"Этап Bulk source",exact:true});
+     const targetRegion=board.getByRole("region",{name:"Этап Bulk target",exact:true});
+     await targetRegion.getByRole("heading",{name:confirmed.name,exact:true}).waitFor();
+     // P315/C405/C282/P324: real single-card server rejection, not a
+     // synthetic browser response. Retain the native keyboard action and
+     // original server-owned card while another signed request advances CAS.
+     const staleCard=sourceRegion.locator("section").filter({has:page.getByRole("heading",{name:stale.name,exact:true})});
+     const stageButton=staleCard.getByRole("button",{name:"Изменить этап",exact:true});
+     await stageButton.press("Enter");
+     const stageDialog=page.getByRole("dialog",{name:"Этап сделки: "+stale.name,exact:true});
+     await expect(stageDialog).toBeVisible();
+     await expect(stageDialog.getByLabel("Следующий этап",{exact:true})).toHaveValue(targetId);
+     await stageDialog.getByRole("checkbox",{name:"Проверено клиентом",exact:true}).press("Space");
+     const externalUpdate=await page.request.post(base+fixtureRpcPath(update),{headers:rpcHeaders,
+       data:Buffer.from(encodeFixtureRpcInput(update,{dealId:stale.dealId,probabilityBasisPoints:2000,
+         precondition:{expectedVersion:2n,idempotencyKey:crypto.randomUUID()}}))});
+     await assertMutation(externalUpdate,update.name);
+     const rejectionSnapshot=()=>sql("SELECT "+
+       "(SELECT state FROM crm_sales_deal_records WHERE tenant=? AND id=?) AS state,"+
+       "(SELECT COUNT(*) FROM crm_audit WHERE tenant_id=?) AS audits,"+
+       "(SELECT COUNT(*) FROM crm_sales_deal_events WHERE tenant=? AND deal_id=?) AS events",
+       tenantA,stale.dealId,tenantA,tenantA,stale.dealId);
+     const beforeReject=await rejectionSnapshot();
+     const rejectedResponse=page.waitForResponse(response=>
+       matchesRpcPath(response,fixtureRpcPath(DealService.method.advanceStage))&&response.request().method()==="POST");
+     await stageDialog.getByRole("button",{name:"Сохранить этап",exact:true}).press("Enter");
+     assert.equal((await rejectedResponse).status(),409);
+     await expect(stageDialog.locator(".crm-mutation-notice")).toBeVisible();
+     await expect(stageDialog.getByRole("button",{name:"Сохранить этап",exact:true})).toBeEnabled();
+     await expect(stageDialog.getByRole("button",{name:"Повторить исходную операцию",exact:true})).toHaveCount(0);
+     assert.deepEqual(await rejectionSnapshot(),beforeReject);
+     await page.keyboard.press("Escape");
+     await expect(stageDialog).toHaveCount(0);
+     await expect(stageButton).toBeFocused();
+     await expect(sourceRegion.getByRole("heading",{name:stale.name,exact:true})).toBeVisible();
+     await expect(targetRegion.getByRole("heading",{name:stale.name,exact:true})).toHaveCount(0);
+     await page.getByRole("button",{name:"Обновить доску",exact:true}).click();
+     await expect(staleCard.getByText(/версия 3$/)).toBeVisible();
+     await expect(targetRegion.getByRole("heading",{name:stale.name,exact:true})).toHaveCount(0);
+     assert.deepEqual(await rejectionSnapshot(),beforeReject);
+     checkpoint("W10C P315/C405/C282/P324 keyboard single Deal CAS rejection, original stage, focus return, confirmed refresh, no write");
+     // Same original Deal business fields, distinct capabilities. The fresh
+     // signed contexts use the owner, not browser-side role/field masks.
+     const parityViewer=await browser.newContext({extraHTTPHeaders:viewerHeaders,timezoneId:"UTC",locale:"en-US",viewport:{width:390,height:844}});
+     const parityForeign=await browser.newContext({extraHTTPHeaders:tenantBHeaders,timezoneId:"UTC",locale:"en-US",viewport:{width:390,height:844}});
+     const visibilityAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit");
+     try{
+       const pv=await parityViewer.newPage(),pf=await parityForeign.newPage();
+       const stageList=DealService.method.listStageDeals,listDeals=DealService.method.listDeals,getDeal=DealService.method.getDeal;
+       const stageInput={pipelineId,stageId:sourceId,page:{pageSize:25}};
+       const listInput={search:stale.name,page:{pageSize:25}};
+       const getInput={dealId:stale.dealId};
+       const readStage=async(target:Page)=>{
+         const reply=await target.request.post(base+fixtureRpcPath(stageList),{headers:rpcHeaders,data:Buffer.from(encodeFixtureRpcInput(stageList,stageInput))});
+         assert.equal(reply.status(),200);
+         return decodeFixtureRpcOutput(stageList,new Uint8Array(await reply.body()));
+       };
+       const readList=async(target:Page)=>{
+         const reply=await target.request.post(base+fixtureRpcPath(listDeals),{headers:rpcHeaders,data:Buffer.from(encodeFixtureRpcInput(listDeals,listInput))});
+         assert.equal(reply.status(),200);
+         return decodeFixtureRpcOutput(listDeals,new Uint8Array(await reply.body()));
+       };
+       const readDeal=async(target:Page)=>{
+         const reply=await target.request.post(base+fixtureRpcPath(getDeal),{headers:rpcHeaders,data:Buffer.from(encodeFixtureRpcInput(getDeal,getInput))});
+         assert.equal(reply.status(),200);
+         return decodeFixtureRpcOutput(getDeal,new Uint8Array(await reply.body()));
+       };
+       const adminStage=await readStage(page),viewerStage=await readStage(pv);
+       const adminList=await readList(page),viewerList=await readList(pv);
+       const adminDeal=await readDeal(page),viewerDeal=await readDeal(pv);
+       assert.ok(adminDeal.deal);
+       assert.equal(adminDeal.deal.amount?.minorUnits,12345n);assert.equal(adminDeal.deal.amount?.currencyCode,"PLN");
+       assert.equal(adminDeal.deal.probabilityBasisPoints,2000);
+       for(const rows of [adminStage.deals,viewerStage.deals,adminList.deals,viewerList.deals]){
+         assert.deepEqual(rows.find(row=>row.dealId===stale.dealId),adminDeal.deal);
+       }
+       assert.deepEqual(viewerDeal.deal,adminDeal.deal);
+       assert.equal(adminDeal.capabilities?.manageOpportunityTeam,true);
+       assert.equal(viewerDeal.capabilities?.manageOpportunityTeam,false);
+       assert.equal(viewerStage.dealCapabilities.find(row=>row.dealId===stale.dealId)?.capabilities?.advance,false);
+       assert.equal(viewerList.dealCapabilities.find(row=>row.dealId===stale.dealId)?.capabilities?.edit,false);
+       assert.equal((await pf.request.post(base+fixtureRpcPath(stageList),{headers:rpcHeaders,data:Buffer.from(encodeFixtureRpcInput(stageList,stageInput))})).status(),404);
+       assert.equal((await pf.request.post(base+fixtureRpcPath(getDeal),{headers:rpcHeaders,data:Buffer.from(encodeFixtureRpcInput(getDeal,getInput))})).status(),404);
+       assert.equal((await readList(pf)).deals.length,0);
+       const boardUrl=base+"/#sales?pipelineId="+encodeURIComponent(pipelineId);
+       const stageCard=(target:Page)=>target.getByRole("region",{name:"Этап Bulk source",exact:true}).locator("section").filter({has:target.getByRole("heading",{name:stale.name,exact:true})});
+       const valueText="123.45 PLN · 20.00%";
+       await pv.goto(boardUrl);
+       await expect(stageCard(pv).getByText(valueText,{exact:true})).toBeVisible();
+       await expect(stageCard(page).getByText(valueText,{exact:true})).toBeVisible();
+       await expect(stageCard(pv).getByRole("button",{name:"Изменить этап",exact:true})).toHaveCount(0);
+       const stageRpc="**"+fixtureRpcPath(stageList);
+       await pv.route(stageRpc,route=>route.abort("failed"));
+       try{
+         await pv.getByRole("button",{name:"Обновить доску",exact:true}).click();
+         await expect(pv.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+         await expect(stageCard(pv)).toHaveCount(0);
+         await expect(pv.getByText("В выбранной воронке сделок пока нет.",{exact:true})).toHaveCount(0);
+       }finally{await pv.unroute(stageRpc);}
+       await pv.getByRole("button",{name:"Обновить доску",exact:true}).click();
+       await expect(stageCard(pv).getByText(valueText,{exact:true})).toBeVisible();
+       const listUrl=base+"/#sales?"+new URLSearchParams({search:stale.name}).toString();
+       await pv.goto(listUrl);
+       const listRegion=pv.getByRole("region",{name:"Результаты поиска сделок",exact:true});
+       const listCard=listRegion.locator("section").filter({has:pv.getByRole("heading",{name:stale.name,exact:true})});
+       await expect(listCard.getByText(valueText,{exact:true})).toBeVisible();
+       await expect(listCard.getByRole("button",{name:"Редактировать",exact:true})).toHaveCount(0);
+       const link=listCard.getByRole("link",{name:"Полная страница",exact:true});
+       await expect(link).toHaveAttribute("href","#sales/"+stale.dealId);
+       await link.click();
+       const detail=pv.getByRole("region",{name:"Подробности сделки "+stale.dealId,exact:true});
+       await expect(detail.getByText("ID: "+stale.dealId+" · версия 3",{exact:true})).toBeVisible();
+       await expect(detail.getByText("Сумма: 123.45 PLN · вероятность: 20.00%",{exact:true})).toBeVisible();
+       await expect(detail.getByRole("button",{name:"Редактировать сделку",exact:true})).toHaveCount(0);
+       await pv.reload();await expect(detail.getByText("ID: "+stale.dealId+" · версия 3",{exact:true})).toBeVisible();
+       await pf.goto(boardUrl);
+       await expect(pf.getByText("Воронка по ссылке недоступна. Выберите существующую воронку.",{exact:true})).toBeVisible();
+       await expect(pf.getByRole("heading",{name:stale.name,exact:true})).toHaveCount(0);
+       await pf.goto(listUrl);
+       await expect(pf.getByText("Сделки по запросу не найдены.",{exact:true})).toBeVisible();
+       await expect(pf.getByRole("heading",{name:stale.name,exact:true})).toHaveCount(0);
+       await pf.goto(base+"/#sales/"+stale.dealId);
+       const foreignDetail=pf.getByRole("region",{name:"Подробности сделки "+stale.dealId,exact:true});
+       await expect(foreignDetail.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+       await expect(foreignDetail.getByRole("heading",{name:stale.name,exact:true})).toHaveCount(0);
+       await expect(foreignDetail.getByText(/123\.45 PLN/)).toHaveCount(0);
+       assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),visibilityAudit);
+     }finally{await parityViewer.close();await parityForeign.close();}
+     checkpoint("W10C P323 signed admin/viewer full business field parity across stage/list/detail; foreign tenant denied; failed board read hides old cards, retry restores, no audit");
+     // C75/P368: actual mobile field-selling intent, not the separate
+     // Field Work checklist fixture. The original Sales owner stays authoritative.
+     const offlineRetry=stageDialog.getByRole("button",{name:"Повторить исходную операцию",exact:true});
+     const offlineIntent=async(expectedVersion:string)=>{
+       await stageButton.click();
+       await expect(stageDialog.getByLabel("Следующий этап",{exact:true})).toHaveValue(targetId);
+       await stageDialog.getByRole("checkbox",{name:"Проверено клиентом",exact:true}).check();
+       const before=await rejectionSnapshot();
+       await context.setOffline(true);
+       try{
+         await expect(stageDialog.getByText(/Нет сети\. Операция/)).toBeVisible();
+         assert.equal(await page.evaluate(()=>navigator.onLine),false);
+         await stageDialog.getByRole("button",{name:"Сохранить этап",exact:true}).click();
+         await expect(offlineRetry).toBeEnabled();
+         await expect(stageDialog.getByText(/Нет сети\. Операция/)).toBeVisible();
+       }finally{await context.setOffline(false);}
+       await expect(stageDialog.getByText(/^Сеть доступна\./)).toBeVisible();
+       assert.equal(await page.evaluate(()=>navigator.onLine),true);
+       const marker=await pendingMarker("crm.deal.pending.v1");
+       assert.deepEqual(Object.keys(marker).sort(),["expectedVersion","key","resourceId"]);
+       assert.equal(marker.resourceId,stale.dealId);assert.equal(marker.expectedVersion,expectedVersion);
+       const key=string(marker.key);assert.match(key,/^[a-f0-9-]{36}$/i);
+       assert.deepEqual(await rejectionSnapshot(),before);
+       return {key,marker,before};
+     };
+     const receiptRead=async(key:string)=>{
+       const method=DealService.method.getDeal;
+       const reply=await page.request.post(base+fixtureRpcPath(method),{headers:rpcHeaders,
+         data:Buffer.from(encodeFixtureRpcInput(method,{dealId:stale.dealId,receiptIdempotencyKey:key}))});
+       assert.equal(reply.status(),200);
+       return decodeFixtureRpcOutput(method,new Uint8Array(await reply.body()));
+     };
+     const conflict=await offlineIntent("3");
+     const other=await receiptRead(conflict.key);
+     assert.equal(other.deal?.version,3n);assert.equal(other.confirmedMutation,undefined);
+     const concurrentWrite=await page.request.post(base+fixtureRpcPath(update),{headers:rpcHeaders,
+       data:Buffer.from(encodeFixtureRpcInput(update,{dealId:stale.dealId,probabilityBasisPoints:2100,
+         precondition:{expectedVersion:3n,idempotencyKey:crypto.randomUUID()}}))});
+     await assertMutation(concurrentWrite,update.name);
+     const afterConcurrent=await rejectionSnapshot();
+     const offlineRejected=page.waitForResponse(response=>
+       matchesRpcPath(response,fixtureRpcPath(DealService.method.advanceStage))&&response.request().method()==="POST");
+     await offlineRetry.click();
+     assert.equal((await offlineRejected).status(),409);
+     await expect(offlineRetry).toBeEnabled();
+     assert.deepEqual(await pendingMarker("crm.deal.pending.v1"),conflict.marker);
+     assert.deepEqual(await rejectionSnapshot(),afterConcurrent);
+     page.once("dialog",(dialog:Dialog)=>void dialog.accept());
+     await stageDialog.getByRole("button",{name:"Перейти к сверке квитанции",exact:true}).click();
+     await expect(stageDialog.getByText(/Совпадающее подтверждение отсутствует\. Это не доказывает откат записи/)).toBeVisible();
+     await expect(offlineRetry).toHaveCount(0);
+     const rejected=await receiptRead(conflict.key);
+     assert.equal(rejected.confirmedMutation,undefined);assert.equal(rejected.deal?.version,4n);
+     assert.equal(rejected.deal?.stage?.stageId,sourceId);
+     assert.deepEqual(await rejectionSnapshot(),afterConcurrent);
+     page.once("dialog",(dialog:Dialog)=>void dialog.accept());
+     await stageDialog.getByRole("button",{name:"Прекратить восстановление",exact:true}).click();
+     await expect.poll(()=>page.evaluate(()=>sessionStorage.getItem("crm.deal.pending.v1"))).toBe(null);
+     await stageDialog.getByRole("button",{name:"Отмена",exact:true}).click();
+     await expect(stageDialog).toHaveCount(0);
+     await page.getByRole("button",{name:"Обновить доску",exact:true}).click();
+     await expect(staleCard.getByText(/версия 4$/)).toBeVisible();
+     const sync=await offlineIntent("4");
+     assert.notEqual(sync.key,conflict.key);
+     const beforeSync=await receiptRead(sync.key);
+     assert.equal(beforeSync.deal?.version,4n);assert.equal(beforeSync.confirmedMutation,undefined);
+     const syncResponse=page.waitForResponse(response=>
+       matchesRpcPath(response,fixtureRpcPath(DealService.method.advanceStage))&&response.request().method()==="POST");
+     await offlineRetry.click();
+     const syncCommit=await syncResponse;
+     await assertMutation(syncCommit,"AdvanceStage");
+     await expect(stageDialog).toHaveCount(0);
+     await expect(targetRegion.getByRole("heading",{name:stale.name,exact:true})).toBeVisible();
+     await expect.poll(()=>page.evaluate(()=>sessionStorage.getItem("crm.deal.pending.v1"))).toBe(null);
+     const synced=await receiptRead(sync.key);
+     const syncRequestId=string(syncCommit.headers()["x-request-id"]);
+     assert.ok(syncRequestId);assert.equal(synced.confirmedMutation?.originalRequestId,syncRequestId);
+     assert.equal(synced.deal?.version,5n);assert.equal(synced.deal?.stage?.stageId,targetId);
+     assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND request_id=? AND action='sales_deals.advance'",tenantA,syncRequestId))[0]?.n),1);
+     const afterSync=await rejectionSnapshot();
+     assert.equal(Number(afterSync[0]?.events)-Number(sync.before[0]?.events),1);
+     await reloadDocument();
+     await expect(targetRegion.getByRole("heading",{name:stale.name,exact:true})).toBeVisible();
+     assert.deepEqual(await rejectionSnapshot(),afterSync);
+     console.log(JSON.stringify({event:"crm.browser-w10c-offline-field-selling",result:"PASS",source_sha:sourceSha,
+       real_offline:true,cas_conflict:true,explicit_receipt_review:true,original_key_commit:true,
+       one_version:true,one_event:true,one_audit:true,reload:true}));
+     await page.setViewportSize({width:1280,height:720});
+     checkpoint("W10C P319/P322 mobile Sales: ascending/descending page order, original ID selection retained, per-deal checklist, mixed CAS, lost committed response, exact recovery, immutable audit and board readback");
+   }
+
    restoreViewer=await beforeViewer();
    const denied=await browser.newContext({extraHTTPHeaders:viewerHeaders});
    watch(denied);
@@ -4837,6 +5903,71 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    if(features.includes("native-ci"))await verifyBrowserServiceDepthViewer(deniedPage,base,browserServiceCase.caseId);
    if(features.includes("native-ci"))await verifyBrowserServiceAnalyticsViewer(deniedPage,base,browserServiceCase.caseId);
    checkpoint("Service Cases signed Viewer reads persisted case history without write controls");
+   if(Object.keys(adminNavigationPreferences).length>0){
+     await deniedPage.goto(base+"/#search");
+     await deniedPage.evaluate(values=>{for(const [key,value] of Object.entries(values))localStorage.setItem(key,value);},adminNavigationPreferences);
+     await deniedPage.reload();
+     await deniedPage.getByRole("button",{name:"Быстрый переход",exact:true}).click();
+     const viewerPalette=deniedPage.getByRole("dialog",{name:"Быстрый переход",exact:true});
+     const viewerFavorites=viewerPalette.getByRole("region",{name:"Избранное",exact:true});
+     await expect(viewerFavorites.getByText("Нет доступных записей.",{exact:true})).toBeVisible();
+     await expect(viewerFavorites.getByRole("link",{name:"Browser Task "+runId,exact:true})).toHaveCount(0);
+     await expect(viewerPalette.getByRole("region",{name:"Популярные в вашем поиске",exact:true}).getByText("Нет доступных записей.",{exact:true})).toBeVisible();
+     await deniedPage.keyboard.press("Escape");
+     checkpoint("W10C C277 signed Viewer does not load another member's browser bookmarks even with shared origin storage");
+   }
+   const relationshipViewerAudit=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA);
+   await deniedPage.goto(base+"/#relationships?partyId="+encodeURIComponent(partyId)+"&relationshipId="+encodeURIComponent(linkedRelationshipId));
+   await expect(deniedPage.getByRole("heading",{name:"browser_relation_"+runId,exact:true})).toBeVisible();
+   await expect(deniedPage.getByText("Режим просмотра: доступны связи и их история.",{exact:true})).toBeVisible();
+   await expect(deniedPage.getByRole("button",{name:"Редактировать связь",exact:true})).toHaveCount(0);
+   await deniedPage.getByRole("link",{name:"К связям участника",exact:true}).click();
+   await expect(deniedPage.getByRole("heading",{name:"Связи",exact:true})).toBeVisible();
+   await expect(deniedPage.getByRole("button",{name:"Создать связь",exact:true})).toHaveCount(0);
+   await deniedPage.reload();
+   await expect(deniedPage.getByText("Режим просмотра: доступны связи и их история.",{exact:true})).toBeVisible();
+   await expect(deniedPage.getByRole("button",{name:"Редактировать связь",exact:true})).toHaveCount(0);
+   assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA),relationshipViewerAudit);
+   checkpoint("W10C C36 signed Viewer scoped Relationship record/list/reload without write controls or D1 audit");
+   // Privacy read-only user must never be offered admin-only owner commands.
+   // The register is a governed read; opening or reloading a case creates no audit.
+   const privacyViewerBefore=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA);
+   await deniedPage.setViewportSize({width:390,height:844});
+   await deniedPage.goto(base+"/#privacy");
+   await deniedPage.getByRole("heading",{name:"Запросы о данных",exact:true}).waitFor();
+   await expect(deniedPage.getByText(/^Режим просмотра: доступны реестр/)).toBeVisible();
+   await deniedPage.getByRole("button",{name:"Открыть запрос",exact:true}).first().click();
+   await expect(deniedPage.getByRole("dialog")).toBeVisible();
+   for(const name of ["Новое обращение","Подать запрос","Отменить запрос","Подтвердить свою личность","Установить Legal Hold","Снять Legal Hold","Ограничить коммуникации","Снять ограничение коммуникаций","Сохранить состав и предварительный план","Утвердить точный план","Завершить обращение с отчётом"]){
+     await expect(deniedPage.getByRole("button",{name,exact:true})).toHaveCount(0);
+   }
+   await deniedPage.reload();
+   await expect(deniedPage.getByText(/^Режим просмотра: доступны реестр/)).toBeVisible();
+   await expect(deniedPage.getByRole("button",{name:"Открыть запрос",exact:true}).first()).toBeVisible();
+   assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA),privacyViewerBefore);
+   await deniedPage.setViewportSize({width:1280,height:720});
+   checkpoint("W10C C43 Privacy signed Viewer mobile register/open/reload without admin actions or write audit");
+   // Select an active shared view through the original Sales owner as Viewer.
+   // The earlier named fixture was archived, so use the current authorized list.
+   const viewViewerAuditBefore=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA);
+   await deniedPage.goto(base+"/#sales");
+   const sharedViews=deniedPage.getByRole("region",{name:"Сохранённые представления",exact:true});
+   await expect(sharedViews.getByText(/^Общие представления доступны для чтения/)).toBeVisible();
+   const sharedPicker=sharedViews.getByLabel("Сохранённое представление",{exact:true});
+   await expect(sharedPicker).toBeEnabled();
+   const availableViews=await sharedPicker.locator("option").evaluateAll(options=>options.flatMap(option=>
+     option instanceof HTMLOptionElement&&option.value?[option.value]:[]));
+   if(availableViews[0]){
+     await sharedPicker.selectOption(availableViews[0]);
+     await expect(sharedPicker).toHaveValue(availableViews[0]);
+     await deniedPage.reload();
+     await expect(sharedPicker).toHaveValue(availableViews[0]);
+   }
+   for(const name of ["Сохранить как новое","Обновить представление","Архивировать представление","Сохранить новое представление"]){
+     await expect(sharedViews.getByRole("button",{name,exact:true})).toHaveCount(0);
+   }
+   assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA),viewViewerAuditBefore);
+   checkpoint("W10C C279/P318 signed Viewer shared saved views, native reload, no write controls or D1 audit");
    // Viewer can read the same persisted plan/health but gets no mutation controls.
    const customerSuccessViewerAuditBefore=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=?",tenantA);
    const customerSuccessViewerAuditIds=new Set(customerSuccessViewerAuditBefore.map(row=>String(row.id)));
@@ -4851,14 +5982,14 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(deniedPage.getByRole("button",{name:"Сохранить изменения",exact:true})).toHaveCount(0);
    await expect(deniedPage.getByRole("button",{name:"Создать Follow-up через Activities",exact:true})).toHaveCount(0);
    await expect(deniedPage.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
-   await expect(deniedPage.getByRole("heading",{name:"Stakeholder Maps",exact:true})).toBeVisible();
-   await expect(deniedPage.getByRole("heading",{name:"Business Reviews и Touch Plans",exact:true})).toBeVisible();
+   await expect(deniedPage.getByRole("heading",{name:"Карта участников клиента",exact:true})).toBeVisible();
+   await expect(deniedPage.getByRole("heading",{name:"Обзоры и план контактов",exact:true})).toBeVisible();
    await expect(deniedPage.getByRole("heading",{name:"Risk Playbooks",exact:true})).toBeVisible();
-   await expect(deniedPage.getByRole("button",{name:"Добавить Stakeholder",exact:true})).toHaveCount(0);
-   await expect(deniedPage.getByRole("button",{name:"Сохранить Business Review",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("button",{name:"Добавить участника карты",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("button",{name:"Сохранить обзор",exact:true})).toHaveCount(0);
    await expect(deniedPage.getByRole("button",{name:"Утвердить Risk Playbook",exact:true})).toHaveCount(0);
    await expect(deniedPage.getByRole("button",{name:"Выполнить Risk Playbook",exact:true})).toHaveCount(0);
-   await expect(deniedPage.locator("section").filter({has:deniedPage.getByRole("heading",{name:"Business Reviews и Touch Plans",exact:true})}).locator(".crm-record-row").filter({hasText:reviewAgenda}).first()).toBeVisible();
+   await expect(deniedPage.locator("section").filter({has:deniedPage.getByRole("heading",{name:"Обзоры и план контактов",exact:true})}).locator(".crm-record-row").filter({hasText:reviewAgenda}).first()).toBeVisible();
    const customerSuccessViewerAuditAfter=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=?",tenantA);
    const customerSuccessViewerAuditAdded=customerSuccessViewerAuditAfter.filter(row=>
      !customerSuccessViewerAuditIds.has(String(row.id)));
@@ -4893,6 +6024,105 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      assert.equal(record((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND actor=? AND action=?",
        tenantA,delegatedId,"native-viewer@example.test","activity_tasks.complete"))[0]).n,1);
      checkpoint("SK-07.B signed viewer completes only own Task, no admin controls, reload and D1 audit");
+     // Deterministic historical fixtures: the production owner rejects new
+     // reminders in the past. Seed valid persisted v1 states in test D1 only;
+     // do not sleep, fake the production clock or bypass its mutation policy.
+     const reminderId=crypto.randomUUID(),viewerReminderId=crypto.randomUUID();
+     const reminderTitle="W10C due reminder "+runId,viewerReminderTitle="W10C viewer reminder "+runId;
+     const seedReminder=async(id:string,subject:string,owner:string,at:string)=>{
+       await sql("INSERT INTO crm_activity_task_records(tenant,id,account_id,state,version,idem_key,idem_digest,request_id,actor) "+
+         "SELECT tenant,?,account_id,json_set(state,'$.task_id',?,'$.subject',?,'$.owner',json_object('kind','actor','actor_id',?),"+
+         "'$.status','open','$.completed_at_unix_nanos',NULL,'$.created_at_unix_nanos',1600000000000000000,"+
+         "'$.updated_at_unix_nanos',1600000000000000000,'$.due_at_unix_nanos',1900000000000000000,"+
+         "'$.reminder_at_unix_nanos',CAST(? AS INTEGER),'$.version',1),1,?,lower(hex(randomblob(32))),?,? "+
+         "FROM crm_activity_task_records WHERE tenant=? AND id=?",
+         id,id,subject,owner,at,crypto.randomUUID(),crypto.randomUUID(),adminIdentity,tenantA,delegatedId);
+     };
+     await seedReminder(reminderId,reminderTitle,adminIdentity,"1700000000000000000");
+     await seedReminder(viewerReminderId,viewerReminderTitle,"native-viewer@example.test","1700000000000000000");
+     const futureReminderId=crypto.randomUUID(),futureReminderTitle="W10C future reminder "+runId;
+     await seedReminder(futureReminderId,futureReminderTitle,adminIdentity,"1890000000000000000");
+     const notificationAudit=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA);
+     const list=TaskService.method.listTasks;
+     const reminderRequest={assignedToMe:true,reminderDueOnly:true,page:{pageSize:1,pageToken:""}};
+     const readReminders=async(context:BrowserContext)=>{
+       const found:string[]=[];const seen=new Set<string>();let pageToken="";
+       do{
+         const reply=await context.request.post(base+fixtureRpcPath(list),{headers:{"content-type":"application/proto","connect-protocol-version":"1"},
+           data:Buffer.from(encodeFixtureRpcInput(list,{...reminderRequest,page:{pageSize:1,pageToken}}))});
+         assert.equal(reply.status(),200);
+         const result=decodeFixtureRpcOutput(list,new Uint8Array(await reply.body()));
+         assert.ok(result.tasks.length<=1);
+         found.push(...result.tasks.map(t=>t.taskId));pageToken=result.pageInfo?.nextPageToken??"";
+         if(pageToken){assert.ok(!seen.has(pageToken));seen.add(pageToken);}
+       }while(pageToken);
+       assert.equal(new Set(found).size,found.length);return found;
+     };
+     const adminReminders=await readReminders(page.context());
+     assert.ok(adminReminders.includes(reminderId));
+     assert.ok(!adminReminders.includes(viewerReminderId)&&!adminReminders.includes(futureReminderId)&&!adminReminders.includes(delegatedId));
+     const viewerReminders=await readReminders(deniedPage.context());
+     assert.ok(viewerReminders.includes(viewerReminderId)&&!viewerReminders.includes(reminderId));
+     const rejected=await page.request.post(base+fixtureRpcPath(list),{headers:{"content-type":"application/proto","connect-protocol-version":"1"},
+       data:Buffer.from(encodeFixtureRpcInput(list,{...reminderRequest,assignedToMe:false}))});
+     assert.equal(rejected.status(),400);
+     await page.goto(base+"/#workday");
+     const notifications=page.getByRole("region",{name:"Личные уведомления"});
+     const openNotifications=()=>notifications.getByRole("button",{name:"Открыть уведомления",exact:true}).click();
+     await openNotifications();
+     const reminderRegion=notifications.getByRole("region",{name:"Наступившие напоминания"});
+     const overdueRegion=notifications.getByRole("region",{name:"Просроченные задачи"});
+     const reminderLink=reminderRegion.getByRole("link",{name:reminderTitle,exact:true});
+     await reminderLink.waitFor();
+     await expect(reminderRegion.getByRole("link",{name:viewerReminderTitle,exact:true})).toHaveCount(0);
+     await expect(reminderRegion.getByRole("link",{name:futureReminderTitle,exact:true})).toHaveCount(0);
+     await overdueRegion.getByRole("link",{name:"Native overdue Z",exact:true}).waitFor();
+     await notifications.getByLabel("Показывать напоминания задач",{exact:true}).uncheck();
+     await expect(reminderRegion).toHaveCount(0);
+     // A disabled type is not even requested after reload. Decode the actual
+     // generated request instead of counting unrelated Workday Task list calls.
+     let disabledReminderReads=0;
+     const observeReminderRead=(request:Request)=>{
+       if(request.method()==="POST"&&new URL(request.url()).pathname===fixtureRpcPath(list)){
+         const input=fromBinary(list.input,new Uint8Array(request.postDataBuffer()??[]));
+         if(input.reminderDueOnly)disabledReminderReads++;
+       }
+     };
+     page.on("request",observeReminderRead);
+     await page.reload();await openNotifications();
+     await expect(notifications.getByLabel("Показывать напоминания задач",{exact:true})).not.toBeChecked();
+     await overdueRegion.getByRole("link",{name:"Native overdue Z",exact:true}).waitFor();
+     assert.equal(disabledReminderReads,0);
+     page.off("request",observeReminderRead);
+     await notifications.getByLabel("Показывать просроченные задачи",{exact:true}).uncheck();
+     await notifications.getByLabel("Показывать упоминания",{exact:true}).uncheck();
+     await expect(overdueRegion).toHaveCount(0);
+     await expect(notifications.getByText("Все виды уведомлений отключены.",{exact:true})).toBeVisible();
+     const savedNotificationPrefs=await page.evaluate(()=>Object.fromEntries(Object.keys(localStorage)
+       .filter(key=>key.startsWith("crm.task-notifications.v1.")).map(key=>[key,localStorage.getItem(key)??""])));
+     assert.equal(Object.keys(savedNotificationPrefs).length,1);
+     assert.deepEqual(JSON.parse(Object.values(savedNotificationPrefs)[0]??""),{reminders:false,overdue:false,mentions:false});
+     await notifications.getByLabel("Показывать напоминания задач",{exact:true}).check();
+     await reminderLink.waitFor();await reminderLink.click();
+     await page.getByRole("heading",{name:reminderTitle,exact:true}).waitFor();
+     await page.goBack();await openNotifications();await reminderLink.waitFor();
+     await deniedPage.goto(base+"/#workday");
+     await deniedPage.evaluate(values=>{for(const [key,value] of Object.entries(values))localStorage.setItem(key,value);},savedNotificationPrefs);
+     const viewerNotifications=deniedPage.getByRole("region",{name:"Личные уведомления"});
+     await viewerNotifications.getByRole("button",{name:"Открыть уведомления",exact:true}).click();
+     await viewerNotifications.getByRole("link",{name:viewerReminderTitle,exact:true}).waitFor();
+     await expect(viewerNotifications.getByRole("link",{name:reminderTitle,exact:true})).toHaveCount(0);
+     const foreign=await browser.newContext({extraHTTPHeaders:tenantBHeaders});
+     try{
+       assert.ok(!(await readReminders(foreign)).includes(reminderId));
+       const get=TaskService.method.getTask;
+       const deniedRead=await foreign.request.post(base+fixtureRpcPath(get),{headers:{"content-type":"application/proto","connect-protocol-version":"1"},
+         data:Buffer.from(encodeFixtureRpcInput(get,{taskId:reminderId}))});
+       assert.equal(deniedRead.status(),404);
+     }finally{await foreign.close();}
+     assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA),notificationAudit);
+     checkpoint("W10C personal Task notification types, server clock, signed recipient, disabled read suppression, reload, original deep link and no read audit");
+
    }
    await flushHeaderReads();
    await denied.close();

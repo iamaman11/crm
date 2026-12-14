@@ -3,7 +3,7 @@ import {Button,Card,FeedbackPanel,PageHeader,SelectField,TextField} from "@ultim
 import {api,newId} from "./api";
 import {partyHref} from "./routes";
 import {MemberRole,PartyKind} from "@ultimate-crm/client/cloudflare";
-import {ImportJobStatus,ImportRowStatus,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,PartyExportKind,PartyExportJobStatus,PartyExportField} from "@ultimate-crm/client/cloudflare";
+import {ImportJobStatus,ImportRowStatus,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,PartyExportKind,PartyExportJobStatus,PartyExportField,SyncContractState} from "@ultimate-crm/client/cloudflare";
 
 import {enumValue} from "./enumFields";
 import {downloadCsv,downloadExportJob,sha256Bytes} from "./downloadCsv";
@@ -111,11 +111,21 @@ export function DataScreen() {
   const [mappingPin,setMappingPin]=useState("");
   const [syncCursorHash,setSyncCursorHash]=useState("");
   const [syncPage,setSyncPage]=useState("");
-  const syncState=useQuery(useCallback(async(signal:AbortSignal)=>isAdmin&&sourceId?
-    await Promise.all([
-      api.dataOperations.getInboundSyncCheckpoint({sourceId},{signal}),
-      api.dataOperations.listOutboundSyncRecords({sourceId,page:{pageSize:25,pageToken:syncPage}},{signal})
-    ]):undefined,[isAdmin,sourceId,syncPage]));
+  const [contractReason,setContractReason]=useState("");
+  const [contractImport,setContractImport]=useState<{schemaVersion:number;operations:number[];externalDeliveryAuthorized:boolean}>();
+  const [contractImportError,setContractImportError]=useState("");
+  useEffect(()=>{setContractImport(undefined);setContractImportError("");setContractReason("");},[sourceId]);
+  const syncState=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!isAdmin||!sourceId)return undefined;
+    const inbound=await api.dataOperations.getInboundSyncCheckpoint({sourceId},{signal});
+    const contract=inbound.contract;
+    if(!contract||contract.sourceId!==sourceId)throw Error("Не найден контракт источника");
+    const outbound=contract.state===SyncContractState.SUSPENDED?undefined:await api.dataOperations.listOutboundSyncRecords({
+      sourceId,page:{pageSize:25,pageToken:syncPage},
+      contractSchemaVersion:contract.schemaVersion,contractRevision:contract.revision
+    },{signal});
+    return [inbound,outbound] as const;
+  },[isAdmin,sourceId,syncPage]));
   const syncMutation=useMutation({
     storageKey:"crm.data.sync.pending.v1",
     readOnlyRecovery:true,
@@ -570,10 +580,57 @@ export function DataScreen() {
           {syncState.error&&<FeedbackPanel tone="danger" title={syncState.error}/>}
           <Button disabled={syncState.busy||!!durableAction} onClick={()=>void runDurableAction("sync-refresh",syncState.reload)}>Обновить состояние синхронизации</Button>
           {syncState.data?.[0].checkpoint&&<p>Входной checkpoint: {syncState.data[0].checkpoint.sequence.toString()} · {syncState.data[0].checkpoint.importJobId||"Нет принятого задания"}</p>}
+          {syncState.data?.[0].contract?.sourceId===sourceId&&(()=>{
+            const contract=syncState.data[0].contract!;
+            return <>
+              <p>Контракт синхронизации: схема v{contract.schemaVersion} · редакция {contract.revision.toString()} · {contract.state===SyncContractState.SUSPENDED?"Приостановлен":contract.revision===0n?"Совместимый исходный":"Активен"}</p>
+              <p>Внешняя доставка не разрешена. {contract.reason}</p>
+              {syncState.data?.[0].quota&&<p>Квота организации: {syncState.data[0].quota.used} из {syncState.data[0].quota.limit} новых подтверждений за минуту UTC. Сброс: {new Date(Number(syncState.data[0].quota.resetAtUnixSeconds)*1000).toISOString()}. Повторы и чтение не расходуют квоту.</p>}
+              {syncState.data?.[0].reconciliation&&<p>
+                Входной checkpoint {syncState.data[0].reconciliation.latestInboundSequence.toString()} · редакция контракта {syncState.data[0].reconciliation.latestInboundContractRevision.toString()} · локальных подтверждений {syncState.data[0].reconciliation.localOutboundAcknowledgements.toString()} · текущих неподтверждённых версий {syncState.data[0].reconciliation.currentUnacknowledgedBindings.toString()} · внешний результат: неизвестно.
+              </p>}
+              {syncState.data?.[0].reconciliation&&<p>
+                Из неподтверждённых: ограничение обработки {syncState.data[0].reconciliation.indexedPrivacyBlockedBindings.toString()} · требуется каноническая привязка {syncState.data[0].reconciliation.indexedLineageBlockedBindings.toString()} · без этих блокировок {syncState.data[0].reconciliation.bindingsWithoutIndexedBlock.toString()}. Диагностика по индексам, не разрешение на отправку; проверки владельца и состояние контракта обязательны.
+              </p>}
+              {syncState.data?.[0].supportedProfile&&<Button variant="secondary" onClick={()=>{
+                const profile=syncState.data?.[0].supportedProfile;
+                if(profile)downloadCsv(new TextEncoder().encode(JSON.stringify({schemaVersion:profile.schemaVersion,operations:profile.operations,externalDeliveryAuthorized:profile.externalDeliveryAuthorized},null,2)),"crm-sync-contract-v"+profile.schemaVersion+".json","application/json");
+              }}>Скачать профиль контракта</Button>}
+              <TextField label="Импорт профиля контракта" type="file" accept=".json,application/json" onChange={async event=>{
+                const file=event.target.files?.[0];setContractImport(undefined);setContractImportError("");
+                if(!file)return;
+                try{
+                  if(file.size>4096)throw Error("Слишком большой профиль.");
+                  const raw:unknown=JSON.parse(await file.text());
+                  if(!raw||typeof raw!=="object"||Array.isArray(raw))throw Error("Некорректный профиль.");
+                  const p=raw as Record<string,unknown>;
+                  if(Object.keys(p).sort().join(",")!=="externalDeliveryAuthorized,operations,schemaVersion"||
+                    typeof p.schemaVersion!=="number"||!Number.isInteger(p.schemaVersion)||
+                    !Array.isArray(p.operations)||p.operations.length>16||!p.operations.every(x=>typeof x==="number"&&Number.isInteger(x))||
+                    typeof p.externalDeliveryAuthorized!=="boolean")throw Error("Некорректный профиль.");
+                  setContractImport({schemaVersion:p.schemaVersion,operations:p.operations as number[],externalDeliveryAuthorized:p.externalDeliveryAuthorized});
+                }catch{setContractImportError("Не удалось прочитать профиль контракта.");}
+              }}/>
+              {contractImportError&&<FeedbackPanel tone="danger" title={contractImportError}/>}
+              {contractImport&&<p>Профиль v{contractImport.schemaVersion} прочитан. Совместимость проверит сервер при изменении контракта. <Button variant="secondary" onClick={()=>setContractImport(undefined)}>Сбросить импорт</Button></p>}
+              <TextField label="Причина изменения контракта" value={contractReason} onChange={e=>setContractReason(e.target.value)}/>
+              <Button variant="secondary" disabled={!contractReason.trim()||syncMutation.busy||syncMutation.pending||syncState.busy}
+                onClick={()=>void syncMutation.runIntent(()=>{
+                  const prepared=prepareMutation(api.dataOperations.changeSyncContract,{
+                    sourceId,schemaVersion:contract.schemaVersion,state:contract.state===SyncContractState.SUSPENDED?SyncContractState.ACTIVE:contract.revision===0n?SyncContractState.ACTIVE:SyncContractState.SUSPENDED,
+                    reason:contractReason.trim(),precondition:{idempotencyKey:syncMutation.key,expectedVersion:contract.revision},
+                    ...(contractImport?{importedProfile:contractImport}:{})
+                  },sourceId);
+                  return {...prepared,marker:{...prepared.marker,expectedVersion:contract.revision.toString()}};
+                },async()=>{setContractReason("");setContractImport(undefined);setSyncPage("");await syncState.reload();})}>
+                {contract.state===SyncContractState.SUSPENDED?"Возобновить контракт":contract.revision===0n?"Закрепить версию контракта":"Приостановить контракт"}
+              </Button>
+            </>;
+          })()}
           <TextField label="SHA-256 нового входного курсора" value={syncCursorHash} onChange={e=>setSyncCursorHash(e.target.value)} />
           {importJobs.filter(job=>job.sourceId===sourceId&&job.status===ImportJobStatus.COMPLETED&&job.succeededRows===job.totalRows&&job.invalidRows===0).map(job=><p key={job.importJobId}>
             {job.importJobId} · {job.mappingVersionId}
-            <Button disabled={!!durableAction||syncMutation.busy||syncMutation.pending||syncState.busy||!/^[a-f0-9]{64}$/.test(syncCursorHash)||!syncState.data?.[0].checkpoint}
+            <Button disabled={!!durableAction||syncMutation.busy||syncMutation.pending||syncState.busy||!/^[a-f0-9]{64}$/.test(syncCursorHash)||!syncState.data?.[0].checkpoint||syncState.data[0].contract?.state!==SyncContractState.ACTIVE}
               onClick={()=>void syncMutation.runIntent(()=>{
                 const checkpoint=syncState.data?.[0].checkpoint;
                 if(!checkpoint||checkpoint.sourceId!==sourceId)throw Error("Обновите checkpoint источника.");
@@ -581,6 +638,8 @@ export function DataScreen() {
                   sourceId,expectedSequence:checkpoint.sequence,previousCursorSha256:checkpoint.cursorSha256,
                   nextCursorSha256:syncCursorHash,importJobId:job.importJobId,importJobVersion:job.version,
                   mappingVersionId:job.mappingVersionId,artifactSha256:job.sourceSha256Hex,
+                  contractSchemaVersion:syncState.data?.[0].contract?.schemaVersion,
+                  contractRevision:syncState.data?.[0].contract?.revision,
                   precondition:{idempotencyKey:syncMutation.key}
                 },sourceId);
                 // The receipt version is the next journal sequence, not a Party version.
@@ -588,7 +647,7 @@ export function DataScreen() {
               },async()=>{setSyncCursorHash("");await syncState.reload();})}>Принять завершённое задание в checkpoint</Button>
           </p>)}
           <h4>Ожидающие подтверждения версии участников</h4>
-          {syncState.data?.[1].records.map(record=><article key={record.externalIdSha256}>
+          {syncState.data?.[1]?.records.map(record=><article key={record.externalIdSha256}>
             <p>{record.displayName||"Недоступна каноническая привязка"} · версия {record.partyVersion.toString()}</p>
             <p><a href={partyHref(record.partyId)}>Открыть участника</a> · {record.blockedReason||"Ожидает локального подтверждения"}</p>
             {!record.blockedReason&&<Button disabled={!!durableAction||syncState.busy||syncMutation.busy||syncMutation.pending} onClick={()=>void syncMutation.runIntent(()=>{
@@ -596,6 +655,8 @@ export function DataScreen() {
               const prepared=prepareMutation(api.dataOperations.acknowledgeOutboundSyncRecord,{
                 sourceId:record.sourceId,externalIdSha256:record.externalIdSha256,
                 partyId:record.partyId,partyVersion:record.partyVersion,envelopeSha256:record.envelopeSha256,
+                contractSchemaVersion:syncState.data?.[0].contract?.schemaVersion,
+                contractRevision:syncState.data?.[0].contract?.revision,
                 precondition:{idempotencyKey:syncMutation.key}
               },sourceId);
               // Acknowledgement receipts identify the observed Party version.
@@ -603,8 +664,8 @@ export function DataScreen() {
             },async()=>{setSyncPage("");await syncState.reload();})}>Подтвердить локальную версию</Button>}
           </article>)}
           <Button variant="secondary" disabled={!syncPage||syncState.busy||!!durableAction} onClick={()=>setSyncPage("")}>Первая страница синхронизации</Button>
-          <Button variant="secondary" disabled={!syncState.data?.[1].pageInfo?.nextPageToken||syncState.busy||!!durableAction}
-            onClick={()=>setSyncPage(syncState.data?.[1].pageInfo?.nextPageToken??"")}>Следующая страница синхронизации</Button>
+          <Button variant="secondary" disabled={!syncState.data?.[1]?.pageInfo?.nextPageToken||syncState.busy||!!durableAction}
+            onClick={()=>setSyncPage(syncState.data?.[1]?.pageInfo?.nextPageToken??"")}>Следующая страница синхронизации</Button>
         </>}
       </section>
       <section aria-label="Задания экспорта">
@@ -632,12 +693,13 @@ export function DataScreen() {
             onClick={()=>{setExportKind(job.kindFilter);
               setExportMaximum(job.maximumResources);setExportFields(job.fields);setExportPin(job.specificationVersionId);}}>Использовать спецификацию экспорта</Button>
           <p>Выбрано: {job.selectedResources}; checkpoint: {job.checkpointManifestPosition}; попыток: {job.executionAttempts}; частей: {job.chunkCount}; размер: {job.sizeBytes.toString()} байт.</p>
+          {job.privacyStale&&<p role="status">Доступ к прежнему CSV закрыт после минимизации исходных данных. История сохранена; файл не считается удалённым. Создайте новый экспорт актуальных записей.</p>}
           {job.status!==PartyExportJobStatus.COMPLETED&&job.status!==PartyExportJobStatus.CANCELLED&&
-            <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction(job.exportJobId,()=>resumeExportJob(job.exportJobId))}>Продолжить экспорт</Button>}
+            <Button disabled={job.privacyStale||!!durableAction||durableBusy} onClick={()=>void runDurableAction(job.exportJobId,()=>resumeExportJob(job.exportJobId))}>Продолжить экспорт</Button>}
           {job.status!==PartyExportJobStatus.COMPLETED&&job.status!==PartyExportJobStatus.CANCELLED&&
             <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction("cancel-"+job.exportJobId,()=>cancelExportJob(job.exportJobId))}>Отменить</Button>}
           {job.status===PartyExportJobStatus.COMPLETED&&
-            <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction("download-"+job.exportJobId,()=>downloadExportJob(job.exportJobId))}>Скачать неизменяемый файл</Button>}
+            <Button disabled={job.privacyStale||!!durableAction||durableBusy} onClick={()=>void runDurableAction("download-"+job.exportJobId,()=>downloadExportJob(job.exportJobId))}>Скачать неизменяемый файл</Button>}
         </article>)}
       </section>
     </Card>

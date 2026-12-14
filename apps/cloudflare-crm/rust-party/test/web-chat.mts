@@ -169,6 +169,9 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.notEqual(otherAttachments?.[0]?.attachmentId,observed?.attachments[0]?.attachmentId);
   const exactAttachmentRead=await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId,entryId:observed!.entryId,page:{pageSize:1}});
   assert.deepEqual(exactAttachmentRead.body.entries[0]?.attachments,observed?.attachments);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listWebChatTimeline,tenantB,{threadId,entryId:observed!.entryId,page:{pageSize:1}})).status,404);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId:other.body.threadId,entryId:observed!.entryId,page:{pageSize:1}})).body.entries,[],
+    "An exact attachment source ID cannot be transplanted into another thread");
   assert.equal((await fixtureRpcError(dispatch,rpc.getWebChatThread,tenantB,{threadId})).status,404);
   assert.equal((await fixtureRpcError(dispatch,rpc.listWebChatTimeline,tenantB,{threadId,page:{pageSize:25}})).status,404);
   const inbox=TelegramInboxService.method.listChannelInbox;
@@ -196,7 +199,7 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
     {provider_attachment_id:"document-1",media_type:"application/pdf",size_bytes:null},
     {provider_attachment_id:"image-1",media_type:"image/png",size_bytes:"1234"},
   ]);
-  console.log(JSON.stringify({event:"crm.native-web-chat-attachments",result:"PASS",atomic_ingress:true,canonical_replay:true,attachment_only:true,known_empty:true,unobserved:true,exact_source_scope:true,physical_file:false}));
+  console.log(JSON.stringify({event:"crm.native-web-chat-attachments",result:"PASS",atomic_ingress:true,canonical_replay:true,attachment_only:true,known_empty:true,unobserved:true,exact_source_scope:true,copied_link_tenant_denial:true,wrong_thread_denied:true,physical_file:false}));
 
   // Outbound intents are distinct from inbound observations and from actual
   // provider delivery. No test dispatches an external HTTP request.
@@ -274,7 +277,10 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.equal(proof.body.confirmedMutation?.originalRequestId,confirmed.body.receipt?.requestId);
   // Revoked source cannot begin or ingress, but an already-started result
   // must not disappear. Reenable is explicit and uses a new generation.
-  await fixtureRpc(dispatch,rpc.setWebChatSourceEnabled,admin,{sourceId,enabled:true,precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}});
+  const reenabled=await fixtureRpc(dispatch,rpc.setWebChatSourceEnabled,admin,{sourceId,enabled:true,precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}});
+  const currentSourceVersion=reenabled.body.receipt?.resourceVersion;
+  assert.equal(currentSourceVersion,3n);
+  assert.ok(currentSourceVersion);
   await fixtureRpc(dispatch,rpc.setWebChatReplyGrant,admin,grantToggle(true,4n));
   const rejectedInput=createReply("w9-reply-rejected",await version(),"W9D fixture rejected reply");
   await fixtureRpc(dispatch,rpc.queueWebChatReply,viewer,rejectedInput);
@@ -339,6 +345,45 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.deepEqual(await sql("SELECT * FROM crm_support_cases WHERE tenant='tenant-a' AND id=?",caseId),caseSnapshot);
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_support_case_events WHERE tenant='tenant-a' AND case_id=?",caseId),caseEventsBefore);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_web_chat_case_links WHERE tenant='tenant-a' AND thread_id=?",threadId))[0]?.n,3);
+
+  // W10C C108/P378: re-delivery after the original Case link must
+  // preserve the current link and the original observation receipt.
+  const linkedThread=await currentThread();
+  assert.equal(linkedThread?.partyId,partyId);assert.equal(linkedThread?.contactPointId,contactPointId);
+  const channelEvents=await sql("SELECT COUNT(*) AS n FROM crm_web_chat_events WHERE tenant=? AND source_id=?","tenant-a",sourceId);
+  const caseCount=await sql("SELECT COUNT(*) AS n FROM crm_support_cases WHERE tenant=?","tenant-a");
+  const allAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  // Re-enabling a source advances its generation. A stale command must
+  // remain forbidden even if its original observation receipt exists.
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,first)).status,403);
+  const originalObservation=await fixtureRpc(dispatch,rpc.getWebChatMutationReceipt,knownService,{idempotencyKey:first.precondition.idempotencyKey});
+  assert.equal(originalObservation.body.confirmedMutation?.originalRequestId,created.body.receipt?.requestId);
+  const redelivery={...first,sourceVersion:currentSourceVersion,precondition:{idempotencyKey:randomUUID()}};
+  const replayAfterLink=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,redelivery);
+  assert.equal(replayAfterLink.body.threadId,threadId);
+  assert.equal(replayAfterLink.body.receipt?.replayed,true);
+  assert.equal(replayAfterLink.body.receipt?.originalRequestId,created.body.receipt?.requestId);
+  assert.equal(replayAfterLink.body.receipt?.resourceVersion,created.body.receipt?.resourceVersion);
+  const repeatedDelivery=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,redelivery);
+  assert.equal(repeatedDelivery.body.threadId,threadId);
+  assert.equal(repeatedDelivery.body.receipt?.replayed,true);
+  assert.equal(repeatedDelivery.body.receipt?.originalRequestId,created.body.receipt?.requestId);
+  const linkAlias={...redelivery,precondition:{idempotencyKey:randomUUID()}};
+  const linkAliasReply=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,linkAlias);
+  assert.equal(linkAliasReply.body.threadId,threadId);
+  assert.equal(linkAliasReply.body.receipt?.originalRequestId,created.body.receipt?.requestId);
+  assert.equal((await fixtureRpc(dispatch,rpc.getWebChatMutationReceipt,knownService,{idempotencyKey:linkAlias.precondition.idempotencyKey})).body.confirmedMutation?.originalRequestId,created.body.receipt?.requestId);
+  assert.deepEqual(await currentThread(),linkedThread);
+  const distinct=(await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId:other.body.threadId})).body.thread;
+  assert.equal(distinct?.participantSourceId,"visitor-2");
+  assert.notEqual(distinct?.participantSourceId,linkedThread?.participantSourceId);
+  assert.equal(distinct?.caseId,undefined);assert.equal(distinct?.partyId,undefined);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_web_chat_events WHERE tenant=? AND source_id=?","tenant-a",sourceId),channelEvents);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_support_cases WHERE tenant=?","tenant-a"),caseCount);
+  assert.deepEqual(await sql("SELECT * FROM crm_support_cases WHERE tenant=? AND id=?","tenant-a",caseId),caseSnapshot);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_support_case_events WHERE tenant=? AND case_id=?","tenant-a",caseId),caseEventsBefore);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"),allAudit);
+  console.log(JSON.stringify({event:"crm.native-w10c-web-chat-case-replay",result:"PASS",original_thread:true,original_receipt:true,case_link:true,distinct_participant:true,stale_source_denied:true,current_generation_replay:true,no_duplicate_case_event_audit:true,physical_provider:false,multi_participant:false}));
 
   const preferenceRace=createReply("w9-webchat-preference-race",await version(),"W9D preference race");
   await fixtureRpc(dispatch,rpc.queueWebChatReply,viewer,preferenceRace);

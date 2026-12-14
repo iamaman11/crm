@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
-import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
-import { MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import { DealService, SalesReportMetricField as Metric, SalesReportMetricUnit as Unit, SalesAnalyticsExportKind } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import { MemberService, MemberRole } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import { decodeFixtureDetail, fixtureRpc, fixtureRpcError, fixtureRpcRace } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import { record, records, string } from "../../scripts/json-boundary.mts";
@@ -43,7 +43,7 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal(await revision("tenant-a"),initialFence+2n);
    assert.equal((await fixtureRpc(dispatch,member.createTeam,admin,{teamId:team,name:"Routing QA "+suffix,roster:{memberEmails:[emailA,emailB]},precondition:pre("team")})).status,200);
    assert.equal(await revision("tenant-a"),initialFence+3n);
-   (await fixtureRpc(dispatch,sales.createPipeline,admin,{pipelineId:pipeline,name:"Routing "+suffix,stages:[{stageId:"lead",name:"Lead",probabilityBasisPoints:5000}],precondition:pre("pipeline")})).body;
+   (await fixtureRpc(dispatch,sales.createPipeline,admin,{pipelineId:pipeline,name:"Routing "+suffix,stages:[{stageId:"lead",name:"Lead",probabilityBasisPoints:5000},{stageId:"proposal",name:"Proposal",probabilityBasisPoints:8000}],precondition:pre("pipeline")})).body;
    (await fixtureRpc(dispatch,sales.createTerritory,admin,{territoryId,configuration:{name:"Routing territory "+suffix,defaultOwner:actor(emailB)},precondition:pre("territory")})).body;
    // The shared read fence now covers catalog membership as well.
    assert.equal(await revision("tenant-a"),initialFence+5n);
@@ -67,7 +67,7 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    (await fixtureRpc(dispatch,sales.createSalesRoutingRule,admin,{ruleId:secondId,configuration:fallback,precondition:pre("second")})).body;
    assert.equal(((await fixtureRpc(dispatch,sales.listSalesRoutingRules,viewer,{})).body).rules.length,2);
    assert.equal((await fixtureRpcError(dispatch,sales.updateTerritory,admin,{territoryId,configuration:{name:"Routing territory "+suffix,defaultOwner:actor(emailB),archived:true},precondition:pre("blocked-territory",1n)})).status,409);
-   assert.equal((await fixtureRpcError(dispatch,sales.updatePipeline,admin,{pipelineId:pipeline,name:"Routing "+suffix,archived:true,stages:[{stageId:"lead",name:"Lead",probabilityBasisPoints:5000}],precondition:pre("blocked-pipeline",1n)})).status,409);
+   assert.equal((await fixtureRpcError(dispatch,sales.updatePipeline,admin,{pipelineId:pipeline,name:"Routing "+suffix,archived:true,stages:[{stageId:"lead",name:"Lead",probabilityBasisPoints:5000},{stageId:"proposal",name:"Proposal",probabilityBasisPoints:8000}],precondition:pre("blocked-pipeline",1n)})).status,409);
    assert.equal((await fixtureRpcError(dispatch,member.updateTeam,admin,{teamId:team,active:false,precondition:pre("blocked-team",1n)})).status,409);
    const before=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;
    const preview=(await fixtureRpc(dispatch,sales.previewSalesRouting,viewer,facts)).body;
@@ -207,6 +207,21 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    const storedCredit=await sql("SELECT commercial_close_fact FROM crm_sales_deal_events WHERE tenant=? AND deal_id=? AND deal_version IN (3,4) ORDER BY deal_version","tenant-a",one.dealId);
    assert.equal(storedCredit.length,2);
    assert.deepEqual(JSON.parse(string(required(storedCredit[0]).commercial_close_fact)),JSON.parse(string(required(storedCredit[1]).commercial_close_fact)));
+   // A real forward stage transition and Won close provide independent
+   // source evidence for stage-entry conversion, win/loss reasons and cycle.
+   const historyWonId="history-won-"+suffix;
+   const {amount:_historyAmount,...historyWonBase}=manualBase;
+   assert.ok(_historyAmount);
+   const historyWonInput={...historyWonBase,dealId:historyWonId,name:"History Won "+suffix,
+     owner:{owner:{case:"teamId" as const,value:team}},precondition:pre("history-won-create")};
+   assert.equal((await fixtureRpc(dispatch,sales.createDeal,admin,historyWonInput)).status,200);
+   const historyWonAdvanced=(await fixtureRpc(dispatch,sales.advanceStage,admin,{
+     dealId:historyWonId,targetStage:{pipelineId:pipeline,stageId:"proposal",ordinal:2},targetStatus:1,
+     precondition:pre("history-won-advance",1n)})).body;
+   assert.equal(required(historyWonAdvanced.deal).version,2n);
+   const historyWonClosed=(await fixtureRpc(dispatch,sales.closeDeal,admin,{
+     dealId:historyWonId,outcome:2,reasonCode:"qa.won",precondition:pre("history-won-close",2n)})).body;
+   assert.equal(required(historyWonClosed.deal).version,3n);
    // D3 quota publication, overlap, exact event net and historical revision.
    const quotaId="quota-"+suffix;
    const year=new Date().getUTCFullYear();
@@ -248,6 +263,20 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
      period:{startDate:{year,month:1,day:1},endDate:{year,month:12,day:31}}};
    const history=(await fixtureRpc(dispatch,sales.getSalesHistory,viewer,historyInput)).body;
    assert.ok(history.current);
+   const historySnapshot=required(history.snapshot);
+   assert.equal(historySnapshot.formulaVersion,1);
+   const historySourceRevision=await revision("tenant-a");
+   assert.equal(historySnapshot.revision,historySourceRevision);
+   const historyAuditBeforeRebuild=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;
+   const rebuiltHistory=(await fixtureRpc(dispatch,sales.getSalesHistory,viewer,{...historyInput,snapshot:historySnapshot})).body;
+   assert.deepEqual(rebuiltHistory.current,history.current);
+   assert.deepEqual(rebuiltHistory.previous,history.previous);
+   assert.deepEqual(rebuiltHistory.snapshot,historySnapshot);
+   assert.equal(rebuiltHistory.asOfUnixNanos,history.asOfUnixNanos);
+   assert.equal(await revision("tenant-a"),historySourceRevision);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,historyAuditBeforeRebuild);
+   assert.equal((await fixtureRpcError(dispatch,sales.getSalesHistory,viewer,{...historyInput,
+     snapshot:{...historySnapshot,formulaVersion:2}})).status,400);
    const historyDeal=history.current.deals.find(d=>d.dealId===one.dealId);
    assert.equal(required(historyDeal).status,3);
    assert.equal(required(historyDeal).finalCloseVersion,5n);
@@ -255,8 +284,63 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.deepEqual(required(historyDeal).reopenVersions,[4n]);
    assert.equal(required(historyDeal).visits.length,2);
    assert.equal(required(historyDeal).reasonCode,"qa.cleanup");
-   assert.equal(required(history.current.finalCloses).wonCount,0n);
+   const historyWonDetail=required(history.current.deals.find(d=>d.dealId===historyWonId));
+   assert.equal(historyWonDetail.status,2);
+   assert.equal(historyWonDetail.finalCloseVersion,3n);
+   assert.equal(historyWonDetail.reasonCode,"qa.won");
+   const winEvents=await sql("SELECT action,CAST(occurred_at_unix_nanos AS TEXT) event_at,stage_id,previous_stage_id,CAST(previous_stage_ordinal AS TEXT) previous_stage_ordinal,CAST(stage_ordinal AS TEXT) stage_ordinal,status,reason_code FROM crm_sales_deal_events WHERE tenant=? AND deal_id=? ORDER BY deal_version","tenant-a",historyWonId);
+   assert.equal(winEvents.length,3);
+   assert.equal(required(winEvents[0]).action,"created");
+   assert.equal(required(winEvents[1]).action,"moved");
+   assert.equal(required(winEvents[2]).action,"closed");
+   assert.equal(required(winEvents[1]).previous_stage_ordinal,"1");
+   assert.equal(required(winEvents[1]).stage_ordinal,"2");
+   assert.equal(required(winEvents[2]).status,"won");
+   assert.equal(required(winEvents[2]).reason_code,"qa.won");
+   const eventAt=(index:number)=>BigInt(string(required(winEvents[index]).event_at));
+   assert.equal(historyWonDetail.cycleSeconds,(eventAt(2)-eventAt(0))/1000000000n);
+   assert.deepEqual(historyWonDetail.visits.map(v=>[v.stageId,v.entryVersion,v.exitVersion,v.entryAtUnixNanos,v.exitAtUnixNanos,v.durationSeconds]),[
+     ["lead",1n,2n,eventAt(0),eventAt(1),(eventAt(1)-eventAt(0))/1000000000n],
+     ["proposal",2n,3n,eventAt(1),eventAt(2),(eventAt(2)-eventAt(1))/1000000000n]
+   ]);
+   const lostReason=history.current.reasons.find(r=>r.outcome===3&&r.reasonCode==="qa.cleanup");
+   const wonReason=history.current.reasons.find(r=>r.outcome===2&&r.reasonCode==="qa.won");
+   assert.equal(lostReason?.dealCount,4n);
+   assert.equal(wonReason?.dealCount,1n);
+   const leadFunnel=required(history.current.stages.find(s=>s.stageId==="lead"));
+   assert.equal(leadFunnel.enteredCount,6n);
+   assert.equal(leadFunnel.movedOutCount,1n);
+   assert.equal(leadFunnel.advancedCount,1n);
+   assert.equal(leadFunnel.returnedCount,0n);
+   assert.equal(leadFunnel.wonCount,1n);
+   assert.equal(leadFunnel.lostCount,4n);
+   assert.equal(leadFunnel.openAtCutoffCount,0n);
+   assert.equal(leadFunnel.conversionNumerator,2n);
+   assert.equal(leadFunnel.conversionDenominator,6n);
+   assert.equal(leadFunnel.conversionBasisPoints,3333);
+   assert.equal(leadFunnel.lossBasisPoints,6666);
+   assert.equal(leadFunnel.retentionBasisPoints,0);
+   assert.equal(leadFunnel.duration?.count,6n);
+   const proposalFunnel=required(history.current.stages.find(s=>s.stageId==="proposal"));
+   assert.equal(proposalFunnel.enteredCount,1n);
+   assert.equal(proposalFunnel.wonCount,1n);
+   assert.equal(proposalFunnel.conversionNumerator,1n);
+   assert.equal(proposalFunnel.conversionDenominator,1n);
+   assert.equal(proposalFunnel.conversionBasisPoints,10000);
+   assert.equal(proposalFunnel.retentionBasisPoints,0);
+   assert.equal(proposalFunnel.duration?.count,1n);
+   assert.equal(required(history.current.finalCloses).wonCount,1n);
    assert.equal(required(history.current.finalCloses).lostCount,4n);
+   assert.equal(required(history.current.finalCloses).totalCount,5n);
+   assert.equal(required(history.current.finalCloses).denominator,5n);
+   assert.equal(required(history.current.creationCohort).wonCount,1n);
+   assert.equal(required(history.current.creationCohort).lostCount,4n);
+   assert.equal(required(history.current.finalCloses).winRateBasisPoints,2000);
+   assert.equal(required(history.current.creationCohort).totalCount,5n);
+   assert.equal(required(history.current.creationCohort).cohortConversionBasisPoints,2000);
+   assert.equal(required(history.current.cycle).count,5n);
+   assert.equal(history.current.closeEventCount,6n);
+   assert.equal(history.current.reopenEventCount,1n);
    const historyPaged=(await fixtureRpc(dispatch,sales.getSalesHistory,viewer,{...historyInput,pageSize:1})).body;
    assert.equal(required(historyPaged.current).totalDealCount,history.current.totalDealCount);
    assert.deepEqual(required(historyPaged.current).finalCloses,history.current.finalCloses);
@@ -278,6 +362,9 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal(historyCsv.csvSha256Hex,createHash("sha256").update(historyCsv.csv).digest("hex"));
    assert.deepEqual(required(required(historyCsv.history).current).finalCloses,history.current.finalCloses);
    assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("history_window,current,total_deal_count,"));
+   assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("formula_version,1\n"));
+   assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("entered_count,6\n"));
+   assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("conversion_numerator,2\n"));
    const historyDetailCsv=(await fixtureRpc(dispatch,sales.exportSalesAnalytics,admin,{kind:8,scope:{case:"history",value:{...historyExportScope,detail:{}}}})).body;
    assert.ok(Buffer.from(historyDetailCsv.csv).toString("utf8").includes("historical_deal,"+one.dealId+","));
    assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,viewer,{kind:7,scope:{case:"history",value:historyExportScope}})).status,403);
@@ -503,6 +590,31 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal(required(required(compared.comparison).delta).netMinorUnits,String(-BigInt(scaleCount)*scaleAmount));
    assert.equal(required(required(compared.comparison).delta).targetMinorUnits,"0");
    assert.equal(required(required(compared.comparison).delta).weightedCoverageBasisPoints,undefined);
+   // Independent arithmetic on all one-row keyset pages, including deals
+   // absent from the older report. Reversing snapshots reverses every total.
+   let bridgeAfter="";
+   let openDelta=0n,weightedDelta=0n;
+   const bridgeIds=new Set<string>();
+   do {
+     const page=required(required((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,{...compareRequest,forecastAfter:bridgeAfter})).body.comparison).forecastBridge);
+     for(const row of page.rows){
+       assert.ok(!bridgeIds.has(row.dealId));
+       bridgeIds.add(row.dealId);
+       const contribution=(source:typeof row.selected)=>{
+         const amount=source?.disposition===1?required(source.amount).minorUnits:0n;
+         return [amount,amount*BigInt(source?.probabilityBasisPoints??0)] as const;
+       };
+       const before=contribution(row.baseline),after=contribution(row.selected);
+       assert.equal(BigInt(row.openDeltaMinorUnits),after[0]-before[0]);
+       assert.equal(BigInt(row.weightedDeltaMinorUnitsTimesBasisPoints),after[1]-before[1]);
+       openDelta+=BigInt(row.openDeltaMinorUnits);
+       weightedDelta+=BigInt(row.weightedDeltaMinorUnitsTimesBasisPoints);
+     }
+     bridgeAfter=page.nextDealId;
+   }while(bridgeAfter);
+   assert.ok(bridgeIds.size>=7);
+   assert.equal(openDelta,BigInt(required(required(compared.comparison).delta).openMinorUnits));
+   assert.equal(weightedDelta,BigInt(required(required(compared.comparison).delta).weightedMinorUnitsTimesBasisPoints));
    const reversedComparison=(await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,{reportId:scaleReportId,baselineReportId:reportId,pageSize:1})).body;
    assert.equal(required(required(reversedComparison.comparison).delta).netMinorUnits,String(BigInt(scaleCount)*scaleAmount));
    assert.equal(reversedComparison.actualHistoryAvailable,false);
@@ -637,6 +749,7 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
      assertUnconfirmed(await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...reportIntent,reportId:faultId,precondition:pre("report-fault")}),"SALES_PERFORMANCE_REPORT_WRITE_UNCONFIRMED");
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_performance_reports WHERE tenant=? AND id=?","tenant-a",faultId))[0]?.n,0);
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_performance_forecast_sources WHERE tenant=? AND report_id=?","tenant-a",faultId))[0]?.n,0);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_performance_bridge_context WHERE tenant=? AND report_id=?","tenant-a",faultId))[0]?.n,0);
    }finally{await sql("DROP TRIGGER fixture_report_audit_fail");}
    const beforeOwnerFence=await revision("tenant-a");
    const changedForecast=(await fixtureRpc(dispatch,sales.updateDeal,admin,{dealId:required(forecastInputs[0]).dealId,amount:{operation:{case:"set",value:{currencyCode:"EUR",minorUnits:9000n}}},precondition:pre("forecast-update",1n)})).body;
@@ -645,7 +758,40 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal(await revision("tenant-b"),otherFence);
    assert.equal(required(required(((await fixtureRpc(dispatch,sales.previewSalesPerformanceReport,viewer,{quotaId,quotaVersion:2n})).body).report).forecast).openMinorUnits,"11000");
    assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,getReport)).body,readReport);
-   for(const [index,input] of forecastInputs.entries())(await fixtureRpc(dispatch,sales.closeDeal,admin,{dealId:input.dealId,outcome:3,reasonCode:"qa.report.cleanup",precondition:pre("report-close-"+index,index===0?2n:1n)})).body;
+   const movedDeal=required(forecastInputs[1]).dealId;
+   const moved=(await fixtureRpc(dispatch,sales.updateDeal,admin,{dealId:movedDeal,
+     expectedCloseDate:{operation:{case:"set",value:{year:year+1,month:1,day:1}}},
+     precondition:pre("forecast-period-exit",1n)})).body;
+   assert.equal(required(moved.deal).version,2n);
+   const movedReportId="report-moved-"+suffix;
+   const movedReport=(await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,{...reportIntent,
+     reportId:movedReportId,precondition:pre("report-period-exit")})).body;
+   assert.equal(required(required(movedReport.report).forecast).openMinorUnits,"9000");
+   const movedCompare={reportId:movedReportId,baselineReportId:reportId,pageSize:100};
+   const movedBridge=required(required((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,movedCompare)).body.comparison).forecastBridge);
+   const exitRow=required(movedBridge.rows.find(row=>row.dealId===movedDeal));
+   assert.equal(required(exitRow.baseline).disposition,1);
+   assert.equal(required(exitRow.selected).disposition,7);
+   assert.equal(required(exitRow.selected).expectedCloseDate?.year,year+1);
+   assert.equal(required(exitRow.selected).stageId,stage.stageId);
+   assert.equal(exitRow.openDeltaMinorUnits,"-2000");
+   assert.equal(exitRow.weightedDeltaMinorUnitsTimesBasisPoints,"-5000000");
+   const bridgeExportInput={kind:9,scope:{case:"report" as const,value:{reportId:movedReportId,baselineReportId:reportId}}};
+   const bridgeExport=(await fixtureRpc(dispatch,sales.exportSalesAnalytics,admin,bridgeExportInput)).body;
+   const bridgeCsv=Buffer.from(bridgeExport.csv).toString("utf8");
+   assert.equal(bridgeExport.csvSha256Hex,createHash("sha256").update(bridgeExport.csv).digest("hex"));
+   assert.ok(bridgeCsv.includes("bridge_selected_source,"+movedDeal+",disposition,outside_period"));
+   assert.ok(bridgeCsv.includes("forecast_bridge,"+movedDeal+",open_delta_minor_units,-2000"));
+   assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,viewer,bridgeExportInput)).status,403);
+   assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,tenantB,bridgeExportInput)).status,404);
+   const changeRow=required(movedBridge.rows.find(row=>row.dealId===required(forecastInputs[0]).dealId));
+   assert.equal(changeRow.openDeltaMinorUnits,"7999");
+   assert.equal(changeRow.weightedDeltaMinorUnitsTimesBasisPoints,"39995000");
+   assert.equal(movedBridge.rows.reduce((sum,row)=>sum+BigInt(row.weightedDeltaMinorUnitsTimesBasisPoints),0n),34995000n);
+   assert.deepEqual(movedBridge,required(required((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,admin,movedCompare)).body.comparison).forecastBridge));
+   assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,tenantB,movedCompare)).status,404);
+   for(const [index,input] of forecastInputs.entries())(await fixtureRpc(dispatch,sales.closeDeal,admin,{dealId:input.dealId,outcome:3,reasonCode:"qa.report.cleanup",precondition:pre("report-close-"+index,index<=1?2n:1n)})).body;
+   assert.deepEqual(movedBridge,required(required((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,movedCompare)).body.comparison).forecastBridge));
    assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,getReport)).body,readReport);
    assert.equal((await fixtureRpc(dispatch,member.updateTeam,admin,{teamId:reportTeam,active:false,precondition:pre("archive-report-team",1n)})).status,200);
    // Forecast governance is layered on the pinned report even after mutable deals change.
@@ -686,12 +832,26 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal((await fixtureRpcError(dispatch,sales.decideSalesForecast,forecastReviewer,{quotaId,action:3,reason:"Stale review",precondition:pre("forecast-stale",2n)})).status,409);
    const replacement=(await fixtureRpc(dispatch,sales.decideSalesForecast,admin,{quotaId,action:4,reason:"New submission",precondition:pre("forecast-supersede",3n)})).body;
    assert.equal(required(replacement.forecast).status,5);
-   const resubmit={...submit,precondition:pre("forecast-resubmit",4n)};
+   const resubmit={...submit,adjustments:[{...adjustment[0]!,adjustmentMinorUnits:"-50",reason:"Reduced risk"},adjustment[1]!,{name:"stretch",adjustmentMinorUnits:"300",reason:"New scenario"}],precondition:pre("forecast-resubmit",4n)};
    assert.equal(required((await fixtureRpc(dispatch,sales.submitSalesForecast,admin,resubmit)).body.forecast).version,5n);
    const old=(await fixtureRpc(dispatch,sales.getSalesForecast,viewer,{quotaId,version:3n,pageSize:1})).body;
    assert.deepEqual(old.forecast,approved.forecast);
    assert.deepEqual(old.allowedActions,[]);
    assert.equal(old.canSubmit,false);
+   const comparisonInput={quotaId,version:5n,baselineVersion:3n,pageSize:1};
+   const scenarioComparison=(await fixtureRpc(dispatch,sales.getSalesForecast,viewer,comparisonInput)).body;
+   assert.deepEqual(scenarioComparison,(await fixtureRpc(dispatch,sales.getSalesForecast,admin,comparisonInput)).body);
+   const scenarioBridge=required(scenarioComparison.comparison);
+   assert.deepEqual(scenarioBridge.baseline,approved.forecast);
+   assert.equal(scenarioBridge.factualWeightedDeltaMinorUnitsTimesBasisPoints,"0");
+   const commitBridge=required(scenarioBridge.scenarios.find(s=>s.name==="commit"));
+   assert.equal(commitBridge.adjustmentDeltaMinorUnitsTimesBasisPoints,"500000");
+   assert.equal(commitBridge.totalDeltaMinorUnitsTimesBasisPoints,"500000");
+   const stretchBridge=required(scenarioBridge.scenarios.find(s=>s.name==="stretch"));
+   assert.equal(stretchBridge.baseline,undefined);
+   assert.equal(stretchBridge.totalDeltaMinorUnitsTimesBasisPoints,undefined);
+   assert.equal((await fixtureRpcError(dispatch,sales.getSalesForecast,tenantB,comparisonInput)).status,404);
+   assert.equal((await fixtureRpcError(dispatch,sales.getSalesForecast,viewer,{...comparisonInput,baselineVersion:99999n})).status,404);
    const proof=(await fixtureRpc(dispatch,sales.getSalesForecast,viewer,{quotaId,receiptIdempotencyKey:submit.precondition.idempotencyKey,pageSize:1})).body;
    assert.deepEqual(proof.forecast,firstForecast);
    assert.equal(required(proof.confirmedMutation).resourceVersion,1n);
@@ -724,6 +884,172 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,getReport)).body,readReport);
    assert.deepEqual(((await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,reportIntent)).body).report,savedReport.report);
    assert.deepEqual((await fixtureRpc(dispatch,sales.exportSalesAnalytics,admin,reportExportRequest)).body,reportExport);
+   const restrictedId="restricted-report-"+suffix;
+   const restrictedIntent={...reportIntent,reportId:restrictedId,adminOnly:true,precondition:pre("restricted-report")};
+   const restricted=(await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,restrictedIntent)).body;
+   assert.equal(restricted.report?.adminOnly,true);
+   assert.equal((await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,restrictedIntent)).body.receipt?.replayed,true);
+   assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...restrictedIntent,adminOnly:false})).status,409);
+   const restrictedRead={reportId:restrictedId,pageSize:1};
+   assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,admin,restrictedRead)).body.report?.adminOnly,true);
+   assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,restrictedRead)).status,404);
+   assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,tenantB,restrictedRead)).status,404);
+   assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,{...getReport,baselineReportId:restrictedId})).status,404);
+   assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,{...restrictedRead,receiptIdempotencyKey:restrictedIntent.precondition.idempotencyKey})).status,404);
+   const readAudit=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;
+   for(const [token,expected] of [[admin,true],[viewer,false]] as const){
+     let cursor="",found=false;
+     do{
+       const page=(await fixtureRpc(dispatch,sales.listSalesPerformanceReports,token,{quotaId,page:{pageSize:1,pageToken:cursor}})).body;
+       found ||= page.reports.some(r=>r.reportId===restrictedId);
+       cursor=page.pageInfo?.nextPageToken??"";
+     }while(cursor);
+     assert.equal(found,expected);
+   }
+   assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,viewer,{kind:1,scope:{case:"report",value:{reportId:restrictedId}}})).status,403);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,readAudit);
+   // A previously permitted signed session loses access on its very next read.
+   // Restore the existing isolated reviewer through the original Access owner.
+   const reviewer=required((await fixtureRpc(dispatch,member.getMyMembership,forecastReviewer,{})).body.member);
+   assert.equal(reviewer.role,MemberRole.ADMIN);
+   assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,restrictedRead)).body.report?.adminOnly,true);
+   const downgraded=required((await fixtureRpc(dispatch,member.updateMember,admin,{
+     email:reviewer.email,role:MemberRole.VIEWER,precondition:pre("restricted-revoke-role",reviewer.version)
+   })).body.member);
+   const addressedId="addressed-report-"+suffix,versionPinnedId="version-pinned-report-"+suffix;
+   const addressedIntent={...reportIntent,reportId:addressedId,recipientEmail:reviewer.email,recipientMemberVersion:downgraded.version,precondition:pre("addressed-report")};
+   try{
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,restrictedRead)).status,404);
+     const deniedAuthor={...reportIntent,reportId:"report-revoked-author-"+suffix,precondition:pre("report-revoked-author")};
+     assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,forecastReviewer,deniedAuthor)).status,403);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_performance_reports WHERE tenant=? AND id=?","tenant-a",deniedAuthor.reportId))[0]?.n,0);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",deniedAuthor.reportId))[0]?.n,0);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{...getReport,baselineReportId:restrictedId})).status,404);
+     assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,getReport)).body.report?.reportId,reportId);
+     assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,forecastReviewer,{kind:1,scope:{case:"report",value:{reportId:restrictedId}}})).status,403);
+     assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...addressedIntent,recipientMemberVersion:reviewer.version,precondition:pre("addressed-stale")})).status,409);
+     const addressed=(await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,addressedIntent)).body;
+     assert.equal(addressed.report?.recipientEmail,reviewer.email);
+     assert.equal(addressed.report?.recipientMemberVersion,downgraded.version);
+     assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:addressedId})).body.report?.reportId,addressedId);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,{reportId:addressedId})).status,404);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,tenantB,{reportId:addressedId})).status,404);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,{...getReport,baselineReportId:addressedId})).status,404);
+     assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,forecastReviewer,{kind:1,scope:{case:"report",value:{reportId:addressedId}}})).status,403);
+     const versionPinnedIntent={...addressedIntent,reportId:versionPinnedId,precondition:pre("version-pinned-report")};
+     await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,versionPinnedIntent);
+     assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:versionPinnedId})).body.report?.reportId,versionPinnedId);
+     const groupId="group-report-"+suffix;
+     const viewerMember=required((await fixtureRpc(dispatch,member.getMyMembership,viewer,{})).body.member);
+     const reviewerRecipient={email:reviewer.email,memberVersion:downgraded.version};
+     const groupIntent={...reportIntent,reportId:groupId,metricFields:[Metric.NET,Metric.RECIPIENT_COUNT,Metric.WEIGHTED_COVERAGE],recipients:[reviewerRecipient,{email:viewerMember.email,memberVersion:viewerMember.version}],precondition:pre("group-report")};
+     assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...groupIntent,recipients:[reviewerRecipient,reviewerRecipient],precondition:pre("group-duplicate")})).status,400);
+     assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...groupIntent,adminOnly:true,precondition:pre("group-admin-conflict")})).status,400);
+     const group=(await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,groupIntent)).body;
+     assert.equal((await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,{...groupIntent,recipients:[...groupIntent.recipients].reverse()})).body.receipt?.replayed,true);
+     assert.equal(group.report?.recipients.length,2);
+     assert.deepEqual(group.report?.metricFields,groupIntent.metricFields);
+     assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...groupIntent,metricFields:[Metric.NET,Metric.NET],precondition:pre("group-duplicate-metric")})).status,400);
+     assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...groupIntent,metricFields:[Metric.UNSPECIFIED],precondition:pre("group-invalid-metric")})).status,400);
+     assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...groupIntent,metricFields:[Metric.NET]})).status,409);
+     const metricAudit=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;
+     const metricAdmin=(await fixtureRpc(dispatch,sales.getSalesPerformanceReport,admin,{reportId:groupId})).body;
+     const metricViewer=(await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,{reportId:groupId})).body;
+     assert.deepEqual(metricAdmin.metrics.map(m=>m.field),groupIntent.metricFields);
+     assert.equal(metricAdmin.metrics[1]?.exactValue,"2");
+     assert.equal(metricAdmin.metrics[1]?.unit,Unit.COUNT);
+     assert.equal(metricAdmin.metrics[0]?.exactValue,metricAdmin.report?.actuals?.netMinorUnits);
+     assert.equal(metricAdmin.metrics[0]?.unit,Unit.MINOR_UNITS);
+     assert.equal(metricAdmin.metrics[0]?.currencyCode,metricAdmin.report?.quota?.configuration?.target?.currencyCode);
+     assert.deepEqual(metricViewer.metrics,metricAdmin.metrics.filter(m=>m.field!==Metric.RECIPIENT_COUNT));
+     const metricExport={kind:SalesAnalyticsExportKind.REPORT_METRICS,scope:{case:"report" as const,value:{reportId:groupId}}};
+     const exported=(await fixtureRpc(dispatch,sales.exportSalesAnalytics,admin,metricExport)).body;
+     const metricCsv=Buffer.from(exported.csv).toString("utf8");
+     assert.equal(exported.filename,"crm-sales-report-metrics.csv");
+     assert.equal(exported.csvSha256Hex,createHash("sha256").update(exported.csv).digest("hex"));
+     assert.ok(metricCsv.includes("metric,"+groupId+",recipient_count,2\n"));
+     assert.ok(metricCsv.includes("metric_unit,"+groupId+",recipient_count,count\n"));
+     assert.ok(metricCsv.includes("metric_unit,"+groupId+",net,minor_units\n"));
+     assert.ok(metricCsv.includes("metric,"+groupId+",net,"+metricAdmin.metrics[0]?.exactValue+"\n"));
+     assert.ok(!metricCsv.includes(",gross_minor_units,"));
+     assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,viewer,metricExport)).status,403);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,metricAudit);
+     assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,{reportId:groupId})).body.report?.recipients.map(r=>r.email),[viewerMember.email]);
+     assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:groupId})).body.report?.recipients.map(r=>r.email),[reviewer.email]);
+     // The final isolated Cron fixture will advance to this due time only after
+     // all existing automation and browser scenarios have completed.
+     const deliveryId="delivery-revoked-"+suffix;
+     const deliveryIntent={deliveryId,reportId:groupId,recipient:{email:viewerMember.email,memberVersion:viewerMember.version},
+       dueAtUnixNanos:BigInt(Date.now()+300*86400000)*1000000n,precondition:pre("delivery-revoked")};
+     assert.equal((await fixtureRpcError(dispatch,sales.scheduleSalesReportDelivery,viewer,deliveryIntent)).status,403);
+     const scheduled=(await fixtureRpc(dispatch,sales.scheduleSalesReportDelivery,admin,deliveryIntent)).body;
+     assert.equal(scheduled.delivery?.deliveryId,deliveryId);
+     assert.equal(scheduled.delivery?.outcome,1);
+     assert.equal((await fixtureRpc(dispatch,sales.scheduleSalesReportDelivery,admin,deliveryIntent)).body.receipt?.replayed,true);
+     assert.equal((await fixtureRpcError(dispatch,sales.scheduleSalesReportDelivery,admin,{...deliveryIntent,dueAtUnixNanos:deliveryIntent.dueAtUnixNanos+1000000n})).status,409);
+     assert.equal((await fixtureRpc(dispatch,sales.listSalesReportDeliveries,viewer,{reportId:groupId})).body.deliveries.length,0);
+     const deliveryReceipt=(await fixtureRpc(dispatch,sales.listSalesReportDeliveries,admin,{reportId:groupId,receiptIdempotencyKey:deliveryIntent.precondition.idempotencyKey})).body;
+     assert.equal(deliveryReceipt.confirmedMutation?.originalRequestId,scheduled.receipt?.originalRequestId??scheduled.receipt?.requestId);
+     assert.equal(deliveryReceipt.confirmedMutation?.resourceVersion,1n);
+     assert.equal((await fixtureRpcError(dispatch,sales.listSalesReportDeliveries,tenantB,{reportId:groupId})).status,404);
+     const groupRevoke={reportId:groupId,recipientEmail:viewerMember.email,reason:"Revoke one of two",precondition:pre("group-revoke",1n)};
+     assert.equal((await fixtureRpc(dispatch,sales.revokeSalesReportRecipient,admin,groupRevoke)).body.revocation?.recipientEmail,viewerMember.email);
+     assert.equal((await fixtureRpcError(dispatch,sales.scheduleSalesReportDelivery,admin,{...deliveryIntent,deliveryId:deliveryId+"-new",precondition:pre("delivery-revoked-denied")})).status,409);
+     assert.equal((await fixtureRpcError(dispatch,sales.listSalesReportDeliveries,viewer,{reportId:groupId})).status,404);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,{reportId:groupId})).status,404);
+     assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:groupId})).body.report?.reportId,groupId);
+     assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,admin,{reportId:groupId})).body.recipientRevocations.length,1);
+     for(const [token,expected] of [[viewer,false],[forecastReviewer,true]] as const){
+       let cursor="",found=false;
+       do{
+         const page=(await fixtureRpc(dispatch,sales.listSalesPerformanceReports,token,{quotaId,page:{pageSize:1,pageToken:cursor}})).body;
+         found ||= page.reports.some(r=>r.reportId===groupId);
+         cursor=page.pageInfo?.nextPageToken??"";
+       }while(cursor);
+       assert.equal(found,expected);
+     }
+     const groupRevokeSecond={...groupRevoke,recipientEmail:reviewer.email,reason:"Revoke remaining recipient",precondition:pre("group-revoke-second",1n)};
+     await fixtureRpc(dispatch,sales.revokeSalesReportRecipient,admin,groupRevokeSecond);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:groupId})).status,404);
+     const allRevoked=(await fixtureRpc(dispatch,sales.getSalesPerformanceReport,admin,{reportId:groupId,receiptIdempotencyKey:groupRevokeSecond.precondition.idempotencyKey})).body;
+     assert.deepEqual(allRevoked.report,group.report);
+     assert.equal(allRevoked.recipientRevocations.length,2);
+     assert.equal(allRevoked.confirmedMutation?.resourceVersion,2n);
+     const revokeIntent={reportId:addressedId,reason:"End temporary access",precondition:pre("report-revoke",1n)};
+     assert.equal((await fixtureRpcError(dispatch,sales.revokeSalesReportRecipient,forecastReviewer,revokeIntent)).status,403);
+     assert.equal((await fixtureRpcError(dispatch,sales.revokeSalesReportRecipient,tenantB,revokeIntent)).status,404);
+     await sql("CREATE TRIGGER fixture_fail_report_revoke BEFORE INSERT ON crm_audit WHEN NEW.action='sales.performance_report.recipient.revoke' BEGIN SELECT RAISE(ABORT,'fixture revoke rollback'); END");
+     try{
+       assertUnconfirmed(await fixtureRpcError(dispatch,sales.revokeSalesReportRecipient,admin,revokeIntent),"SALES_REPORT_RECIPIENT_REVOKE_UNCONFIRMED");
+       assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:addressedId})).body.report?.reportId,addressedId);
+     }finally{await sql("DROP TRIGGER fixture_fail_report_revoke");}
+     const revoked=(await fixtureRpc(dispatch,sales.revokeSalesReportRecipient,admin,revokeIntent)).body;
+     assert.equal(revoked.revocation?.reportId,addressedId);
+     assert.equal(revoked.receipt?.resourceVersion,2n);
+     assert.equal((await fixtureRpc(dispatch,sales.revokeSalesReportRecipient,admin,revokeIntent)).body.receipt?.replayed,true);
+     assert.equal((await fixtureRpcError(dispatch,sales.revokeSalesReportRecipient,admin,{...revokeIntent,reason:"Different reason"})).status,409);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:addressedId})).status,404);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{...getReport,baselineReportId:addressedId})).status,404);
+     const revokedRead=(await fixtureRpc(dispatch,sales.getSalesPerformanceReport,admin,{reportId:addressedId,receiptIdempotencyKey:revokeIntent.precondition.idempotencyKey})).body;
+     assert.deepEqual(revokedRead.report,addressed.report);
+     assert.equal(revokedRead.confirmedMutation?.resourceVersion,2n);
+     assert.equal(revokedRead.recipientRevocation?.reason,revokeIntent.reason);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='sales.performance_report.recipient.revoke'","tenant-a",addressedId))[0]?.n,1);
+     await assert.rejects(sql("DELETE FROM crm_sales_performance_recipient_revocations WHERE tenant=? AND report_id=?","tenant-a",addressedId));
+   }finally{
+     await fixtureRpc(dispatch,member.updateMember,admin,{email:reviewer.email,role:MemberRole.ADMIN,precondition:pre("restricted-restore-role",downgraded.version)});
+   }
+   const restored=required((await fixtureRpc(dispatch,member.getMyMembership,forecastReviewer,{})).body.member);
+   const downgradedAgain=required((await fixtureRpc(dispatch,member.updateMember,admin,{email:reviewer.email,role:MemberRole.VIEWER,precondition:pre("addressed-revoke",restored.version)})).body.member);
+   try{
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:addressedId})).status,404);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:versionPinnedId})).status,404);
+     assert.equal((await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,addressedIntent)).body.receipt?.replayed,true);
+   }finally{
+     await fixtureRpc(dispatch,member.updateMember,admin,{email:reviewer.email,role:MemberRole.ADMIN,precondition:pre("addressed-restore",downgradedAgain.version)});
+   }
+   assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,restrictedRead)).body.report?.adminOnly,true);
+   console.log(JSON.stringify({event:"crm.w10d.restricted-report",result:"PASS",viewer_denial:true,comparison_denial:true,receipt_denial:true,immutable_visibility:true,keyset:true,role_revocation:true}));
    console.log(JSON.stringify({event:"crm.native-d3-performance-report",result:"PASS",exact_forecast:true,immutable_report:true,source_paging:true,tenant_ab:true,receipt_replay:true,atomic_audit_rollback:true,no_read_audit:true,retention_visible:true}));
    (await fixtureRpc(dispatch,sales.updateTerritory,admin,{territoryId,configuration:{name:"Routing territory "+suffix,defaultOwner:actor(emailB),archived:true},precondition:pre("archive-territory",1n)})).body;
    assert.equal((await fixtureRpc(dispatch,member.updateTeam,admin,{teamId:team,active:false,precondition:pre("archive-team",1n)})).status,200);

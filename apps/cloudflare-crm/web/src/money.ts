@@ -1,3 +1,4 @@
+import {exactDecimalText} from "./localeText";
 // Presentation-only decimal conversion. Rust supplies the authoritative catalog.
 export type CurrencyCatalog=ReadonlyMap<string,number>;
 export function currencyCatalog(entries:readonly {currencyCode:string;minorUnitExponent?:number|undefined}[]):CurrencyCatalog {
@@ -33,8 +34,11 @@ export function decimalUnits(value:bigint,currency:string,catalog:CurrencyCatalo
   const n=value<0n?-value:value;
   return (value<0n?"-":"")+(n/scale).toString()+(digits?"."+(n%scale).toString().padStart(digits,"0"):"");
 }
-export function moneyText(value:{minorUnits:bigint;currencyCode:string}|undefined,catalog:CurrencyCatalog):string {
-  return value?decimalUnits(value.minorUnits,value.currencyCode,catalog)+" "+value.currencyCode:"—";
+export function decimalDisplay(value:bigint,currency:string,catalog:CurrencyCatalog,locale?:string):string {
+  return exactDecimalText(decimalUnits(value,currency,catalog),locale);
+}
+export function moneyText(value:{minorUnits:bigint;currencyCode:string}|undefined,catalog:CurrencyCatalog,locale?:string):string {
+  return value?decimalDisplay(value.minorUnits,value.currencyCode,catalog,locale)+" "+value.currencyCode:"—";
 }
 export function basisPoints(value:string):number {
   const match=/^(0|[1-9]\d*)(?:[.,](\d{1,2}))?$/.exec(value.trim());
@@ -48,12 +52,17 @@ export function percent(value:number):string {
   return Math.trunc(value/100)+"."+String(value%100).padStart(2,"0");
 }
 
+export function percentText(value:number,locale?:string):string {
+  if(!Number.isSafeInteger(value))throw Error("Некорректная вероятность");
+  return exactDecimalText((value<0?"-":"")+percent(Math.abs(value)),locale);
+}
+
 // Exact weighted numerator divided by 10_000 basis points; never use JS
 // Number for money, including sums larger than signed int64.
-export function weightedMoneyText(numerator:string,currency:string,catalog:CurrencyCatalog):string {
+export function weightedMoneyText(numerator:string,currency:string,catalog:CurrencyCatalog,locale?:string):string {
   const digits=currencyDigits(currency,catalog)+4;
   const scale=10n**BigInt(digits);
   const raw=BigInt(numerator);
   if(raw<0n)throw Error("Отрицательная взвешенная сумма");
-  return (raw/scale).toString()+"."+String(raw%scale).padStart(digits,"0")+" "+currency;
+  return exactDecimalText((raw/scale).toString()+"."+String(raw%scale).padStart(digits,"0"),locale)+" "+currency;
 }

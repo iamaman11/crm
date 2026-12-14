@@ -484,6 +484,18 @@ export async function verifyCustomerSuccessRenewals({
     decision:RenewalDecision.RENEWED,nextAction:"Viewer must not update",
     reason:"Forbidden",evidence:"Forbidden",precondition:pre("renewal-viewer-update",2n),
   })).status,403);
+  // Explicit supervisor scope retains the existing owner and tenant boundary.
+  const globalInput={acrossAccounts:true,opportunityKind:RenewalOpportunityKind.RENEWAL,
+    page:{pageSize:100,pageToken:""}};
+  const globalAdmin=(await fixtureRpc(dispatch,cs.listRenewalCoordinations,admin,globalInput)).body;
+  const globalViewer=(await fixtureRpc(dispatch,cs.listRenewalCoordinations,viewer,globalInput)).body;
+  assert.ok(globalAdmin.items.some(item=>item.coordination?.recordId===recordId));
+  assert.deepEqual(globalViewer.items,globalAdmin.items);
+  const otherGlobal=(await fixtureRpc(dispatch,cs.listRenewalCoordinations,tenantB,globalInput)).body;
+  assert.ok(!otherGlobal.items.some(item=>item.coordination?.recordId===recordId));
+  assert.equal((await fixtureRpcError(dispatch,cs.listRenewalCoordinations,viewer,{...globalInput,accountId:customerSuccessAccountId})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,cs.listRenewalCoordinations,viewer,{...globalInput,planId})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,cs.listRenewalCoordinations,viewer,{})).status,400);
   assert.equal((await fixtureRpcError(dispatch,cs.getRenewalCoordination,tenantB,{recordId})).status,404);
   assert.equal((await fixtureRpcError(dispatch,cs.listRenewalCoordinations,tenantB,{
     accountId:customerSuccessAccountId,

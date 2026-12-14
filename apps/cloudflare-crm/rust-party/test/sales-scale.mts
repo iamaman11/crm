@@ -7,18 +7,20 @@ import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloud
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {record,string} from "../../scripts/json-boundary.mts";
 import {formatRpcFailure} from "../../scripts/rpc-error-response.mts";
+import {verifyWorkspacePerformance} from "./workspace-performance.mts";
 
 type BindingValue = string | number | null | ArrayBuffer;
 type FixtureResult = {success: boolean; results: Record<string,unknown>[]};
 type Statement = {bind(...values: BindingValue[]): Statement; all(): Promise<FixtureResult>};
 type ScaleFixture = {
   dispatch: RpcDispatch; cwd: string; accountId: string; viewer: string; admin: string;
+  base: string; sourceSha: string;
   sql: (statement: string, ...bindings: BindingValue[]) => Promise<ReadonlyArray<Record<string, unknown>>>;
   statement: (query: string, ...bindings: BindingValue[]) => Statement;
   batch: (statements: Statement[]) => Promise<FixtureResult[]>;
   describeQueryPlan: (value: ReadonlyArray<Record<string,unknown>>) => string;
 };
-export async function verifySalesScale({dispatch,cwd,accountId,viewer,admin,sql,statement,batch,describeQueryPlan}: ScaleFixture) {
+export async function verifySalesScale({dispatch,cwd,accountId,viewer,admin,sql,statement,batch,describeQueryPlan,base,sourceSha}: ScaleFixture) {
 const sales=DealService.method;
 const metricRead=(filter: {pipelineId: string; status: 1; accountId: string})=>
   fixtureRpc(dispatch,sales.getPipelineMetrics,viewer,filter);
@@ -382,6 +384,7 @@ const integer=(value: unknown): bigint=>{
     }
     await benchmark(100);
     await benchmark(1000);
+    await verifyWorkspacePerformance({dispatch,sql,base,sourceSha,viewer,accountId});
   }finally{
     // Only disposable scale fixtures; preserve the same atomic cleanup.
     await batch([

@@ -149,7 +149,8 @@ export function ServiceRouting({queues,members,record,canWrite,parentLocked,refr
   });
   const locked=parentLocked||mutation.busy||mutation.pending;
   const writable=canWrite&&skills.data!==undefined&&profiles.data!==undefined&&
-    skills.data.canWrite===true&&profiles.data.canWrite===true&&!skills.stale&&!profiles.stale;
+    skills.data.canWrite===true&&profiles.data.canWrite===true&&
+    !skills.busy&&!skills.error&&!skills.stale&&!profiles.busy&&!profiles.error&&!profiles.stale;
   const skillRows=skills.data?.skills??[];
   const activeSkills=skillRows.filter(skill=>skill.active);
   const profileRows=profiles.data?.profiles??[];
@@ -180,6 +181,11 @@ export function ServiceRouting({queues,members,record,canWrite,parentLocked,refr
   const submitProfile=(event:FormEvent<HTMLFormElement>)=>{
     event.preventDefault();const data=new FormData(event.currentTarget);
     void mutation.runIntent(()=>{
+      const chosenMember=field(data,"memberEmail");
+      const formVersion=field(data,"profileVersion");
+      if(!writable||!chosenMember||chosenMember!==memberEmail||
+        formVersion!==(selectedProfile?.version.toString()??"new"))
+        throw Error("Сотрудник или версия профиля изменились. Проверьте текущий профиль перед сохранением.");
       const skillIds=data.getAll("skillIds").filter((value):value is string=>typeof value==="string");
       return prepareMutation(api.supportRouting.setMemberRoutingProfile,{
         memberEmail,skillIds,maxOpenCases:BigInt(field(data,"maxOpenCases")),
@@ -232,13 +238,16 @@ export function ServiceRouting({queues,members,record,canWrite,parentLocked,refr
         onClick={()=>{setEditingSkillId(undefined);setNewSkillId(newId());}}>Отмена</Button>}
     </form>}
     <h3>Профили маршрутизации сотрудников</h3>
-    {profileRows.map(profile=><p key={profile.memberEmail}>
+    <Button variant="secondary" disabled={locked||profiles.busy} onClick={()=>void profiles.reload().catch(()=>{})}>Обновить профили маршрутизации</Button>
+    {(!profiles.busy&&!profiles.error&&!profiles.stale?profileRows:[]).map(profile=><p key={profile.memberEmail}>
       <strong>{profile.memberEmail}</strong> · v{profile.version.toString()} ·
       {profile.active?"Активен":"Неактивен"} · максимум {profile.maxOpenCases.toString()} ·
       навыки {profile.skills.map(skill=>skill.skillId+"@v"+skill.skillVersion.toString()).join(", ")||"нет"}
     </p>)}
     {writable&&<form key={memberEmail+"-"+(selectedProfile?.version.toString()??"new")}
       aria-label="Настроить профиль маршрутизации сотрудника" onChange={mutation.changed} onSubmit={submitProfile}>
+      <input type="hidden" name="profileVersion" value={selectedProfile?.version.toString()??"new"}/>
+      <p>{selectedProfile?"Версия профиля: "+selectedProfile.version.toString():"Новый профиль"}</p>
       <FormGrid>
         <SelectField name="memberEmail" label="Сотрудник" value={memberEmail}
           onChange={event=>setMemberEmail(event.target.value)}>

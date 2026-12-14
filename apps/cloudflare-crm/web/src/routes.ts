@@ -1,5 +1,5 @@
 import type {AccountStatus} from "@ultimate-crm/client/cloudflare";
-import {SalesQuotaCadence,SalesScorecardAxis} from "@ultimate-crm/client/cloudflare";
+import {AutomationTrigger,CasePriority,CaseStatus,SalesQuotaCadence,SalesScorecardAxis} from "@ultimate-crm/client/cloudflare";
 import type {api} from "./api";
 import {inputDate,parseDate} from "./calendarInput";
 import {boundedInt,enumValue} from "./enumFields";
@@ -40,30 +40,57 @@ export const searchSources=["all","parties","accounts","sales","tasks","knowledg
 export type SearchSource=typeof searchSources[number];
 export type PhoneSelection={sourceId:string;threadId:string;recordId:string;manage:boolean};
 export type WebChatSelection={sourceId:string;threadId:string;entryId:string;manage:boolean};
+export type AutomationRunSelection={ruleId:string;sourceId:string;sourceType:AutomationTrigger;ruleVersion:bigint};
 export type ExternalCalendarSelection={sourceId:string;eventId:string};
 export type EmailSelection={accountId:string;draftId:string;manage:boolean;observationId?:string};
 export type KnowledgeSelection={articleId:string;locale:string;revisionId:string};
 export type DocumentSelection={documentId:string;version:bigint};
+export type CatalogSelection={itemId:string;versionId:string};
 export function isSearchSource(value:string):value is SearchSource {return searchSources.some(source=>source===value);}
 export function isDiscoveryQuery(value:string):boolean {return [...value].length<=200&&!/\p{Cc}/u.test(value);}
+export function supportsTypoSearch(query:string,source:SearchSource):boolean {
+  const count=[...query.trim().normalize("NFC")].length;
+  return (source==="all"||source==="parties"||source==="accounts")&&count>=4&&count<=32&&isDiscoveryQuery(query);
+}
 export type AccountFilterStatus = AccountStatus.ACTIVE | AccountStatus.INACTIVE;
 export type AccountFilters = {search:string;status:AccountFilterStatus|null;cursor:string};
+export type ServiceFilters={queueId:string;status:string;priority:string;teamId:string;assigneeIdentity:string;cursor:string};
+export const emptyServiceFilters:ServiceFilters={queueId:"",status:"",priority:"",teamId:"",assigneeIdentity:"",cursor:""};
+export const serviceCaseStatuses=[CaseStatus.OPEN,CaseStatus.IN_PROGRESS,CaseStatus.RESOLVED] as const;
+export const serviceCasePriorities=[CasePriority.LOW,CasePriority.NORMAL,CasePriority.HIGH,CasePriority.URGENT] as const;
 export type ProjectView = "list"|"kanban"|"calendar"|"timeline";
-export type ProjectSelection = {projectId:string;view:ProjectView;accountId:string;owner:string;search:string;day:string;status:string};
+export type ProjectSelection = {projectId:string;selectedProjectId?:string;view:ProjectView;accountId:string;owner:string;search:string;day:string;status:string};
 export type FieldSelection = {workOrderId:string;appointmentId:string;tab:"orders"|"schedule"|"resources";accountId:string;day:string;mine:boolean};
+// Bookmarkable criteria only: no report rows, receipts, cursors or authority in URLs.
+export type EconomicsSelection={start:string;end:string;compare:boolean};
+export type ServiceReportSelection={from:string;to:string;queue:string;status:string;priority:string;assignee:string;compare:boolean};
+export function validEconomicsSelection(value:EconomicsSelection):boolean{
+  const valid=(day:string)=>/^\d{4}-\d{2}-\d{2}$/.test(day)&&day>="2000-01-01"&&day<="2100-12-31"&&
+    Number.isFinite(Date.parse(day+"T00:00:00Z"))&&new Date(day+"T00:00:00Z").toISOString().slice(0,10)===day;
+  return valid(value.start)&&valid(value.end)&&value.start<value.end;
+}
+export function validServiceReportSelection(value:ServiceReportSelection):boolean{
+  const valid=(time:string)=>/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(time)&&time>="2000-01-01T00:00"&&time<="2100-12-31T23:59"&&
+    Number.isFinite(Date.parse(time+"Z"))&&new Date(time+"Z").toISOString().slice(0,16)===time;
+  return valid(value.from)&&valid(value.to)&&value.from<value.to&&
+    (!value.queue||validTeamId(value.queue))&&
+    (!value.status||[CaseStatus.OPEN,CaseStatus.IN_PROGRESS,CaseStatus.RESOLVED].some(v=>String(v)===value.status))&&
+    (!value.priority||[CasePriority.LOW,CasePriority.NORMAL,CasePriority.HIGH,CasePriority.URGENT].some(v=>String(v)===value.priority))&&
+    value.assignee.length<=254&&!/\p{Cc}/u.test(value.assignee)&&value.assignee===value.assignee.trim();
+}
 export type Route =
   | {kind:"customer-project";grantId:string}
   | {kind:"insights";start:string;end:string;pipelineId:string;includeArchived:boolean;compare:boolean;owner?:string;historyZone?:string}
-  | {kind:"workday";day:string;mine:boolean;teamId?:string}
+  | {kind:"workday";day:string;mine:boolean;teamId?:string;exceptions?:boolean}
   | ({kind:"accounts"} & AccountFilters)
-  | {kind:"account";accountId:string}
+  | {kind:"account";accountId:string;interactionId?:string}
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string;quoteId?:string}
   | {kind:"buyer-quote";grantId:string;grantVersion:bigint}
   | {kind:"buyer-document";deliveryId:string;documentVersion:bigint}
   | {kind:"partner-portal";grantId:string;grantVersion:bigint}
-  | {kind:"search";query:string;source?:SearchSource;cursor?:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;automationRuleId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
+  | {kind:"search";query:string;source?:SearchSource;cursor?:string;typos?:boolean}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;automationRuleId?:string;automationSelection?:AutomationRunSelection;renewalId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;serviceFilters?:ServiceFilters;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;catalogSelection?:CatalogSelection;orderId?:string;contractId?:string;economicsSelection?:EconomicsSelection;serviceReportSelection?:ServiceReportSelection;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
   | {kind:"service-portal";grantId:string;caseId:string}
   | {kind:"not-found";path:string};
 
@@ -133,11 +160,13 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     const dates=params.getAll("date");
     const day=dates[0]??"";
     let invalid=false;
-    params.forEach((_,key)=>{if(key!=="date"&&key!=="scope"&&key!=="teamId")invalid=true;});
+    params.forEach((_,key)=>{if(key!=="date"&&key!=="scope"&&key!=="teamId"&&key!=="view")invalid=true;});
     const teams=params.getAll("teamId");
     const teamId=teams[0]??"";
     const scopes=params.getAll("scope");
-    if(dates.length>1||scopes.length>1||scopes.some(x=>x!=="mine")||invalid||teams.length>1||
+    const views=params.getAll("view");
+    if(views.length>1||views.some(value=>value!=="exceptions")||(views.length>0&&scopes.length>0)||
+      dates.length>1||scopes.length>1||scopes.some(x=>x!=="mine")||invalid||teams.length>1||
       (teams.length>0&&(!validTeamId(teamId)||scopes.length>0)))
       return {kind:"not-found",path:source};
     if(day){
@@ -149,7 +178,7 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       if(valid.getUTCFullYear()!==year||valid.getUTCMonth()!==month-1||
         valid.getUTCDate()!==date)return {kind:"not-found",path:source};
     }
-    return {kind:"workday",day,mine:scopes[0]==="mine",...(teamId?{teamId}:{})};
+    return {kind:"workday",day,mine:scopes[0]==="mine",...(teamId?{teamId}:{}),...(views.length?{exceptions:true}:{})};
   }
   if(path==="insights"){
     const allowed=new Set(["start","end","pipelineId","includeArchived","compare","owner","historyZone"]);
@@ -182,14 +211,16 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     const query=queries[0]??"";
     const sources=params.getAll("source"),cursors=params.getAll("cursor");
     const selected=sources[0]??"all",cursor=cursors[0]??"";
+    const typoFlags=params.getAll("typos"),typos=typoFlags.length===1&&typoFlags[0]==="1";
     let unknownParameter=false;
-    params.forEach((_,key)=>{if(!["query","source","cursor"].includes(key))unknownParameter=true;});
+    params.forEach((_,key)=>{if(!["query","source","cursor","typos"].includes(key))unknownParameter=true;});
     if(queries.length>1||sources.length>1||cursors.length>1||unknownParameter||!isDiscoveryQuery(query)||
-       !isSearchSource(selected)||(cursors.length>0&&(!query.trim()||!cursor||
-       (selected!=="knowledge"&&selected!=="documents")||
+       !isSearchSource(selected)||(typoFlags.length>0&&(!typos||!supportsTypoSearch(query,selected)))||
+       (cursors.length>0&&(!query.trim()||!cursor||
+       selected==="all"||
        !/^[A-Za-z0-9_.:-]{1,180}$/.test(cursor))))
       return {kind:"not-found",path:source};
-    return {kind:"search",query,...(selected!=="all"?{source:selected}:{}),...(cursor?{cursor}:{})};
+    return {kind:"search",query,...(selected!=="all"?{source:selected}:{}),...(cursor?{cursor}:{}),...(typos?{typos:true}:{})};
   }
   if(path==="accounts"){
     try {
@@ -205,10 +236,15 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       return {kind:"account-create",partyId};
     return {kind:"not-found",path:source};
   }
-  if(path.startsWith("accounts/")&&question<0){
+  if(path.startsWith("accounts/")){
     try {
       const id=decodeURIComponent(path.slice("accounts/".length));
-      if(id&&!id.includes("/")&&!id.includes("\\")&&id!=="."&&id!=="..")return {kind:"account",accountId:id};
+      const ids=params.getAll("interactionId"),interactionId=ids[0];
+      let invalid=false;
+      params.forEach((_,key)=>{if(key!=="interactionId")invalid=true;});
+      const validId=(value:string)=>!!value&&!value.includes("/")&&!value.includes("\\")&&value!=="."&&value!=="..";
+      if(validId(id)&&!invalid&&ids.length<=1&&(question<0||interactionId!==undefined&&interactionId.length<=180&&validId(interactionId)&&!interactionId.includes("|")))
+        return {kind:"account",accountId:id,...(interactionId?{interactionId}:{})};
     }catch {/* Invalid percent-encoding must never crash React. */}
   }
   if(path.startsWith("sales/")){
@@ -249,6 +285,20 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     return {kind:"section",screen:"team",partyId:"",accountId:"",reportId:id};
   }
   if(path==="automation"){
+    // Exact original run selection. No browser authority or new rule is inferred.
+    if(["sourceId","sourceType","ruleVersion"].some(key=>params.has(key))){
+      const keys=["ruleId","sourceId","sourceType","ruleVersion"];
+      const ruleId=params.get("ruleId")??"",sourceId=params.get("sourceId")??"";
+      const version=params.get("ruleVersion")??"",type=params.get("sourceType")??"";
+      const sourceType=Object.values(AutomationTrigger).find((value):value is AutomationTrigger=>
+        typeof value==="number"&&value!==AutomationTrigger.UNSPECIFIED&&String(value)===type);
+      if([...params.keys()].some(key=>!keys.includes(key))||keys.some(key=>params.getAll(key).length!==1)||
+        !validTeamId(ruleId)||!sourceId||sourceId.length>512||sourceId.trim()!==sourceId||/\p{Cc}/u.test(sourceId)||
+        sourceType===undefined||!/^\d{1,19}$/.test(version)||BigInt(version)<=0n||BigInt(version)>9223372036854775807n)
+        return {kind:"not-found",path:source};
+      return {kind:"section",screen:"automation",partyId:"",accountId:"",
+        automationSelection:{ruleId,sourceId,sourceType,ruleVersion:BigInt(version)}};
+    }
     const ruleIds=params.getAll("ruleId"),ruleId=ruleIds[0]??"";
     if(ruleIds.length>0){
       if(ruleIds.length!==1||[...params.keys()].some(key=>key!=="ruleId")||!ruleId||
@@ -267,6 +317,33 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       return {kind:"not-found",path:source};
     return {kind:"section",screen:"automation",partyId:"",accountId,
       ...(id?{interactionId:id}:{})};
+  }
+  if(path==="catalog"&&question>=0){
+    const itemId=params.get("itemId")??"",versionId=params.get("versionId")??"";
+    if([...params.keys()].some(key=>key!=="itemId"&&key!=="versionId")||
+      params.getAll("itemId").length!==1||params.getAll("versionId").length!==1||
+      !validTeamId(itemId)||!validTeamId(versionId))return {kind:"not-found",path:source};
+    return {kind:"section",screen:"catalog",partyId:"",accountId:"",catalogSelection:{itemId,versionId}};
+  }
+  if(path==="orders"&&params.has("economics")){
+    const allowed=["accountId","economics","start","end","compare"];
+    const accountId=params.get("accountId")??"",compare=params.get("compare");
+    const selection={start:params.get("start")??"",end:params.get("end")??"",compare:compare==="1"};
+    if([...params.keys()].some(k=>!allowed.includes(k)||params.getAll(k).length!==1)||
+       params.get("economics")!=="1"||(params.has("accountId")&&!validTeamId(accountId))||
+       (compare!==null&&compare!=="1")||!validEconomicsSelection(selection))return {kind:"not-found",path:source};
+    return {kind:"section",screen:"orders",partyId:"",accountId,economicsSelection:selection};
+  }
+  if(path==="service"&&params.has("report")){
+    const allowed=["partyId","accountId","report","from","to","queue","status","priority","assignee","compare"];
+    const partyId=params.get("partyId")??"",accountId=params.get("accountId")??"",compare=params.get("compare");
+    const selection={from:params.get("from")??"",to:params.get("to")??"",queue:params.get("queue")??"",
+      status:params.get("status")??"",priority:params.get("priority")??"",assignee:params.get("assignee")??"",compare:compare==="1"};
+    if([...params.keys()].some(k=>!allowed.includes(k)||params.getAll(k).length!==1)||
+       params.get("report")!=="1"||(params.has("partyId")&&!validTeamId(partyId))||
+       (params.has("accountId")&&!validTeamId(accountId))||(compare!==null&&compare!=="1")||
+       !validServiceReportSelection(selection))return {kind:"not-found",path:source};
+    return {kind:"section",screen:"service",partyId,accountId,serviceReportSelection:selection};
   }
   if(path==="orders"||path==="contracts"){
     const key=path==="orders"?"orderId":"contractId";
@@ -371,15 +448,15 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     return {kind:"customer-project",grantId:id};
   }
   if(path==="projects"){
-    const allowed=["projectId","view","accountId","owner","search","day","status"];
-    const projectId=params.get("projectId")??"",accountId=params.get("accountId")??"";
+    const allowed=["projectId","selectedProjectId","view","accountId","owner","search","day","status"];
+    const projectId=params.get("projectId")??"",selectedProjectId=params.get("selectedProjectId")??"",accountId=params.get("accountId")??"";
     const view=([ "list","kanban","calendar","timeline"] as const).find(v=>v===(params.get("view")??"list"));
     const owner=params.get("owner")??"",search=params.get("search")??"",day=params.get("day")??"",status=params.get("status")??"";
     if([...params.keys()].some(k=>!allowed.includes(k)||params.getAll(k).length!==1)||
-       !view||(projectId&&!validTeamId(projectId))||(accountId&&!validTeamId(accountId))||
+       !view||(projectId&&!validTeamId(projectId))||(selectedProjectId&&!validTeamId(selectedProjectId))||(accountId&&!validTeamId(accountId))||
        !validSalesOwner(owner)||!isDiscoveryQuery(search)||!validProjectDay(day)||
        !["","1","2","3","4","5"].includes(status))return {kind:"not-found",path:source};
-    return {kind:"section",screen:"projects",partyId:"",accountId,projectSelection:{projectId,view,accountId,owner,search,day,status}};
+    return {kind:"section",screen:"projects",partyId:"",accountId,projectSelection:{projectId,...(selectedProjectId?{selectedProjectId}:{}),view,accountId,owner,search,day,status}};
   }
   if(path==="field-service"){
     const allowed=["workOrderId","appointmentId","tab","accountId","day","mine"];
@@ -391,6 +468,21 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
        (workOrderId&&tab!=="orders")||(appointmentId&&tab!=="schedule")||!validProjectDay(day)||
        (mine!==null&&mine!=="1"))return {kind:"not-found",path:source};
     return {kind:"section",screen:"field-service",partyId:"",accountId,fieldSelection:{workOrderId,appointmentId,tab,accountId,day,mine:mine==="1"}};
+  }
+  if(path==="service"){
+    const allowed=["caseId","partyId","accountId","queueId","status","priority","teamId","assigneeIdentity","cursor"];
+    const caseId=params.get("caseId")??"",partyId=params.get("partyId")??"",accountId=params.get("accountId")??"";
+    const queueId=params.get("queueId")??"",teamId=params.get("teamId")??"",cursor=params.get("cursor")??"";
+    const status=params.get("status")??"",priority=params.get("priority")??"",assigneeIdentity=params.get("assigneeIdentity")??"";
+    if([...params.keys()].some(key=>!allowed.includes(key)||params.getAll(key).length!==1)||
+       ["caseId","partyId","accountId","queueId","teamId","cursor"].some(key=>params.has(key)&&
+         (!validTeamId(params.get(key)??"")||/\p{Cc}/u.test(params.get(key)??"")))||
+       (status!==""&&!serviceCaseStatuses.some(value=>String(value)===status))||
+       (priority!==""&&!serviceCasePriorities.some(value=>String(value)===priority))||
+       assigneeIdentity.length>254||assigneeIdentity!==assigneeIdentity.trim()||/\p{Cc}/u.test(assigneeIdentity))
+      return {kind:"not-found",path:source};
+    return {kind:"section",screen:"service",partyId,accountId,...(caseId?{caseId}:{}),
+      serviceFilters:{queueId,status,priority,teamId,assigneeIdentity,cursor}};
   }
   if(isSection(path)){
     const assignees=path==="tasks"?params.getAll("assigneeEmail"):[];
@@ -414,12 +506,11 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     const partyId=partyIds[0]??"";
     const accountIds=params.getAll("accountId");
     const accountId=accountIds[0]??"";
-    const caseIds=path==="service"?params.getAll("caseId"):[];
-    const caseId=caseIds[0]??"";
-    const serviceQueryInvalid=path==="service"&&[...params.keys()].some(key=>
-      !["caseId","partyId","accountId"].includes(key));
+    const renewalIds=path==="customer-success"?params.getAll("renewalId"):[];
+    const renewalId=renewalIds[0]??"";
     const customerSuccessQueryInvalid=path==="customer-success"&&
-      [...params.keys()].some(key=>key!=="accountId");
+      ([...params.keys()].some(key=>key!=="accountId"&&key!=="renewalId")||renewalIds.length>1||
+      (renewalIds.length>0&&(!validTeamId(renewalId)||!accountId)));
     const invalidCustomerSuccessAccount=path==="customer-success"&&
       accountIds.length>0&&!validTeamId(accountId);
     const focusedPartyRecord=contacts.length>0||relations.length>0;
@@ -427,11 +518,8 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     const invalidQualityParams=partyScopedSection&&[...params.keys()].some(key=>key!=="partyId");
     const invalidQualityParty=partyScopedSection&&partyIds.length>0&&(!partyId||partyId.length>128||
       partyId.includes("/")||partyId.includes(String.fromCharCode(92))||partyId==="."||partyId===".."||partyId.includes("%"));
-    if(accountIds.length>1||partyIds.length>1||invalidQualityParams||invalidQualityParty||caseIds.length>1||serviceQueryInvalid||
-       customerSuccessQueryInvalid||invalidCustomerSuccessAccount||
-       (path!=="service"&&params.has("caseId"))||
-       (path==="service"&&((caseIds.length>0&&!validTeamId(caseId))||
-         (partyIds.length>0&&!validTeamId(partyId))||(accountIds.length>0&&!validTeamId(accountId))))||
+    if(accountIds.length>1||partyIds.length>1||invalidQualityParams||invalidQualityParty||
+       customerSuccessQueryInvalid||invalidCustomerSuccessAccount||params.has("caseId")||
        ids.length>1||deals.length>1||searches.length>1||
        overdueValues.length>1||overdueValues.some(value=>value!=="1")||
        (taskId&&overdueValues.length>0)||assignees.length>1||mineFlags.length>1||
@@ -448,7 +536,7 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
          id.length>128||id.includes("/")||id.includes("\\")||id==="."||id===".."||id.includes("%")))
       return {kind:"not-found",path:source};
     return {kind:"section",screen:path,partyId,
-      accountId,...(caseId?{caseId}:{}),...(taskId?{taskId}:{}),...(dealId?{dealId}:{}),
+      accountId,...(renewalId?{renewalId}:{}),...(taskId?{taskId}:{}),...(dealId?{dealId}:{}),
       ...(contactPointId?{contactPointId}:{}),...(relationshipId?{relationshipId}:{}),
       ...(searches[0]?{search:searches[0]}:{}),
       ...(overdueValues.length?{overdue:true}:{}),
@@ -475,6 +563,10 @@ export function intelligenceHref(opts:{start?:string;end?:string;pipelineId?:str
 }
 /** A bounded original Interaction ID is only a URL selection, never a
  * browser-side rule or authorization decision. */
+export function automationRunHref(run:AutomationRunSelection):string {
+  return "#automation?"+new URLSearchParams({ruleId:run.ruleId,sourceId:run.sourceId,
+    sourceType:String(run.sourceType),ruleVersion:run.ruleVersion.toString()}).toString();
+}
 export function automationHref(interactionId:string):string {
   return "#automation?"+new URLSearchParams({interactionId}).toString();
 }
@@ -482,11 +574,12 @@ export function automationHref(interactionId:string):string {
 export function scheduledTasksHref(accountId:string):string {
   return "#automation?"+new URLSearchParams({accountId}).toString();
 }
-export function workdayHref(day="",mine=false,teamId=""):string {
+export function workdayHref(day="",mine=false,teamId="",exceptions=false):string {
   const p=new URLSearchParams();
   if(day)p.set("date",day);
   if(mine)p.set("scope","mine");
   if(teamId)p.set("teamId",teamId);
+  if(exceptions)p.set("view","exceptions");
   return "#workday"+(p.size?"?"+p.toString():"");
 }
 export function accountsHref(filters:AccountFilters={search:"",status:null,cursor:""}):string {
@@ -498,6 +591,7 @@ export function accountsHref(filters:AccountFilters={search:"",status:null,curso
   return "#accounts"+(query?"?"+query:"");
 }
 export function accountHref(accountId:string):string{return "#accounts/"+encodeURIComponent(accountId);}
+export function interactionHref(accountId:string,interactionId:string):string{return accountHref(accountId)+"?"+new URLSearchParams({interactionId}).toString();}
 export function accountCreateHref(partyId:string):string {
   return "#accounts/new?"+new URLSearchParams({partyId}).toString();
 }
@@ -512,11 +606,14 @@ export function reviewHref(partyId:string):string {
 export function qualityHref(partyId:string):string {
   return "#quality?"+new URLSearchParams({partyId}).toString();
 }
-export function serviceHref(opts:{caseId?:string;partyId?:string;accountId?:string}={}):string {
+export function serviceHref(opts:Partial<ServiceFilters>&{caseId?:string;partyId?:string;accountId?:string}={}):string {
   const params=new URLSearchParams();
   if(opts.caseId)params.set("caseId",opts.caseId);
   if(opts.partyId)params.set("partyId",opts.partyId);
   if(opts.accountId)params.set("accountId",opts.accountId);
+  for(const field of ["queueId","status","priority","teamId","assigneeIdentity","cursor"] as const){
+    const value=opts[field];if(value)params.set(field,value);
+  }
   const query=params.toString();
   return "#service"+(query?"?"+query:"");
 }
@@ -606,11 +703,12 @@ export function dealHref(dealId:string,quoteId?:string):string {
 }
 
 /** The one URL-owned query survives Back and reload; no browser-side result cache. */
-export function searchHref(query:string,source:SearchSource="all",cursor=""):string {
+export function searchHref(query:string,source:SearchSource="all",cursor="",typos=false):string {
   const params=new URLSearchParams();
   if(query.trim())params.set("query",query.trim());
   if(source!=="all")params.set("source",source);
   if(cursor)params.set("cursor",cursor);
+  if(typos&&supportsTypoSearch(query,source))params.set("typos","1");
   return "#search"+(params.size?"?"+params.toString():"");
 }
 
@@ -647,11 +745,28 @@ export function emailHref({accountId="",draftId="",manage=false,observationId=""
 }
 
 /** Account-scoped owner registers and exact source drill-down. */
+export function catalogVersionHref(itemId:string,versionId:string):string {
+  return "#catalog?"+new URLSearchParams({itemId,versionId}).toString();
+}
 export function ordersHref(accountId:string,orderId=""):string {
   const params=new URLSearchParams();
   if(accountId)params.set("accountId",accountId);
   if(orderId)params.set("orderId",orderId);
   return "#orders"+(params.size?"?"+params.toString():"");
+}
+export function orderEconomicsHref(accountId:string,selection:EconomicsSelection):string{
+  const p=new URLSearchParams({economics:"1",start:selection.start,end:selection.end});
+  if(accountId)p.set("accountId",accountId);
+  if(selection.compare)p.set("compare","1");
+  return "#orders?"+p.toString();
+}
+export function serviceReportHref(partyId:string,accountId:string,selection:ServiceReportSelection):string{
+  const p=new URLSearchParams({report:"1",from:selection.from,to:selection.to});
+  if(partyId)p.set("partyId",partyId);
+  if(accountId)p.set("accountId",accountId);
+  for(const key of ["queue","status","priority","assignee"] as const)if(selection[key])p.set(key,selection[key]);
+  if(selection.compare)p.set("compare","1");
+  return "#service?"+p.toString();
 }
 export function contractsHref(accountId:string,contractId=""):string {
   const params=new URLSearchParams();
@@ -659,8 +774,11 @@ export function contractsHref(accountId:string,contractId=""):string {
   if(contractId)params.set("contractId",contractId);
   return "#contracts"+(params.size?"?"+params.toString():"");
 }
-export function customerSuccessHref(accountId:string):string {
-  return "#customer-success"+(accountId?"?"+new URLSearchParams({accountId}).toString():"");
+export function customerSuccessHref(accountId:string,renewalId=""):string {
+  const params=new URLSearchParams();
+  if(accountId)params.set("accountId",accountId);
+  if(accountId&&renewalId)params.set("renewalId",renewalId);
+  return "#customer-success"+(params.size?"?"+params.toString():"");
 }
 
 export function projectHref(selection:Partial<ProjectSelection>={}) {

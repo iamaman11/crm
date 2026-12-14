@@ -5,6 +5,7 @@ import {api,newId} from "./api";
 import {humanMember} from "./memberCatalog";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import styles from "./TelegramScreen.module.css";
+import {PartyPicker} from "./Pickers";
 
 type Insert={body:string;subject?:string};
 type Refresh=()=>Promise<unknown>;
@@ -36,6 +37,7 @@ function TemplateEditor({channel,locale,existing,refresh,disabled}:{channel:C;lo
     <label>Название шаблона<input value={title} maxLength={120} disabled={locked} onChange={event=>{setTitle(event.target.value);mutation.changed();}}/></label>
     {channel===C.EMAIL&&<label>Тема шаблона<input value={subject} maxLength={998} disabled={locked} onChange={event=>{setSubject(event.target.value);mutation.changed();}}/></label>}
     <label>Текст шаблона<textarea value={body} rows={3} disabled={locked} onChange={event=>{setBody(event.target.value);mutation.changed();}}/></label>
+    <small>Подстановка имени: {"{{recipient_name|коллега}}"} — если имя недоступно, вставляется текст после вертикальной черты. Работает в теме и тексте.</small>
     <label><input type="checkbox" checked={enabled} disabled={locked} onChange={event=>{setEnabled(event.target.checked);mutation.changed();}}/> Доступен для вставки</label>
     <Button type="button" disabled={locked||!valid} onClick={save}>{existing?"Сохранить изменения шаблона":"Создать шаблон"}</Button>
     <MutationNotice state={mutation}/>
@@ -55,6 +57,34 @@ function SignatureEditor({channel,locale,existing,id,refresh,disabled}:{channel:
       },id),refresh);
     }}>Сохранить мою подпись</Button>
     <MutationNotice state={mutation}/>
+  </section>;
+}
+function PreviewInsert({item,partyId,disabled,onInsert}:{item:MessageTemplate;partyId:string;disabled:boolean;onInsert:(value:Insert)=>void}){
+  const preview=useQuery(useCallback((signal:AbortSignal)=>api.messageComposition.getMessageTemplateVersion({
+    templateId:item.templateId,channel:item.channel,version:item.version,previewPartyId:partyId,
+  },{signal}),[item.templateId,item.channel,item.version,partyId]));
+  const current=!preview.busy&&!preview.error&&!preview.stale&&preview.data?.template?.templateId===item.templateId&&
+    preview.data.template.version===item.version&&preview.data.template.enabled?preview.data.preview:undefined;
+  return <>
+    <QueryNotice query={preview}/>
+    {current&&<>
+      <p>{current.recipientNameUsed?"Имя подставлено":"Использован резервный текст"}</p>
+      {current.subject!==undefined&&<p>Тема: {current.subject}</p>}
+      <p>{current.body}</p>
+      <Button type="button" variant="secondary" disabled={disabled} onClick={()=>onInsert({body:current.body,...(current.subject===undefined?{}:{subject:current.subject})})}>Вставить персонализированный шаблон</Button>
+    </>}
+  </>;
+}
+function PersonalizedInsert({item,disabled,onInsert}:{item:MessageTemplate;disabled:boolean;onInsert:(value:Insert)=>void}){
+  const [open,setOpen]=useState(false);
+  const [partyId,setPartyId]=useState("");
+  return <section aria-label="Персонализация шаблона">
+    <Button type="button" variant="secondary" disabled={disabled} onClick={()=>{setOpen(!open);setPartyId("");}}>{open?"Закрыть персонализацию":"Персонализировать"}</Button>
+    {open&&<>
+      <p>Выберите участника для подстановки имени либо оставьте поле пустым. Проверьте получателя перед отправкой; это только текст черновика.</p>
+      <PartyPicker label="Участник для подстановки" required={false} value={partyId} onSelect={setPartyId}/>
+      <PreviewInsert key={item.templateId+":"+item.version.toString()+":"+partyId} item={item} partyId={partyId} disabled={disabled} onInsert={onInsert}/>
+    </>}
   </section>;
 }
 function Catalog({channel,locale,disabled,onInsert}:{channel:C;locale:string;disabled:boolean;onInsert?:(value:Insert)=>void}){
@@ -84,7 +114,9 @@ function Catalog({channel,locale,disabled,onInsert}:{channel:C;locale:string;dis
       <strong>{item.title}{item.enabled?"":" · отключён"}</strong>
       {item.subject&&<p>Тема: {item.subject}</p>}
       <p>{item.body}</p>
-      {item.enabled&&onInsert&&<Button type="button" variant="secondary" disabled={disabled} onClick={()=>onInsert({body:item.body,...(item.subject===undefined?{}:{subject:item.subject})})}>Вставить шаблон</Button>}
+      {item.enabled&&onInsert&&(item.body.includes("{{recipient_name|")||item.subject?.includes("{{recipient_name|")
+        ?<PersonalizedInsert key={item.version.toString()} item={item} disabled={disabled} onInsert={onInsert}/>
+        :<Button type="button" variant="secondary" disabled={disabled} onClick={()=>onInsert({body:item.body,...(item.subject===undefined?{}:{subject:item.subject})})}>Вставить шаблон</Button>)}
       {all&&<Button type="button" variant="secondary" disabled={disabled} onClick={()=>setEditId(item.templateId)}>Изменить шаблон</Button>}
     </li>)}</ul>
     <Paging next={templates.data?.pageInfo?.nextPageToken??""} busy={templates.busy} onFirst={()=>{setCursor("");setEditId("");}}

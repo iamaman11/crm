@@ -93,6 +93,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_success.v2.CustomerSuccessService.GetHealthSnapshot
+    - id: customer_success.retention.portfolio.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.GetRetentionPortfolio
     - id: customer_success.renewal.readiness.get
       version: 2.0.0
       binding:

@@ -1,25 +1,56 @@
 import {QuoteGrantPanel} from "./QuoteGrantPanel";
-import {useCallback,useEffect,useRef,useState} from "react";
+import {CadencePanel} from "./CadencePanel";
+import {MarketingSegmentPanel} from "./MarketingSegmentPanel";
+import {MarketingCampaignPanel} from "./MarketingCampaignPanel";
+import {useSalesBulk,SalesBulkPanel} from "./SalesBulkMove";
+import {MAX_BULK_SELECTION} from "./ownerBulk";
+import {Fragment,useCallback,useEffect,useRef,useState} from "react";
 import type {ReactNode} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogItem,PriceBook,CatalogConfiguration,ConfigurationValidation,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
 import {DealStatus,DealCloseClassification,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,MemberRole,PipelineStageForwardMode,PipelineStageBackwardMode} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
-import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
+import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,ConnectionStatus,QueryNotice} from "./hooks";
 import {AccountPicker,AccountPageName} from "./Pickers";
 import {SearchField} from "./SearchField";
 import {DealActions,DealContactPicker,DealDetails,dealStatusText,forecastCategoryText,probabilitySourceText} from "./DealRecord";
 import {inputDate,parseDate} from "./calendarInput";
 import {dealHref,salesViewHref,salesPipelineHref,documentsHref} from "./routes";
 import {navigateTo} from "./navigation";
-import {minorUnits,decimalUnits,moneyText,basisPoints,percent,weightedMoneyText} from "./money";
+import {minorUnits,decimalUnits,decimalDisplay,moneyText,basisPoints,percent,percentText,weightedMoneyText} from "./money";
 import {allPipelines} from "./salesPipelineCatalog";
 import styles from "./App.module.css";
 import {allOwners,ownerValue,ownerWire,ownerLabel,type ownerChoices} from "./ownerCatalog";
 import {allTerritories} from "./SalesCoverage";
 import {RoutingExplanation} from "./SalesRouting";
+import {boardFieldOptions,useBoardFields} from "./boardCardFields";
+import {calendarDateText} from "./localeText";
 
+const BOARD_REFRESH_MS=30_000;
+type BoardGrouping="none"|"status"|"owner";
+type DealPageOrder="original"|"nameAsc"|"nameDesc";
+function orderDealPage(deals:readonly Deal[],order:DealPageOrder):readonly Deal[]{
+  if(order==="original")return deals;
+  const direction=order==="nameAsc"?1:-1;
+  return [...deals].sort((a,b)=>direction*a.name.localeCompare(b.name,"ru")||
+    (a.dealId<b.dealId?-1:a.dealId>b.dealId?1:0));
+}
+function groupBoardPage(deals:readonly Deal[],grouping:BoardGrouping,choices:ReadonlyArray<{value:string;label:string}>) {
+  if(grouping==="none")return [{key:"all",label:"",deals}];
+  const groups=new Map<string,{key:string;label:string;deals:Deal[]}>();
+  for(const deal of deals){
+    const key=grouping==="status"?String(deal.status):ownerValue(deal.owner);
+    let group=groups.get(key);
+    if(!group){
+      group={key,label:grouping==="status"?"Статус: "+dealStatusText(deal.status):
+        "Ответственный: "+ownerLabel(deal.owner,choices),deals:[]};
+      groups.set(key,group);
+    }
+    group.deals.push(deal);
+  }
+  return [...groups.values()];
+}
 type EditorMode="create"|"edit"|"advance"|"close"|"reopen"|null;
 type StageCriteriaDraft={requireAmount:boolean;requirePrimaryContact:boolean;requireExpectedCloseDate:boolean;adminOnly:boolean};
 type StageDraft={stageId:string;name:string;probability:string;archived:boolean;entry:StageCriteriaDraft;exit:StageCriteriaDraft;allowSkip:boolean;allowRegression:boolean;requireSkipReason:boolean;targetSeconds:string;slaSeconds:string;exitChecklist:{itemId:string;label:string}[]};
@@ -96,6 +127,8 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   initialPipelineId?:string;focusedDealId?:string;focusedQuoteId?:string;initialOwner?:string;
 }) {
   const [stageCursors,setStageCursors]=useState<Readonly<Record<string,string>>>(EMPTY_STAGE_CURSORS);
+  const [boardGrouping,setBoardGrouping]=useState<BoardGrouping>("none");
+  const [dealPageOrder,setDealPageOrder]=useState<DealPageOrder>("original");
   // Native DnD is presentation only: the existing confirmed advance form
   // remains the ONE mutation path (no optimistic Deal update).
   const [draggingDeal,setDraggingDeal]=useState<{
@@ -169,6 +202,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   const [stageEdits,setStageEdits]=useState<StageDraft[]>([]);
   const mutation=useMutation({
     storageKey:"crm.deal.pending.v1",
+    allowLiveReceiptReview:true,
     lookup:async({resourceId,key},signal)=>(await api.deals.getDeal({dealId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
     refresh:async()=>{setDetailRevision(v=>v+1);await refreshSales();}
   });
@@ -209,19 +243,32 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     }
   });
   const savedViewsQuery=useQuery(useCallback(allSalesViews,[]));
+  const viewMember=useQuery(useCallback(async(signal:AbortSignal)=>
+    focusedDealId?undefined:(await api.members.getMyMembership({},{signal})).member,[focusedDealId]));
+  const boardFields=useBoardFields(!viewMember.busy&&!viewMember.error&&!viewMember.stale&&viewMember.data?.active?viewMember.data.email:undefined);
+  const canEditViews=!viewMember.busy&&!viewMember.error&&!viewMember.stale&&
+    viewMember.data?.active===true&&viewMember.data.role===MemberRole.ADMIN;
+  const viewsReady=!savedViewsQuery.busy&&!savedViewsQuery.error&&!savedViewsQuery.stale;
   const savedViews=savedViewsQuery.data??[];
   // The URL is the sole route snapshot. The original owner controls which
   // tenant-scoped views are available; reapply only a returned active view.
   useEffect(()=>{
-    if(focusedDealId||!savedViewsQuery.data)return;
+    if(focusedDealId||!viewsReady||!savedViewsQuery.data)return;
     const view=savedViewsQuery.data.find(entry=>entry.viewId===initialViewId);
-    if(!view){setSelectedViewId("");setViewName("");return;}
+    if(!view){
+      setSelectedViewId("");setViewName("");
+      if(initialViewId){
+        setStatus("");setPipelineId("");setAccountId(initialAccountId);setOwner(initialOwner);
+        setStageCursors(EMPTY_STAGE_CURSORS);setAllDealsCursor("");
+      }
+      return;
+    }
     setSelectedViewId(view.viewId);setViewName(view.name);
     setPipelineId(view.pipelineId??"");
     setStatus(view.status===undefined?"":String(view.status));
     setAccountId(view.accountId??"");setOwner(ownerValue(view.ownerFilter));
     setStageCursors(EMPTY_STAGE_CURSORS);setAllDealsCursor("");
-  },[focusedDealId,initialViewId,savedViewsQuery.data]);
+  },[focusedDealId,initialViewId,savedViewsQuery.data,viewsReady,initialAccountId,initialOwner]);
   const selectedView=savedViews.find(view=>view.viewId===selectedViewId);
   const viewStatus=()=>status?enumValue(status,
     [DealStatus.OPEN,DealStatus.WON,DealStatus.LOST],"Статус сделки"):undefined;
@@ -235,6 +282,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     };
   };
   const applySavedView=(id:string)=>{
+    if(!viewsReady)return;
     const route=id?salesViewHref(initialAccountId,id,dealSearch):
       salesPipelineHref(initialAccountId,pipelineId,dealSearch,owner);
     if(!navigateTo(route))return;
@@ -257,6 +305,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     setPipelineId(id);setStageCursors(EMPTY_STAGE_CURSORS);viewMutation.changed();
   };
   const saveView=(archive=false,asNew=false)=>{
+    if(!canEditViews||!viewsReady)return;
     const old=selectedView;
     void viewMutation.runIntent(()=>{
       if(asNew)return prepareMutation(
@@ -288,16 +337,20 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       }
     });
   };
-  const pipelinesQuery=useQuery(useCallback(allPipelines,[]));
+  // A different explicit pipeline route may refer to a catalogue entry created
+  // by another session while this screen stayed mounted. Re-read the same owner.
+  // useQuery keys reads by loader identity. A stable imported function would
+  // keep the same identity even when useCallback dependencies change.
+  const pipelinesQuery=useQuery(useCallback((signal:AbortSignal)=>allPipelines(signal),[initialPipelineId]));
   const pipelines=pipelinesQuery.data?.pipelines??[];
   useEffect(()=>{
-    if(focusedDealId||initialViewId||!pipelinesQuery.data)return;
+    if(focusedDealId||initialViewId||!pipelinesQuery.data||pipelinesQuery.stale)return;
     // ListPipelines is tenant-scoped; a fabricated URL is not an authority.
     const id=initialPipelineId;
     setPipelineId(id&&pipelinesQuery.data.pipelines.some(p=>p.pipelineId===id)?id:"");
     setStageCursors(EMPTY_STAGE_CURSORS);
-  },[focusedDealId,initialPipelineId,initialViewId,pipelinesQuery.data]);
-  const missingPipeline=!!initialPipelineId&&!initialViewId&&!!pipelinesQuery.data&&
+  },[focusedDealId,initialPipelineId,initialViewId,pipelinesQuery.data,pipelinesQuery.stale]);
+  const missingPipeline=!!initialPipelineId&&!initialViewId&&!!pipelinesQuery.data&&!pipelinesQuery.stale&&
     !pipelines.some(p=>p.pipelineId===initialPipelineId);
   const activePipeline=pipelines.find(p=>p.pipelineId===pipelineId);
   const query=useQuery(useCallback(async(signal:AbortSignal)=>{
@@ -339,11 +392,37 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       ...(owner?{ownerFilter:ownerWire(owner)}:{})
     },{signal});
   },[showAllDeals,accountId,allDealsCursor,status,dealSearch,owner]));
+  // A failed owner read is not a confirmed empty page. Keep the previous
+  // snapshot only during an ordinary in-flight refresh, never after failure.
+  const visibleBoard=query.error?undefined:query.data;
+  const visibleDeals=allDealsQuery.error?undefined:allDealsQuery.data;
   const refreshSales=async()=>{
     await Promise.all([query.reload(),allDealsQuery.reload(),metricsQuery.reload()]);
   };
+  const bulkBlocked=pipelinesQuery.busy||!!pipelinesQuery.error||mutation.busy||mutation.pending||pipelineMutation.busy||pipelineMutation.pending||viewMutation.busy||viewMutation.pending||editorMode!==null||pipelineEditor!==null||createViewOpen;
+  const bulk=useSalesBulk(activePipeline,bulkBlocked,async()=>{
+    setDetailRevision(value=>value+1);setStageCursors(EMPTY_STAGE_CURSORS);setAllDealsCursor("");await refreshSales();
+  });
+  // Refresh only a visible, idle board. Do not interrupt a draft, an
+  // expanded record editor, a drag or a versioned bulk selection.
+  const automaticRefresh=!!activePipeline&&!focusedDealId&&!bulkBlocked&&!bulk.busy&&!bulk.locked&&
+    bulk.selected.length===0&&!expandedDeal&&!draggingDeal&&!editorRead.busy&&
+    !query.busy&&!metricsQuery.busy&&!allDealsQuery.busy;
+  useEffect(()=>{
+    if(!automaticRefresh)return;
+    const refresh=()=>{
+      if(document.visibilityState!=="visible"||document.querySelector("dialog[open]"))return;
+      void Promise.all([query.reload(),metricsQuery.reload(),allDealsQuery.reload()]).catch(()=>{});
+    };
+    const timer=window.setInterval(refresh,BOARD_REFRESH_MS);
+    document.addEventListener("visibilitychange",refresh);
+    return ()=>{
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange",refresh);
+    };
+  },[automaticRefresh,query.reload,metricsQuery.reload,allDealsQuery.reload]);
   const open=async(dealId:string,mode:"edit"|"advance"|"close"|"reopen",droppedOn="")=>{
-    if(mutation.busy||mutation.pending)return;
+    if(mutation.busy||mutation.pending||bulk.busy)return;
     const value=await editorRead.run(async signal=>{
       const response=await api.deals.getDeal({dealId},{signal});
       if(!response.deal||!response.capabilities)throw Error("Сделка или полномочия недоступны");
@@ -439,13 +518,13 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       <QuotePanel key={focusedDealId+":"+focusedQuoteId} dealId={focusedDealId} initialQuoteId={focusedQuoteId} choices={ownerChoices}/>
     </section>:<>
     <PageHeader title="Сделки" description="Сначала все сделки из всех воронок. Выберите воронку для Kanban: количество по этапам вычисляется на сервере, колонки имеют независимую пагинацию." actions={<>
-      <Button variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending}
+      <Button variant="secondary" disabled={bulk.busy||pipelineMutation.busy||pipelineMutation.pending}
         onClick={()=>void editPipeline()}>Создать воронку</Button>{" "}
-      {activePipeline&&<Button variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending}
+      {activePipeline&&<Button variant="secondary" disabled={bulk.busy||pipelineMutation.busy||pipelineMutation.pending}
         onClick={()=>void editPipeline(activePipeline)}>Настроить воронку</Button>}{" "}
-       {activePipeline&&<Button variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending}
+       {activePipeline&&<Button variant="secondary" disabled={bulk.busy||pipelineMutation.busy||pipelineMutation.pending}
          onClick={()=>void editPipeline(activePipeline,true)}>Копировать воронку</Button>}{" "}
-      <Button disabled={mutation.busy||mutation.pending||editorRead.busy||!activePipeline||!readyStage} onClick={()=>{
+      <Button disabled={bulk.busy||mutation.busy||mutation.pending||editorRead.busy||!activePipeline||!readyStage} onClick={()=>{
         setSelected(undefined);setAdvance(undefined);setFormAccountId(accountId);
         setProbabilityChoice(String(ProbabilitySource.STAGE_DEFAULT));
         setAutoRouting(false);setPreviewVisible(false);
@@ -456,40 +535,46 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     <p><a href="#insights">Портфельная аналитика всех воронок, прогноз и операционные риски</a>
       {" · "}<a href="#workday">Рабочий день</a></p>
     <QuoteWorkQueue/>
+    <CadencePanel/>
+    <MarketingSegmentPanel/>
+    <MarketingCampaignPanel/>
     <section aria-label="Сохранённые представления">
       <h2>Сохранённые представления</h2>
       <p>Именованные фильтры доступны в этом рабочем пространстве. Применение
         использует существующие запросы сделок и аналитики, без копирования данных.</p>
       <QueryNotice query={savedViewsQuery}/>
-      <SelectField label="Сохранённое представление" value={selectedViewId}
+      <QueryNotice query={viewMember}/>
+      {!viewMember.busy&&!viewMember.error&&viewMember.data?.role===MemberRole.VIEWER&&
+        <p>Общие представления доступны для чтения. Сохранение и архивирование — только администратору.</p>}
+      <SelectField label="Сохранённое представление" value={selectedViewId} disabled={!viewsReady||viewMutation.busy||viewMutation.pending}
         onChange={e=>applySavedView(e.target.value)}>
         <option value="">Ручные фильтры</option>
         {savedViews.map(view=><option value={view.viewId} key={view.viewId}>{view.name}</option>)}
       </SelectField>
-      {initialViewId&&savedViewsQuery.data&&!savedViews.some(view=>view.viewId===initialViewId)&&
+      {initialViewId&&viewsReady&&savedViewsQuery.data&&!savedViews.some(view=>view.viewId===initialViewId)&&
         <p role="status">Сохранённое представление недоступно. Выберите другое или ручные фильтры.</p>}
       {" "}
-      <Button variant="secondary" disabled={viewMutation.busy||viewMutation.pending} onClick={()=>{
+      {canEditViews&&<><Button variant="secondary" disabled={!viewsReady||bulk.busy||viewMutation.busy||viewMutation.pending} onClick={()=>{
         if(!selectedView)setViewName("");
         viewMutation.changed();setCreateViewOpen(true);
       }}>Сохранить как новое</Button>
       {selectedView&&<>
         {" "}
-        <Button variant="secondary" disabled={viewMutation.busy||viewMutation.pending}
+        <Button variant="secondary" disabled={!viewsReady||bulk.busy||viewMutation.busy||viewMutation.pending}
           onClick={()=>saveView()}>Обновить представление</Button>
         {" "}
-        <Button variant="secondary" disabled={viewMutation.busy||viewMutation.pending}
+        <Button variant="secondary" disabled={!viewsReady||bulk.busy||viewMutation.busy||viewMutation.pending}
           onClick={()=>saveView(true)}>Архивировать представление</Button>
       </>}
       {(selectedView||createViewOpen)&&<TextField label="Название представления"
         value={viewName} onChange={e=>{setViewName(e.target.value);viewMutation.changed();}}
         required/>}
       {createViewOpen&&<p>
-        <Button disabled={viewMutation.busy||viewMutation.pending||!viewName.trim()}
+        <Button disabled={!viewsReady||viewMutation.busy||viewMutation.pending||!viewName.trim()}
           onClick={()=>saveView(false,true)}>Сохранить новое представление</Button>{" "}
         <Button variant="secondary" onClick={()=>setCreateViewOpen(false)}>Отмена</Button>
       </p>}
-      <MutationNotice state={viewMutation}/>
+      <MutationNotice state={viewMutation}/></>}
     </section>
     {!pipelinesQuery.busy&&pipelines.length===0&&
       <p>Сначала создайте воронку с этапами. Сделки нельзя создавать с произвольными кодами этапов.</p>}
@@ -529,7 +614,16 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       }}/>
     {dealSearch&&<p>Поиск только в общем списке сделок по названию или ID. Фильтры клиента и статуса
       сохраняются; Kanban, его итоги и прогноз не меняются.</p>}
-    <QueryNotice query={query}/>
+    <SelectField label="Порядок сделок на странице" value={dealPageOrder} onChange={event=>{
+      const next=event.target.value;
+      if(next==="original"||next==="nameAsc"||next==="nameDesc")setDealPageOrder(next);
+    }}>
+      <option value="original">Исходный порядок</option>
+      <option value="nameAsc">Название: А–Я</option>
+      <option value="nameDesc">Название: Я–А</option>
+    </SelectField>
+    {dealPageOrder!=="original"&&<p>Сортировка только загруженных карточек текущей страницы каждого этапа или общего списка. Серверный порядок страниц и итоги не меняются.</p>}
+    <QueryNotice query={{...query,stale:query.stale&&!query.error}}/>
     {activePipeline&&<section aria-label="Аналитика воронки">
       <h2>Показатели всей воронки · {activePipeline.name}</h2>
       <p>Весь выбранный фильтр, включая сделки вне текущих страниц Kanban.
@@ -537,8 +631,8 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         это расчёт, а не статистический прогноз. Просроченные даты, открытые связанные
         задачи и длительность текущего этапа учитываются только для открытых сделок.
         Время этапа начинается с реального события создания или перемещения.</p>
-      <QueryNotice query={metricsQuery}/>
-      {metricsQuery.data&&<>
+      <QueryNotice query={{...metricsQuery,stale:metricsQuery.stale&&!metricsQuery.error}}/>
+      {metricsQuery.data&&!metricsQuery.error&&<>
         <p>
           <span>Всего сделок: {metricsQuery.data.totalDealCount.toString()}</span>
           <span>{" · срез по UTC: "}
@@ -579,7 +673,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
                 </div>}
                 {currencies.length===0?<p>Суммы не указаны</p>:currencies.map(total=>
                   <p key={total.currencyCode}>
-                    {decimalUnits(BigInt(total.totalMinorUnits),total.currencyCode,currencyDefinitions)} {total.currencyCode}
+                    {decimalDisplay(BigInt(total.totalMinorUnits),total.currencyCode,currencyDefinitions)} {total.currencyCode}
                     {" · взвешено: "}{weightedMoneyText(total.weightedMinorUnitsTimesBasisPoints,total.currencyCode,currencyDefinitions)}
                     {" · сделок с суммой: "}{total.amountDealCount.toString()}
                   </p>)}
@@ -643,7 +737,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
                 {" · по этапу: "}{(group?.stageDefaultCount??0n).toString()}
                 {" · вручную: "}{(group?.manualCount??0n).toString()}</p>
               {totals.length===0?<p>Суммы не указаны</p>:totals.map(total=><p key={total.currencyCode}>
-                {decimalUnits(BigInt(total.totalMinorUnits),total.currencyCode,currencyDefinitions)} {total.currencyCode}
+                {decimalDisplay(BigInt(total.totalMinorUnits),total.currencyCode,currencyDefinitions)} {total.currencyCode}
                 {" · взвешено: "}{weightedMoneyText(total.weightedMinorUnitsTimesBasisPoints,total.currencyCode,currencyDefinitions)}
                 {" · сделок с суммой: "}{total.amountDealCount.toString()}
               </p>)}
@@ -665,17 +759,17 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           {" · знаменатель: "}{metricsQuery.data.closedOutcomes.denominator.toString()}</p>
         <p>Конверсия: {metricsQuery.data.closedOutcomes.winRateBasisPoints===undefined
           ?"Нет закрытых сделок с подтверждённой датой"
-          :percent(metricsQuery.data.closedOutcomes.winRateBasisPoints)+"%"}</p>
+          :percentText(metricsQuery.data.closedOutcomes.winRateBasisPoints)+"%"}</p>
         <p>Закрытые без подтверждённой даты (вне знаменателя):
           {" "}{metricsQuery.data.closedOutcomes.unknownCloseCount.toString()}</p>
       </>:<p>Для расчёта конверсии выберите все статусы сделок.</p>}
     </section>}
     {showAllDeals&&<section aria-label={dealSearch?"Результаты поиска сделок":accountId?"Сделки клиента во всех воронках":"Сделки во всех воронках"}>
       <h2>{dealSearch?"Результаты поиска сделок":accountId?"Все сделки клиента во всех воронках":"Все сделки во всех воронках"}</h2>
-      <p>Показано {allDealsQuery.data?.deals.length??0} сделок на текущей странице.
+      <p>{visibleDeals?"Показано "+visibleDeals.deals.length+" сделок на текущей странице.":"Количество сделок ещё не подтверждено."}
         {dealSearch?" Совпадения ищутся во всех воронках; действуют выбранные фильтры клиента и статуса.":" Это общий список, независимо от выбранной доски; полный итог не подменяется размером страницы."}</p>
-      <QueryNotice query={allDealsQuery}/>
-      {allDealsQuery.data?.deals.map(deal=>{
+      <QueryNotice query={{...allDealsQuery,stale:allDealsQuery.stale&&!allDealsQuery.error}}/>
+      {visibleDeals&&orderDealPage(visibleDeals.deals,dealPageOrder).map(deal=>{
         const pipeline=pipelines.find(p=>p.pipelineId===deal.stage?.pipelineId);
         const stage=pipeline?.stages.find(s=>s.stageId===deal.stage?.stageId);
         return <Card key={deal.dealId} title={deal.name}>
@@ -686,12 +780,12 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           <p>Воронка: {pipeline?.name??deal.stage?.pipelineId??"неизвестна"} · Этап: {stage?.name??deal.stage?.stageId??"неизвестен"}</p>
           {pipeline&&<Button variant="secondary" onClick={()=>selectPipeline(pipeline.pipelineId)}>Открыть воронку</Button>}
           <p>Ответственный: {ownerLabel(deal.owner,ownerChoices)}</p>
-          <p>Клиент: <AccountPageName accountId={deal.accountId} name={allDealsQuery.data?.accountNames[deal.accountId]}/></p>
-          <p>{moneyText(deal.amount,currencyDefinitions)} · {percent(deal.probabilityBasisPoints)}%</p>
+          <p>Клиент: <AccountPageName accountId={deal.accountId} name={visibleDeals.accountNames[deal.accountId]}/></p>
+          <p>{moneyText(deal.amount,currencyDefinitions)} · {percentText(deal.probabilityBasisPoints)}%</p>
           {deal.status===DealStatus.OPEN&&<p>{probabilitySourceText(deal.probabilitySource)} · {forecastCategoryText(deal.forecastCategory)}</p>}
           <p>{dealStatusText(deal.status)} · версия {deal.version.toString()}</p>
           {expandedDeal!==deal.dealId&&<DealActions variant="list"
-            capabilities={allDealsQuery.data?.dealCapabilities.find(p=>p.dealId===deal.dealId)?.capabilities}
+            capabilities={visibleDeals.dealCapabilities.find(p=>p.dealId===deal.dealId)?.capabilities}
             onEdit={()=>void open(deal.dealId,"edit")} onClose={()=>void open(deal.dealId,"close")}
             onReopen={()=>void open(deal.dealId,"reopen")}/>}
           {expandedDeal===deal.dealId&&<DealDetails currencies={currencyDefinitions} pipelines={pipelines} choices={ownerChoices}
@@ -702,25 +796,49 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
              onReopen={()=>void open(deal.dealId,"reopen")}/>}
         </Card>;
       })}
-      {!allDealsQuery.busy&&allDealsQuery.data?.deals.length===0&&
+      {!allDealsQuery.busy&&visibleDeals?.deals.length===0&&
         <p>{dealSearch?"Сделки по запросу не найдены.":accountId?"У клиента нет сделок для выбранного статуса.":"Сделок для выбранного статуса пока нет."}</p>}
-      {allDealsQuery.data?.pageInfo?.nextPageToken&&
+      {visibleDeals?.pageInfo?.nextPageToken&&
         <Button variant="secondary" disabled={allDealsQuery.busy}
-          onClick={()=>setAllDealsCursor(allDealsQuery.data?.pageInfo?.nextPageToken??"")}>
+          onClick={()=>setAllDealsCursor(visibleDeals.pageInfo?.nextPageToken??"")}>
           Следующие сделки
         </Button>}
       {allDealsCursor&&<Button variant="secondary" disabled={allDealsQuery.busy}
         onClick={()=>setAllDealsCursor("")}>К началу списка</Button>}
     </section>}
+    <SalesBulkPanel batch={bulk} pipeline={activePipeline} blocked={bulkBlocked}/>
     {!activePipeline&&pipelines.length>0&&<p>Для работы с Kanban выберите конкретную воронку. Общий обзор показывает все сделки без выбора этапа.</p>}
     {activePipeline&&<>
       <p>Перетащите открытую сделку в следующий этап. Для клавиатуры или сенсорного экрана используйте «Изменить этап» и подтвердите переход в единой форме. Суммы по валютам рассчитаны сервером по всем подходящим сделкам этапа, независимо от страницы карточек.</p>
+      <Button variant="secondary" disabled={query.busy||bulkBlocked}
+        onClick={()=>{setDetailRevision(value=>value+1);void refreshSales().catch(()=>{});}}>Обновить доску</Button>
+      <p>Сроки рассчитаны сервером на момент подтверждённого чтения. Открытая доска обновляется каждые 30 секунд без активного редактирования или выбора сделок. Можно обновить вручную.</p>
+      <SelectField label="Группировка карточек" value={boardGrouping} onChange={event=>{
+        const next=event.target.value;
+        if(next==="none"||next==="status"||next==="owner")setBoardGrouping(next);
+      }}>
+        <option value="none">Без группировки</option>
+        <option value="status">По статусу</option>
+        <option value="owner">По ответственному</option>
+      </SelectField>
+      {boardGrouping!=="none"&&<p>Группы и их количество относятся только к текущей странице этапа. Общие итоги этапа не меняются.</p>}
+      <fieldset disabled={!boardFields.ready}>
+        <legend>Поля карточек Kanban</legend>
+        {boardFieldOptions.map(option=><label key={option.key}>
+          <input type="checkbox" checked={boardFields.fields[option.key]}
+            onChange={event=>boardFields.change(option.key,event.target.checked)}/> {option.label}{" "}
+        </label>)}
+        <Button variant="secondary" onClick={boardFields.reset}>Стандартные поля</Button>
+        <p>Личные настройки на этом устройстве. Статус, версия и доступные действия остаются видимыми.</p>
+      </fieldset>
+      {boardFields.error&&<p role="alert">{boardFields.error}{" "}
+        <Button variant="secondary" onClick={boardFields.retry}>Повторить чтение настроек</Button></p>}
       <div className={styles.board} role="region"
         aria-label="Kanban — этапы и сделки" tabIndex={0}>
       {columns.map(stage=>{
-        const boardPage=query.data?.find(entry=>entry.stageId===stage.stageId);
+        const boardPage=visibleBoard?.find(entry=>entry.stageId===stage.stageId);
         const source=columns.find(s=>s.stageId===draggingDeal?.stageId);
-        const acceptsDrop=!!draggingDeal&&draggingDeal.pipelineId===activePipeline.pipelineId&&
+        const acceptsDrop=!query.busy&&!query.error&&!bulk.busy&&!!draggingDeal&&draggingDeal.pipelineId===activePipeline.pipelineId&&
           !activePipeline.archived&&!stage.archived&&!!source&&
           (stage.ordinal>source.ordinal&&(source.rules?.forwardMode!==PipelineStageForwardMode.NEXT_ACTIVE||
             columns.find(s=>!s.archived&&s.ordinal>source.ordinal)?.stageId===stage.stageId)||
@@ -745,12 +863,20 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           </div>}
           {boardPage&&<div role="group" aria-label={"Итоги этапа "+stage.name}>
             {boardPage.currencyTotals.map(total=><p key={total.currencyCode}>
-              {decimalUnits(BigInt(total.totalMinorUnits),total.currencyCode,currencyDefinitions)} {total.currencyCode}
+              {decimalDisplay(BigInt(total.totalMinorUnits),total.currencyCode,currencyDefinitions)} {total.currencyCode}
               {" · сделок с суммой: "}{total.amountDealCount.toString()}
             </p>)}
             {boardPage.currencyTotals.length===0&&<p>Суммы не указаны</p>}
           </div>}
-          {boardPage?.deals.map(d=><Card key={d.dealId} title={d.name}>
+          {boardPage&&groupBoardPage(orderDealPage(boardPage.deals,dealPageOrder),boardGrouping,ownerChoices).map(group=>{
+            const cards=group.deals.map(d=>{
+              const timing=!query.busy&&!query.stale&&!query.error?
+                boardPage.stageTimings.find(entry=>entry.dealId===d.dealId)?.timing:undefined;
+              return <Card key={d.dealId} title={d.name}>
+            {boardPage.dealCapabilities.find(p=>p.dealId===d.dealId)?.capabilities?.advance&&d.status===DealStatus.OPEN&&!activePipeline.archived&&
+              <label><input type="checkbox" aria-label={"Выбрать сделку "+d.name} checked={bulk.selected.some(deal=>deal.dealId===d.dealId)}
+                disabled={bulk.locked||bulkBlocked||query.busy||!!query.error||(!bulk.selected.some(deal=>deal.dealId===d.dealId)&&bulk.selected.length>=MAX_BULK_SELECTION)}
+                onChange={event=>bulk.change(d,event.target.checked)}/> Выбрать для перемещения</label>}
             <Button variant="secondary" onClick={()=>setExpandedDeal(old=>old===d.dealId?"":d.dealId)}>
               {expandedDeal===d.dealId?"Свернуть":"Раскрыть карточку"}
             </Button>{" "}
@@ -768,11 +894,21 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
                 onDragEnd={()=>setDraggingDeal(null)}>
                 Перетащить
               </span>}
-            <p>Ответственный: {ownerLabel(d.owner,ownerChoices)}</p>
-            <p>{moneyText(d.amount,currencyDefinitions)} · {percent(d.probabilityBasisPoints)}%</p>
-            {d.status===DealStatus.OPEN&&<p>{probabilitySourceText(d.probabilitySource)} · {forecastCategoryText(d.forecastCategory)}</p>}
-            <p>Клиент: <AccountPageName accountId={d.accountId} name={boardPage.accountNames[d.accountId]}/></p>
+            {boardFields.fields.owner&&<p>Ответственный: {ownerLabel(d.owner,ownerChoices)}</p>}
+            {boardFields.fields.amount&&<p>{moneyText(d.amount,currencyDefinitions)} · {percentText(d.probabilityBasisPoints)}%</p>}
+            {boardFields.fields.forecast&&d.status===DealStatus.OPEN&&<p>{probabilitySourceText(d.probabilitySource)} · {forecastCategoryText(d.forecastCategory)}</p>}
+            {boardFields.fields.account&&<p>Клиент: <AccountPageName accountId={d.accountId} name={boardPage.accountNames[d.accountId]}/></p>}
+            {boardFields.fields.closeDate&&<p>Ожидаемое закрытие: {d.expectedCloseDate?calendarDateText(d.expectedCloseDate):"Не назначено"}</p>}
             <p>{dealStatusText(d.status)} · версия {d.version.toString()}</p>
+            {timing&&<div role="group" aria-label={"Сроки этапа: "+d.name}>
+              {!timing.enteredAt?<p>История входа в этап не подтверждена</p>:<>
+                <p>Время на этапе: {timing.elapsedSeconds?.toString()??"—"} сек.</p>
+                {timing.targetDurationSeconds!==undefined&&<p>Целевой срок: {timing.targetExceeded?"превышен":"не превышен"} · {dateText(timing.targetDueAt)}</p>}
+                {timing.slaDurationSeconds!==undefined&&<p>SLA: {timing.slaBreached?"нарушен":"не нарушен"} · {dateText(timing.slaDueAt)}</p>}
+              </>}
+              <p>Проверено: {dateText(timing.evaluatedAt)}</p>
+            </div>}
+            {d.status===DealStatus.OPEN&&query.stale&&<p>Сроки не подтверждены после обновления.</p>}
             {expandedDeal!==d.dealId&&<DealActions variant="board"
               capabilities={boardPage.dealCapabilities.find(p=>p.dealId===d.dealId)?.capabilities}
               onEdit={()=>void open(d.dealId,"edit")} onAdvance={()=>void open(d.dealId,"advance")}
@@ -783,7 +919,12 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
               onAdvance={()=>void open(d.dealId,"advance")}
               onClose={()=>void open(d.dealId,"close")}
                onReopen={()=>void open(d.dealId,"reopen")}/>}
-          </Card>)}
+          </Card>;
+            });
+            return group.label?<div key={group.key} role="group" aria-label={group.label}>
+              <h3>{group.label} · {group.deals.length} на странице</h3>{cards}
+            </div>:<Fragment key={group.key}>{cards}</Fragment>;
+          })}
           {boardPage?.pageInfo?.nextPageToken&&<Button variant="secondary" disabled={query.busy}
             onClick={()=>setStageCursors(old=>({...old,[stage.stageId]:boardPage.pageInfo?.nextPageToken??""}))}>
             Следующие сделки этапа</Button>}
@@ -794,7 +935,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       })}
       </div>
     </>}
-    {activePipeline&&!query.busy&&query.data?.every(entry=>entry.totalCount===0n)&&<p>В выбранной воронке сделок пока нет.</p>}
+    {activePipeline&&!query.busy&&visibleBoard?.every(entry=>entry.totalCount===0n)&&<p>В выбранной воронке сделок пока нет.</p>}
 
     <RecordPanel open={pipelineEditor!==null} dirty={pipelineDirty}
       title={pipelineCloneSource?"Копирование воронки":pipelineEditor==="new"?"Новая воронка":"Настройка воронки"}
@@ -913,8 +1054,8 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         }}>Добавить этап</Button>{" "}
         </>}
         {pipelineEditor&&pipelineEditor!=="new"&&pipelineEditor.clonedFrom&&<p>Копия исходной воронки, версия {pipelineEditor.clonedFrom.version.toString()}.</p>}
-        <Button type="submit" disabled={pipelineMutation.busy||pipelineMutation.pending}>Сохранить воронку</Button>{" "}
-        <Button type="button" variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending} onClick={()=>{
+        <Button type="submit" disabled={bulk.busy||pipelineMutation.busy||pipelineMutation.pending}>Сохранить воронку</Button>{" "}
+        <Button type="button" variant="secondary" disabled={bulk.busy||pipelineMutation.busy||pipelineMutation.pending} onClick={()=>{
           if(!pipelineDirty||window.confirm("Несохранённые изменения воронки будут потеряны. Закрыть?"))
             setPipelineEditor(null);
         }}>Отмена</Button>
@@ -929,6 +1070,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
          editorMode==="reopen"?"Повторно открыть сделку: ":"Этап сделки: ")+advance.name:
         selected?"Изменить сделку":"Новая сделка"}
       onClose={()=>{if(mutation.busy||mutation.pending)return;setEditorMode(null);setSelected(undefined);setAdvance(undefined);}}>
+      {editorMode!==null&&<ConnectionStatus guidance="При конфликте перейдите к сверке исходной квитанции, затем обновите сделку. После перезагрузки доступна только проверка квитанции, не повтор несохранённого изменения."/>}
       {advance?<form key={advance.dealId+advance.version+droppedStageId} onChange={mutation.changed} onSubmit={e=>{
         e.preventDefault();const data=new FormData(e.currentTarget);
         void mutation.runIntent(()=>{

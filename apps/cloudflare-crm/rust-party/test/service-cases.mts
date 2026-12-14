@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {expect} from "playwright/test";
 import type {Locator,Page,Response} from "playwright";
+import {ConsentAuthorizationService} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
+import {IdentityResolutionService,UnmergeLinkKind} from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {AccountStatus,AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {MemberRole,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
@@ -399,7 +401,27 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.equal(published.length,1);
   assert.equal(published[0]?.revisionId,revisionId);
   assert.equal(published[0]?.version,3n);
-  assert.equal((await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:articleId,locale:"ru"})).body.articles.length,0);
+  // C114: a translation really exists, but neither a draft nor its review
+  // revision may be disclosed through the signed customer grant.
+  const ruRevision={articleId,revisionId:randomUUID(),locale:"ru"};
+  const hiddenTitle="Unpublished translation "+articleId;
+  await fixtureRpc(dispatch,KnowledgeService.method.createArticleRevision,admin,{...ruRevision,
+    content:{title:hiddenTitle,body:"Never visible in translation",summary:"Hidden summary",category:"Help",tags:[],source:"Internal"},
+    expectedPreviousRevision:0n,precondition:pre()});
+  assert.equal((await fixtureRpc(dispatch,KnowledgeService.method.getArticleRevision,admin,ruRevision)).body.revision?.revisionId,ruRevision.revisionId);
+  for(const phase of ["draft","review"]){
+    if(phase==="review")await fixtureRpc(dispatch,KnowledgeService.method.submitArticleReview,admin,{...ruRevision,precondition:pre(1n)});
+    assert.equal((await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:articleId,locale:"ru"})).body.articles.length,0);
+    assert.equal((await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:hiddenTitle})).body.articles.length,0);
+    const visible=(await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:articleId,locale})).body.articles;
+    assert.deepEqual(visible.map(a=>a.revisionId),[revisionId]);
+    assert.ok(!JSON.stringify(visible,(_,value)=>typeof value==="bigint"?String(value):value).includes(hiddenTitle));
+    assert.equal((await fixtureRpcError(dispatch,KnowledgeService.method.getArticleRevision,tenantB,ruRevision)).status,404);
+    assert.equal((await fixtureRpcError(dispatch,c.recordPortalKnowledgeOutcome,tenantB,{scope,...ruRevision,revisionVersion:phase==="draft"?1n:2n,
+      outcome:PortalKnowledgeOutcomeKind.SOLVED_WITHOUT_NEW_CASE,precondition:pre()})).status,404);
+  }
+  console.log(JSON.stringify({event:"crm.native-w10c-portal-translation",result:"PASS",actual_translation:true,draft_hidden:true,review_hidden:true,
+    published_locale_preserved:true,direct_outcome_denied:true}));
   const knowledgeOutcome={scope,articleId,revisionId,locale,revisionVersion:3n,outcome:PortalKnowledgeOutcomeKind.SOLVED_WITHOUT_NEW_CASE,precondition:pre()};
   assert.equal((await fixtureRpcError(dispatch,c.recordPortalKnowledgeOutcome,viewer,knowledgeOutcome)).status,404);
   const recordedOutcome=(await fixtureRpc(dispatch,c.recordPortalKnowledgeOutcome,tenantB,knowledgeOutcome)).body;
@@ -523,6 +545,72 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.equal(staffOutcomes.feedbackSummary.find(s=>s.measurement===2)?.metricMilli,undefined);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.service.portal-outcomes.native",result:"PASS",explicit_feedback:true,explicit_decline:true,knowledge_exact_revision:true,immutable_receipt:true,role_scope:true}));
+  // A new original Case created while the parties are canonically linked
+  // must be explicitly reviewed; the original owner is never reassigned.
+  const ir=IdentityResolutionService.method,operationId=randomUUID();
+  const consent=ConsentAuthorizationService.method;
+  const consentContactId=randomUUID(),authorizationId=randomUUID();
+  await fixtureRpc(dispatch,contact.createContactPoint,admin,{contactPointId:consentContactId,partyId:party,
+    kind:ContactPointKind.EMAIL,value:identity,preferred:false,precondition:pre()});
+  await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{contactPointId:consentContactId,precondition:pre(1n)});
+  const consentScope={partyId:party,contactPointId:consentContactId,purpose:"identity.unmerge.fixture",channel:1};
+  await fixtureRpc(dispatch,consent.grantVerifiedEmailConsent,admin,{
+    authorizationId,partyId:party,contactPointId:consentContactId,purpose:consentScope.purpose,jurisdiction:"eu",precondition:pre()});
+  assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,consentScope)).body.allowed,true);
+  const oldAccount=(await fixtureRpc(dispatch,AccountService.method.getAccount,viewer,{accountId:account})).body.account;
+  await fixtureRpc(dispatch,ir.mergeParty,admin,{operationId,sourcePartyId:party,survivorPartyId:otherParty,
+    sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"manual_identity_review",precondition:pre()});
+  const withdrawn=(await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,knownService,{
+    authorizationId,precondition:pre(1n)})).body.authorization;
+  assert.equal(withdrawn?.status,2);
+  assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,consentScope)).body.allowed,false);
+  const newCaseId=randomUUID();
+  await fixtureRpc(dispatch,c.createCase,admin,{...common,caseId:newCaseId,partyId:party,accountId:account,precondition:pre()});
+  const beforeReview=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'");
+  const review=(await fixtureRpc(dispatch,ir.getMergeOperation,viewer,{operationId})).body.linkReview;
+  assert.ok(review?.complete&&!review.committed&&review.originalSnapshotAvailable);
+  assert.deepEqual(review.links.map(row=>[row.resourceId,row.partyId,row.accountId,row.resourceVersion]),[[newCaseId,party,account,1n]]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeReview);
+  assert.equal((await fixtureRpcError(dispatch,ir.getMergeOperation,tenantB,{operationId})).status,404);
+  const undo={operationId,sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"incorrect_merge",precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,ir.unmergeParty,admin,undo)).status,409);
+  await assert.rejects(async()=>sql("UPDATE crm_identity_merge_records SET status='unmerged',version=2 WHERE tenant=? AND id=?","tenant-a",operationId),/IDENTITY_UNMERGE_LINK_REVIEW_CHANGED/);
+  assert.equal((await fixtureRpcError(dispatch,ir.unmergeParty,viewer,{...undo,reviewedLinks:review.links})).status,403);
+  const secondCaseId=randomUUID();
+  await fixtureRpc(dispatch,c.createCase,admin,{...common,caseId:secondCaseId,partyId:otherParty,precondition:pre()});
+  assert.equal((await fixtureRpcError(dispatch,ir.unmergeParty,admin,{...undo,reviewedLinks:review.links})).status,409);
+  const indirectCaseId=randomUUID();
+  await fixtureRpc(dispatch,c.createCase,admin,{...common,caseId:indirectCaseId,accountId:account,precondition:pre()});
+  const firstRead=(await fixtureRpc(dispatch,ir.getMergeOperation,admin,{operationId,page:{pageSize:1}})).body;
+  const firstPage=firstRead.linkReview;
+  assert.ok(firstPage&&!firstPage.complete&&firstRead.pageInfo?.nextPageToken);
+  assert.equal(firstPage.links[0]?.kind,UnmergeLinkKind.ACCOUNT_CASE);
+  assert.equal(firstPage.links[0]?.resourceId,indirectCaseId);
+  const rest=(await fixtureRpc(dispatch,ir.getMergeOperation,admin,{operationId,page:{pageSize:2,pageToken:firstRead.pageInfo.nextPageToken}})).body.linkReview;
+  assert.ok(rest?.complete&&rest.links.length===2);
+  const current=(await fixtureRpc(dispatch,ir.getMergeOperation,admin,{operationId})).body.linkReview;
+  assert.ok(current?.complete&&current.links.length===3);
+  assert.deepEqual([...firstPage.links,...rest.links],current.links);
+  assert.equal((await fixtureRpcError(dispatch,ir.unmergeParty,admin,{...undo,reviewedLinks:firstPage.links})).status,409);
+  const reviewedUndo={...undo,reviewedLinks:current.links};
+  const undone=(await fixtureRpc(dispatch,ir.unmergeParty,admin,reviewedUndo)).body;
+  assert.equal(undone.operation?.active,false);
+  assert.equal((await fixtureRpc(dispatch,ir.unmergeParty,admin,reviewedUndo)).body.receipt?.replayed,true);
+  const saved=(await fixtureRpc(dispatch,ir.getMergeOperation,viewer,{operationId})).body.linkReview;
+  assert.equal(saved?.committed,true);
+  assert.deepEqual(saved?.links,current.links);
+  for(const [id,owner,client] of [[newCaseId,party,account],[secondCaseId,otherParty,undefined],[indirectCaseId,undefined,account]] as const){
+    const value=(await fixtureRpc(dispatch,c.getCase,viewer,{caseId:id})).body.case;
+    assert.equal(value?.partyId,owner);assert.equal(value?.accountId,client);assert.equal(value?.version,1n);
+  }
+  assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.partyId,party);
+  assert.equal((await fixtureRpc(dispatch,ir.resolveCanonicalParty,viewer,{partyId:party})).body.canonicalPartyId,party);
+  assert.deepEqual((await fixtureRpc(dispatch,AccountService.method.getAccount,viewer,{accountId:account})).body.account,oldAccount);
+  assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,consentScope)).body.allowed,false);
+  assert.deepEqual((await fixtureRpc(dispatch,consent.getConsentAuthorization,viewer,{authorizationId})).body.authorization,withdrawn);
+  console.log(JSON.stringify({event:"crm.native-w10c-unmerge-case-review",result:"PASS",new_cases:true,
+    stale_review_denied:true,d1_guard:true,explicit_original_mapping:true,tenant_isolation:true,
+    immutable_readback:true,original_account_preserved:true,withdrawn_consent_still_denied:true,replay:true}));
   return {foreignAccount:{id:foreignAccount,name:"Support account "+foreignAccount},webChatCaseFixture:{partyId:party,caseId,accountCaseId:accountCase}};
 }
 
@@ -572,9 +660,25 @@ export async function verifyBrowserServiceCases({page,sql,tenantA,partyId,accoun
   await mutate(save(),c.createCase);
   const caseId=String((await sql("SELECT id FROM crm_support_cases WHERE tenant=? AND subject=?",tenantA,subject))[0]?.id);
   assert.ok(caseId&&caseId!=="undefined");
+  const supervisorHash="workday?teamId="+encodeURIComponent(String(teamId))+"&view=exceptions";
+  const beforeRead=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA);
+  await navigate(supervisorHash,"Очередь исключений руководителя");
+  const supervisorCases=page.getByRole("region",{name:"Обращения и SLA",exact:true});
+  await expect(supervisorCases.getByRole("link",{name:subject,exact:true})).toBeVisible();
+  await reloadDocument();
+  await expect(supervisorCases.getByRole("link",{name:subject,exact:true})).toBeVisible();
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA),beforeRead);
+  await supervisorCases.getByRole("link",{name:subject,exact:true}).click();
+  await page.getByRole("heading",{name:"История обращения",exact:true}).waitFor();
   await page.getByRole("button",{name:"Назначить",exact:true}).click();
   await page.getByLabel("Ответственный сотрудник",{exact:true}).selectOption(adminIdentity);
   await mutate(save(),c.assignCase);
+  await navigate(supervisorHash,"Очередь исключений руководителя");
+  await expect(supervisorCases.getByText("На этой странице исключений нет.",{exact:true})).toBeVisible();
+  await expect(supervisorCases.getByRole("link",{name:subject,exact:true})).toHaveCount(0);
+  await navigate("service?caseId="+encodeURIComponent(caseId),"Обращения");
+  await page.getByRole("heading",{name:"История обращения",exact:true}).waitFor();
+  checkpoint("W10C supervisor original unassigned Case, reload, no read audit, original assignment, exception removed");
   await page.getByRole("button",{name:"Изменить приоритет",exact:true}).click();
   await page.getByLabel("Приоритет",{exact:true}).last().selectOption(String(CasePriority.HIGH));
   await mutate(save(),c.changeCasePriority);
@@ -589,10 +693,95 @@ export async function verifyBrowserServiceCases({page,sql,tenantA,partyId,accoun
   await page.getByRole("button",{name:"Открыть повторно",exact:true}).click();
   await page.getByLabel("Причина",{exact:true}).fill("Browser reopen");
   await mutate(save(),c.reopenCase);
-  await page.getByRole("link",{name:"Постоянная ссылка на обращение",exact:true}).click();
-  await expect(page).toHaveURL(new RegExp("#service\\?caseId="+caseId+"$"));
+  // Filtered list, original record, Back and reload share the native route.
+  const navigationBefore=await sql("SELECT * FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId);
+  const navigationAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA);
+  await navigate("service?partyId="+encodeURIComponent(partyId)+"&accountId="+encodeURIComponent(accountId),"Обращения");
+  const filters=page.locator("section").filter({has:page.getByRole("heading",{name:"Фильтры обращений",exact:true})});
+  await filters.getByLabel("Очередь",{exact:true}).selectOption(queueId);
+  await filters.getByLabel("Статус",{exact:true}).selectOption(String(CaseStatus.OPEN));
+  await filters.getByLabel("Приоритет",{exact:true}).selectOption(String(CasePriority.HIGH));
+  await filters.getByLabel("Команда",{exact:true}).selectOption(String(teamId));
+  await filters.getByLabel("Ответственный",{exact:true}).selectOption(adminIdentity);
+  const openFromList=page.locator("section").filter({has:page.getByRole("heading",{name:subject,exact:true})}).getByRole("button",{name:"Открыть обращение",exact:true});
+  await expect(openFromList).toBeVisible();
+  const listUrl=page.url();
+  const assertFilters=async()=>{
+    const route=new URLSearchParams((page.url().split("#")[1]??"").split("?")[1]);
+    assert.equal(route.get("partyId"),partyId);assert.equal(route.get("accountId"),accountId);
+    assert.equal(route.get("queueId"),queueId);assert.equal(route.get("status"),String(CaseStatus.OPEN));
+    assert.equal(route.get("priority"),String(CasePriority.HIGH));assert.equal(route.get("assigneeIdentity"),adminIdentity);
+    assert.equal(route.get("teamId"),teamId);
+    await expect(filters.getByLabel("Очередь",{exact:true})).toHaveValue(queueId);
+    await expect(filters.getByLabel("Статус",{exact:true})).toHaveValue(String(CaseStatus.OPEN));
+    await expect(filters.getByLabel("Приоритет",{exact:true})).toHaveValue(String(CasePriority.HIGH));
+    await expect(filters.getByLabel("Команда",{exact:true})).toHaveValue(String(teamId));
+    await expect(filters.getByLabel("Ответственный",{exact:true})).toHaveValue(adminIdentity);
+    return route;
+  };
+  assert.equal((await assertFilters()).has("caseId"),false);
+  await openFromList.click();
+  await expect(page.getByRole("link",{name:"Постоянная ссылка на обращение",exact:true})).toHaveCount(0);
+  await expect(page.getByText("ID обращения: "+caseId,{exact:true})).toBeVisible();
+  assert.equal((await assertFilters()).get("caseId"),caseId);
+  const recordUrl=page.url();
   await reloadDocument();
   await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
+  assert.equal((await assertFilters()).get("caseId"),caseId);
+  await expect(page.getByText("ID обращения: "+caseId,{exact:true})).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(listUrl);
+  await expect(openFromList).toBeVisible();
+  assert.equal((await assertFilters()).has("caseId"),false);
+  await expect(page.getByText("ID обращения: "+caseId,{exact:true})).toHaveCount(0);
+  await page.goForward();
+  await expect(page).toHaveURL(recordUrl);
+  await expect(page.getByText("ID обращения: "+caseId,{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"Закрыть карточку",exact:true}).click();
+  await expect(page).toHaveURL(listUrl);
+  await expect(openFromList).toBeVisible();
+  assert.equal((await assertFilters()).has("caseId"),false);
+  await openFromList.click();
+  await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
+  assert.equal((await assertFilters()).get("caseId"),caseId);
+  const listRegion=page.getByRole("region",{name:"Список обращений",exact:true});
+  const detailCard=page.locator("section").filter({has:page.getByRole("heading",{name:"Карточка обращения",exact:true})});
+  // Fail real signed owner reads independently. No retry before observing
+  // the failed UI, and no fabricated empty result or forced click.
+  const listPath="**"+fixtureRpcPath(c.listCases);
+  await page.route(listPath,route=>route.abort());
+  try{
+    await reloadDocument();
+    await expect(listRegion.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+    await expect(listRegion.getByRole("heading",{name:subject,exact:true})).toHaveCount(0);
+    await expect(listRegion.getByText("Обращений нет.",{exact:true})).toHaveCount(0);
+    await expect(detailCard.getByText("ID обращения: "+caseId,{exact:true})).toBeVisible();
+  }finally{await page.unroute(listPath);}
+  await listRegion.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+  await expect(listRegion.getByRole("heading",{name:subject,exact:true})).toBeVisible();
+  const detailPath="**"+fixtureRpcPath(c.getCase);
+  await page.route(detailPath,route=>route.abort());
+  try{
+    await reloadDocument();
+    await expect(detailCard.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+    await expect(detailCard.getByText("ID обращения: "+caseId,{exact:true})).toHaveCount(0);
+    await expect(detailCard.getByRole("button",{name:"Решить",exact:true})).toHaveCount(0);
+    await expect(listRegion.getByRole("heading",{name:subject,exact:true})).toBeVisible();
+  }finally{await page.unroute(detailPath);}
+  await detailCard.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+  await expect(detailCard.getByText("ID обращения: "+caseId,{exact:true})).toBeVisible();
+  assert.equal((await assertFilters()).get("caseId"),caseId);
+  await filters.getByRole("button",{name:"Сбросить фильтры обращений",exact:true}).click();
+  const reset=new URLSearchParams((page.url().split("#")[1]??"").split("?")[1]);
+  assert.equal(reset.get("caseId"),caseId);assert.equal(reset.get("accountId"),accountId);assert.equal(reset.get("partyId"),partyId);
+  for(const key of ["queueId","status","priority","teamId","assigneeIdentity","cursor"])assert.equal(reset.has(key),false);
+  await page.goBack();
+  await expect(page).toHaveURL(recordUrl);
+  assert.equal((await assertFilters()).get("caseId"),caseId);
+  await expect(detailCard.getByText("ID обращения: "+caseId,{exact:true})).toBeVisible();
+  assert.deepEqual(await sql("SELECT * FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId),navigationBefore);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA),navigationAudit);
+  checkpoint("W10C F17-01 Service original Case and scope/queue/status/priority/team/assignee across Back, Forward, close, reload, failed read retry and reset; no write");
   await expect(page.getByText("Внутренняя заметка: Browser internal note "+runId,{exact:true})).toBeVisible();
   await expect(page.getByText("Browser resolution",{exact:true})).toBeVisible();
   await expect(page.getByText("Browser reopen",{exact:true})).toBeVisible();
@@ -678,4 +867,7 @@ export async function verifyBrowserServiceCasesViewer(page:Page,base:string,case
   await expect(page.getByText(/^Продолжить обслуживание · Browser manual service decision /)).toBeVisible();
   await expect(page.getByRole("button",{name:"Записать ручное решение",exact:true})).toHaveCount(0);
   await verifyBrowserServiceRoutingViewer(page);
+  await page.goto(base+"/#workday?view=exceptions");
+  await expect(page.getByText("Рабочее место руководителя доступно активному администратору.",{exact:false})).toBeVisible();
+  await expect(page.getByRole("region",{name:"Обращения и SLA",exact:true})).toHaveCount(0);
 }

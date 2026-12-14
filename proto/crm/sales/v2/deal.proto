@@ -53,6 +53,32 @@ message OpportunityParticipant {
   int64 member_version = 3;
 }
 
+// Customer buying roles are business facts, never employee Access grants.
+enum DealBuyerRole {
+  DEAL_BUYER_ROLE_UNSPECIFIED = 0;
+  DEAL_BUYER_ROLE_CONTACT = 1;
+  DEAL_BUYER_ROLE_DECISION_MAKER = 2;
+  DEAL_BUYER_ROLE_INFLUENCER = 3;
+  DEAL_BUYER_ROLE_CHAMPION = 4;
+  DEAL_BUYER_ROLE_PROCUREMENT = 5;
+}
+
+message DealBuyer {
+  string party_id = 1;
+  DealBuyerRole role = 2;
+  optional string relationship_id = 3;
+  optional int64 relationship_version = 4;
+}
+
+message DealBuyerChange {
+  string party_id = 1;
+  // Absent removes the role. Present requires an Account association or an
+  // exact active buying-group relationship. This change is admin-only.
+  optional DealBuyerRole role = 2;
+  optional string relationship_id = 3;
+  optional int64 relationship_version = 4;
+}
+
 message OpportunityTeamSnapshot {
   repeated OpportunityParticipant participants = 1;
 }
@@ -92,6 +118,7 @@ message Deal {
   CommercialCloseFact commercial_close_fact = 19;
   repeated OpportunityParticipant opportunity_team = 20;
   DealCloseClassification close_classification = 21;
+  repeated DealBuyer buyers = 22;
 }
 
 message CommercialDimension {
@@ -151,6 +178,8 @@ message UpdateDealRequest {
   optional ForecastCategory forecast_category = 9;
   crm.core.v2.ActorOrTeamOwner owner = 10;
   crm.core.v2.TeamDistributionScope team_distribution = 11;
+  // A standalone change, not combined with other edits or distribution.
+  DealBuyerChange buyer_change = 12;
 }
 
 message UpdateDealResponse {
@@ -498,6 +527,11 @@ message StageCurrencyTotal {
   uint64 amount_deal_count = 3;
 }
 
+// Current signed read projection for an open card at its returned version.
+message DealStageTimingProjection {
+  string deal_id = 1;
+  DealStageTiming timing = 2;
+}
 message ListStageDealsResponse {
   repeated Deal deals = 1;
   crm.core.v2.PageInfo page_info = 2;
@@ -506,6 +540,8 @@ message ListStageDealsResponse {
   repeated DealCapabilityProjection deal_capabilities = 5;
   // Current Account owner names for the returned page only, not all stage rows.
   map<string, string> account_names = 6;
+  // Configured open cards on this page only; no fabricated entry history.
+  repeated DealStageTimingProjection stage_timings = 7;
 }
 
 // Tenant-scoped named filters are presentation state, not a second Deal
@@ -1158,6 +1194,9 @@ enum SalesForecastDisposition {
   SALES_FORECAST_DISPOSITION_OMITTED = 4;
   SALES_FORECAST_DISPOSITION_MISSING_AMOUNT = 5;
   SALES_FORECAST_DISPOSITION_OTHER_CURRENCY = 6;
+  // Bridge-only, never included in the report's source counts.
+  SALES_FORECAST_DISPOSITION_OUTSIDE_PERIOD = 7;
+  SALES_FORECAST_DISPOSITION_OUTSIDE_SCOPE = 8;
 }
 message SalesForecastSource {
   string deal_id = 1;
@@ -1172,6 +1211,8 @@ message SalesForecastSource {
   CommercialDimension credited_team = 10;
   CommercialDimension credited_territory = 11;
   SalesForecastDisposition disposition = 12;
+  // Unavailable in pre-W10 captures; never reconstructed from live state.
+  optional string stage_id = 13;
 }
 message SalesForecastBucket {
   ForecastCategory category = 1;
@@ -1192,6 +1233,139 @@ message SalesForecastCoverage {
   uint64 other_currency_count = 10;
   repeated SalesForecastBucket buckets = 11;
 }
+// Stable semantic allowlist for a saved commercial report presentation.
+enum SalesReportMetricField {
+  SALES_REPORT_METRIC_FIELD_UNSPECIFIED = 0;
+  SALES_REPORT_METRIC_FIELD_TARGET = 1;
+  SALES_REPORT_METRIC_FIELD_NET = 2;
+  SALES_REPORT_METRIC_FIELD_REMAINING = 3;
+  SALES_REPORT_METRIC_FIELD_ATTAINMENT = 4;
+  SALES_REPORT_METRIC_FIELD_WON_COUNT = 5;
+  SALES_REPORT_METRIC_FIELD_LOST_COUNT = 6;
+  SALES_REPORT_METRIC_FIELD_OPEN_FORECAST = 7;
+  SALES_REPORT_METRIC_FIELD_WEIGHTED_FORECAST = 8;
+  SALES_REPORT_METRIC_FIELD_WEIGHTED_COVERAGE = 9;
+  SALES_REPORT_METRIC_FIELD_UNKNOWN_HISTORY_COUNT = 10;
+  SALES_REPORT_METRIC_FIELD_OTHER_CURRENCY_COUNT = 11;
+  SALES_REPORT_METRIC_FIELD_RECIPIENT_COUNT = 12;
+}
+enum SalesReportMetricUnit {
+  SALES_REPORT_METRIC_UNIT_UNSPECIFIED = 0;
+  SALES_REPORT_METRIC_UNIT_MINOR_UNITS = 1;
+  SALES_REPORT_METRIC_UNIT_WEIGHTED_MINOR_UNITS = 2;
+  SALES_REPORT_METRIC_UNIT_BASIS_POINTS = 3;
+  SALES_REPORT_METRIC_UNIT_COUNT = 4;
+}
+message SalesReportMetric {
+  SalesReportMetricField field = 1;
+  SalesReportMetricUnit unit = 2;
+  // Absent means the selected metric is not applicable, never a fabricated zero.
+  optional string exact_value = 3;
+  optional string currency_code = 4;
+}
+
+// Cross-owner presentation only; values always come from authorized owner reads.
+enum BusinessReportField {
+  BUSINESS_REPORT_FIELD_UNSPECIFIED = 0;
+  BUSINESS_REPORT_FIELD_ORDER_COUNT = 1;
+  BUSINESS_REPORT_FIELD_ORDER_VALUE = 2;
+  BUSINESS_REPORT_FIELD_ORDER_MARGIN = 3;
+  BUSINESS_REPORT_FIELD_ORDER_REFUND_INTENT = 4;
+  BUSINESS_REPORT_FIELD_ORDER_RECOGNIZED_REVENUE = 5;
+  BUSINESS_REPORT_FIELD_SERVICE_BACKLOG = 6;
+  BUSINESS_REPORT_FIELD_SERVICE_REOPENED = 7;
+  BUSINESS_REPORT_FIELD_SERVICE_SLA_BREACHED = 8;
+  BUSINESS_REPORT_FIELD_PROJECT_ACTIVE = 9;
+  BUSINESS_REPORT_FIELD_PROJECT_OVERDUE = 10;
+  BUSINESS_REPORT_FIELD_PROJECT_OBSERVED_SECONDS = 11;
+  BUSINESS_REPORT_FIELD_RETENTION_RENEWED = 12;
+  BUSINESS_REPORT_FIELD_RETENTION_TERMINATED = 13;
+  BUSINESS_REPORT_FIELD_RETENTION_UNKNOWN = 14;
+  BUSINESS_REPORT_FIELD_RETENTION_KNOWN_PERCENT = 15;
+}
+enum BusinessReportUnit {
+  BUSINESS_REPORT_UNIT_UNSPECIFIED = 0;
+  BUSINESS_REPORT_UNIT_COUNT = 1;
+  BUSINESS_REPORT_UNIT_MINOR_UNITS = 2;
+  BUSINESS_REPORT_UNIT_SECONDS = 3;
+  BUSINESS_REPORT_UNIT_PERCENT = 4;
+}
+enum BusinessReportOwner {
+  BUSINESS_REPORT_OWNER_UNSPECIFIED = 0;
+  BUSINESS_REPORT_OWNER_ORDERS = 1;
+  BUSINESS_REPORT_OWNER_SUPPORT = 2;
+  BUSINESS_REPORT_OWNER_PROJECTS = 3;
+  BUSINESS_REPORT_OWNER_RETENTION = 4;
+}
+enum BusinessReportCoverage {
+  BUSINESS_REPORT_COVERAGE_UNSPECIFIED = 0;
+  BUSINESS_REPORT_COVERAGE_COMPLETE = 1;
+  BUSINESS_REPORT_COVERAGE_INCOMPLETE = 2;
+  BUSINESS_REPORT_COVERAGE_UNSUPPORTED_SCOPE = 3;
+}
+message BusinessReportSource {
+  BusinessReportOwner owner = 1;
+  BusinessReportCoverage coverage = 2;
+  google.protobuf.Timestamp observed_at = 3;
+  optional string formula_version = 4;
+  optional string source_fingerprint = 5;
+  // Current-state owners do not supply a historical as-of read.
+  bool current_state = 6;
+}
+message BusinessReportMetric {
+  BusinessReportField field = 1;
+  BusinessReportOwner owner = 2;
+  BusinessReportUnit unit = 3;
+  optional string exact_value = 4;
+  optional string currency_code = 5;
+}
+message GetBusinessReportRequest {
+  optional string account_id = 1;
+  int64 start_unix_seconds = 2;
+  int64 end_exclusive_unix_seconds = 3;
+  repeated BusinessReportField fields = 4;
+}
+message GetBusinessReportResponse {
+  GetBusinessReportRequest selection = 1;
+  repeated BusinessReportSource sources = 2;
+  repeated BusinessReportMetric metrics = 3;
+}
+
+// A saved definition contains filters and field order, not owner facts.
+message BusinessReportDefinition {
+  string definition_id = 1;
+  string name = 2;
+  GetBusinessReportRequest selection = 3;
+  bool admin_only = 4;
+  int64 version = 5;
+}
+message SaveBusinessReportDefinitionRequest {
+  string definition_id = 1;
+  string name = 2;
+  GetBusinessReportRequest selection = 3;
+  bool admin_only = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message SaveBusinessReportDefinitionResponse {
+  BusinessReportDefinition definition = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetBusinessReportDefinitionRequest {
+  string definition_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetBusinessReportDefinitionResponse {
+  BusinessReportDefinition definition = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListBusinessReportDefinitionsRequest {
+  crm.core.v2.PageRequest page = 1;
+}
+message ListBusinessReportDefinitionsResponse {
+  repeated BusinessReportDefinition definitions = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 message SalesPerformanceReport {
   string report_id = 1;
   string name = 2;
@@ -1203,6 +1377,16 @@ message SalesPerformanceReport {
   SalesPerformanceActuals actuals = 8;
   SalesForecastCoverage forecast = 9;
   uint64 actual_candidate_count = 10;
+  // Immutable visibility for this capture. Legacy default is tenant-shared.
+  bool admin_only = 11;
+  optional string recipient_email = 12;
+  optional int64 recipient_member_version = 13;
+  repeated SalesReportRecipient recipients = 14;
+  repeated SalesReportMetricField metric_fields = 15;
+}
+message SalesReportRecipient {
+  string email = 1;
+  int64 member_version = 2;
 }
 message PreviewSalesPerformanceReportRequest {
   string quota_id = 1;
@@ -1220,6 +1404,14 @@ message SaveSalesPerformanceReportRequest {
   string quota_id = 3;
   int64 quota_version = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+  bool admin_only = 6;
+  // Named recipient must match an active human Access membership version.
+  optional string recipient_email = 7;
+  optional int64 recipient_member_version = 8;
+  // Up to 20 distinct active members; mutually exclusive with legacy single recipient.
+  repeated SalesReportRecipient recipients = 9;
+  // Empty retains legacy presentation; order is immutable.
+  repeated SalesReportMetricField metric_fields = 10;
 }
 message SaveSalesPerformanceReportResponse {
   SalesPerformanceReport report = 1;
@@ -1250,11 +1442,97 @@ message SalesPerformanceDelta {
   int64 unknown_history_count = 15;
   int64 unallocated_count = 16;
 }
+// Contributions use the currency of the comparable reports. Absent source
+// means absent from that frozen snapshot; it does not prove a close or move.
+message SalesForecastBridgeRow {
+  string deal_id = 1;
+  SalesForecastSource baseline = 2;
+  SalesForecastSource selected = 3;
+  string open_delta_minor_units = 4;
+  string weighted_delta_minor_units_times_basis_points = 5;
+  // Present only if both sources participate. Amount at old probability,
+  // then probability at new amount; these sum exactly to weighted delta.
+  optional string amount_effect_minor_units_times_basis_points = 6;
+  optional string probability_effect_minor_units_times_basis_points = 7;
+}
+message SalesForecastBridgePage {
+  repeated SalesForecastBridgeRow rows = 1;
+  // Use as forecast_after in the same report/baseline comparison.
+  string next_deal_id = 2;
+}
 message SalesPerformanceComparison {
   SalesPerformanceComparisonStatus status = 1;
   SalesPerformanceReport baseline = 2;
   SalesPerformanceDelta delta = 3;
+  SalesForecastBridgePage forecast_bridge = 4;
 }
+message SalesReportRecipientRevocation {
+  string report_id = 1;
+  string reason = 2;
+  string actor = 3;
+  string original_request_id = 4;
+  string recipient_email = 5;
+}
+message RevokeSalesReportRecipientRequest {
+  string report_id = 1;
+  string reason = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+  optional string recipient_email = 4;
+}
+message RevokeSalesReportRecipientResponse {
+  SalesReportRecipientRevocation revocation = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+// One-time internal delivery of a saved report reference. No new grant.
+enum SalesReportDeliveryOutcome {
+  SALES_REPORT_DELIVERY_OUTCOME_UNSPECIFIED = 0;
+  SALES_REPORT_DELIVERY_OUTCOME_PENDING = 1;
+  SALES_REPORT_DELIVERY_OUTCOME_RELEASED = 2;
+  SALES_REPORT_DELIVERY_OUTCOME_EXCLUDED = 3;
+}
+enum SalesReportDeliveryExclusionReason {
+  SALES_REPORT_DELIVERY_EXCLUSION_REASON_UNSPECIFIED = 0;
+  SALES_REPORT_DELIVERY_EXCLUSION_REASON_REVOKED = 1;
+  SALES_REPORT_DELIVERY_EXCLUSION_REASON_MEMBERSHIP_INACTIVE = 2;
+  SALES_REPORT_DELIVERY_EXCLUSION_REASON_MEMBERSHIP_CHANGED = 3;
+  SALES_REPORT_DELIVERY_EXCLUSION_REASON_REPORT_SCOPE = 4;
+}
+message SalesReportDelivery {
+  string delivery_id = 1;
+  string report_id = 2;
+  string recipient_email = 3;
+  int64 recipient_member_version = 4;
+  int64 due_at_unix_nanos = 5;
+  SalesReportDeliveryOutcome outcome = 6;
+  optional int64 processed_at_unix_nanos = 7;
+  string original_request_id = 8;
+  // Immutable reason observed at dispatch, not a reconstruction from current rights.
+  SalesReportDeliveryExclusionReason exclusion_reason = 9;
+}
+message ScheduleSalesReportDeliveryRequest {
+  string delivery_id = 1;
+  string report_id = 2;
+  SalesReportRecipient recipient = 3;
+  int64 due_at_unix_nanos = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message ScheduleSalesReportDeliveryResponse {
+  SalesReportDelivery delivery = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListSalesReportDeliveriesRequest {
+  // Empty selects only the current human's released, still-authorized inbox.
+  // A report ID selects its administration or recipient history.
+  string report_id = 1;
+  crm.core.v2.PageRequest page = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message ListSalesReportDeliveriesResponse {
+  repeated SalesReportDelivery deliveries = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 3;
+}
+
 message GetSalesPerformanceReportRequest {
   string report_id = 1;
   optional string receipt_idempotency_key = 2;
@@ -1272,6 +1550,10 @@ message GetSalesPerformanceReportResponse {
   repeated SalesForecastSource forecast_sources = 6;
   string forecast_next = 7;
   SalesPerformanceComparison comparison = 8;
+  SalesReportRecipientRevocation recipient_revocation = 9;
+  repeated SalesReportRecipientRevocation recipient_revocations = 10;
+  // Selected fields visible to the current authorized caller.
+  repeated SalesReportMetric metrics = 11;
 }
 message ListSalesPerformanceReportsRequest {
   crm.core.v2.PageRequest page = 1;
@@ -1292,6 +1574,9 @@ enum SalesAnalyticsExportKind {
   SALES_ANALYTICS_EXPORT_KIND_SCORECARD_DETAIL = 6;
   SALES_ANALYTICS_EXPORT_KIND_HISTORY = 7;
   SALES_ANALYTICS_EXPORT_KIND_HISTORY_DETAIL = 8;
+  SALES_ANALYTICS_EXPORT_KIND_FORECAST_BRIDGE = 9;
+  SALES_ANALYTICS_EXPORT_KIND_REPORT_METRICS = 10;
+  SALES_ANALYTICS_EXPORT_KIND_BUSINESS_REPORT = 11;
 }
 message SalesReportExportScope {
   string report_id = 1;
@@ -1303,6 +1588,7 @@ message ExportSalesAnalyticsRequest {
     SalesReportExportScope report = 2;
     GetSalesScorecardRequest scorecard = 3;
     GetSalesHistoryRequest history = 4;
+    GetBusinessReportRequest business_report = 5;
   }
 }
 message ExportSalesAnalyticsResponse {
@@ -1315,6 +1601,8 @@ message ExportSalesAnalyticsResponse {
   // For a live summary, exactly the snapshot used to construct the file.
   GetSalesScorecardResponse scorecard = 7;
   GetSalesHistoryResponse history = 8;
+  // Exactly the fresh, independently observed owner results in this CSV.
+  GetBusinessReportResponse business_report = 9;
 }
 
 // Read-only lifecycle analytics, fenced to an original tenant revision.
@@ -1322,8 +1610,9 @@ message ExportSalesAnalyticsResponse {
 message SalesHistorySnapshot {
   int64 as_of_unix_nanos = 1;
   int64 revision = 2;
-  // Binds the snapshot to the tenant, calendar window, zone and pipeline.
+  // Binds the snapshot to the tenant, calendar window, zone, pipeline and formula.
   string scope_sha256_hex = 3;
+  uint32 formula_version = 4;
 }
 message SalesHistoryDetailRequest {
   bool previous = 1;
@@ -1370,6 +1659,21 @@ message SalesHistoryStage {
   string stage_id = 2;
   optional int64 catalog_version = 3;
   SalesHistoryDuration duration = 4;
+  // Entry cohort: each Created, Moved or Reopened visit beginning in the
+  // selected period is one denominator. Exits resolve that visit once.
+  uint64 entered_count = 5;
+  uint64 moved_out_count = 6;
+  uint64 advanced_count = 7;
+  uint64 returned_count = 8;
+  uint64 won_count = 9;
+  uint64 lost_count = 10;
+  uint64 open_at_cutoff_count = 11;
+  // Conversion = (forward moves + Won closes) / entered_count.
+  uint64 conversion_numerator = 12;
+  uint64 conversion_denominator = 13;
+  optional uint32 conversion_basis_points = 14;
+  optional uint32 loss_basis_points = 15;
+  optional uint32 retention_basis_points = 16;
 }
 message SalesHistoryVisit {
   string stage_id = 1;
@@ -1493,6 +1797,20 @@ message GetSalesForecastRequest {
   optional string receipt_idempotency_key = 3;
   int64 after_version = 4;
   uint32 page_size = 5;
+  optional int64 baseline_version = 6;
+}
+message SalesForecastScenarioDelta {
+  string name = 1;
+  SalesForecastScenario baseline = 2;
+  SalesForecastScenario selected = 3;
+  optional string adjustment_delta_minor_units_times_basis_points = 4;
+  optional string total_delta_minor_units_times_basis_points = 5;
+}
+message SalesForecastRevisionComparison {
+  SalesPerformanceComparisonStatus status = 1;
+  SalesForecastRevision baseline = 2;
+  optional string factual_weighted_delta_minor_units_times_basis_points = 3;
+  repeated SalesForecastScenarioDelta scenarios = 4;
 }
 message GetSalesForecastResponse {
   SalesForecastRevision forecast = 1;
@@ -1501,6 +1819,7 @@ message GetSalesForecastResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 4;
   bool can_submit = 5;
   repeated SalesForecastAction allowed_actions = 6;
+  SalesForecastRevisionComparison comparison = 7;
 }
 
 // Explicit claims; acceptance records attribution, never commissions or money.
@@ -1568,6 +1887,31 @@ message GetDealPartnerRequest {
 message GetDealPartnerResponse {
   PartnerRegistration registration = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+// Counts registrations and decisions independently within a half-open UTC window.
+message PartnerPerformanceCounts {
+  uint64 registered = 1;
+  uint64 accepted = 2;
+  uint64 rejected = 3;
+  uint64 registered_pending_at_end = 4;
+}
+message GetPartnerPerformanceRequest {
+  string partner_account_id = 1;
+  int64 start_unix_nanos = 2;
+  int64 end_exclusive_unix_nanos = 3;
+  crm.core.v2.PageRequest page = 4;
+}
+message GetPartnerPerformanceResponse {
+  string partner_account_id = 1;
+  int64 start_unix_nanos = 2;
+  int64 end_exclusive_unix_nanos = 3;
+  uint32 formula_version = 4;
+  PartnerPerformanceCounts sourced = 5;
+  PartnerPerformanceCounts influenced = 6;
+  repeated PartnerRegistration registrations = 7;
+  crm.core.v2.PageInfo page_info = 8;
+  uint64 source_count = 9;
+  uint32 source_limit = 10;
 }
 message ListDealPartnersRequest {
   string deal_id = 1;
@@ -1685,6 +2029,8 @@ message PartnerProgramTerms {
   bool source = 5;
   bool influence = 6;
   bool active = 7;
+  // Optional internal recognition only; zero disables referral credits.
+  uint32 referral_points = 8;
 }
 message PartnerProgram {
   string account_id = 1;
@@ -1711,7 +2057,42 @@ message GetPartnerProgramResponse {
   PartnerProgram program = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
+message ReferralCredit {
+  string deal_id = 1;
+  int64 won_deal_version = 2;
+  string won_request_id = 3;
+  string registration_id = 4;
+  int64 registration_version = 5;
+  string partner_account_id = 6;
+  int64 program_version = 7;
+  uint32 points = 8;
+  string request_id = 9;
+  string awarded_by = 10;
+}
+message AwardReferralCreditRequest {
+  string deal_id = 1;
+  int64 expected_deal_version = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message AwardReferralCreditResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message GetReferralCreditRequest {
+  string deal_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetReferralCreditResponse {
+  ReferralCredit credit = 1;
+  optional uint32 eligible_points = 2;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 3;
+}
 service DealService {
+  rpc AwardReferralCredit(AwardReferralCreditRequest) returns (AwardReferralCreditResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetReferralCredit(GetReferralCreditRequest) returns (GetReferralCreditResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc SetPartnerProgram(SetPartnerProgramRequest) returns (SetPartnerProgramResponse) {
     option idempotency_level = IDEMPOTENT;
   }
@@ -1740,6 +2121,9 @@ service DealService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc GetPartnerPortal(GetPartnerPortalRequest) returns (GetPartnerPortalResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetPartnerPerformance(GetPartnerPerformanceRequest) returns (GetPartnerPerformanceResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc ListDealPartners(ListDealPartnersRequest) returns (ListDealPartnersResponse) {
@@ -1783,6 +2167,27 @@ service DealService {
   }
   rpc SaveSalesPerformanceReport(SaveSalesPerformanceReportRequest) returns (SaveSalesPerformanceReportResponse) {
     option idempotency_level = IDEMPOTENT;
+  }
+  rpc RevokeSalesReportRecipient(RevokeSalesReportRecipientRequest) returns (RevokeSalesReportRecipientResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ScheduleSalesReportDelivery(ScheduleSalesReportDeliveryRequest) returns (ScheduleSalesReportDeliveryResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListSalesReportDeliveries(ListSalesReportDeliveriesRequest) returns (ListSalesReportDeliveriesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SaveBusinessReportDefinition(SaveBusinessReportDefinitionRequest) returns (SaveBusinessReportDefinitionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetBusinessReportDefinition(GetBusinessReportDefinitionRequest) returns (GetBusinessReportDefinitionResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListBusinessReportDefinitions(ListBusinessReportDefinitionsRequest) returns (ListBusinessReportDefinitionsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetBusinessReport(GetBusinessReportRequest) returns (GetBusinessReportResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc GetSalesPerformanceReport(GetSalesPerformanceReportRequest) returns (GetSalesPerformanceReportResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;

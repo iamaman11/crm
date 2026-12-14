@@ -331,8 +331,14 @@ impl task_wire::TaskService for TaskV2Service {
             }
             _ => None,
         };
+        let last_completed_reminder_at =
+            activity_tasks::last_completed_reminder(&db, &self.actor.tenant, &item)
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                .map(ContactPointV2Service::timestamp);
         RpcResponse::ok(task_wire::GetTaskResponse {
             task: Some(Self::convert(&item, &self.persisted_account(&id).await?)?).into(),
+            last_completed_reminder_at: last_completed_reminder_at.into(),
             team_distribution: distribution.map(member_handlers::distribution_wire).into(),
             confirmed_mutation: confirmed_mutation.into(),
             ..Default::default()
@@ -446,6 +452,11 @@ impl task_wire::TaskService for TaskV2Service {
         if let Some(team) = owner_team_id.as_deref() {
             access_teams::id(team).map_err(|e| e.connect("ListTasks", &self.request_id))?;
         }
+        if req.reminder_due_only && !req.assigned_to_me {
+            return Err(ConnectError::invalid_argument(
+                "PERSONAL_TASK_REMINDER_FILTER_REQUIRED",
+            ));
+        }
         let owner = if req.assigned_to_me {
             Some(self.actor.identity.clone())
         } else {
@@ -468,6 +479,7 @@ impl task_wire::TaskService for TaskV2Service {
                 deal_id: deal,
                 search,
                 overdue_only: req.overdue_only,
+                reminder_due_only: req.reminder_due_only,
                 due_from,
                 due_before,
                 sort_by_due: req.sort_by_due,

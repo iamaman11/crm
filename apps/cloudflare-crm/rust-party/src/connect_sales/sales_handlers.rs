@@ -3,6 +3,140 @@
 use super::*;
 use crate::diagnostics;
 
+fn metric_field_domain(
+    field: &buffa::EnumValue<sale_wire::SalesReportMetricField>,
+) -> std::result::Result<crm_sales::ReportMetricField, ConnectError> {
+    use crm_sales::ReportMetricField as D;
+    use sale_wire::SalesReportMetricField as W;
+    match field {
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_TARGET) => Ok(D::Target),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_NET) => Ok(D::Net),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_REMAINING) => Ok(D::Remaining),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_ATTAINMENT) => Ok(D::Attainment),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_WON_COUNT) => Ok(D::WonCount),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_LOST_COUNT) => Ok(D::LostCount),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_OPEN_FORECAST) => Ok(D::OpenForecast),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_WEIGHTED_FORECAST) => {
+            Ok(D::WeightedForecast)
+        }
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_WEIGHTED_COVERAGE) => {
+            Ok(D::WeightedCoverage)
+        }
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_UNKNOWN_HISTORY_COUNT) => {
+            Ok(D::UnknownHistoryCount)
+        }
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_OTHER_CURRENCY_COUNT) => {
+            Ok(D::OtherCurrencyCount)
+        }
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_RECIPIENT_COUNT) => {
+            Ok(D::RecipientCount)
+        }
+        _ => Err(ConnectError::invalid_argument(
+            "SALES_REPORT_METRIC_FIELD_INVALID",
+        )),
+    }
+}
+
+fn metric_field_wire(field: crm_sales::ReportMetricField) -> sale_wire::SalesReportMetricField {
+    use crm_sales::ReportMetricField as D;
+    use sale_wire::SalesReportMetricField as W;
+    match field {
+        D::Target => W::SALES_REPORT_METRIC_FIELD_TARGET,
+        D::Net => W::SALES_REPORT_METRIC_FIELD_NET,
+        D::Remaining => W::SALES_REPORT_METRIC_FIELD_REMAINING,
+        D::Attainment => W::SALES_REPORT_METRIC_FIELD_ATTAINMENT,
+        D::WonCount => W::SALES_REPORT_METRIC_FIELD_WON_COUNT,
+        D::LostCount => W::SALES_REPORT_METRIC_FIELD_LOST_COUNT,
+        D::OpenForecast => W::SALES_REPORT_METRIC_FIELD_OPEN_FORECAST,
+        D::WeightedForecast => W::SALES_REPORT_METRIC_FIELD_WEIGHTED_FORECAST,
+        D::WeightedCoverage => W::SALES_REPORT_METRIC_FIELD_WEIGHTED_COVERAGE,
+        D::UnknownHistoryCount => W::SALES_REPORT_METRIC_FIELD_UNKNOWN_HISTORY_COUNT,
+        D::OtherCurrencyCount => W::SALES_REPORT_METRIC_FIELD_OTHER_CURRENCY_COUNT,
+        D::RecipientCount => W::SALES_REPORT_METRIC_FIELD_RECIPIENT_COUNT,
+    }
+}
+
+fn metric_projection(
+    report: &crm_sales::PerformanceReport,
+    admin: bool,
+) -> Vec<sale_wire::SalesReportMetric> {
+    use crm_sales::ReportMetricUnit as D;
+    use sale_wire::SalesReportMetricUnit as W;
+    report
+        .metric_projection(admin)
+        .into_iter()
+        .map(|(field, exact_value)| {
+            let unit = field.unit();
+            sale_wire::SalesReportMetric {
+                field: metric_field_wire(field).into(),
+                unit: match unit {
+                    D::Money => W::SALES_REPORT_METRIC_UNIT_MINOR_UNITS,
+                    D::WeightedMoney => W::SALES_REPORT_METRIC_UNIT_WEIGHTED_MINOR_UNITS,
+                    D::BasisPoints => W::SALES_REPORT_METRIC_UNIT_BASIS_POINTS,
+                    D::Count => W::SALES_REPORT_METRIC_UNIT_COUNT,
+                }
+                .into(),
+                exact_value,
+                currency_code: matches!(unit, D::Money | D::WeightedMoney)
+                    .then(|| report.quota.currency_code.clone()),
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
+fn delivery_wire(
+    row: crate::sales_report_delivery::Delivery,
+) -> std::result::Result<sale_wire::SalesReportDelivery, ConnectError> {
+    let invalid = |_| ConnectError::internal("SALES_REPORT_DELIVERY_STATE_INVALID");
+    use sale_wire::SalesReportDeliveryOutcome as Outcome;
+    let outcome = match row.outcome.as_str() {
+        "pending" => Outcome::SALES_REPORT_DELIVERY_OUTCOME_PENDING,
+        "released" => Outcome::SALES_REPORT_DELIVERY_OUTCOME_RELEASED,
+        "excluded" => Outcome::SALES_REPORT_DELIVERY_OUTCOME_EXCLUDED,
+        _ => {
+            return Err(ConnectError::internal(
+                "SALES_REPORT_DELIVERY_STATE_INVALID",
+            ));
+        }
+    };
+    use sale_wire::SalesReportDeliveryExclusionReason as Reason;
+    let exclusion_reason = match (row.outcome.as_str(), row.exclusion_reason.as_str()) {
+        ("pending" | "released", "none") => {
+            Reason::SALES_REPORT_DELIVERY_EXCLUSION_REASON_UNSPECIFIED
+        }
+        ("excluded", "revoked") => Reason::SALES_REPORT_DELIVERY_EXCLUSION_REASON_REVOKED,
+        ("excluded", "membership_inactive") => {
+            Reason::SALES_REPORT_DELIVERY_EXCLUSION_REASON_MEMBERSHIP_INACTIVE
+        }
+        ("excluded", "membership_changed") => {
+            Reason::SALES_REPORT_DELIVERY_EXCLUSION_REASON_MEMBERSHIP_CHANGED
+        }
+        ("excluded", "report_scope") => Reason::SALES_REPORT_DELIVERY_EXCLUSION_REASON_REPORT_SCOPE,
+        _ => {
+            return Err(ConnectError::internal(
+                "SALES_REPORT_DELIVERY_STATE_INVALID",
+            ));
+        }
+    };
+    Ok(sale_wire::SalesReportDelivery {
+        delivery_id: row.id,
+        report_id: row.report_id,
+        recipient_email: row.recipient_email,
+        recipient_member_version: row.member_version.parse().map_err(invalid)?,
+        due_at_unix_nanos: row.due_at.parse().map_err(invalid)?,
+        outcome: outcome.into(),
+        exclusion_reason: exclusion_reason.into(),
+        processed_at_unix_nanos: row
+            .processed_at
+            .map(|value| value.parse())
+            .transpose()
+            .map_err(invalid)?,
+        original_request_id: row.request_id,
+        ..Default::default()
+    })
+}
+
 #[derive(serde::Deserialize)]
 struct GroupRow {
     #[serde(default)]
@@ -89,13 +223,43 @@ impl GroupRow {
 }
 
 mod partner_grants;
+mod partner_performance;
 mod partner_programs;
 mod partner_registration;
 
+mod business_report;
+mod business_report_definition;
 mod sales_export;
 mod sales_history;
 
 impl SalesV2Service {
+    fn stage_timing_wire(timing: sales_deals::DealTiming) -> sale_wire::DealStageTiming {
+        sale_wire::DealStageTiming {
+            catalog_version: timing.catalog_version,
+            target_duration_seconds: timing.target_duration_seconds,
+            sla_duration_seconds: timing.sla_duration_seconds,
+            entered_at: timing
+                .entered_at
+                .map(ContactPointV2Service::timestamp)
+                .into(),
+            evaluated_at: Some(ContactPointV2Service::timestamp(timing.evaluated_at)).into(),
+            elapsed_seconds: timing.value.elapsed_seconds,
+            target_due_at: timing
+                .value
+                .target_due_at
+                .map(ContactPointV2Service::timestamp)
+                .into(),
+            sla_due_at: timing
+                .value
+                .sla_due_at
+                .map(ContactPointV2Service::timestamp)
+                .into(),
+            target_exceeded: timing.value.target_exceeded,
+            sla_breached: timing.value.sla_breached,
+            ..Default::default()
+        }
+    }
+
     async fn write_forecast(
         &self,
         quota: &str,
@@ -565,21 +729,77 @@ impl SalesV2Service {
             }
         }
         let db = self.d1()?;
-        let report = sales_performance::get(&db, &self.tenant, &id)
-            .await
-            .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_REPORT_READ_FAILED"))?
-            .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
-        let comparison = if let Some(baseline_id) = input.baseline_report_id.as_deref() {
-            let baseline_id = Self::id(baseline_id)?;
-            let baseline = sales_performance::get(&db, &self.tenant, &baseline_id)
+        let report =
+            sales_performance::get_visible(&db, &self.tenant, &id, self.admin, &self.actor)
                 .await
                 .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_REPORT_READ_FAILED"))?
                 .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
+        let comparison = if let Some(baseline_id) = input.baseline_report_id.as_deref() {
+            let baseline_id = Self::id(baseline_id)?;
+            let baseline = sales_performance::get_visible(
+                &db,
+                &self.tenant,
+                &baseline_id,
+                self.admin,
+                &self.actor,
+            )
+            .await
+            .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_REPORT_READ_FAILED"))?
+            .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
             let (status, delta) = report
                 .compare(&baseline)
                 .map_err(|e| ConnectError::internal(e.code))?;
             use crm_sales::ComparisonStatus as Domain;
             use sale_wire::SalesPerformanceComparisonStatus as Wire;
+            let forecast_bridge = if status == Domain::Comparable {
+                let (pairs, next_deal_id) = sales_performance::bridge_page(
+                    &db,
+                    &self.tenant,
+                    &baseline,
+                    &report,
+                    &input.forecast_after,
+                    size,
+                )
+                .await
+                .map_err(|_| ConnectError::internal("SALES_FORECAST_BRIDGE_READ_FAILED"))?;
+                let rows = pairs
+                    .into_iter()
+                    .map(|pair| {
+                        let delta = crm_sales::forecast_bridge_delta(
+                            pair.baseline.as_ref(),
+                            pair.selected.as_ref(),
+                            &report.quota.currency_code,
+                        )
+                        .map_err(|e| ConnectError::internal(e.code))?;
+                        Ok(sale_wire::SalesForecastBridgeRow {
+                            deal_id: pair.deal_id,
+                            baseline: pair
+                                .baseline
+                                .map(Self::forecast_source_wire)
+                                .transpose()?
+                                .into(),
+                            selected: pair
+                                .selected
+                                .map(Self::forecast_source_wire)
+                                .transpose()?
+                                .into(),
+                            open_delta_minor_units: delta.open,
+                            weighted_delta_minor_units_times_basis_points: delta.weighted,
+                            amount_effect_minor_units_times_basis_points: delta.amount_effect,
+                            probability_effect_minor_units_times_basis_points: delta
+                                .probability_effect,
+                            ..Default::default()
+                        })
+                    })
+                    .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+                Some(sale_wire::SalesForecastBridgePage {
+                    rows,
+                    next_deal_id,
+                    ..Default::default()
+                })
+            } else {
+                None
+            };
             Some(sale_wire::SalesPerformanceComparison {
                 status: match status {
                     Domain::Comparable => Wire::SALES_PERFORMANCE_COMPARISON_STATUS_COMPARABLE,
@@ -591,7 +811,8 @@ impl SalesV2Service {
                     }
                 }
                 .into(),
-                baseline: Some(Self::report_wire(baseline)?).into(),
+                baseline: Some(self.visible_report_wire(baseline)?).into(),
+                forecast_bridge: forecast_bridge.into(),
                 delta: delta
                     .map(|d| sale_wire::SalesPerformanceDelta {
                         target_minor_units: d.target,
@@ -618,18 +839,48 @@ impl SalesV2Service {
         } else {
             None
         };
+        let revocations = if self.admin {
+            sales_performance::recipient_revocations(&db, &self.tenant, &id, None)
+                .await
+                .map_err(|_| ConnectError::unavailable("SALES_REPORT_RECIPIENT_READ_FAILED"))?
+        } else {
+            Vec::new()
+        };
         let confirmed_mutation = match receipt_key(input.receipt_idempotency_key.as_deref())? {
             None => None,
             Some(key) => {
-                let row = crud_receipt(&db, &self.tenant, key, CrudReceiptOwner::PerformanceReport)
-                    .await
+                let revoked = if self.admin {
+                    sales_performance::recipient_revocations(&db, &self.tenant, &id, Some(key))
+                        .await
+                        .map_err(|_| {
+                            ConnectError::unavailable("SALES_REPORT_RECIPIENT_READ_FAILED")
+                        })?
+                        .into_iter()
+                        .next()
+                } else {
+                    None
+                };
+                if let Some(row) = revoked {
+                    Some(core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        original_request_id: row.request_id,
+                        resource_version: 2,
+                        ..Default::default()
+                    })
+                } else {
+                    let row =
+                        crud_receipt(&db, &self.tenant, key, CrudReceiptOwner::PerformanceReport)
+                            .await
+                            .map_err(|_| {
+                                ConnectError::unavailable("SALES_PERFORMANCE_RECEIPT_READ_FAILED")
+                            })?;
+                    crud_commit_evidence(row, &id, &self.request_id, |state| {
+                        Ok((sales_performance::decode(state)?.report_id, 1))
+                    })
                     .map_err(|_| {
-                        ConnectError::unavailable("SALES_PERFORMANCE_RECEIPT_READ_FAILED")
-                    })?;
-                crud_commit_evidence(row, &id, &self.request_id, |state| {
-                    Ok((sales_performance::decode(state)?.report_id, 1))
-                })
-                .map_err(|_| ConnectError::unavailable("SALES_PERFORMANCE_RECEIPT_DECODE_FAILED"))?
+                        ConnectError::unavailable("SALES_PERFORMANCE_RECEIPT_DECODE_FAILED")
+                    })?
+                }
             }
         };
         let count = sales_performance::membership_count(
@@ -692,8 +943,10 @@ impl SalesV2Service {
         )
         .await
         .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_FORECAST_READ_FAILED"))?;
+        let metrics = metric_projection(&report, self.admin);
         Ok(sale_wire::GetSalesPerformanceReportResponse {
-            report: Some(Self::report_wire(report)?).into(),
+            metrics,
+            report: Some(self.visible_report_wire(report)?).into(),
             confirmed_mutation: confirmed_mutation.into(),
             actual_history_available,
             actual_facts,
@@ -704,8 +957,36 @@ impl SalesV2Service {
                 .collect::<std::result::Result<Vec<_>, _>>()?,
             forecast_next: next,
             comparison: comparison.into(),
+            recipient_revocation: revocations
+                .first()
+                .map(|r| sale_wire::SalesReportRecipientRevocation {
+                    report_id: r.report_id.clone(),
+                    recipient_email: r.recipient_email.clone(),
+                    reason: r.reason.clone(),
+                    actor: r.actor.clone(),
+                    original_request_id: r.request_id.clone(),
+                    ..Default::default()
+                })
+                .into(),
+            recipient_revocations: revocations
+                .into_iter()
+                .map(Self::recipient_revocation_wire)
+                .collect(),
             ..Default::default()
         })
+    }
+
+    fn recipient_revocation_wire(
+        value: sales_performance::RecipientRevocation,
+    ) -> sale_wire::SalesReportRecipientRevocation {
+        sale_wire::SalesReportRecipientRevocation {
+            report_id: value.report_id,
+            recipient_email: value.recipient_email,
+            reason: value.reason,
+            actor: value.actor,
+            original_request_id: value.request_id,
+            ..Default::default()
+        }
     }
 
     async fn scorecard_detail(
@@ -880,7 +1161,11 @@ impl SalesV2Service {
         name: String,
         keep: Option<usize>,
     ) -> std::result::Result<
-        (crm_sales::PerformanceReport, Vec<crm_sales::ForecastSource>),
+        (
+            crm_sales::PerformanceReport,
+            Vec<crm_sales::ForecastSource>,
+            Vec<crm_sales::ForecastSource>,
+        ),
         ConnectError,
     > {
         if quota_version <= 0 {
@@ -946,9 +1231,25 @@ impl SalesV2Service {
                 actuals,
                 forecast,
                 actual_candidate_count: count,
+                admin_only: false,
+                recipient_email: None,
+                recipient_member_version: None,
+                recipients: Vec::new(),
+                metric_fields: Vec::new(),
             },
             snapshot.sources,
+            snapshot.bridge_context,
         ))
+    }
+
+    fn visible_report_wire(
+        &self,
+        mut value: crm_sales::PerformanceReport,
+    ) -> std::result::Result<sale_wire::SalesPerformanceReport, ConnectError> {
+        if !self.admin {
+            value.recipients.retain(|r| r.email == self.actor);
+        }
+        Self::report_wire(value)
     }
 
     fn report_wire(
@@ -969,6 +1270,23 @@ impl SalesV2Service {
             captured_by: value.captured_by,
             formula_version: value.formula_version,
             actual_candidate_count: value.actual_candidate_count,
+            admin_only: value.admin_only,
+            recipient_email: value.recipient_email,
+            recipient_member_version: value.recipient_member_version,
+            metric_fields: value
+                .metric_fields
+                .into_iter()
+                .map(|field| metric_field_wire(field).into())
+                .collect(),
+            recipients: value
+                .recipients
+                .into_iter()
+                .map(|r| sale_wire::SalesReportRecipient {
+                    email: r.email,
+                    member_version: r.member_version,
+                    ..Default::default()
+                })
+                .collect(),
             actuals: Some(sale_wire::SalesPerformanceActuals {
                 gross_minor_units: a.gross,
                 reversal_minor_units: a.reversals,
@@ -1041,6 +1359,7 @@ impl SalesV2Service {
             deal_id: value.deal_id,
             deal_version: value.deal_version,
             pipeline_id: value.pipeline_id,
+            stage_id: value.stage_id,
             expected_close_date: value
                 .expected_close_date
                 .map(|d| core_v2::CalendarDate {
@@ -1072,6 +1391,8 @@ impl SalesV2Service {
                 Domain::Omitted => Wire::SALES_FORECAST_DISPOSITION_OMITTED,
                 Domain::MissingAmount => Wire::SALES_FORECAST_DISPOSITION_MISSING_AMOUNT,
                 Domain::OtherCurrency => Wire::SALES_FORECAST_DISPOSITION_OTHER_CURRENCY,
+                Domain::OutsidePeriod => Wire::SALES_FORECAST_DISPOSITION_OUTSIDE_PERIOD,
+                Domain::OutsideScope => Wire::SALES_FORECAST_DISPOSITION_OUTSIDE_SCOPE,
             }
             .into(),
             ..Default::default()
@@ -1391,6 +1712,18 @@ fn history_window(value: crm_sales::HistoryWindow) -> sale_wire::SalesHistoryWin
                 stage_id: stage.stage_id,
                 catalog_version: stage.catalog_version,
                 duration: Some(history_duration(stage.duration)).into(),
+                entered_count: stage.entered,
+                moved_out_count: stage.moved_out,
+                advanced_count: stage.advanced,
+                returned_count: stage.returned,
+                won_count: stage.won,
+                lost_count: stage.lost,
+                open_at_cutoff_count: stage.open_at_cutoff,
+                conversion_numerator: stage.conversion_numerator,
+                conversion_denominator: stage.conversion_denominator,
+                conversion_basis_points: stage.conversion_basis_points,
+                loss_basis_points: stage.loss_basis_points,
+                retention_basis_points: stage.retention_basis_points,
                 ..Default::default()
             })
             .collect(),
@@ -1569,6 +1902,24 @@ pub(super) fn deal_create_input(
 
 impl sale_wire::DealService for SalesV2Service {
     #[worker::send]
+    async fn award_referral_credit(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::AwardReferralCreditRequest>,
+    ) -> ServiceResult<sale_wire::AwardReferralCreditResponse> {
+        self.write_referral_credit(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn get_referral_credit(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::GetReferralCreditRequest>,
+    ) -> ServiceResult<sale_wire::GetReferralCreditResponse> {
+        self.read_referral_credit(req.to_owned_message()).await
+    }
+
+    #[worker::send]
     async fn set_partner_program(
         &self,
         _ctx: RequestContext,
@@ -1656,6 +2007,15 @@ impl sale_wire::DealService for SalesV2Service {
         req: ServiceRequest<'_, sale_wire::GetPartnerPortalRequest>,
     ) -> ServiceResult<sale_wire::GetPartnerPortalResponse> {
         self.get_partner_portal(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn get_partner_performance(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::GetPartnerPerformanceRequest>,
+    ) -> ServiceResult<sale_wire::GetPartnerPerformanceResponse> {
+        RpcResponse::ok(self.partner_performance(req.to_owned_message()).await?)
     }
 
     #[worker::send]
@@ -2063,7 +2423,11 @@ impl sale_wire::DealService for SalesV2Service {
         let input = req.to_owned_message();
         let quota = Self::id(&input.quota_id)?;
         let size = Self::performance_page_size(input.page_size)?;
-        if input.after_version < 0 || input.version.is_some_and(|v| v < 1) {
+        if input.after_version < 0
+            || input.version.is_some_and(|v| v < 1)
+            || input.baseline_version.is_some_and(|v| v < 1)
+            || (input.baseline_version.is_some() && input.receipt_idempotency_key.is_some())
+        {
             return Err(ConnectError::invalid_argument(
                 "SALES_FORECAST_VERSION_INVALID",
             ));
@@ -2103,6 +2467,57 @@ impl sale_wire::DealService for SalesV2Service {
             crate::sales_forecast::get(&db, &self.tenant, &quota, input.version)
                 .await
                 .map_err(fail)?
+        };
+        let comparison = if let Some(version) = input.baseline_version {
+            let selected = forecast
+                .as_ref()
+                .ok_or_else(|| ConnectError::not_found("SALES_FORECAST_NOT_FOUND"))?;
+            let baseline = crate::sales_forecast::get(&db, &self.tenant, &quota, Some(version))
+                .await
+                .map_err(fail)?
+                .ok_or_else(|| ConnectError::not_found("SALES_FORECAST_NOT_FOUND"))?;
+            let result = selected
+                .compare_scenarios(&baseline)
+                .map_err(|e| ConnectError::internal(e.code))?;
+            use crm_sales::ComparisonStatus as D;
+            use sale_wire::SalesPerformanceComparisonStatus as W;
+            let scenario_wire = |s: crm_sales::ForecastScenario| sale_wire::SalesForecastScenario {
+                adjustment: Some(sale_wire::SalesForecastAdjustment {
+                    name: s.adjustment.name,
+                    adjustment_minor_units: s.adjustment.adjustment_minor_units,
+                    reason: s.adjustment.reason,
+                    ..Default::default()
+                })
+                .into(),
+                total_minor_units_times_basis_points: s.total_minor_units_times_basis_points,
+                ..Default::default()
+            };
+            Some(sale_wire::SalesForecastRevisionComparison {
+                status: match result.status {
+                    D::Comparable => W::SALES_PERFORMANCE_COMPARISON_STATUS_COMPARABLE,
+                    D::DifferentSeries => W::SALES_PERFORMANCE_COMPARISON_STATUS_DIFFERENT_SERIES,
+                    D::DifferentFormula => W::SALES_PERFORMANCE_COMPARISON_STATUS_DIFFERENT_FORMULA,
+                }
+                .into(),
+                baseline: Some(Self::forecast_revision_wire(baseline)?).into(),
+                factual_weighted_delta_minor_units_times_basis_points: result
+                    .factual_weighted_delta,
+                scenarios: result
+                    .scenarios
+                    .into_iter()
+                    .map(|s| sale_wire::SalesForecastScenarioDelta {
+                        name: s.name,
+                        baseline: s.baseline.map(scenario_wire).into(),
+                        selected: s.selected.map(scenario_wire).into(),
+                        adjustment_delta_minor_units_times_basis_points: s.adjustment_delta,
+                        total_delta_minor_units_times_basis_points: s.total_delta,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+        } else {
+            None
         };
         let current_projection = input.version.is_none() && input.receipt_idempotency_key.is_none();
         let can_submit = current_projection
@@ -2148,6 +2563,7 @@ impl sale_wire::DealService for SalesV2Service {
             confirmed_mutation: confirmed.into(),
             can_submit,
             allowed_actions,
+            comparison: comparison.into(),
             ..Default::default()
         })
     }
@@ -2161,7 +2577,7 @@ impl sale_wire::DealService for SalesV2Service {
         let input = req.to_owned_message();
         let id = Self::id(&input.quota_id)?;
         let size = Self::performance_page_size(input.page_size)?;
-        let (report, sources) = self
+        let (report, sources, _) = self
             .capture_performance(
                 &id,
                 input.quota_version,
@@ -2193,21 +2609,92 @@ impl sale_wire::DealService for SalesV2Service {
         let id = Self::id(&input.report_id)?;
         let quota_id = Self::id(&input.quota_id)?;
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
-        let digest = sales_performance::digest(&id, &input.name, &quota_id, input.quota_version);
-        let db = self.d1()?;
-        let ctx = sales_performance::SaveContext {
-            db: &db,
-            tenant: &self.tenant,
-            actor: &self.actor,
-            request_id: &self.request_id,
-            key: &key,
-            digest: &digest,
+        let recipient = match (
+            input.recipient_email.as_deref(),
+            input.recipient_member_version,
+        ) {
+            (None, None) => None,
+            (Some(email), Some(version))
+                if !input.admin_only
+                    && version > 0
+                    && access_members::email(email).ok().as_deref() == Some(email) =>
+            {
+                Some((email, version))
+            }
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "SALES_REPORT_RECIPIENT_INVALID",
+                ));
+            }
         };
+        let mut recipients = input
+            .recipients
+            .iter()
+            .map(|r| crm_sales::ReportRecipient {
+                email: r.email.clone(),
+                member_version: r.member_version,
+            })
+            .collect::<Vec<_>>();
+        recipients.sort_by(|a, b| a.email.cmp(&b.email));
+        if !recipients.is_empty()
+            && (input.admin_only
+                || recipient.is_some()
+                || recipients.len() > 20
+                || recipients.windows(2).any(|p| p[0].email == p[1].email)
+                || recipients.iter().any(|r| {
+                    !r.valid()
+                        || access_members::email(&r.email).ok().as_deref() != Some(r.email.as_str())
+                }))
+        {
+            return Err(ConnectError::invalid_argument(
+                "SALES_REPORT_RECIPIENT_INVALID",
+            ));
+        }
+        let metric_fields = input
+            .metric_fields
+            .iter()
+            .map(metric_field_domain)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        if !crm_sales::ReportMetricField::valid_selection(&metric_fields) {
+            return Err(ConnectError::invalid_argument(
+                "SALES_REPORT_METRIC_SELECTION_INVALID",
+            ));
+        }
+        let digest = sales_performance::digest(
+            &id,
+            &input.name,
+            &quota_id,
+            input.quota_version,
+            input.admin_only,
+            recipient,
+            &recipients,
+        );
+        let digest = sales_performance::metric_digest(digest, &metric_fields);
+        let db = self.d1()?;
         let preparation = || {
             diagnostics::mutation_preparation_failure(
                 "SaveSalesPerformanceReport",
                 &self.request_id,
             )
+        };
+        let actor_version =
+            sales_performance::current_admin_version(&db, &self.tenant, &self.actor)
+                .await
+                .map_err(|_| preparation())?
+                .ok_or_else(|| {
+                    ConnectError::new(
+                        connectrpc::ErrorCode::PermissionDenied,
+                        "SALES_PERFORMANCE_REPORT_AUTHOR_DENIED",
+                    )
+                })?;
+        let ctx = sales_performance::SaveContext {
+            db: &db,
+            tenant: &self.tenant,
+            actor: &self.actor,
+            actor_version: Some(actor_version),
+            request_id: &self.request_id,
+            key: &key,
+            digest: &digest,
         };
         let prior = sales_performance::replay(&ctx)
             .await
@@ -2215,10 +2702,36 @@ impl sale_wire::DealService for SalesV2Service {
         let saved = if let Some(saved) = prior {
             saved
         } else {
-            let (report, sources) = self
+            if let Some((email, version)) = recipient
+                && access_members::member_version(&db, &self.tenant, email)
+                    .await
+                    .map_err(|_| preparation())?
+                    != Some(version)
+            {
+                return Err(ConnectError::aborted(
+                    "SALES_REPORT_RECIPIENT_VERSION_CONFLICT",
+                ));
+            }
+            for r in &recipients {
+                if access_members::member_version(&db, &self.tenant, &r.email)
+                    .await
+                    .map_err(|_| preparation())?
+                    != Some(r.member_version)
+                {
+                    return Err(ConnectError::aborted(
+                        "SALES_REPORT_RECIPIENT_VERSION_CONFLICT",
+                    ));
+                }
+            }
+            let (mut report, sources, bridge_context) = self
                 .capture_performance(&quota_id, input.quota_version, id, input.name, None)
                 .await?;
-            sales_performance::save(&ctx, report, &sources)
+            report.admin_only = input.admin_only;
+            report.recipient_email = recipient.map(|(email, _)| email.to_owned());
+            report.recipient_member_version = recipient.map(|(_, version)| version);
+            report.recipients = recipients;
+            report.metric_fields = metric_fields;
+            sales_performance::save(&ctx, report, &sources, &bridge_context)
                 .await
                 .map_err(|_| preparation())?
         }
@@ -2236,6 +2749,258 @@ impl sale_wire::DealService for SalesV2Service {
             receipt: Some(receipt).into(),
             ..Default::default()
         })
+    }
+
+    #[worker::send]
+    async fn revoke_sales_report_recipient(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::RevokeSalesReportRecipientRequest>,
+    ) -> ServiceResult<sale_wire::RevokeSalesReportRecipientResponse> {
+        if !self.admin || self.actor.starts_with("service:") {
+            return Err(ConnectError::new(
+                connectrpc::ErrorCode::PermissionDenied,
+                "SALES_REPORT_RECIPIENT_REVOKE_DENIED",
+            ));
+        }
+        let input = req.to_owned_message();
+        let id = Self::id(&input.report_id)?;
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        if expected != Some(1) {
+            return Err(ConnectError::aborted(
+                "SALES_REPORT_RECIPIENT_REVOKE_CONFLICT",
+            ));
+        }
+        if input.reason.is_empty()
+            || input.reason.trim() != input.reason
+            || input.reason.len() > 500
+            || input.reason.chars().any(char::is_control)
+        {
+            return Err(ConnectError::invalid_argument(
+                "SALES_REPORT_RECIPIENT_REASON_INVALID",
+            ));
+        }
+        let db = self.d1()?;
+        let digest = sales_performance::revocation_digest(
+            &id,
+            input.recipient_email.as_deref(),
+            &input.reason,
+            &self.actor,
+        );
+        let ctx = sales_performance::SaveContext {
+            db: &db,
+            tenant: &self.tenant,
+            actor: &self.actor,
+            actor_version: None,
+            request_id: &self.request_id,
+            key: &key,
+            digest: &digest,
+        };
+        let (saved, replayed) = sales_performance::revoke_recipient(
+            &ctx,
+            &id,
+            input.recipient_email.as_deref(),
+            &input.reason,
+        )
+        .await
+        .map_err(|_| {
+            diagnostics::mutation_preparation_failure(
+                "RevokeSalesReportRecipient",
+                &self.request_id,
+            )
+        })?
+        .map_err(|failure| failure.connect("RevokeSalesReportRecipient", &self.request_id))?;
+        let receipt = diagnostics::receipt(
+            "RevokeSalesReportRecipient",
+            &self.request_id,
+            Some(&saved.request_id),
+            2,
+            replayed,
+            None,
+        );
+        RpcResponse::ok(sale_wire::RevokeSalesReportRecipientResponse {
+            revocation: Some(Self::recipient_revocation_wire(saved)).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn schedule_sales_report_delivery(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::ScheduleSalesReportDeliveryRequest>,
+    ) -> ServiceResult<sale_wire::ScheduleSalesReportDeliveryResponse> {
+        if !self.admin || self.actor.starts_with("service:") {
+            return Err(ConnectError::new(
+                connectrpc::ErrorCode::PermissionDenied,
+                "SALES_REPORT_DELIVERY_DENIED",
+            ));
+        }
+        let input = req.to_owned_message();
+        let id = Self::id(&input.delivery_id)?;
+        let report_id = Self::id(&input.report_id)?;
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let recipient = input
+            .recipient
+            .as_option()
+            .map(|recipient| crm_sales::ReportRecipient {
+                email: recipient.email.clone(),
+                member_version: recipient.member_version,
+            })
+            .filter(crm_sales::ReportRecipient::valid)
+            .ok_or_else(|| ConnectError::invalid_argument("SALES_REPORT_RECIPIENT_INVALID"))?;
+        let db = self.d1()?;
+        let (row, replayed) = crate::sales_report_delivery::schedule(
+            &db,
+            &crate::sales_report_delivery::Intent {
+                tenant: &self.tenant,
+                actor: &self.actor,
+                request_id: &self.request_id,
+                id: &id,
+                report_id: &report_id,
+                recipient: &recipient,
+                due_at: input.due_at_unix_nanos,
+                key: &key,
+            },
+            crate::now_nanos(),
+        )
+        .await
+        .map_err(|_| {
+            diagnostics::mutation_preparation_failure(
+                "ScheduleSalesReportDelivery",
+                &self.request_id,
+            )
+        })?
+        .map_err(|failure| failure.connect("ScheduleSalesReportDelivery", &self.request_id))?;
+        let receipt = diagnostics::receipt(
+            "ScheduleSalesReportDelivery",
+            &self.request_id,
+            Some(&row.request_id),
+            1,
+            replayed,
+            None,
+        );
+        RpcResponse::ok(sale_wire::ScheduleSalesReportDeliveryResponse {
+            delivery: Some(delivery_wire(row)?).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_sales_report_deliveries(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::ListSalesReportDeliveriesRequest>,
+    ) -> ServiceResult<sale_wire::ListSalesReportDeliveriesResponse> {
+        let input = req.to_owned_message();
+        let report_id = if input.report_id.is_empty() {
+            None
+        } else {
+            Some(Self::id(&input.report_id)?)
+        };
+        let size = Self::performance_page_size(input.page.page_size)?;
+        let after = &input.page.page_token;
+        if !after.is_empty() {
+            Self::id(after)?;
+        }
+        let db = self.d1()?;
+        if let Some(report_id) = &report_id {
+            sales_performance::get_visible(&db, &self.tenant, report_id, self.admin, &self.actor)
+                .await
+                .map_err(|_| ConnectError::internal("SALES_REPORT_DELIVERY_READ_FAILED"))?
+                .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
+        }
+        let key = receipt_key(input.receipt_idempotency_key.as_deref())?;
+        if key.is_some() && (!self.admin || !after.is_empty() || report_id.is_none()) {
+            return Err(ConnectError::invalid_argument(
+                "SALES_REPORT_DELIVERY_RECEIPT_INVALID",
+            ));
+        }
+        let mut rows = crate::sales_report_delivery::list(
+            &db,
+            &crate::sales_report_delivery::ListScope {
+                tenant: &self.tenant,
+                actor: &self.actor,
+                admin: self.admin,
+                report_id: report_id.as_deref(),
+                after,
+                size,
+                receipt_key: key,
+            },
+        )
+        .await
+        .map_err(|_| ConnectError::internal("SALES_REPORT_DELIVERY_READ_FAILED"))?;
+        let next = if rows.len() > size {
+            rows.pop();
+            rows.last().map(|row| row.id.clone()).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let confirmed = key
+            .and(rows.first())
+            .map(|row| core_v2::MutationCommitEvidence {
+                request_id: self.request_id.clone(),
+                original_request_id: row.request_id.clone(),
+                resource_version: 1,
+                ..Default::default()
+            });
+        RpcResponse::ok(sale_wire::ListSalesReportDeliveriesResponse {
+            deliveries: rows
+                .into_iter()
+                .map(delivery_wire)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: next,
+                ..Default::default()
+            })
+            .into(),
+            confirmed_mutation: confirmed.into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn save_business_report_definition(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::SaveBusinessReportDefinitionRequest>,
+    ) -> ServiceResult<sale_wire::SaveBusinessReportDefinitionResponse> {
+        RpcResponse::ok(
+            self.save_business_definition(req.to_owned_message())
+                .await?,
+        )
+    }
+
+    #[worker::send]
+    async fn get_business_report_definition(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::GetBusinessReportDefinitionRequest>,
+    ) -> ServiceResult<sale_wire::GetBusinessReportDefinitionResponse> {
+        RpcResponse::ok(self.get_business_definition(req.to_owned_message()).await?)
+    }
+
+    #[worker::send]
+    async fn list_business_report_definitions(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::ListBusinessReportDefinitionsRequest>,
+    ) -> ServiceResult<sale_wire::ListBusinessReportDefinitionsResponse> {
+        RpcResponse::ok(
+            self.list_business_definition(req.to_owned_message())
+                .await?,
+        )
+    }
+
+    #[worker::send]
+    async fn get_business_report(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::GetBusinessReportRequest>,
+    ) -> ServiceResult<sale_wire::GetBusinessReportResponse> {
+        RpcResponse::ok(self.business_report(req.to_owned_message()).await?)
     }
 
     #[worker::send]
@@ -2267,13 +3032,15 @@ impl sale_wire::DealService for SalesV2Service {
             input.quota_id.as_deref(),
             &input.page.page_token,
             size,
+            self.admin,
+            &self.actor,
         )
         .await
         .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_REPORT_LIST_FAILED"))?;
         RpcResponse::ok(sale_wire::ListSalesPerformanceReportsResponse {
             reports: reports
                 .into_iter()
-                .map(Self::report_wire)
+                .map(|report| self.visible_report_wire(report))
                 .collect::<std::result::Result<Vec<_>, _>>()?,
             page_info: Some(core_v2::PageInfo {
                 next_page_token: next,
@@ -3241,7 +4008,26 @@ impl sale_wire::DealService for SalesV2Service {
             .iter()
             .map(Self::convert)
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        let stage_timings =
+            sales_deals::stage_page_timing(&db, &self.tenant, &pipeline, req.stage_id, &list)
+                .await
+                .map_err(|_| {
+                    diagnostics::read_failure(
+                        &self.request_id,
+                        diagnostics::Phase::SalesStageList,
+                        diagnostics::ReadFailureReason::InternalReadError,
+                    );
+                    ConnectError::unavailable("SALES_STAGE_TIMING_READ_FAILED")
+                })?;
         RpcResponse::ok(sale_wire::ListStageDealsResponse {
+            stage_timings: stage_timings
+                .into_iter()
+                .map(|(deal_id, timing)| sale_wire::DealStageTimingProjection {
+                    deal_id,
+                    timing: Some(Self::stage_timing_wire(timing)).into(),
+                    ..Default::default()
+                })
+                .collect(),
             account_names: self
                 .account_page_names(&db, &deals)
                 .await?
@@ -3507,6 +4293,75 @@ impl sale_wire::DealService for SalesV2Service {
         let input = req.to_owned_message();
         let id = Self::id(&input.deal_id)?;
         let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        if let Some(change) = input.buyer_change.as_option() {
+            if input.name.as_option().is_some()
+                || input.amount.as_option().is_some()
+                || input.probability_basis_points.is_some()
+                || input.primary_contact_id.as_option().is_some()
+                || input.expected_close_date.as_option().is_some()
+                || input.use_stage_probability
+                || input.forecast_category.is_some()
+                || input.owner.as_option().is_some()
+                || input.team_distribution.as_option().is_some()
+            {
+                return Err(ConnectError::invalid_argument(
+                    "buyer change must be standalone",
+                ));
+            }
+            use crm_sales::DealBuyerRole as Domain;
+            use sale_wire::DealBuyerRole as Wire;
+            let role = match change.role {
+                None => None,
+                Some(value) if value == Wire::DEAL_BUYER_ROLE_CONTACT => Some(Domain::Contact),
+                Some(value) if value == Wire::DEAL_BUYER_ROLE_DECISION_MAKER => {
+                    Some(Domain::DecisionMaker)
+                }
+                Some(value) if value == Wire::DEAL_BUYER_ROLE_INFLUENCER => {
+                    Some(Domain::Influencer)
+                }
+                Some(value) if value == Wire::DEAL_BUYER_ROLE_CHAMPION => Some(Domain::Champion),
+                Some(value) if value == Wire::DEAL_BUYER_ROLE_PROCUREMENT => {
+                    Some(Domain::Procurement)
+                }
+                _ => return Err(ConnectError::invalid_argument("invalid buyer role")),
+            };
+            let saved = sales_deals::set_buyer(
+                sales_deals::BuyerInput {
+                    expected_version: version.unwrap_or_default(),
+                    party_id: Self::id(&change.party_id)?,
+                    role,
+                    relationship_id: change.relationship_id.clone(),
+                    relationship_version: change.relationship_version,
+                },
+                &key,
+                &self.d1()?,
+                &self.tenant,
+                &id,
+                sales_deals::DealMutationContext {
+                    actor: &self.actor,
+                    trace: &self.request_id,
+                    admin: self.admin,
+                },
+            )
+            .await
+            .map_err(|_| diagnostics::mutation_preparation_failure("UpdateDeal", &self.request_id))?
+            .map_err(|failure| {
+                diagnostics::mutation_error("UpdateDeal", &self.request_id, failure)
+            })?;
+            return RpcResponse::ok(sale_wire::UpdateDealResponse {
+                deal: Some(Self::convert(&saved.deal)?).into(),
+                receipt: Some(diagnostics::receipt(
+                    "UpdateDeal",
+                    &self.request_id,
+                    saved.original_request_id.as_deref(),
+                    saved.deal.version(),
+                    saved.replayed,
+                    saved.d1_statement_changes,
+                ))
+                .into(),
+                ..Default::default()
+            });
+        }
         let (name, clear_name) = match input.name.as_option() {
             None => (None, None),
             Some(patch) => match patch.operation.as_ref() {
@@ -4111,30 +4966,7 @@ impl sale_wire::DealService for SalesV2Service {
                 );
                 ConnectError::unavailable("SALES_STAGE_TIMING_READ_FAILED")
             })?;
-        let timing = timing.map(|timing| sale_wire::DealStageTiming {
-            catalog_version: timing.catalog_version,
-            target_duration_seconds: timing.target_duration_seconds,
-            sla_duration_seconds: timing.sla_duration_seconds,
-            entered_at: timing
-                .entered_at
-                .map(ContactPointV2Service::timestamp)
-                .into(),
-            evaluated_at: Some(ContactPointV2Service::timestamp(timing.evaluated_at)).into(),
-            elapsed_seconds: timing.value.elapsed_seconds,
-            target_due_at: timing
-                .value
-                .target_due_at
-                .map(ContactPointV2Service::timestamp)
-                .into(),
-            sla_due_at: timing
-                .value
-                .sla_due_at
-                .map(ContactPointV2Service::timestamp)
-                .into(),
-            target_exceeded: timing.value.target_exceeded,
-            sla_breached: timing.value.sla_breached,
-            ..Default::default()
-        });
+        let timing = timing.map(Self::stage_timing_wire);
         RpcResponse::ok(sale_wire::GetDealResponse {
             stage_timing: timing.into(),
             deal: Some(Self::convert(&deal)?).into(),

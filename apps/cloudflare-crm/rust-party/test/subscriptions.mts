@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
+import {expect} from "playwright/test";
 import {setTimeout as delay} from "node:timers/promises";
 import {ContractService,ContractState,ServiceEvidenceKind,WarrantyCoverageStatus,WarrantyStartKind,WarrantyDurationUnit} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import {CatalogService} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
+import {OrderService} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {CasePriority,CaseService,SlaService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import type {CreateCaseResponse} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
@@ -75,8 +78,11 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.equal(eligible.body.remaining,10n);
   const firstUsage={...grant,amount:2n,sourceReference:"first-"+randomUUID(),precondition:pre(2n)};
   assert.equal((await fixtureRpc(dispatch,rpc.recordSubscriptionUsage,admin,firstUsage)).body.subscription?.balances[0]?.used,2n);
+  // Leave enough time for the signed usage/browser checks and the future
+  // contract termination boundary to remain inside the renewed period.
+  const secondEnd=firstEnd+120_000;
   const renewal={subscriptionId,contractVersion:contract.version,planId,planVersion:1n,
-    period:{start:ts(firstEnd),end:ts(firstEnd+600_000)},precondition:pre(3n)};
+    period:{start:ts(firstEnd),end:ts(secondEnd)},precondition:pre(3n)};
   assert.equal((await fixtureRpcError(dispatch,rpc.renewSubscriptionPeriod,viewer,renewal)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.renewSubscriptionPeriod,admin,renewal)).status,409);
   await delay(Math.max(0,firstEnd-Date.now()+30));
@@ -188,9 +194,10 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   // at its exact boundary while the recorded subscription/history survives.
   await verifySubscriptionBrowser(f,subscriptionId);
   assert.equal((await fixtureRpc(dispatch,rpc.getSubscription,viewer,{subscriptionId})).body.subscription?.version,9n);
-  await verifyCaseUsage(f,subscriptionId);
+  await verifyCaseUsage(f,subscriptionId,firstEnd-1);
   const contractVersion=await verifyContractualCase(f,contractId);
-  const stop=Date.now()+60_000;
+  const stop=Date.now()+30_000;
+  assert.ok(stop<secondEnd,"contract revocation boundary must precede subscription expiry");
   await fixtureRpc(dispatch,ContractService.method.terminateContract,admin,{contractId,effectiveAt:ts(stop),reason:"Subscription fixture end",precondition:pre(contractVersion)});
   assert.equal((await fixtureRpc(dispatch,rpc.checkEntitlement,viewer,{...grant,asOf:ts(stop)})).body.status,EntitlementStatus.CONTRACT_INELIGIBLE);
   await fixtureRpc(dispatch,rpc.transitionSubscription,admin,{subscriptionId,transition:SubscriptionTransition.TERMINATE,precondition:pre(10n)});
@@ -202,12 +209,46 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.ok(activated.body.subscription);
   assert.ok(renewed.body.subscription);
   await verifyCommercialRenewal(f,activated.body.subscription,renewed.body.subscription);
+  // Wait only after all entitlement and termination checks. The reporting
+  // window must be historical and the final snapshot must cover its end.
+  await delay(Math.max(0,secondEnd+30-Date.now()));
   const finalRetention=(await fixtureRpc(dispatch,cs.refreshHealth,admin,{...adoptionInput,snapshotId:"retention-terminated-"+randomUUID(),precondition:key()})).body.snapshot?.inputs?.adoption?.retention;
   assert.equal(finalRetention?.periods.find(p=>p.subscriptionId===subscriptionId&&p.outcome==="terminated")?.outcomeVersion,11n);
   assert.equal(finalRetention?.periods.find(p=>p.subscriptionId===subscriptionId&&p.outcome==="renewed")?.originalRequestId,firstRetention?.originalRequestId);
   assert.equal(finalRetention?.confirmedRenewals,1);
   assert.equal(finalRetention?.confirmedTerminations,1);
   assert.equal(finalRetention?.knownOutcomeRetentionPercent,50);
+  // The same exact half-open cohort contains the confirmed renewal and the
+  // later confirmed termination. This checks both numerator and denominator
+  // composition against the original subscription events.
+  const portfolioInput={periodStart:ts(firstEnd),periodEndExclusive:ts(secondEnd+1)};
+  const portfolio=(await fixtureRpc(dispatch,cs.getRetentionPortfolio,viewer,portfolioInput)).body;
+  const source=portfolio.sources.find(s=>s.accountId===accountId);
+  assert.ok(portfolio.accountScopeComplete || !portfolio.complete);
+  assert.ok(source?.complete,"known account retention source must be complete at the captured cutoff");
+  assert.equal(source.confirmedRenewals,1n);
+  assert.equal(source.confirmedTerminations,1n,"confirmed churn numerator comes from the terminated subscription period");
+  assert.equal(source.endedUnconfirmed,0n);
+  assert.equal(source.notDue,0n);
+  assert.equal(source.unactivated,0n);
+  const completeSources=portfolio.sources.filter(s=>s.complete);
+  assert.equal(portfolio.confirmedRenewals,completeSources.reduce((sum,s)=>sum+s.confirmedRenewals,0n));
+  assert.equal(portfolio.confirmedTerminations,completeSources.reduce((sum,s)=>sum+s.confirmedTerminations,0n));
+  assert.ok(portfolio.confirmedTerminations>=1n);
+  if(portfolio.complete) assert.equal(portfolio.knownOutcomeRetentionPercent,
+    Number(portfolio.confirmedRenewals*100n/(portfolio.confirmedRenewals+portfolio.confirmedTerminations)));
+  else assert.equal(portfolio.knownOutcomeRetentionPercent,undefined,"incomplete tenant coverage must suppress the portfolio rate");
+  const terminationBoundary=(await fixtureRpc(dispatch,cs.getRetentionPortfolio,viewer,{
+    periodStart:ts(secondEnd),periodEndExclusive:ts(secondEnd+1)
+  })).body.sources.find(s=>s.accountId===accountId);
+  assert.ok(terminationBoundary?.complete);
+  assert.equal(terminationBoundary.confirmedTerminations,1n);
+  const outside=(await fixtureRpc(dispatch,cs.getRetentionPortfolio,viewer,{
+    periodStart:ts(firstEnd-1),periodEndExclusive:ts(firstEnd)
+  })).body.sources.find(s=>s.accountId===accountId);
+  assert.ok(outside?.complete);
+  assert.equal(outside.confirmedRenewals,0n);
+  assert.equal(outside.confirmedTerminations,0n);
   console.log(JSON.stringify({event:"crm.subscriptions.native",result:"PASS",source_sha:f.sourceSha,
     all_rpc:true,period_rollover:true,concurrent_usage:true,receipt_recovery:true,source_termination:true,rollback:true,role_and_tenant:true,browser_reload_recovery:true}));
 }
@@ -461,7 +502,9 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   const pending=(await fixtureRpc(dispatch,c.createCase,admin,{caseId:pendingId,accountId,subject:"Pending warranty "+pendingId,
     description:"No installation evidence",priority:CasePriority.NORMAL,queueId,commercialScope:pendingScope,precondition:key()})).body.case;
   assert.equal(pending?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.AWAITING_EVIDENCE);
-  const at=Date.now()-60_000;
+  // This contract line permits exactly one unit. Record historical evidence
+  // for that original unit: 12 months expired, a later 24-month extension active.
+  const at=Date.now()-400*86400000;
   const delivery={instanceId,kind:ServiceEvidenceKind.DELIVERY,occurredAt:ts(at),reference:"delivery-"+randomUUID(),precondition:pre(1n)};
   assert.equal((await fixtureRpcError(dispatch,k.recordServiceInstanceEvidence,viewer,delivery)).status,403);
   assert.equal((await fixtureRpc(dispatch,k.recordServiceInstanceEvidence,admin,delivery)).body.instance?.version,2n);
@@ -487,8 +530,10 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   assert.equal(created.case?.commercialScope?.contractRevision,amended.revisions.at(-1)?.version);
   assert.equal(created.case?.commercialScope?.sla?.normal?.policyId,specific.normal.policyId);
   assert.equal(created.case?.commercialScope?.contractState,ContractState.ACTIVE);
-  assert.equal(created.case?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.ACTIVE);
+  assert.equal(created.case?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.EXPIRED);
   assertTimestamp(created.case?.commercialScope?.instanceWarranty?.startsAt,installation.occurredAt);
+  assert.ok(created.case?.commercialScope?.instanceWarranty?.expiresAt&&created.case.commercialScope.asOf);
+  assert.ok(created.case.commercialScope.instanceWarranty.expiresAt.seconds<created.case.commercialScope.asOf.seconds);
   assert.equal((await fixtureRpcError(dispatch,c.createCase,admin,{...request,caseId:randomUUID(),commercialScope:pendingScope,precondition:key()})).status,409);
   assert.equal((await fixtureRpc(dispatch,c.createCase,admin,request)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,c.getCase,tenantB,{caseId})).status,404);
@@ -543,6 +588,9 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   await fixtureRpc(dispatch,c.startCase,admin,{caseId,precondition:pre(3n)});
   await fixtureRpc(dispatch,c.resolveCase,admin,{caseId,resolutionReason:"Contract service delivered",precondition:pre(4n)});
   assert.ok((await read())?.resolution?.completedAt);
+  const expiredRead=(await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case;
+  assert.equal(expiredRead?.version,5n);
+  assert.deepEqual(expiredRead?.commercialScope,created.case?.commercialScope);
   const history=(await fixtureRpc(dispatch,c.listCaseEvents,viewer,{caseId,page:{pageSize:25}})).body.events;
   assert.equal(history.length,5);
   for(const event of history)assert.deepEqual(event.snapshot?.commercialScope,created.case?.commercialScope);
@@ -577,11 +625,88 @@ async function verifyContractualCase(f:Fixture,contractId:string){
     commercialScope:{...scope,contractVersion:extendedContract.version,instance:{instanceId,version:5n}},precondition:key()})).body.case;
   assert.equal(extendedCase?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.ACTIVE);
   assert.equal(extendedCase?.commercialScope?.instanceWarranty?.extension?.terms?.duration,24);
-  assert.deepEqual((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.commercialScope?.instanceWarranty,created.case?.commercialScope?.instanceWarranty);
+  assert.equal(extendedCase?.accountId,accountId);
+  assertTimestamp(extendedCase?.commercialScope?.instanceWarranty?.startsAt,installation.occurredAt);
+  assert.ok(extendedCase?.commercialScope?.instanceWarranty?.expiresAt&&extendedCase.commercialScope.asOf);
+  assert.ok(extendedCase.commercialScope.instanceWarranty.expiresAt.seconds>extendedCase.commercialScope.asOf.seconds);
+  assert.deepEqual((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.commercialScope,created.case?.commercialScope);
+  assert.equal((await fixtureRpc(dispatch,k.listServiceInstances,viewer,{contractId,lineIndex:0,page:{pageSize:25}})).body.instances.length,1);
+  console.log(JSON.stringify({event:"crm.native-w10c-warranty-expired-service",result:"PASS",same_account:true,
+    same_instance:true,expired_original_active_extension:true,expired_service_processed:true,immutable_decisions:true,tenant_denial:true,capacity_preserved:true}));
   assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId:pendingId})).body.case?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.AWAITING_EVIDENCE);
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_service_instance_events WHERE tenant=? AND instance_id=?","tenant-a",instanceId),[{n:5}]);
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_service_instance_receipts WHERE tenant=? AND instance_id=?","tenant-a",instanceId),[{n:5}]);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  // C109: navigate from the original support scope to its exact catalog
+  // version, source order and Account using signed Viewer reads.
+  const orderId=current.source?.orderId;
+  assert.ok(orderId&&line.catalogItemId&&line.catalogItemVersionId);
+  const product=(await fixtureRpc(dispatch,CatalogService.method.getCatalogItem,viewer,{
+    itemId:line.catalogItemId,versionId:line.catalogItemVersionId
+  })).body.item;
+  assert.ok(product&&product.versionId===line.catalogItemVersionId);
+  // Earlier portability fixtures deliberately import and publish the same
+  // item/version IDs in tenant B. A local copy is not access to tenant A.
+  const itemKey={itemId:line.catalogItemId,versionId:line.catalogItemVersionId};
+  const itemRows=await sql("SELECT tenant,version_number,name FROM crm_catalog_item_versions WHERE item_id=? AND version_id=? ORDER BY tenant",
+    itemKey.itemId,itemKey.versionId);
+  const ownRow=itemRows.find(row=>row.tenant==="tenant-a");
+  assert.ok(ownRow);
+  assert.equal(product.versionNumber.toString(),String(ownRow.version_number));
+  assert.equal(product.name,ownRow.name);
+  const foreignRow=itemRows.find(row=>row.tenant==="tenant-b");
+  if(foreignRow){
+    const foreignItem=(await fixtureRpc(dispatch,CatalogService.method.getCatalogItem,tenantB,itemKey)).body.item;
+    assert.ok(foreignItem);
+    assert.equal(foreignItem.versionId,itemKey.versionId);
+    assert.equal(foreignItem.versionNumber.toString(),String(foreignRow.version_number));
+    assert.equal(foreignItem.name,foreignRow.name);
+  }else{
+    assert.equal((await fixtureRpcError(dispatch,CatalogService.method.getCatalogItem,tenantB,itemKey)).status,404);
+  }
+  // An actual A-only version must still be denied, even when portable IDs
+  // collide. Assert the canonical Case, Contract, Order and Account fence too.
+  const exclusive=(await sql("SELECT a.item_id,a.version_id FROM crm_catalog_item_versions a WHERE a.tenant=? AND NOT EXISTS (SELECT 1 FROM crm_catalog_item_versions b WHERE b.tenant=? AND b.item_id=a.item_id AND b.version_id=a.version_id) ORDER BY a.item_id,a.version_id LIMIT 1","tenant-a","tenant-b"))[0];
+  assert.ok(typeof exclusive?.item_id==="string"&&typeof exclusive.version_id==="string");
+  const exclusiveKey={itemId:exclusive.item_id,versionId:exclusive.version_id};
+  assert.equal((await fixtureRpc(dispatch,CatalogService.method.getCatalogItem,viewer,exclusiveKey)).body.item?.versionId,exclusiveKey.versionId);
+  assert.equal((await fixtureRpcError(dispatch,CatalogService.method.getCatalogItem,tenantB,exclusiveKey)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,c.getCase,tenantB,{caseId})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,k.getContract,tenantB,{contractId})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,OrderService.method.getOrder,tenantB,{orderId})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,AccountService.method.getAccount,tenantB,{accountId})).status,404);
+  const beforeSourceRead=await sql("SELECT COUNT(*) AS n FROM crm_audit");
+  const browser=await chromium.launch({headless:true});
+  try{
+    const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},viewport:{width:390,height:844},isMobile:true});
+    try{
+      const page=await context.newPage();
+      const caseRoute=f.base+"/#service?caseId="+encodeURIComponent(caseId);
+      await page.goto(caseRoute);
+      const sources=page.getByRole("region",{name:"Исходные записи обслуживания",exact:true});
+      const productLink=sources.getByRole("link",{name:"Открыть версию продукта или услуги",exact:true});
+      await productLink.waitFor();
+      await productLink.click();
+      await page.getByRole("heading",{name:product.name,exact:true}).waitFor();
+      await page.getByText("Версия: "+product.versionId,{exact:true}).waitFor();
+      await page.reload();
+      await page.getByText("Версия: "+product.versionId,{exact:true}).waitFor();
+      await page.goBack();
+      await sources.getByRole("link",{name:"Открыть исходный заказ",exact:true}).click();
+      await page.getByRole("heading",{name:"Заказ "+orderId,exact:true}).waitFor();
+      await page.goBack();
+      const account=(await fixtureRpc(dispatch,AccountService.method.getAccount,viewer,{accountId})).body.account;
+      assert.ok(account);
+      await sources.getByRole("link",{name:"Открыть клиента",exact:true}).click();
+      await page.getByRole("heading",{name:account.name,exact:true}).waitFor();
+      await page.goBack();
+      await productLink.waitFor();
+      assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),beforeSourceRead);
+      await page.getByRole("region",{name:"Гарантийное покрытие",exact:true}).getByText(/Гарантия истекла/).waitFor();
+    }finally{await context.close();}
+  }finally{await browser.close();}
+  console.log(JSON.stringify({event:"crm.browser-w10c-service-source-links",result:"PASS",source_sha:f.sourceSha,
+    exact_catalog_version:true,original_order:true,account:true,viewer:true,tenant_denial:true,local_portable_copy:!!foreignRow,exclusive_version_denied:true,mobile_reload_back:true,no_read_audit:true}));
   console.log(JSON.stringify({event:"crm.service.contractual-sla",result:"PASS",source_sha:f.sourceSha,
     owner_line_precedence:true,immutable_case_scope:true,queue_move:true,priority_change:true,ordinary_fallback:true,
     historical_breach:true,instance_evidence:true,warranty_extension:true}));
@@ -632,7 +757,7 @@ async function verifySubscriptionBrowser(f:Fixture,subscriptionId:string){
   }finally{await browser.close();}
 }
 
-async function verifyCaseUsage(f:Fixture,subscriptionId:string){
+async function verifyCaseUsage(f:Fixture,subscriptionId:string,historicalMs:number){
   const {dispatch,sql,admin,viewer,tenantB,accountId}=f;
   const rpc=SubscriptionService.method,c=CaseService.method,s=SlaService.method;
   const identity=(await fixtureRpc(dispatch,MemberService.method.getMyMembership,admin,{})).body.member?.email;
@@ -669,6 +794,14 @@ async function verifyCaseUsage(f:Fixture,subscriptionId:string){
     assert.equal((await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:id})).body.snapshot?.policy?.policyId,policyId);
   }
   const auditBefore=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",subscriptionId))[0]?.n;
+  const historicalInput={subscriptionId,grantCode:"support",asOf:ts(historicalMs)};
+  const historical=(await fixtureRpc(dispatch,rpc.checkEntitlement,viewer,historicalInput)).body;
+  assert.equal(historical.status,EntitlementStatus.AVAILABLE);assert.equal(historical.remaining,8n);
+  assert.equal(historical.subscription?.version,3n);assert.equal(historical.subscription?.plan?.version,1n);
+  assertTimestamp(historical.asOf,historicalInput.asOf);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.checkEntitlement,admin,historicalInput)).body,historical);
+  assert.equal((await fixtureRpcError(dispatch,rpc.checkEntitlement,tenantB,historicalInput)).status,404);
+  const historicalDate=new Date(historicalMs).toISOString().slice(0,23);
   const usage={subscriptionId,grantCode:"support",amount:1n,sourceReference:caseId,caseId,precondition:pre(9n)};
   assert.equal((await fixtureRpcError(dispatch,rpc.recordSubscriptionUsage,viewer,usage)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.recordSubscriptionUsage,tenantB,usage)).status,404);
@@ -689,6 +822,28 @@ async function verifyCaseUsage(f:Fixture,subscriptionId:string){
       await page.goto(route);
       await page.getByRole("button",{name:"Проверить подписку "+subscriptionId,exact:true}).click();
       await page.getByText(/Право: Доступно · остаток 5/).waitFor();
+      const historic=page.getByRole("region",{name:"Право на выбранную дату",exact:true});
+      const write=page.getByRole("button",{name:"Записать использование по обращению",exact:true});
+      const allAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+      await expect(write).toBeEnabled();
+      await historic.getByLabel("Дата и время проверки права",{exact:true}).fill(historicalDate);
+      await expect(write).toBeDisabled();
+      const checkPath="**"+fixtureRpcPath(rpc.checkEntitlement);
+      await page.route(checkPath,route=>route.abort("failed"));
+      try{
+        await historic.getByRole("button",{name:"Проверить право на дату",exact:true}).click();
+        await expect(historic.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+        await expect(historic.getByText(/^Историческое право:/)).toHaveCount(0);
+        await expect(write).toBeDisabled();
+      }finally{await page.unroute(checkPath);}
+      await historic.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+      await expect(historic.getByText(/^Историческое право: Доступно · остаток 8 ·/)).toBeVisible();
+      await expect(historic.getByText("Исторический тариф Contract support / v1 · подписка v3",{exact:true})).toBeVisible();
+      await expect(write).toBeDisabled();
+      await historic.getByRole("button",{name:"Вернуться к текущему праву",exact:true}).click();
+      await expect(historic.getByText(/^Историческое право:/)).toHaveCount(0);
+      await expect(write).toBeEnabled();
+      assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),allAudit);
       const path="**"+fixtureRpcPath(rpc.recordSubscriptionUsage);
       const requests:string[]=[];
       await page.route(path,async route=>{
@@ -735,7 +890,17 @@ async function verifyCaseUsage(f:Fixture,subscriptionId:string){
       await page.goto(route);
       await page.getByRole("button",{name:"Проверить подписку "+subscriptionId,exact:true}).click();
       await page.getByText(/support: 1 ticket · v10/).waitFor();
+      const historic=page.getByRole("region",{name:"Право на выбранную дату",exact:true});
+      const allAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+      await historic.getByLabel("Дата и время проверки права",{exact:true}).fill(historicalDate);
+      await historic.getByRole("button",{name:"Проверить право на дату",exact:true}).click();
+      await expect(historic.getByText(/^Историческое право: Доступно · остаток 8 ·/)).toBeVisible();
+      await expect(historic.getByText("Исторический тариф Contract support / v1 · подписка v3",{exact:true})).toBeVisible();
       assert.equal(await page.getByRole("button",{name:"Записать использование по обращению",exact:true}).count(),0);
+      assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),allAudit);
+      console.log(JSON.stringify({event:"crm.browser-w10c-case-entitlement-as-of",result:"PASS",source_sha:f.sourceSha,
+        original_period:true,exact_time:true,old_plan_and_balance:true,current_write_blocked:true,read_failure_retry:true,
+        viewer_parity:true,tenant_denial:true,no_read_audit:true}));
     }finally{await contextViewer.close();}
   }finally{await browser.close();}
   const {body}=await fixtureRpc(dispatch,rpc.listSubscriptionHistory,viewer,{subscriptionId,caseId});

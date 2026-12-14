@@ -1794,6 +1794,171 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
     }
 
     #[worker::send]
+    async fn get_retention_portfolio(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetRetentionPortfolioRequest>,
+    ) -> ServiceResult<wire::GetRetentionPortfolioResponse> {
+        let input = req.to_owned_message();
+        let as_of = crate::now_nanos();
+        let start = input
+            .period_start
+            .as_option()
+            .map(Self::nanos)
+            .transpose()?
+            .ok_or_else(|| ConnectError::invalid_argument("RETENTION_PERIOD_REQUIRED"))?;
+        let end = input
+            .period_end_exclusive
+            .as_option()
+            .map(Self::nanos)
+            .transpose()?
+            .ok_or_else(|| ConnectError::invalid_argument("RETENTION_PERIOD_REQUIRED"))?;
+        if start <= 0 || end <= start || end > as_of || end - start > 366 * 86_400_000_000_000 {
+            return Err(ConnectError::invalid_argument("RETENTION_PERIOD_INVALID"));
+        }
+        let accounts = AccountV2Service {
+            env: Arc::clone(&self.env),
+            actor: self.actor.clone(),
+            request_id: self.request_id.clone(),
+        };
+        const PAGE_SIZE: u32 = 100;
+        const MAX_PAGES: u32 = 10;
+        let db = self.d1()?;
+        let mut report = wire::GetRetentionPortfolioResponse {
+            formula_version: "subscription-retention-v1".to_owned(),
+            read_at: Some(Self::timestamp(as_of)).into(),
+            period_start: Some(Self::timestamp(start)).into(),
+            period_end_exclusive: Some(Self::timestamp(end)).into(),
+            complete: true,
+            account_limit: PAGE_SIZE * MAX_PAGES,
+            ..Default::default()
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut cursor = String::new();
+        for _ in 0..MAX_PAGES {
+            let message = account_wire::ListAccountsRequest {
+                page: Some(core_v2::PageRequest {
+                    page_size: PAGE_SIZE,
+                    page_token: cursor.clone(),
+                    ..Default::default()
+                })
+                .into(),
+                ..Default::default()
+            };
+            let response = typed_call!(message, account_wire::ListAccountsRequest, |request| {
+                account_wire::AccountService::list_accounts(
+                    &accounts,
+                    RequestContext::new(Default::default()),
+                    request,
+                )
+            })?;
+            let next = response
+                .body
+                .page_info
+                .as_option()
+                .ok_or_else(|| ConnectError::internal("RETENTION_ACCOUNT_PAGE_INVALID"))?
+                .next_page_token
+                .clone();
+            let ids: Vec<_> = response
+                .body
+                .accounts
+                .iter()
+                .map(|account| account.account_id.clone())
+                .collect();
+            if ids.len() > PAGE_SIZE as usize
+                || ids.first().is_some_and(|id| id <= &cursor)
+                || ids.windows(2).any(|pair| pair[0] >= pair[1])
+                || (!next.is_empty() && ids.last() != Some(&next))
+            {
+                return Err(ConnectError::internal("RETENTION_ACCOUNT_PAGE_INVALID"));
+            }
+            let snapshots = owner::latest_health_portfolio(&db, &self.actor.tenant, &ids, as_of)
+                .await
+                .map_err(|_| ConnectError::internal("RETENTION_PORTFOLIO_READ_FAILED"))?;
+            let mut snapshots: std::collections::BTreeMap<_, _> = snapshots
+                .into_iter()
+                .map(|snapshot| (snapshot.account_id.clone(), snapshot))
+                .collect();
+            for account_id in ids {
+                let mut source = wire::RetentionPortfolioSource {
+                    account_id: account_id.clone(),
+                    ..Default::default()
+                };
+                if let Some(snapshot) = snapshots.remove(&account_id) {
+                    source.snapshot_id = Some(snapshot.snapshot_id.clone());
+                    source.snapshot_version = Some(snapshot.version);
+                    source.captured_at =
+                        Some(Self::timestamp(snapshot.created_at_unix_nanos)).into();
+                    if let Some(retention) = snapshot
+                        .inputs
+                        .adoption
+                        .as_ref()
+                        .and_then(|adoption| adoption.retention.as_ref())
+                        && retention.complete
+                        && snapshot.created_at_unix_nanos >= end
+                        && crm_customer_success::calculate_retention(
+                            snapshot.created_at_unix_nanos,
+                            true,
+                            retention.periods.clone(),
+                            retention.churn_signals_complete,
+                            retention.churn_signals.clone(),
+                        )
+                        .is_ok_and(|verified| verified == *retention)
+                    {
+                        let subscriptions: std::collections::BTreeSet<_> = retention
+                            .periods
+                            .iter()
+                            .map(|period| period.subscription_id.clone())
+                            .collect();
+                        if subscriptions.is_disjoint(&seen) {
+                            seen.extend(subscriptions);
+                            source.complete = true;
+                            for period in &retention.periods {
+                                if period.period_end < start || period.period_end >= end {
+                                    continue;
+                                }
+                                match period.outcome.as_str() {
+                                    "renewed" => source.confirmed_renewals += 1,
+                                    "terminated" => source.confirmed_terminations += 1,
+                                    "ended_unconfirmed" => source.ended_unconfirmed += 1,
+                                    "not_due" => source.not_due += 1,
+                                    "unactivated" => source.unactivated += 1,
+                                    _ => source.complete = false,
+                                }
+                            }
+                        }
+                    }
+                }
+                report.complete &= source.complete;
+                if source.complete {
+                    report.confirmed_renewals += source.confirmed_renewals;
+                    report.confirmed_terminations += source.confirmed_terminations;
+                    report.ended_unconfirmed += source.ended_unconfirmed;
+                    report.not_due += source.not_due;
+                    report.unactivated += source.unactivated;
+                }
+                report.sources.push(source);
+            }
+
+            if !snapshots.is_empty() {
+                return Err(ConnectError::internal("RETENTION_SOURCE_SCOPE_INVALID"));
+            }
+            if next.is_empty() {
+                report.account_scope_complete = true;
+                break;
+            }
+            cursor = next;
+        }
+        report.complete &= report.account_scope_complete;
+        let denominator = report.confirmed_renewals + report.confirmed_terminations;
+        if report.complete && denominator > 0 {
+            report.known_outcome_retention_percent =
+                Some((report.confirmed_renewals * 100 / denominator) as u32);
+        }
+        RpcResponse::ok(report)
+    }
+
+    #[worker::send]
     async fn get_renewal_readiness(
         &self,
         _ctx: RequestContext,

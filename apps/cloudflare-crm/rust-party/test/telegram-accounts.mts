@@ -522,6 +522,9 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   const revokedDraftRead = await fixtureRpcError(dispatch, emailRpc.getEmailDraft, emailReaderJwt, { accountId: emailId, draftId });
   assert.equal(revokedDraftRead.status, 403);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,emailReaderJwt,{accountId:emailId,observationId:childObservation})).status,403);
+  const remainingAttachmentRead=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{accountId:emailId,observationId:childObservation});
+  assert.deepEqual(remainingAttachmentRead.body.attachments,pendingObservation.body.attachments);
+  console.log(JSON.stringify({event:"crm.native.email-attachment-link-authority",result:"PASS",revoked_reader_denied:true,owner_still_authorized:true,exact_source:true,physical_file:false}));
   assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailObservations,emailReaderJwt,searchObservation)).status,403);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailThreads,emailReaderJwt,{accountId:emailId})).status,403);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailObservations,emailReaderJwt,contentSearch)).status,403);
@@ -1063,6 +1066,12 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(media.entry.value.attachment?.sizeBytes, 12345n);
   assert.equal(media.entry.value.attachment?.availability, AttachmentAvailability.METADATA_ONLY);
   assert.ok(media.entry.value.attachment?.attachmentId.startsWith("telegram-attachment-"));
+  // A copied exact link must re-enter the conversation read policy.
+  const attachmentLink={conversationId,exactEntryKey:"message:"+inboundId};
+  const linkedMedia=await fixtureRpc(dispatch,inbox.listMessages,viewer,attachmentLink);
+  assert.equal(linkedMedia.body.entries.length,1);
+  assert.deepEqual(linkedMedia.body.entries[0]?.entry,media.entry);
+  assert.equal((await fixtureRpcError(dispatch,inbox.listMessages,tenantB,attachmentLink)).status,403);
   const deniedMedia = await fixtureRpcError(dispatch, inbox.listMessages, tenantB, {conversationId});
   assert.equal(deniedMedia.status, 403);
   assert.equal(media.entry.value.bodyText, "Synthetic Telegram inbound");
@@ -1460,6 +1469,9 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(removedMedia.entry.value.status,TelegramMessageStatus.TOMBSTONED);
   assert.equal(removedMedia.entry.value.mediaKind,TelegramMediaKind.UNSPECIFIED);
   assert.equal(removedMedia.entry.value.attachment,undefined);
+  const linkedTombstone=(await fixtureRpc(dispatch,inbox.listMessages,viewer,attachmentLink)).body.entries[0]?.entry;
+  assert.equal(linkedTombstone?.case,"message");
+  assert.equal(linkedTombstone?.case==="message"?linkedTombstone.value.attachment:undefined,undefined);
   assert.equal(removedMedia.entry.value.bodyText,"");
   assert.deepEqual(await collectContent(viewer,"Synthetic Telegram inbound"),[],
     "deleted message text is no longer searchable");
@@ -1473,6 +1485,8 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal((await fixtureRpcError(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId })).status, 403);
   assert.equal((await fixtureRpcError(dispatch, inbox.listMessages, viewer, { conversationId })).status, 403);
   assert.equal((await fixtureRpcError(dispatch, inbox.listMessages, viewer, { conversationId,contentQuery })).status,403);
+  assert.equal((await fixtureRpcError(dispatch,inbox.listMessages,viewer,attachmentLink)).status,403);
+  console.log(JSON.stringify({event:"crm.native.telegram-attachment-link-authority",result:"PASS",exact_source:true,tenant_denial:true,tombstone_no_metadata:true,revoked_reader_denied:true,physical_file:false}));
   assert.equal((await fixtureRpcError(dispatch, inbox.markConversationRead, viewer, markInput)).status, 403);
   assert.equal((await fixtureRpcError(dispatch, inbox.getConversationMutationReceipt, viewer, {
     conversationId, receiptIdempotencyKey: markKey,

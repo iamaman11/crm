@@ -3891,6 +3891,8 @@ pub(super) async fn finish_privacy_case(
     let mut quality_inputs_state = Vec::new();
     let mut quality_findings_state = Vec::new();
     let mut import_rows_state = Vec::new();
+    let mut export_rows_state = Vec::new();
+    let mut source_rows_state = Vec::new();
     let mut enrichment_suggestions_state = Vec::new();
     let mut accounts_state = Vec::new();
     let mut relationships_state = Vec::new();
@@ -4004,6 +4006,29 @@ pub(super) async fn finish_privacy_case(
                     ErrorCode::FailedPrecondition,
                 )));
             }
+            let mut disposed_sequences = std::collections::BTreeSet::new();
+            if !other_open_subject_case(db, tenant, input.case_id, target).await? {
+                (export_rows_state, disposed_sequences) =
+                    super::customer_data_operations_jobs::prepare_privacy_export_row_dispositions(
+                        db,
+                        tenant,
+                        target,
+                        retention,
+                        now_nanos(),
+                    )
+                    .await?;
+                let (sources, sequences) =
+                    super::customer_data_operations_jobs::prepare_privacy_source_dispositions(
+                        db,
+                        tenant,
+                        target,
+                        retention,
+                        now_nanos(),
+                    )
+                    .await?;
+                source_rows_state = sources;
+                disposed_sequences.extend(sequences);
+            }
             for item in retention.items() {
                 if item.legal_hold().is_some()
                     && matches!(
@@ -4024,12 +4049,13 @@ pub(super) async fn finish_privacy_case(
                         .evidence
                         .as_ref()
                         .is_some_and(|evidence| evidence.attempt.item_sequence() == item.sequence())
-                }) || exports.iter().any(|target| {
-                    target
-                        .evidence
-                        .as_ref()
-                        .is_some_and(|evidence| evidence.attempt.item_sequence() == item.sequence())
-                }) {
+                }) || disposed_sequences.contains(&item.sequence())
+                    || exports.iter().any(|target| {
+                        target.evidence.as_ref().is_some_and(|evidence| {
+                            evidence.attempt.item_sequence() == item.sequence()
+                        })
+                    })
+                {
                     // Retention and validated owner receipts are distinct
                     // settled dispositions, never invented deletion effects.
                 } else if item.owner_module_id().as_str() == crm_customer_enrichment::MODULE_ID
@@ -4368,6 +4394,8 @@ pub(super) async fn finish_privacy_case(
     let quality_findings_state =
         serde_json::to_string(&quality_findings_state).map_err(|_| invalid())?;
     let import_rows_state = serde_json::to_string(&import_rows_state).map_err(|_| invalid())?;
+    let export_rows_state = serde_json::to_string(&export_rows_state).map_err(|_| invalid())?;
+    let source_rows_state = serde_json::to_string(&source_rows_state).map_err(|_| invalid())?;
     let enrichment_suggestions_state =
         serde_json::to_string(&enrichment_suggestions_state).map_err(|_| invalid())?;
     let accounts_state = serde_json::to_string(&accounts_state).map_err(|_| invalid())?;
@@ -4381,8 +4409,8 @@ pub(super) async fn finish_privacy_case(
     let write = bind(
         db,
         "INSERT INTO crm_privacy_case_completions(tenant,case_id,source_version,prior_state,
-         final_state,report_state,quality_inputs_state,quality_findings_state,import_rows_state,enrichment_suggestions_state,accounts_state,relationships_state,party_state,proof_state,idem_key,idem_digest,request_id,actor)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+         final_state,report_state,quality_inputs_state,quality_findings_state,import_rows_state,enrichment_suggestions_state,accounts_state,relationships_state,party_state,proof_state,idem_key,idem_digest,request_id,actor,export_rows_state,source_rows_state)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(input.case_id),
@@ -4402,10 +4430,15 @@ pub(super) async fn finish_privacy_case(
             JsValue::from_str(&hash),
             JsValue::from_str(input.trace),
             JsValue::from_str(&actor.identity),
+            JsValue::from_str(&export_rows_state),
+            JsValue::from_str(&source_rows_state),
         ],
     )?
     .run()
     .await;
+    if let Err(error) = &write {
+        super::diagnostics::privacy_completion_write_failure(input.trace, error);
+    }
     let lookup = || finish_replay(db, tenant, &input, &hash);
     match super::d1_write::confirm(
         write,

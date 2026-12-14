@@ -66,11 +66,16 @@ pub(super) async fn candidates_typed(
     tenant: &str,
     after: (&str, &str),
     size: usize,
+    kind: ContactPointKind,
 ) -> Result<std::result::Result<Vec<Candidate>, CandidateError>> {
     let now = now_nanos();
     let now_text = now.to_string();
-    let rows = bind(
-        db,
+    let kind_literal = match kind {
+        ContactPointKind::Email => "email",
+        ContactPointKind::Phone => "phone",
+        _ => return Ok(Err(CandidateError::SourceChanged)),
+    };
+    let query = format!(
         "WITH witnesses AS (
           SELECT a.state AS first_state,b.state AS second_state,
             a.party_id AS first_party,b.party_id AS second_party,
@@ -82,8 +87,8 @@ pub(super) async fn candidates_typed(
             ON b.tenant=a.tenant AND a.party_id<b.party_id
             AND json_extract(a.state,'$.normalized_value')=json_extract(b.state,'$.normalized_value')
           WHERE a.tenant=? AND (a.party_id,b.party_id)>(?,?)
-            AND json_extract(a.state,'$.kind')='email' AND json_extract(a.state,'$.status')='active'
-            AND json_extract(b.state,'$.kind')='email' AND json_extract(b.state,'$.status')='active'
+            AND json_extract(a.state,'$.kind')='{kind_literal}' AND json_extract(a.state,'$.status')='active'
+            AND json_extract(b.state,'$.kind')='{kind_literal}' AND json_extract(b.state,'$.status')='active'
             AND (json_extract(a.state,'$.valid_from_unix_nanos') IS NULL OR
                  json_extract(a.state,'$.valid_from_unix_nanos')<=CAST(? AS INTEGER))
             AND (json_extract(a.state,'$.valid_until_unix_nanos') IS NULL OR
@@ -100,7 +105,11 @@ pub(super) async fn candidates_typed(
           q.state AS second_party_state FROM page
           LEFT JOIN crm_party_records p ON p.tenant=? AND p.id=page.first_party
           LEFT JOIN crm_party_records q ON q.tenant=p.tenant AND q.id=page.second_party
-          ORDER BY page.first_party,page.second_party",
+          ORDER BY page.first_party,page.second_party"
+    );
+    let rows = bind(
+        db,
+        &query,
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(after.0),
@@ -118,6 +127,44 @@ pub(super) async fn candidates_typed(
     .results::<CandidateRow>()?;
     let mut found = Vec::with_capacity(rows.len());
     for row in rows {
+        // Phone observations use the original normalized ContactPoint values.
+        // Never reinterpret a phone as an email or infer identity from it.
+        if kind == ContactPointKind::Phone {
+            let a = contact_points::decode(&row.first_state)?;
+            let b = contact_points::decode(&row.second_state)?;
+            let (Some(first_state), Some(second_state)) =
+                (row.first_party_state, row.second_party_state)
+            else {
+                return Ok(Err(CandidateError::SourceChanged));
+            };
+            let first = decode_party_state(first_state.as_bytes())
+                .map_err(|e| worker::Error::RustError(e.code))?;
+            let second = decode_party_state(second_state.as_bytes())
+                .map_err(|e| worker::Error::RustError(e.code))?;
+            if a.kind() != kind
+                || b.kind() != kind
+                || a.status() != ContactPointStatus::Active
+                || b.status() != ContactPointStatus::Active
+                || !a.is_valid_at(now)
+                || !b.is_valid_at(now)
+                || a.normalized_value() != b.normalized_value()
+                || a.party_ref().as_str() != first.party_id().as_str()
+                || b.party_ref().as_str() != second.party_id().as_str()
+                || first.party_id().as_str() >= second.party_id().as_str()
+            {
+                return Ok(Err(CandidateError::SourceChanged));
+            }
+            found.push(Candidate {
+                first,
+                second,
+                first_contact_point_id: a.contact_point_id().as_str().to_owned(),
+                second_contact_point_id: b.contact_point_id().as_str().to_owned(),
+                both_verified: a.verification().is_verified() && b.verification().is_verified(),
+                first_contact_version: a.version(),
+                second_contact_version: b.version(),
+            });
+            continue;
+        }
         let Some(first_contact) = observed_contact(&row.first_state, now)? else {
             return Ok(Err(CandidateError::SourceChanged));
         };
@@ -177,6 +224,31 @@ const REFERENCE_COUNTS: &[(&str, &str, bool)] = &[
         "account",
         "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_account_records WHERE tenant=? AND (primary_party=? OR EXISTS (SELECT 1 FROM json_each(state,'$.party_associations') j WHERE json_extract(j.value,'$.party_id')=?))",
         true,
+    ),
+    (
+        "account_case",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_identity_account_link_scope WHERE tenant=? AND party_id=? AND resource_kind='account_case'",
+        false,
+    ),
+    (
+        "account_contract",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_identity_account_link_scope WHERE tenant=? AND party_id=? AND resource_kind='account_contract'",
+        false,
+    ),
+    (
+        "account_deal",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_identity_account_link_scope WHERE tenant=? AND party_id=? AND resource_kind='account_deal'",
+        false,
+    ),
+    (
+        "account_document",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_identity_account_link_scope WHERE tenant=? AND party_id=? AND resource_kind='account_document'",
+        false,
+    ),
+    (
+        "account_order",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_identity_account_link_scope WHERE tenant=? AND party_id=? AND resource_kind='account_order'",
+        false,
     ),
     (
         "contact_point",
@@ -345,8 +417,8 @@ pub(super) async fn reference_snapshot(
     let args = [JsValue::from_str(tenant), JsValue::from_str(operation_id)];
     let Some(header) = bind(
         db,
-        "SELECT scope_version FROM crm_identity_merge_reference_snapshots
-         WHERE tenant=? AND operation_id=?",
+        "SELECT scope_version+account_scope_version AS scope_version
+         FROM crm_identity_merge_reference_snapshots WHERE tenant=? AND operation_id=?",
         &args,
     )?
     .first::<StoredReferenceSnapshot>(None)
@@ -990,12 +1062,140 @@ pub(super) async fn create_merge_typed(
     committed_merge(receipt, &hash, &operation_id, 1, request_id)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum UnmergeLinkKind {
+    AccountCase,
+    AccountContract,
+    AccountDeal,
+    AccountDocument,
+    AccountOrder,
+    SupportCase,
+}
+
+impl UnmergeLinkKind {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::AccountCase => "account_case",
+            Self::AccountContract => "account_contract",
+            Self::AccountDeal => "account_deal",
+            Self::AccountDocument => "account_document",
+            Self::AccountOrder => "account_order",
+            Self::SupportCase => "support_case",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub(super) struct UnmergeLinkReference {
+    pub(super) resource_kind: UnmergeLinkKind,
+    pub(super) resource_id: String,
+    pub(super) party_id: String,
+    pub(super) account_id: String,
+    pub(super) resource_version: i64,
+    pub(super) account_version: i64,
+}
+
+impl UnmergeLinkReference {
+    fn key(&self) -> (&str, &str, &str) {
+        (
+            self.resource_kind.as_str(),
+            self.resource_id.as_str(),
+            self.party_id.as_str(),
+        )
+    }
+}
+
+pub(super) struct UnmergeLinkReview {
+    pub(super) links: Vec<UnmergeLinkReference>,
+    pub(super) next: String,
+    pub(super) complete: bool,
+    pub(super) committed: bool,
+}
+
+pub(super) async fn unmerge_link_review(
+    db: &D1Database,
+    tenant: &str,
+    operation: &MergeOperation,
+    after: (&str, &str, &str),
+    size: usize,
+) -> Result<UnmergeLinkReview> {
+    let args = [
+        JsValue::from_str(tenant),
+        JsValue::from_str(operation.operation_id().as_str()),
+    ];
+    let active = operation.status() == MergeOperationStatus::Active;
+    let mut links = if active {
+        bind(
+            db,
+            "SELECT resource_kind,resource_id,party_id,account_id,resource_version,account_version
+             FROM crm_identity_unmerge_link_review WHERE tenant=? AND operation_id=?
+             AND (resource_kind,resource_id,party_id)>(?,?,?)
+             ORDER BY resource_kind,resource_id,party_id LIMIT ?",
+            &[
+                args[0].clone(),
+                args[1].clone(),
+                JsValue::from_str(after.0),
+                JsValue::from_str(after.1),
+                JsValue::from_str(after.2),
+                JsValue::from_f64((size + 1) as f64),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<UnmergeLinkReference>()?
+    } else {
+        #[derive(Deserialize)]
+        struct Saved {
+            unmerge_link_review: Option<String>,
+        }
+        let saved = bind(
+            db,
+            "SELECT unmerge_link_review FROM crm_identity_merge_records WHERE tenant=? AND id=?",
+            &args,
+        )?
+        .first::<Saved>(None)
+        .await?
+        .ok_or_else(|| worker::Error::RustError("IDENTITY_MERGE_NOT_FOUND".into()))?;
+        let Some(state) = saved.unmerge_link_review else {
+            return Ok(UnmergeLinkReview {
+                links: Vec::new(),
+                next: String::new(),
+                complete: false,
+                committed: false,
+            });
+        };
+        let saved: Vec<UnmergeLinkReference> = serde_json::from_str(&state)
+            .map_err(|_| worker::Error::RustError("IDENTITY_UNMERGE_LINK_REVIEW_INVALID".into()))?;
+        saved
+            .into_iter()
+            .filter(|link| link.key() > after)
+            .take(size + 1)
+            .collect()
+    };
+    let complete = links.len() <= size;
+    links.truncate(size);
+    let next = if complete {
+        String::new()
+    } else {
+        serde_json::to_string(&links.last().expect("nonempty page").key())
+            .map_err(|_| worker::Error::RustError("IDENTITY_UNMERGE_LINK_CURSOR_INVALID".into()))?
+    };
+    Ok(UnmergeLinkReview {
+        links,
+        next,
+        complete,
+        committed: !active,
+    })
+}
+
 pub(super) struct UnmergeInput<'a> {
     pub(super) operation_id: &'a str,
     pub(super) expected_version: i64,
     pub(super) source_version: i64,
     pub(super) survivor_version: i64,
     pub(super) reason: String,
+    pub(super) reviewed_links: Vec<UnmergeLinkReference>,
 }
 pub(super) async fn unmerge_typed(
     db: &D1Database,
@@ -1010,6 +1210,7 @@ pub(super) async fn unmerge_typed(
         source_version,
         survivor_version,
         reason,
+        mut reviewed_links,
     } = input;
     let tenant = &actor.tenant;
     if !(8..=120).contains(&key.len()) {
@@ -1018,14 +1219,35 @@ pub(super) async fn unmerge_typed(
             ErrorCode::InvalidArgument,
         )));
     }
-    let hash = merge_digest(&json!([
-        "unmerge",
-        operation_id,
-        expected_version,
-        source_version,
-        survivor_version,
-        reason
-    ]));
+    reviewed_links.sort_by(|a, b| a.key().cmp(&b.key()));
+    let review_state = serde_json::to_string(&reviewed_links)
+        .map_err(|_| worker::Error::RustError("IDENTITY_UNMERGE_LINK_REVIEW_INVALID".into()))?;
+    if review_state.len() > 524_288 {
+        return Ok(Err(MergeFault::domain(
+            "IDENTITY_UNMERGE_LINK_REVIEW_SIZE_LIMIT",
+            ErrorCode::InvalidArgument,
+        )));
+    }
+    let hash = if reviewed_links.is_empty() {
+        merge_digest(&json!([
+            "unmerge",
+            operation_id,
+            expected_version,
+            source_version,
+            survivor_version,
+            reason
+        ]))
+    } else {
+        merge_digest(&json!([
+            "unmerge-link-review-v1",
+            operation_id,
+            expected_version,
+            source_version,
+            survivor_version,
+            reason,
+            reviewed_links
+        ]))
+    };
     let existing = stored_merge(db, tenant, operation_id).await;
     if let Some(old) = merge_receipt(db, tenant, key).await? {
         return committed_merge(old, &hash, operation_id, 2, request_id);
@@ -1056,6 +1278,34 @@ pub(super) async fn unmerge_typed(
             "IDENTITY_MERGE_STALE_PARTY",
             ErrorCode::Aborted,
         )));
+    }
+    // Compare the full set before the atomic D1 guard repeats it at UPDATE.
+    // Keyset reads have a bounded response, not a bounded business inventory.
+    let mut after = (String::new(), String::new(), String::new());
+    let mut matched = 0;
+    loop {
+        let page = unmerge_link_review(db, tenant, &operation, (&after.0, &after.1, &after.2), 100)
+            .await?;
+        let end = matched + page.links.len();
+        if reviewed_links.get(matched..end) != Some(page.links.as_slice())
+            || (page.complete && end != reviewed_links.len())
+        {
+            return Ok(Err(MergeFault::domain(
+                "IDENTITY_UNMERGE_LINK_REVIEW_REQUIRED",
+                ErrorCode::Aborted,
+            )));
+        }
+        matched = end;
+        if page.complete {
+            break;
+        }
+        let Some(last) = page.links.last() else {
+            return Err(worker::Error::RustError(
+                "IDENTITY_UNMERGE_LINK_CURSOR_INVALID".into(),
+            ));
+        };
+        let (kind, resource, party) = last.key();
+        after = (kind.to_owned(), resource.to_owned(), party.to_owned());
     }
     let graph = canonical_paths(
         db,
@@ -1095,12 +1345,13 @@ pub(super) async fn unmerge_typed(
     let _acknowledgement = bind(
         db,
         "UPDATE crm_identity_merge_records SET state=?,version=2,status='unmerged',
-           idem_key=?,idem_digest=?,request_id=?,actor=?
+           unmerge_link_review=?,idem_key=?,idem_digest=?,request_id=?,actor=?
          WHERE tenant=? AND id=? AND version=? AND status='active'
            AND EXISTS(SELECT 1 FROM crm_party_records WHERE tenant=? AND id=? AND version=?)
            AND EXISTS(SELECT 1 FROM crm_party_records WHERE tenant=? AND id=? AND version=?)",
         &[
             JsValue::from_str(&state),
+            JsValue::from_str(&review_state),
             JsValue::from_str(key),
             JsValue::from_str(&hash),
             JsValue::from_str(request_id),
@@ -1273,8 +1524,11 @@ impl CandidateCaseRow {
             && right.version() == self.right_contact_version
             && left.party_ref().as_str() == self.left_party
             && right.party_ref().as_str() == self.right_party
-            && left.kind() == ContactPointKind::Email
-            && right.kind() == ContactPointKind::Email
+            && matches!(
+                left.kind(),
+                ContactPointKind::Email | ContactPointKind::Phone
+            )
+            && left.kind() == right.kind()
             && left.status() == ContactPointStatus::Active
             && right.status() == ContactPointStatus::Active
             && left.is_valid_at(now)
@@ -1535,8 +1789,8 @@ pub(super) async fn review_candidate(
             || b.party_ref().as_str() != right_party
             || a.version() != left_contact_version
             || b.version() != right_contact_version
-            || a.kind() != ContactPointKind::Email
-            || b.kind() != ContactPointKind::Email
+            || !matches!(a.kind(), ContactPointKind::Email | ContactPointKind::Phone)
+            || a.kind() != b.kind()
             || a.status() != ContactPointStatus::Active
             || b.status() != ContactPointStatus::Active
             || !a.is_valid_at(now)
@@ -1560,10 +1814,11 @@ pub(super) async fn review_candidate(
         ]));
         let built = (|| {
             let signal = d::MatchSignal::try_new(
-                d::SignalKindCode::try_new(if verified {
-                    "shared_verified_email_observation"
-                } else {
-                    "shared_recorded_email_observation"
+                d::SignalKindCode::try_new(match (a.kind(), verified) {
+                    (ContactPointKind::Phone, true) => "shared_verified_phone_observation",
+                    (ContactPointKind::Phone, false) => "shared_recorded_phone_observation",
+                    (_, true) => "shared_verified_email_observation",
+                    (_, false) => "shared_recorded_email_observation",
                 })?,
                 d::SignalSourceCode::try_new("contact_points")?,
                 d::EvidenceReference::try_new(evidence_ref)?,

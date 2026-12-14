@@ -1,0 +1,381 @@
+syntax = "proto3";
+
+package crm.sales.v2;
+
+import "crm/core/v2/operation.proto";
+
+enum CampaignStatus {
+  CAMPAIGN_STATUS_UNSPECIFIED = 0;
+  CAMPAIGN_STATUS_DRAFT = 1;
+  CAMPAIGN_STATUS_ACTIVE = 2;
+  CAMPAIGN_STATUS_PAUSED = 3;
+  CAMPAIGN_STATUS_COMPLETED = 4;
+}
+
+enum CampaignCohort {
+  CAMPAIGN_COHORT_UNSPECIFIED = 0;
+  CAMPAIGN_COHORT_CONTROL = 1;
+  CAMPAIGN_COHORT_TREATMENT = 2;
+  CAMPAIGN_COHORT_SUPPRESSED = 3;
+}
+
+message CampaignEditionRef {
+  string id = 1;
+  int64 version = 2;
+}
+
+enum CampaignAdDesiredStatus {
+  CAMPAIGN_AD_DESIRED_STATUS_UNSPECIFIED = 0;
+  CAMPAIGN_AD_DESIRED_STATUS_DRAFT = 1;
+  CAMPAIGN_AD_DESIRED_STATUS_ACTIVE = 2;
+  CAMPAIGN_AD_DESIRED_STATUS_PAUSED = 3;
+}
+message CampaignAdCreative {
+  string creative_id = 1;
+  int64 version = 2;
+  string title = 3;
+  string body = 4;
+}
+// Meta / Instagram only in this wave: internal intended configuration,
+// never a connected cabinet, effective status, or external operation.
+message CampaignAdPlan {
+  string account_ref = 1;
+  int64 starts_at_unix_nanos = 2;
+  int64 ends_at_unix_nanos = 3;
+  // Same currency as CampaignDefinition.own_budget.
+  int64 daily_limit_minor_units = 4;
+  CampaignAdDesiredStatus desired_status = 5;
+  repeated CampaignAdCreative creatives = 6;
+}
+message CampaignDefinition {
+  string campaign_id = 1;
+  string name = 2;
+  string goal = 3;
+  optional string parent_id = 4;
+  CampaignEditionRef segment = 5;
+  CampaignEditionRef journey = 6;
+  CampaignStatus status = 7;
+  crm.core.v2.ExactMoney own_budget = 8;
+  uint32 control_basis_points = 9;
+  string treatment_name = 10;
+  repeated string suppressed_party_ids = 11;
+  CampaignAdPlan ad_plan = 12;
+  // Optional baseline journey for an A/B cadence experiment. Without it,
+  // control remains a holdout with no activation. Both arms are pinned.
+  CampaignEditionRef control_journey = 13;
+}
+
+message CampaignMember {
+  string account_id = 1;
+  int64 account_version = 2;
+  string party_id = 3;
+  CampaignCohort cohort = 4;
+  CampaignEditionRef creative = 5;
+}
+
+message MarketingCampaignVersion {
+  CampaignDefinition definition = 1;
+  int64 version = 2;
+  repeated CampaignMember members = 3;
+}
+
+message PublishMarketingCampaignRequest {
+  CampaignDefinition definition = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message PublishMarketingCampaignResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+
+message GetMarketingCampaignRequest {
+  string campaign_id = 1;
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetMarketingCampaignResponse {
+  MarketingCampaignVersion campaign = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message ListMarketingCampaignsRequest {
+  optional string campaign_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListMarketingCampaignsResponse {
+  repeated MarketingCampaignVersion campaigns = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+// Human-recorded cost evidence with an original source record ID. No
+// provider credential, payment, remote launch or fabricated delivery fact.
+message CampaignCostFact {
+  string campaign_id = 1;
+  int64 campaign_version = 2;
+  string source_system = 3;
+  string source_record_id = 4;
+  crm.core.v2.ExactMoney amount = 5;
+  int64 observed_at_unix_nanos = 6;
+  string recorded_by = 7;
+  string request_id = 8;
+  int64 revision = 9;
+  string correction_reason = 10;
+}
+message RecordCampaignCostRequest {
+  string campaign_id = 1;
+  string source_system = 2;
+  string source_record_id = 3;
+  crm.core.v2.ExactMoney amount = 4;
+  int64 observed_at_unix_nanos = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+  // Required with expected_version; retains original campaign/currency/time.
+  string correction_reason = 7;
+}
+message RecordCampaignCostResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message GetCampaignCostRequest {
+  string source_system = 1;
+  string source_record_id = 2;
+  optional string receipt_idempotency_key = 3;
+  optional int64 revision = 4;
+}
+message GetCampaignCostResponse {
+  CampaignCostFact fact = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListCampaignCostsRequest {
+  string campaign_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListCampaignCostsResponse {
+  repeated CampaignCostFact facts = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message CampaignCurrencyTotal {
+  string currency_code = 1;
+  int64 planned_minor_units = 2;
+  // Absent if no observation. A partial sum is not total real-world spend.
+  optional int64 observed_minor_units = 3;
+  uint32 campaigns_with_budget = 4;
+  uint32 campaigns_with_observation = 5;
+}
+message GetCampaignHierarchyTotalsRequest {
+  string campaign_id = 1;
+}
+message GetCampaignHierarchyTotalsResponse {
+  repeated CampaignCurrencyTotal totals = 1;
+  uint32 campaign_count = 2;
+}
+
+enum CampaignEventKind {
+  CAMPAIGN_EVENT_KIND_UNSPECIFIED = 0;
+  CAMPAIGN_EVENT_KIND_REGISTERED = 1;
+  CAMPAIGN_EVENT_KIND_ATTENDED = 2;
+}
+
+message CampaignEventFact {
+  string campaign_id = 1;
+  int64 campaign_version = 2;
+  string event_id = 3;
+  string party_id = 4;
+  string account_id = 5;
+  CampaignEventKind kind = 6;
+  string source_system = 7;
+  string source_record_id = 8;
+  int64 occurred_at_unix_nanos = 9;
+  string recorded_by = 10;
+  string request_id = 11;
+  // Original Party Relationship owner, not a second buying-group directory.
+  CampaignEditionRef buying_group_relationship = 12;
+}
+
+message RecordCampaignEventRequest {
+  string campaign_id = 1;
+  string event_id = 2;
+  string party_id = 3;
+  string account_id = 4;
+  CampaignEventKind kind = 5;
+  string source_system = 6;
+  string source_record_id = 7;
+  int64 occurred_at_unix_nanos = 8;
+  crm.core.v2.MutationPrecondition precondition = 9;
+  CampaignEditionRef buying_group_relationship = 10;
+}
+
+message RecordCampaignEventResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message GetCampaignEventRequest {
+  string source_system = 1;
+  string source_record_id = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetCampaignEventResponse {
+  CampaignEventFact fact = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+enum CampaignLineageKind {
+  CAMPAIGN_LINEAGE_KIND_UNSPECIFIED = 0;
+  CAMPAIGN_LINEAGE_KIND_REGISTERED = 1;
+  CAMPAIGN_LINEAGE_KIND_ATTENDED = 2;
+  CAMPAIGN_LINEAGE_KIND_ENROLLED = 3;
+  CAMPAIGN_LINEAGE_KIND_TASK_PREPARED = 4;
+  CAMPAIGN_LINEAGE_KIND_DEAL_WON = 5;
+}
+message CampaignLineageFact {
+  string fact_id = 1;
+  string campaign_id = 2;
+  int64 campaign_version = 3;
+  string party_id = 4;
+  string account_id = 5;
+  CampaignLineageKind kind = 6;
+  int64 occurred_at_unix_nanos = 7;
+  string source_system = 8;
+  string source_record_id = 9;
+  string original_request_id = 10;
+  optional string enrollment_id = 11;
+  optional string task_id = 12;
+  optional string deal_id = 13;
+  CampaignEditionRef buying_group_relationship = 14;
+}
+message ListCampaignLineageRequest {
+  string campaign_id = 1;
+  optional string party_id = 2;
+  crm.core.v2.PageRequest page = 3;
+}
+message ListCampaignLineageResponse {
+  repeated CampaignLineageFact facts = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+// Counts distinct accounts in one immutable edition. These are recorded
+// facts, not delivery, reach, external clicks, or causal lift estimates.
+message CampaignCohortSummary {
+  CampaignCohort cohort = 1;
+  uint32 accounts = 2;
+  uint32 registered_accounts = 3;
+  uint32 attended_accounts = 4;
+  uint32 enrolled_accounts = 5;
+  uint32 task_prepared_accounts = 6;
+  uint32 linked_won_accounts = 7;
+}
+message GetCampaignCohortSummaryRequest {
+  string campaign_id = 1;
+  int64 campaign_version = 2;
+}
+message GetCampaignCohortSummaryResponse {
+  repeated CampaignCohortSummary cohorts = 1;
+  int64 campaign_version = 2;
+}
+// First/last recorded registration or attendance before the exact linked
+// won fact. Prepared tasks are not actual touches. No causal credit.
+message GetCampaignDealAttributionRequest {
+  string campaign_id = 1;
+  string won_fact_id = 2;
+}
+message GetCampaignDealAttributionResponse {
+  CampaignLineageFact won = 1;
+  CampaignLineageFact first_observed_touch = 2;
+  CampaignLineageFact last_observed_touch = 3;
+  uint32 observed_touch_count = 4;
+}
+enum CampaignAdEffectiveStatus {
+  CAMPAIGN_AD_EFFECTIVE_STATUS_UNSPECIFIED = 0;
+  CAMPAIGN_AD_EFFECTIVE_STATUS_UNKNOWN = 1;
+  CAMPAIGN_AD_EFFECTIVE_STATUS_DRAFT = 2;
+  CAMPAIGN_AD_EFFECTIVE_STATUS_ACTIVE = 3;
+  CAMPAIGN_AD_EFFECTIVE_STATUS_PAUSED = 4;
+  CAMPAIGN_AD_EFFECTIVE_STATUS_REJECTED = 5;
+}
+// Operator-recorded observation, not an authenticated provider response.
+message CampaignAdObservation {
+  string campaign_id = 1;
+  int64 campaign_version = 2;
+  string account_ref = 3;
+  string provider_campaign_ref = 4;
+  string source_system = 5;
+  string source_record_id = 6;
+  int64 observed_at_unix_nanos = 7;
+  CampaignAdEffectiveStatus effective_status = 8;
+  optional int64 daily_limit_minor_units = 9;
+  optional int64 total_limit_minor_units = 10;
+  string currency_code = 11;
+  string recorded_by = 12;
+  string request_id = 13;
+  optional bool status_matches = 14;
+  optional bool daily_limit_matches = 15;
+  optional bool total_limit_matches = 16;
+}
+message RecordCampaignAdObservationRequest {
+  string campaign_id = 1;
+  int64 campaign_version = 2;
+  string account_ref = 3;
+  string provider_campaign_ref = 4;
+  string source_system = 5;
+  string source_record_id = 6;
+  int64 observed_at_unix_nanos = 7;
+  CampaignAdEffectiveStatus effective_status = 8;
+  optional int64 daily_limit_minor_units = 9;
+  optional int64 total_limit_minor_units = 10;
+  string currency_code = 11;
+  crm.core.v2.MutationPrecondition precondition = 12;
+}
+message RecordCampaignAdObservationResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message ListCampaignAdObservationsRequest {
+  string campaign_id = 1;
+  int64 campaign_version = 2;
+  crm.core.v2.PageRequest page = 3;
+  optional string receipt_idempotency_key = 4;
+}
+message ListCampaignAdObservationsResponse {
+  repeated CampaignAdObservation observations = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 3;
+}
+service MarketingCampaignService {
+  rpc RecordCampaignAdObservation(RecordCampaignAdObservationRequest) returns (RecordCampaignAdObservationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCampaignAdObservations(ListCampaignAdObservationsRequest) returns (ListCampaignAdObservationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetCampaignCohortSummary(GetCampaignCohortSummaryRequest) returns (GetCampaignCohortSummaryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetCampaignDealAttribution(GetCampaignDealAttributionRequest) returns (GetCampaignDealAttributionResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc RecordCampaignEvent(RecordCampaignEventRequest) returns (RecordCampaignEventResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetCampaignEvent(GetCampaignEventRequest) returns (GetCampaignEventResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListCampaignLineage(ListCampaignLineageRequest) returns (ListCampaignLineageResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc RecordCampaignCost(RecordCampaignCostRequest) returns (RecordCampaignCostResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetCampaignCost(GetCampaignCostRequest) returns (GetCampaignCostResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListCampaignCosts(ListCampaignCostsRequest) returns (ListCampaignCostsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetCampaignHierarchyTotals(GetCampaignHierarchyTotalsRequest) returns (GetCampaignHierarchyTotalsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc PublishMarketingCampaign(PublishMarketingCampaignRequest) returns (PublishMarketingCampaignResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetMarketingCampaign(GetMarketingCampaignRequest) returns (GetMarketingCampaignResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListMarketingCampaigns(ListMarketingCampaignsRequest) returns (ListMarketingCampaignsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {fromBinary} from "@bufbuild/protobuf";
 import {expect} from "playwright/test";
 import type {Locator,Page,Response} from "playwright";
 import {fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -253,6 +254,18 @@ export async function verifyServiceRouting({
   });
   assert.ok(profiles.some(profile=>profile.memberEmail===viewerIdentity)===false);
   assert.ok(profiles.some(profile=>profile.memberEmail===second));
+  const inactiveRead=profiles.find(profile=>profile.memberEmail===inactive);
+  assert.equal(inactiveRead?.version,2n);
+  assert.equal(inactiveRead?.active,false);
+  const activeProfiles=await collectPages<import("../../../../packages/client/gen/crm/support/v2/routing_pb.js").MemberRoutingProfile>(async pageToken=>{
+    const body=(await fixtureRpc(dispatch,routing.listMemberRoutingProfiles,viewer,{
+      page:{pageSize:1,...(pageToken?{pageToken}:{})},includeInactive:false,
+    })).body;
+    const nextPageToken=body.pageInfo?.nextPageToken;
+    return {items:body.profiles,...(nextPageToken?{nextPageToken}:{})};
+  });
+  assert.ok(activeProfiles.every(profile=>profile.active));
+  assert.deepEqual(activeProfiles.map(profile=>profile.memberEmail),profiles.filter(profile=>profile.active).map(profile=>profile.memberEmail));
   assert.deepEqual((await fixtureRpc(dispatch,routing.listSupportSkills,tenantB,{page:{pageSize:20}})).body.skills,[]);
   assert.deepEqual((await fixtureRpc(dispatch,routing.listMemberRoutingProfiles,tenantB,{page:{pageSize:20}})).body.profiles,[]);
 
@@ -277,6 +290,11 @@ export async function verifyServiceRouting({
   });
   assert.equal(manual.status,200);
   assert.equal(manual.body.case?.assigneeIdentity,second);
+  const overloaded=(await fixtureRpc(dispatch,routing.getQueueWorkload,viewer,{queueId})).body.candidates.find(candidate=>candidate.memberEmail===second);
+  assert.ok(overloaded);
+  assert.equal(overloaded.capacity,1n);
+  assert.equal(overloaded.openCaseCount,2n);
+  assert.equal(overloaded.exclusionReason,RoutingExclusionReason.AT_CAPACITY);
 
   // A skill revision makes pinned profiles/policies stale until explicitly
   // refreshed. The read surface explains the stale policy and does not route.
@@ -390,12 +408,31 @@ export async function verifyServiceRouting({
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_support_receipts WHERE tenant=? AND resource_id=? AND resource_kind='case'",tenantId,targetCase))[0]?.n,2);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='support.routing.dispatch'",tenantId,targetCase))[0]?.n,1);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_support_routing_receipts WHERE tenant=? AND resource_kind='skill'",tenantId))[0]?.n,4);
+  const retiredSkill=(await fixtureRpc(dispatch,routing.saveSupportSkill,admin,{
+    skillId:returnsSkill,name:"Retired routing skill",description:"Inactive catalogue read regression",
+    active:false,precondition:pre(1n),
+  })).body.skill;
+  assert.equal(retiredSkill?.version,2n);
+  assert.equal(retiredSkill?.active,false);
+  const auditBeforeList=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantId);
+  const listSkills=async(includeInactive:boolean)=>collectPages<import("../../../../packages/client/gen/crm/support/v2/routing_pb.js").SupportSkill>(async pageToken=>{
+    const body=(await fixtureRpc(dispatch,routing.listSupportSkills,viewer,{
+      page:{pageSize:1,...(pageToken?{pageToken}:{})},includeInactive,
+    })).body;
+    const nextPageToken=body.pageInfo?.nextPageToken;
+    return {items:body.skills,...(nextPageToken?{nextPageToken}:{})};
+  });
+  const allSkills=await listSkills(true),activeSkills=await listSkills(false);
+  assert.equal(allSkills.find(skill=>skill.skillId===returnsSkill)?.version,2n);
+  assert.equal(allSkills.find(skill=>skill.skillId===returnsSkill)?.active,false);
+  assert.deepEqual(activeSkills.map(skill=>skill.skillId),allSkills.filter(skill=>skill.active).map(skill=>skill.skillId));
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantId),auditBeforeList);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.service-routing.native",result:"PASS",
     deterministic_selection:true,version_pinned_skills:true,profile_capacity:true,
     eligibility_explanations:true,tenant_isolation:true,capacity_race:true,
     atomic_rollback_retry:true,manual_assignment_unchanged:true,
-    immutable_decision_receipts_audit:true}));
+    immutable_decision_receipts_audit:true,inactive_profile_and_skill_paged_filters:true}));
 }
 
 type BrowserFixture={
@@ -414,11 +451,20 @@ type BrowserFixture={
 export async function verifyBrowserServiceRouting({
   page,sql,tenantA,caseId,queueId,adminIdentity,runId,reloadDocument,checkpoint,assertMutation,
 }:BrowserFixture){
-  const mutate=async(button:Locator,method:Parameters<typeof fixtureRpcPath>[0])=>{
+  const mutate=async(button:Locator,method:Parameters<typeof fixtureRpcPath>[0],profileVersion?:bigint)=>{
     const pending=page.waitForResponse(response=>
       new URL(response.url()).pathname===fixtureRpcPath(method)&&response.request().method()==="POST");
     await button.click();
-    await assertMutation(await pending,method.name);
+    const response=await pending;
+    if(profileVersion!==undefined){
+      const bytes=response.request().postDataBuffer();assert.ok(bytes);
+      const input=fromBinary(routing.setMemberRoutingProfile.input,bytes);
+      console.log(JSON.stringify({event:"crm.browser-routing-profile-cas",expected_version:profileVersion.toString(),
+        sent_version:input.precondition?.expectedVersion?.toString()??"missing",same_member:input.memberEmail===adminIdentity,status:response.status()}));
+      assert.equal(input.memberEmail,adminIdentity);
+      assert.equal(input.precondition?.expectedVersion,profileVersion);
+    }
+    await assertMutation(response,method.name);
     await page.getByRole("heading",{name:/^Сохранено/}).last().waitFor();
   };
   await expect(page.getByRole("heading",{name:"Навыки и маршрутизация",exact:true})).toBeVisible();
@@ -459,6 +505,67 @@ export async function verifyBrowserServiceRouting({
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='support.case.service_exception'",tenantA,caseId))[0]?.n,1);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?",tenantA,caseId))[0]?.n,12);
   checkpoint("service-routing-skills-profiles-policy-preview-dispatch-history-reload");
+
+  // A temporary routing-profile deactivation is a real owner action,
+  // not a simulated absence or an implicit change of Case ownership.
+  await profileForm.getByLabel("Сотрудник",{exact:true}).selectOption(adminIdentity);
+  await expect(profileForm.getByText("Версия профиля: 1",{exact:true})).toBeVisible();
+  await profileForm.getByLabel("Активность",{exact:true}).selectOption("false");
+  await mutate(profileForm.getByRole("button",{name:"Сохранить профиль",exact:true}),routing.setMemberRoutingProfile,1n);
+  checkpoint("W10C supervisor disabled routing profile version 2 committed");
+  const team=(await sql("SELECT team_id FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0]?.team_id;
+  assert.equal(typeof team,"string");
+  const sourceUrl=page.url();
+  const exceptionsUrl=new URL(sourceUrl);
+  exceptionsUrl.hash="workday?teamId="+encodeURIComponent(String(team))+"&view=exceptions";
+  const before=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA);
+  await page.goto(exceptionsUrl.toString());
+  const exceptions=page.getByRole("region",{name:"Обращения и SLA",exact:true});
+  const exception=exceptions.getByRole("listitem").filter({has:page.locator('a[href="#service?caseId='+encodeURIComponent(caseId)+'"]')});
+  await expect(exception.getByText(/Профиль маршрутизации ответственного отключён/)).toBeVisible();
+  await reloadDocument();
+  await expect(exception.getByText(/Профиль маршрутизации ответственного отключён/)).toBeVisible();
+  const workloadRpc="**"+fixtureRpcPath(routing.getQueueWorkload);
+  const refreshExceptions=exceptions.getByRole("button",{name:"Обновить: Обращения и SLA",exact:true});
+  await page.route(workloadRpc,route=>route.abort());
+  await refreshExceptions.click();
+  await expect(exception.getByText(/Нагрузка сотрудника не подтверждена/)).toBeVisible();
+  await expect(exceptions.getByText(/Неполные сведения:/)).toBeVisible();
+  await expect(exception.getByText(/Профиль маршрутизации ответственного отключён/)).toHaveCount(0);
+  await page.unroute(workloadRpc);
+  await refreshExceptions.click();
+  await expect(exception.getByText(/Профиль маршрутизации ответственного отключён/)).toBeVisible();
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA),before);
+  await exception.getByRole("link").click();
+  await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
+  await profileForm.getByLabel("Сотрудник",{exact:true}).selectOption(adminIdentity);
+  await expect(profileForm.getByText("Версия профиля: 2",{exact:true})).toBeVisible();
+  await expect(profileForm.getByLabel("Активность",{exact:true})).toHaveValue("false");
+  checkpoint("W10C supervisor returned to confirmed inactive profile version 2");
+  await profileForm.getByLabel("Активность",{exact:true}).selectOption("true");
+  await profileForm.getByLabel("Навыки сотрудника",{exact:true}).selectOption([]);
+  await mutate(profileForm.getByRole("button",{name:"Сохранить профиль",exact:true}),routing.setMemberRoutingProfile,2n);
+  await page.goto(exceptionsUrl.toString());
+  const skillAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA);
+  await expect(exception.getByText(/У ответственного отсутствует обязательный навык/)).toBeVisible();
+  await reloadDocument();
+  await expect(exception.getByText(/У ответственного отсутствует обязательный навык/)).toBeVisible();
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA),skillAudit);
+  await exception.getByRole("link").click();
+  await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
+  await profileForm.getByLabel("Сотрудник",{exact:true}).selectOption(adminIdentity);
+  await expect(profileForm.getByText("Версия профиля: 3",{exact:true})).toBeVisible();
+  await profileForm.getByLabel("Навыки сотрудника",{exact:true}).selectOption(skillId);
+  await mutate(profileForm.getByRole("button",{name:"Сохранить профиль",exact:true}),routing.setMemberRoutingProfile,3n);
+  await page.goto(exceptionsUrl.toString());
+  await expect(exceptions.getByRole("button",{name:"Обновить: Обращения и SLA",exact:true})).toBeEnabled();
+  await expect(exceptions.getByText(/Проверено исходных записей на странице:/)).toBeVisible();
+  await expect(exception.getByText(/Профиль маршрутизации ответственного отключён/)).toHaveCount(0);
+  await expect(exception.getByText(/У ответственного отсутствует обязательный навык/)).toHaveCount(0);
+  assert.deepEqual((await sql("SELECT assignee,version FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0],row);
+  await page.goto(sourceUrl);
+  await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
+  checkpoint("W10C supervisor routing profile, missing required skill, failed workload read, reload and recovery without Case mutation");
 }
 
 export async function verifyBrowserServiceRoutingViewer(page:Page){

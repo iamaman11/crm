@@ -139,6 +139,24 @@ pub struct ForecastRevision {
     pub decision_reason: String,
 }
 
+/// A named scenario may be absent from one revision. That is not a zero
+/// adjustment: no scenario total was published for that side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForecastScenarioDelta {
+    pub name: String,
+    pub baseline: Option<ForecastScenario>,
+    pub selected: Option<ForecastScenario>,
+    pub adjustment_delta: Option<String>,
+    pub total_delta: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForecastRevisionComparison {
+    pub status: ComparisonStatus,
+    pub factual_weighted_delta: Option<String>,
+    pub scenarios: Vec<ForecastScenarioDelta>,
+}
+
 pub struct ForecastSubmission {
     pub source: PerformanceReport,
     pub adjustments: Vec<ForecastAdjustment>,
@@ -146,6 +164,72 @@ pub struct ForecastSubmission {
 }
 
 impl ForecastRevision {
+    pub fn compare_scenarios(
+        &self,
+        baseline: &Self,
+    ) -> Result<ForecastRevisionComparison, SdkError> {
+        self.validate()?;
+        baseline.validate()?;
+        let (status, delta) = self.source.compare(&baseline.source)?;
+        let Some(delta) = delta else {
+            return Ok(ForecastRevisionComparison {
+                status,
+                factual_weighted_delta: None,
+                scenarios: Vec::new(),
+            });
+        };
+        let names: BTreeSet<_> = self
+            .scenarios
+            .iter()
+            .chain(&baseline.scenarios)
+            .map(|s| s.adjustment.name.as_str())
+            .collect();
+        let difference = |a: &str, b: &str| -> Result<i128, SdkError> {
+            number(a)?
+                .checked_sub(number(b)?)
+                .ok_or_else(|| invalid("SALES_FORECAST_AMOUNT_INVALID"))
+        };
+        let mut scenarios = Vec::new();
+        for name in names {
+            let old = baseline
+                .scenarios
+                .iter()
+                .find(|s| s.adjustment.name == name);
+            let new = self.scenarios.iter().find(|s| s.adjustment.name == name);
+            let (adjustment_delta, total_delta) = match (old, new) {
+                (Some(a), Some(b)) => {
+                    let adjustment = difference(
+                        &b.adjustment.adjustment_minor_units,
+                        &a.adjustment.adjustment_minor_units,
+                    )?
+                    .checked_mul(10_000)
+                    .ok_or_else(|| invalid("SALES_FORECAST_AMOUNT_INVALID"))?;
+                    let total = difference(
+                        &b.total_minor_units_times_basis_points,
+                        &a.total_minor_units_times_basis_points,
+                    )?;
+                    if number(&delta.weighted)?.checked_add(adjustment) != Some(total) {
+                        return Err(invalid("SALES_FORECAST_AMOUNT_INVALID"));
+                    }
+                    (Some(adjustment.to_string()), Some(total.to_string()))
+                }
+                _ => (None, None),
+            };
+            scenarios.push(ForecastScenarioDelta {
+                name: name.to_owned(),
+                baseline: old.cloned(),
+                selected: new.cloned(),
+                adjustment_delta,
+                total_delta,
+            });
+        }
+        Ok(ForecastRevisionComparison {
+            status,
+            factual_weighted_delta: Some(delta.weighted),
+            scenarios,
+        })
+    }
+
     pub fn submit(
         prior: Option<&Self>,
         expected: Option<i64>,
@@ -155,7 +239,8 @@ impl ForecastRevision {
     ) -> Result<Self, SdkError> {
         let version = crate::territories::next_version(prior.map(|p| p.version), expected)?;
         let source = input.source;
-        if !source.quota.published
+        if source.restricted()
+            || !source.quota.published
             || source.quota.archived
             || source.quota.currency_code != input.currency_code
         {
@@ -275,7 +360,8 @@ impl ForecastRevision {
                 .map(|s| s.adjustment.clone())
                 .collect(),
         )?;
-        if !self.source.quota.published
+        if self.source.restricted()
+            || !self.source.quota.published
             || self.source.quota.archived
             || scenarios != self.scenarios
             || self.version < self.submission_version
@@ -383,6 +469,11 @@ mod tests {
             forecast: ForecastCoverage::new(&actuals, &[]).unwrap(),
             actuals,
             actual_candidate_count: 0,
+            admin_only: false,
+            recipient_email: None,
+            recipient_member_version: None,
+            recipients: Vec::new(),
+            metric_fields: Vec::new(),
         }
     }
 
@@ -403,6 +494,20 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn restricted_capture_cannot_enter_shared_forecast() {
+        let mut source = report();
+        source.admin_only = true;
+        let result = ForecastRevision::submit(None, None, input(source), "author", 2);
+        assert!(result.is_err());
+        let mut source = report();
+        source.recipient_email = Some("viewer@example.test".into());
+        source.recipient_member_version = Some(1);
+        assert!(source.validate().is_ok());
+        let result = ForecastRevision::submit(None, None, input(source), "author", 2);
+        assert!(result.is_err());
     }
 
     #[test]
@@ -439,6 +544,14 @@ mod tests {
             ForecastRevision::submit(Some(&superseded), Some(4), input(report()), "author", 6)
                 .unwrap();
         assert_eq!(next.submission_version, 5);
+        let comparison = next.compare_scenarios(&approved).unwrap();
+        assert_eq!(comparison.status, ComparisonStatus::Comparable);
+        assert_eq!(comparison.factual_weighted_delta.as_deref(), Some("0"));
+        assert_eq!(comparison.scenarios.len(), 2);
+        for scenario in comparison.scenarios {
+            assert_eq!(scenario.adjustment_delta.as_deref(), Some("0"));
+            assert_eq!(scenario.total_delta.as_deref(), Some("0"));
+        }
         assert_eq!(approved.status, ForecastDecision::Approved);
         assert_eq!(
             ForecastRevision::decode(&serde_json::to_string(&approved).unwrap()).unwrap(),

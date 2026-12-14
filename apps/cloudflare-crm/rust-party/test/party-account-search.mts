@@ -21,11 +21,11 @@ export async function verifyPartyAccountSearch({
  dispatch,sql,partySnapshot,cwd,base,sourceSha,id,admin,viewer,tenantB,
 }: SearchFixture) {
  const parties=PartyService.method,accounts=AccountService.method;
- const allParties=(input: {search?: string; kind?: PartyKind})=>collectFixturePages(async pageToken=>{
+ const allParties=(input: {search?: string; kind?: PartyKind; tolerateTypos?: boolean})=>collectFixturePages(async pageToken=>{
    const {body}=await fixtureRpc(dispatch,parties.listParties,viewer,{...input,page:{pageSize:1,pageToken}});
    return {items:body.parties,nextPageToken:body.pageInfo?.nextPageToken};
  });
- const allAccounts=(input: {search?: string; status?: AccountStatus})=>collectFixturePages(async pageToken=>{
+ const allAccounts=(input: {search?: string; status?: AccountStatus; tolerateTypos?: boolean})=>collectFixturePages(async pageToken=>{
    const {body}=await fixtureRpc(dispatch,accounts.listAccounts,viewer,{...input,page:{pageSize:1,pageToken}});
    return {items:body.accounts,nextPageToken:body.pageInfo?.nextPageToken};
  });
@@ -116,6 +116,15 @@ export async function verifyPartyAccountSearch({
  assert.equal(importedNfc.length,1);
  assert.equal(importedNfc[0]?.partyId,nfcImportedPartyId);
  assert.equal(importedNfc[0]?.displayName,"Imported Cafe\u0301");
+ const typoIds=["zzz-typo-a","zzz-typo-b"] as const;
+ const typoName="Журавлиный";
+ for(const [index,typoId] of typoIds.entries()){
+   const name=typoName+" "+index;
+   await fixtureRpc(dispatch,parties.createParty,admin,{partyId:typoId,kind:PartyKind.PERSON,displayName:name,
+     precondition:{idempotencyKey:"typo-party-"+typoId}});
+   await fixtureRpc(dispatch,accounts.createAccount,admin,{accountId:typoId,name,primaryPartyId:typoId,
+     precondition:{idempotencyKey:"typo-account-"+typoId}});
+ }
  const searchSnapshot=async()=>({party:(await partySnapshot()),
    accounts:(await sql("SELECT id,state,version FROM crm_account_records ORDER BY tenant,id")),
    accountReceipts:(await sql("SELECT COUNT(*) AS n FROM crm_account_receipts"))});
@@ -164,7 +173,27 @@ export async function verifyPartyAccountSearch({
    assert.equal(tooLong.body.code,"invalid_argument");
    await scenario.reject(null,{search:"Поиск"},401);
  }
+ // Fixed Unicode typo set: swap, replace, missing and additional letter.
+ for(const needle of ["Журвалиный","Журавлзный","Журавлиый","Журавллиный"]){
+   assert.deepEqual((await allParties({search:needle})).map(row=>row.partyId),[]);
+   assert.deepEqual((await allAccounts({search:needle})).map(row=>row.accountId),[]);
+   assert.deepEqual((await allParties({search:needle,tolerateTypos:true})).map(row=>row.partyId),[...typoIds]);
+   assert.deepEqual((await allAccounts({search:needle,tolerateTypos:true})).map(row=>row.accountId),[...typoIds]);
+ }
+ const typoInput={search:"Журвалиный",tolerateTypos:true,page:{pageSize:1}};
+ assert.deepEqual((await fixtureRpc(dispatch,parties.listParties,tenantB,typoInput)).body.parties,[]);
+ assert.deepEqual((await fixtureRpc(dispatch,accounts.listAccounts,tenantB,typoInput)).body.accounts,[]);
+ assert.equal((await fixtureRpcError(dispatch,parties.listParties,null,typoInput)).status,401);
+ assert.equal((await fixtureRpcError(dispatch,accounts.listAccounts,null,typoInput)).status,401);
+ for(const search of ["abc","x".repeat(33)]){
+   assert.equal((await fixtureRpcError(dispatch,parties.listParties,viewer,{search,tolerateTypos:true})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,accounts.listAccounts,viewer,{search,tolerateTypos:true})).status,400);
+ }
+ assert.deepEqual((await allParties({search:"[*?]zzzz",tolerateTypos:true})).map(row=>row.partyId),[]);
+ assert.deepEqual((await allAccounts({search:"[*?]zzzz",tolerateTypos:true})).map(row=>row.accountId),[]);
  assert.deepEqual((await searchSnapshot()),searchBefore,"Search cannot mutate state, receipts or audit");
+ console.log(JSON.stringify({event:"crm.native-w10c-typo-search",result:"PASS",unicode:true,
+   four_edit_kinds:true,literal_preserved:true,stable_pages:true,tenant_isolation:true,read_only:true}));
  console.log(JSON.stringify({event:"crm.native-party-account-search",result:"PASS",
    before_limit:true,unicode_literal:true,tenant_ab:true,read_only:true,existing_rpcs:true}));
  // Actual React search and both pickers find a target beyond 100 existing rows.
@@ -198,6 +227,95 @@ export async function verifyPartyAccountSearch({
      await enterSearch(label,"zz-search-padding-000",method);
      await page.getByRole("heading",{name:"Search padding 000",exact:true}).waitFor();
    }
+   // Unified discovery must carry the original owner cursor and query in the
+   // URL. The same canonical 101-row fixture proves reload, Back and isolation
+   // of the four-source overview from a source-specific continuation.
+   for(const [source,regionName,method] of [
+     ["parties","Найденные участники",parties.listParties],
+     ["accounts","Найденные клиенты",accounts.listAccounts],
+   ] as const){
+     await page.goto(base+"/#search?query=Search+padding");
+     const region=page.getByRole("region",{name:regionName,exact:true});
+     await region.getByRole("link",{name:"Search padding 000",exact:true}).waitFor();
+     const first=await region.getByRole("list").getByRole("link").allTextContents();
+     assert.equal(first.length,15);
+     const pending=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(method)&&response.request().method()==="POST");
+     await region.getByRole("link",{name:"Следующая страница",exact:true}).click();
+     const response=await pending;
+     assert.equal(response.status(),200);
+     assert.equal((await response.allHeaders())["x-crm-source-sha"],sourceSha);
+     await region.getByRole("link",{name:"Search padding 015",exact:true}).waitFor();
+     const hash=page.url().split("#")[1]??"";
+     const params=new URLSearchParams(hash.split("?")[1]);
+     assert.equal(params.get("query"),"Search padding");
+     assert.equal(params.get("source"),source);
+     assert.ok(params.get("cursor"));
+     const second=await region.getByRole("list").getByRole("link").allTextContents();
+     assert.equal(second.length,15);
+     assert.equal(new Set([...first,...second]).size,30);
+     await page.reload();
+     await region.getByRole("link",{name:"Search padding 015",exact:true}).waitFor();
+     assert.deepEqual(await region.getByRole("list").getByRole("link").allTextContents(),second);
+     await page.goBack();
+     await region.getByRole("link",{name:"Search padding 000",exact:true}).waitFor();
+     assert.deepEqual(await region.getByRole("list").getByRole("link").allTextContents(),first);
+     // A failed continuation is not an empty or confirmed page. The first-page
+     // link is a route action and must remain usable without a successful read.
+     const failedPath="**"+fixtureRpcPath(method);
+     await page.route(failedPath,route=>route.abort());
+     try{
+       await region.getByRole("link",{name:"Следующая страница",exact:true}).click();
+       await region.getByRole("button",{name:"Повторить чтение",exact:true}).waitFor();
+       assert.equal(await region.getByRole("list").count(),0);
+       assert.equal(await region.getByRole("link",{name:"Следующая страница",exact:true}).count(),0);
+       await region.getByRole("link",{name:"В начало результатов",exact:true}).waitFor();
+     }finally{await page.unroute(failedPath);}
+     await region.getByRole("link",{name:"В начало результатов",exact:true}).click();
+     await region.getByRole("link",{name:"Search padding 000",exact:true}).waitFor();
+     const restarted=new URLSearchParams((page.url().split("#")[1]??"").split("?")[1]);
+     assert.equal(restarted.get("query"),"Search padding");
+     assert.equal(restarted.get("source"),source);
+     assert.equal(restarted.has("cursor"),false);
+     // Reconcile every exact source coordinate in the fixed 101-row fixture,
+     // not merely the first two pages or an aggregate count.
+     const observed: (string|null)[]=[];
+     const expected=Array.from({length:101},(_,index)=>{
+       const id="zz-search-padding-"+String(index).padStart(3,"0");
+       return source==="parties"?"#parties?"+new URLSearchParams({partyId:id}).toString():"#accounts/"+id;
+     });
+     for(let offset=0;offset<expected.length;offset+=15){
+       const label="Search padding "+String(offset).padStart(3,"0");
+       await region.getByRole("link",{name:label,exact:true}).waitFor();
+       const links=region.getByRole("list").getByRole("link");
+       const count=await links.count();
+       assert.equal(count,Math.min(15,expected.length-offset));
+       for(let index=0;index<count;index++)observed.push(await links.nth(index).getAttribute("href"));
+       const next=region.getByRole("link",{name:"Следующая страница",exact:true});
+       if(offset+15<expected.length)await next.click();
+       else assert.equal(await next.count(),0);
+     }
+     assert.deepEqual(observed,expected);
+   }
+   assert.deepEqual(await searchSnapshot(),searchBefore,"Failed and restarted discovery must not mutate owner state or receipts");
+   console.log(JSON.stringify({event:"crm.browser-w10c-live-search-restart",result:"PASS",source_sha:sourceSha,
+     original_owners:["parties","accounts"],failed_continuation_hidden:true,first_page_recovery:true,
+     exact_records_per_owner:101,pages_per_owner:7,read_only:true,index_generation:false}));
+   // Real global Search route retains the opt-in across navigation and reload.
+   await page.goto(base+"/#search?"+new URLSearchParams({query:"Журвалиный",source:"parties"}).toString());
+   const typoRegion=page.getByRole("region",{name:"Найденные участники",exact:true});
+   await typoRegion.getByText("Участники не найдены.",{exact:true}).waitFor();
+   await page.getByRole("link",{name:"Искать с учётом опечаток",exact:true}).click();
+   await typoRegion.getByRole("link",{name:typoName+" 0",exact:true}).waitFor();
+   assert.ok(page.url().includes("typos=1"));
+   await page.reload();
+   await typoRegion.getByRole("link",{name:typoName+" 1",exact:true}).waitFor();
+   await page.getByRole("link",{name:"Вернуться к точному поиску",exact:true}).click();
+   await typoRegion.getByText("Участники не найдены.",{exact:true}).waitFor();
+   await page.goBack();
+   await typoRegion.getByRole("link",{name:typoName+" 0",exact:true}).waitFor();
+   console.log(JSON.stringify({event:"crm.browser-w10c-typo-search",result:"PASS",opt_in:true,reload:true,back:true,literal_restore:true}));
+   await page.goto(base+"/#search?query=Search+padding&cursor=zz-search-padding-014");
+   await page.getByRole("heading",{name:"Страница не найдена",exact:true}).waitFor();
    // Searchable pickers are inside the shared create panel, not the list.
    // Use the real UI, preserving the same native-Rust List RPC assertions.
    for(const [hash,createAction,label,searchLabel,method] of [
