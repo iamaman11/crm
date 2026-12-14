@@ -121,6 +121,20 @@ describe("S1 generated mutation outcomes and correlation",()=>{
    expect(uncorrelated.domainCode).toBeUndefined();
    expect(uncorrelated.outcome).toBe("unconfirmed");
  });
+ it("explains an automation dependency cycle only from correlated typed evidence",()=>{
+   const detail=create(DomainErrorDetailSchema,{
+     domainCode:"ACTIVITIES_AUTOMATION_ACTION_CYCLE",requestId:"attempt-id",
+     commitOutcome:MutationCommitOutcome.REJECTED});
+   const error=new ConnectError("private source",Code.InvalidArgument,meta,[{desc:DomainErrorDetailSchema,value:detail}]);
+   const failure=decodeCrmError(error);
+   expect(failure.domainCode).toBe("ACTIVITIES_AUTOMATION_ACTION_CYCLE");
+   expect(failure.text).toContain("В графе есть циклическая зависимость.");
+   expect(failure.text).not.toContain("private source");
+   const unrelated=decodeCrmError(new ConnectError("private source",Code.InvalidArgument,{"x-request-id":"other"},
+     [{desc:DomainErrorDetailSchema,value:detail}]));
+   expect(unrelated.domainCode).toBeUndefined();
+   expect(unrelated.text).not.toContain("циклическая");
+ });
  it("does not expose untrusted messages or field details",()=>{
    const detail=create(DomainErrorDetailSchema,{domainCode:"PRIVATE_VALUE",requestId:"attempt-id",
      commitOutcome:MutationCommitOutcome.REJECTED,

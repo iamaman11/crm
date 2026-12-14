@@ -400,6 +400,18 @@ export function decodeCrmError(error: unknown): CrmFailure {
   };
   // Only locally translated domain and field details reach the UI.
   const domainExplanations: Readonly<Record<string, string>> = {
+    ACTIVITIES_AUTOMATION_RULE_INVALID: "Проверьте сроки, напоминание, лимиты попыток и исполнителя правила.",
+    ACTIVITIES_AUTOMATION_ACTION_CYCLE: "В графе есть циклическая зависимость.",
+    ACTIVITIES_AUTOMATION_ACTION_DUPLICATE: "Ключ действия повторяется.",
+    ACTIVITIES_AUTOMATION_ACTION_DEPENDENCY_INVALID: "Зависимость отсутствует, повторяется или указывает на само действие.",
+    ACTIVITIES_AUTOMATION_ACTION_INVALID: "Проверьте ключ, название, приоритет и срок действия.",
+    ACTIVITIES_AUTOMATION_GROUP_SOURCE_INVALID: "Исходная группа недоступна, несовместима или отличается от закреплённой версии.",
+    AUTOMATION_ACTION_SOURCE_INVALID: "Шаблон действия недоступен или несовместим с закреплённой версией.",
+    ACTIVITIES_ASSIGNEE_NOT_ENROLLED: "Исполнитель больше не активен или не имеет доступа.",
+    AUTOMATION_WAIT_CALENDAR_NOT_FOUND: "Закреплённый рабочий календарь не найден.",
+    ACTIVITIES_AUTOMATION_RULE_VERSION_CONFLICT: "Конфликт изменения. Обновите запись и проверьте данные.",
+    AUTOMATION_PROCESS_TEXT_LENGTH_INVALID: "Текст процесса нарушает опубликованный предел длины.",
+    AUTOMATION_PROCESS_NUMBER_RANGE_INVALID: "Число процесса вне опубликованного диапазона.",
     SALES_DEAL_NAME_INVALID: "Введите название сделки.",
     SALES_REOPEN_OWNER_NOT_ELIGIBLE: "Ответственный недоступен. Выберите действующего ответственного для повторного открытия сделки.",
     SALES_DEAL_VERSION_CONFLICT: explanations[Code.Aborted]!,

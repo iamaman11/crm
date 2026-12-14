@@ -16,6 +16,20 @@ import {downloadCsv} from "./downloadCsv";
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Проверьте сроки, напоминание, лимиты попыток и исполнителя правила.":["Check rule deadlines, reminder, attempt limits and assignee.","Sprawdź terminy, przypomnienie, limity prób i wykonawcę reguły."],
+  "Шаблон действия недоступен или несовместим с закреплённой версией.":["Action template is unavailable or incompatible with the pinned revision.","Szablon działania jest niedostępny lub niezgodny z przypiętą wersją."],
+  "Закреплённый рабочий календарь не найден.":["Pinned working calendar not found.","Nie znaleziono przypiętego kalendarza roboczego."],
+  "Конфликт изменения. Обновите запись и проверьте данные.":["Concurrent change. Refresh the record and check the data.","Konflikt zmiany. Odśwież rekord i sprawdź dane."],
+  "Текст процесса нарушает опубликованный предел длины.":["Process text violates the published length limit.","Tekst procesu przekracza opublikowany limit długości."],
+  "Число процесса вне опубликованного диапазона.":["Process number is outside the published range.","Liczba procesu jest poza opublikowanym zakresem."],
+  "Не удалось выполнить запрос.":["Request failed.","Nie udało się wykonać żądania."],
+  "Сессия завершена. Войдите через Cloudflare Access.":["Session ended. Sign in through Cloudflare Access.","Sesja zakończona. Zaloguj się przez Cloudflare Access."],
+  "Недостаточно прав для операции.":["Insufficient permissions.","Brak uprawnień do operacji."],
+  "Запись не найдена.":["Record not found.","Nie znaleziono rekordu."],
+  "Проверьте введённые данные.":["Check the entered data.","Sprawdź wprowadzone dane."],
+  "Операция недоступна в текущем состоянии.":["Operation unavailable in the current state.","Operacja niedostępna w bieżącym stanie."],
+  "Сервис временно недоступен. Повторите тот же запрос.":["Service temporarily unavailable. Retry the same request.","Usługa chwilowo niedostępna. Ponów to samo żądanie."],
+  "Ошибка сервиса.":["Service error.","Błąd usługi."],
   "Причина остановки действия":["Action stop reason","Przyczyna zatrzymania działania"],
   "Владелец отклонил действие":["Owner rejected action","Właściciel odrzucił działanie"],
   "Согласование завершено без допуска":["Approval ended without admission","Zatwierdzanie zakończone bez dopuszczenia"],
@@ -986,6 +1000,16 @@ function triggerLabel(trigger:AutomationTrigger) {
     default: return "Неизвестный источник";
   }
 }
+// Only the shared correlated decoder's allowlisted presentation reaches the editor.
+function processReadError(error:unknown,locale:string):string {
+  const decoded=api.decodeError(error);
+  const suffix=decoded.requestId&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(decoded.requestId)
+    ?" Запрос: "+decoded.requestId:"";
+  if(suffix&&decoded.text.endsWith(suffix)){
+    return processText(locale,decoded.text.slice(0,-suffix.length))+" "+processText(locale,"Запрос")+": "+decoded.requestId;
+  }
+  return processText(locale,decoded.text);
+}
 function automationErrorLabel(code:string) {
   switch(code) {
     case "ACTIVITIES_AUTOMATION_RELATED_DEAL_STALE":
@@ -1566,7 +1590,7 @@ function RuleProfileDownload({rule,locale,pending}:{rule:AutomationRule;locale:s
     onClick={()=>{try{
       downloadCsv(new TextEncoder().encode(exportAutomationProfile(rule)),"crm-automation-"+rule.ruleId+"-"+rule.version.toString()+".json","application/json;charset=utf-8");
       setError("");
-    }catch(cause){setError(api.describeError(cause));}}}>{processText(locale,"Скачать определение правила")}</Button>
+    }catch(cause){setError(processReadError(cause,locale));}}}>{processText(locale,"Скачать определение правила")}</Button>
     {error&&<p role="alert">{error}</p>}</>;
 }
 
@@ -1586,7 +1610,7 @@ function PortableRuleImport({locale,pending,onSave}:{locale:string;pending:boole
       if(file.size>256*1024)throw Error(tr("Неверная версия или файл определения."));
       const profile=parseAutomationProfile(await file.text());
       if(request===generation.current)setRule(profile.sourceRule);
-    }catch(cause){if(request===generation.current)setError(api.describeError(cause));}
+    }catch(cause){if(request===generation.current)setError(processReadError(cause,locale));}
     finally{if(request===generation.current)setBusy(false);}
   };
   const validate=async()=>{
@@ -1600,7 +1624,7 @@ function PortableRuleImport({locale,pending,onSave}:{locale:string;pending:boole
       if(!result.candidate||result.candidate.definitionDigest!==rule.definitionDigest)
         throw Error(tr("Неверная версия или файл определения."));
       setVerified(result.candidate);
-    }catch(cause){if(request===generation.current)setError(api.describeError(cause));}
+    }catch(cause){if(request===generation.current)setError(processReadError(cause,locale));}
     finally{if(request===generation.current)setBusy(false);}
   };
   return <section aria-label={tr("Перенос определения правила")}>
@@ -1807,7 +1831,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
       });
       setResult(response);
     } catch (failure) {
-      setError(failure instanceof Error?tr(automationErrorLabel(failure.message)):tr("Не удалось выполнить симуляцию"));
+      setError(processReadError(failure,locale));
     } finally {setBusy(false);}
   };
   return <section aria-label={tr(draft?"Симуляция черновика":"Симуляция правила")}>
@@ -2465,7 +2489,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
             setValidationBusy(true);setValidation(undefined);setValidationError("");
             void api.automations.previewAutomationDraft({candidate:input,baseVersion:editing?.version??0n})
               .then(result=>{if(generation===validationGeneration.current)setValidation(result);})
-              .catch(error=>{if(generation===validationGeneration.current)setValidationError(api.describeError(error));})
+              .catch(error=>{if(generation===validationGeneration.current)setValidationError(processReadError(error,locale));})
               .finally(()=>{if(generation===validationGeneration.current)setValidationBusy(false);});
             return;
           }

@@ -4592,6 +4592,14 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(localizedEditor.getByLabel("Aktywuj regułę",{exact:true})).not.toBeChecked();
        const validationButton=localizedEditor.getByRole("button",{name:"Sprawdź strukturę i zależności",exact:true});
        const validationWritesBefore=await sql("SELECT (SELECT COUNT(*) FROM crm_activity_automation_rules WHERE tenant=?) rules,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id=?) audit",tenantA,tenantA);
+       const invalidReminder=localizedEditor.getByLabel("Przypomnienie po rozpoczęciu tworzenia zadania (sekundy; 0 — brak)",{exact:true});
+       const originalReminder=await invalidReminder.inputValue();
+       await invalidReminder.fill("31536001");
+       await validationButton.focus();
+       await validationButton.press("Enter");
+       await expect(localizedEditor.getByRole("alert")).toContainText("Sprawdź terminy, przypomnienie, limity prób i wykonawcę reguły.");
+       assert.deepEqual(await sql("SELECT (SELECT COUNT(*) FROM crm_activity_automation_rules WHERE tenant=?) rules,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id=?) audit",tenantA,tenantA),validationWritesBefore);
+       await invalidReminder.fill(originalReminder);
        await validationButton.focus();
        await validationButton.press("Enter");
        const localizedValidation=localizedEditor.getByRole("status",{name:"Wynik weryfikacji struktury",exact:true});
