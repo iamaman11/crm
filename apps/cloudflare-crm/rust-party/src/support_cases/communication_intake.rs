@@ -88,9 +88,19 @@ pub(super) async fn dispatch(db: &D1Database) -> Result<(u32, u32)> {
             )
             .await
             .map_err(|error| format!("{error:?}")),
-            "telegram" => recover_telegram(db, &c.tenant, &c.source_id, &c.record_id)
-                .await
-                .map_err(|error| error.to_string()),
+            "telegram" | "email" => recover_pinned(
+                db,
+                &c.tenant,
+                &c.source_id,
+                &c.record_id,
+                if c.channel == "telegram" {
+                    CommunicationChannel::Telegram
+                } else {
+                    CommunicationChannel::Email
+                },
+            )
+            .await
+            .map_err(|error| error.to_string()),
             _ => Err("INVALID_CHANNEL".to_owned()),
         };
         match result {
@@ -117,14 +127,19 @@ pub(super) async fn dispatch(db: &D1Database) -> Result<(u32, u32)> {
     Ok((processed, failed))
 }
 
-/// The pinned MTProto observation and live owner grant are the sole authority.
-async fn recover_telegram(
+/// Both original observation owners expose the same live, pinned authority.
+async fn recover_pinned(
     db: &D1Database,
     tenant: &str,
     source_id: &str,
     record_id: &str,
+    channel: CommunicationChannel,
 ) -> Result<Option<(String, String)>> {
-    let channel = CommunicationChannel::Telegram;
+    let query = match channel {
+        CommunicationChannel::Telegram => "SELECT party_id,contact_point_id,contact_version,queue_id,request_id,actor_identity FROM crm_telegram_intake_records WHERE tenant=? AND source_id=? AND record_id=?",
+        CommunicationChannel::Email => "SELECT party_id,contact_point_id,contact_version,queue_id,request_id,actor_identity FROM crm_email_intake_records WHERE tenant=? AND source_id=? AND record_id=?",
+        _ => return Err(worker::Error::RustError("INVALID_PINNED_CHANNEL".to_owned())),
+    };
     let (case_id, key) = communication_identity(tenant, channel, source_id, record_id);
     if let Some((_, request_id)) = evidence(db, tenant, &key, "case", &case_id).await? {
         return Ok(Some((case_id, request_id)));
@@ -136,10 +151,11 @@ async fn recover_telegram(
         contact_version: i64,
         queue_id: String,
         request_id: String,
+        actor_identity: String,
     }
     let Some(candidate) = bind(
         db,
-        "SELECT party_id,contact_point_id,contact_version,queue_id,request_id FROM crm_telegram_intake_records WHERE tenant=? AND source_id=? AND record_id=?",
+        query,
         &[text(tenant), text(source_id), text(record_id)],
     )?
     .first::<Intake>(None)
@@ -160,7 +176,7 @@ async fn recover_telegram(
     let ctx = Context {
         db,
         tenant,
-        actor: "service:telegram-runtime",
+        actor: &candidate.actor_identity,
         request_id: &candidate.request_id,
         key: &key,
     };
@@ -179,7 +195,8 @@ async fn recover_telegram(
         },
     )
     .await?;
-    let saved =
-        result.map_err(|_| worker::Error::RustError("TELEGRAM_INTAKE_UNCONFIRMED".to_owned()))?;
+    let saved = result.map_err(|_| {
+        worker::Error::RustError(format!("{}_INTAKE_UNCONFIRMED", channel.name()))
+    })?;
     Ok(Some((saved.record.id, saved.original_request_id)))
 }

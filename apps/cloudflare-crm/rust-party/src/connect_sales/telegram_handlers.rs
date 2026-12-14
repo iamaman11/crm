@@ -1600,6 +1600,7 @@ fn email_account(
         can_read: row.can_read == 1,
         can_reply: row.can_reply == 1,
         ingress_adapter_identity: row.ingress_adapter_identity,
+        auto_case_queue_id: row.auto_case_queue_id,
         version: 1,
         ..Default::default()
     })
@@ -1775,7 +1776,7 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, telegram_wire::IngestEmailObservationRequest>,
     ) -> ServiceResult<telegram_wire::IngestEmailObservationResponse> {
-        use crate::email_inbox::{ObservationAttachmentPayload, ObservationPayload};
+        use crate::email_inbox::{ObservationAttachmentPayload, ObservationPayload, SenderEvidence};
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
         if !input.attachment_metadata_observed && !input.attachments.is_empty() {
@@ -1790,6 +1791,12 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
             body: input.body,
             in_reply_to: input.in_reply_to,
             references: input.references,
+            sender_evidence: input.sender_evidence.as_option().map(|e| SenderEvidence {
+                authenticated_address: e.authenticated_address.clone(),
+                contact_point_id: e.contact_point_id.clone(),
+                contact_version: e.contact_version,
+                evidence_ref: e.evidence_ref.clone(),
+            }),
             attachments: input.attachment_metadata_observed.then(|| {
                 input
                     .attachments
@@ -2162,6 +2169,7 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
                     .map(ActorIdentity::try_new)
                     .transpose()
                     .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?,
+                auto_case_queue_id: input.auto_case_queue_id,
             },
         )
         .await

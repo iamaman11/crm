@@ -141,6 +141,7 @@ pub struct CreateAccount {
     pub address: EmailAddress,
     pub mode: AccountMode,
     pub ingress_adapter: Option<ActorIdentity>,
+    pub auto_case_queue_id: Option<String>,
 }
 
 pub async fn create_account(
@@ -157,16 +158,43 @@ pub async fn create_account(
     let owner = input.owner.as_str();
     let address = input.address.as_str();
     let adapter = input.ingress_adapter.as_ref().map(ActorIdentity::as_str);
-    let hash = if let Some(adapter) = adapter {
+    let queue = input.auto_case_queue_id.as_deref();
+    if queue.is_some() && adapter.is_none() {
+        return Err(Error::Invalid);
+    }
+    let hash = if let Some(queue) = queue {
+        digest(&["account.create", id, owner, address, mode, adapter.unwrap_or(""), queue])
+    } else if let Some(adapter) = adapter {
         digest(&["account.create", id, owner, address, mode, adapter])
     } else {
         digest(&["account.create", id, owner, address, mode])
     };
+    admin(&db, op.actor).await?;
+    if let Some(saved) = lookup(&db, op.actor, op.key).await? {
+        return if saved.operation == "account.create" && saved.payload_digest == hash {
+            Ok(saved)
+        } else {
+            Err(Error::Conflict)
+        };
+    }
+    if let Some(queue) = queue {
+        let ctx = crate::support_cases::Context {
+            db: &db,
+            tenant: &op.actor.tenant,
+            actor: &op.actor.identity,
+            request_id: op.request_id,
+            key: op.key,
+        };
+        crate::support_cases::assignment(&ctx, queue, None)
+            .await
+            .map_err(|_| Error::Storage)?
+            .map_err(|_| Error::Invalid)?;
+    }
     let stmt = bind(
         &db,
         "INSERT INTO crm_email_accounts(tenant,account_id,owner_identity,address,mode,created_at,\
-         actor_identity,request_id,idempotency_key,payload_digest,ingress_adapter_identity) \
-         SELECT ?1,?2,?3,?4,?5,CAST(?6 AS INTEGER),?7,?8,?9,?10,?11 \
+         actor_identity,request_id,idempotency_key,payload_digest,ingress_adapter_identity,auto_case_queue_id) \
+         SELECT ?1,?2,?3,?4,?5,CAST(?6 AS INTEGER),?7,?8,?9,?10,?11,?12 \
          WHERE EXISTS (SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?3 AND active=1 AND email NOT LIKE 'service:%') \
          AND EXISTS (SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?7 AND active=1 AND role='admin') \
          ON CONFLICT DO NOTHING",
@@ -182,6 +210,7 @@ pub async fn create_account(
             j(op.key),
             j(&hash),
             adapter.map_or(JsValue::NULL, j),
+            queue.map_or(JsValue::NULL, j),
         ],
     )
     .map_err(|_| Error::Storage)?;
@@ -282,6 +311,7 @@ pub struct AccountView {
     pub can_read: u32,
     pub can_reply: u32,
     pub ingress_adapter_identity: Option<String>,
+    pub auto_case_queue_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -334,7 +364,7 @@ pub async fn list_accounts(
     }
     let items = bind(
         &db,
-        "SELECT a.account_id,a.owner_identity,a.address,a.mode,CASE WHEN ?5=1 THEN a.ingress_adapter_identity ELSE NULL END ingress_adapter_identity,\
+        "SELECT a.account_id,a.owner_identity,a.address,a.mode,CASE WHEN ?5=1 THEN a.ingress_adapter_identity ELSE NULL END ingress_adapter_identity,CASE WHEN ?5=1 THEN a.auto_case_queue_id ELSE NULL END auto_case_queue_id,\
          EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=a.tenant AND x.account_id=a.account_id AND x.identity=?2) AS can_read,\
          EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=a.tenant AND x.account_id=a.account_id AND x.identity=?2 AND x.can_reply=1) AS can_reply \
          FROM crm_email_accounts a WHERE a.tenant=?1 AND a.account_id>?3 \
@@ -964,6 +994,18 @@ pub struct ObservationPayload {
     pub references: Vec<String>,
     // Absent means the adapter did not observe attachment metadata.
     pub attachments: Option<Vec<ObservationAttachmentPayload>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_evidence: Option<SenderEvidence>,
+}
+
+// This assertion is supplied by the explicitly authorized adapter, not derived
+// from the From header. Its evidence is encrypted with the original message.
+#[derive(Clone, Deserialize, serde::Serialize)]
+pub struct SenderEvidence {
+    pub authenticated_address: String,
+    pub contact_point_id: String,
+    pub contact_version: i64,
+    pub evidence_ref: String,
 }
 
 impl ObservationPayload {
@@ -1244,6 +1286,19 @@ pub async fn ingest_observation(
     if !payload.recipients.contains(&address) {
         return Err(Error::Invalid);
     }
+    if let Some(evidence) = &mut payload.sender_evidence {
+        evidence.authenticated_address = normalize(&evidence.authenticated_address)?;
+        if evidence.authenticated_address != payload.sender
+            || evidence.contact_version <= 0
+            || evidence.contact_point_id.trim().is_empty()
+            || evidence.contact_point_id.len() > 128
+            || evidence.evidence_ref.trim().is_empty()
+            || evidence.evidence_ref.len() > 512
+            || evidence.evidence_ref.chars().any(char::is_control)
+        {
+            return Err(Error::Invalid);
+        }
+    }
     let (identity, _) = observation_headers(op.actor, account, &payload)
         .map_err(|_| Error::Invalid)?;
     let source = EmailSourceId::try_new(&payload.source_id).map_err(|_| Error::Invalid)?;
@@ -1320,14 +1375,26 @@ pub async fn ingest_observation(
         encrypt_email_observation(env, tenant, account, &message_key, &plaintext)
             .await
             .map_err(|_| Error::Storage)?;
+    let sender_evidence = payload.sender_evidence.as_ref();
     let result = bind(
         &db,
         "INSERT INTO crm_email_observations(tenant,account_id,message_key,source_key,direction,occurred_at,observed_at,\
-         reference_keys,ciphertext,nonce,key_version,ingress_actor_identity,ingress_key,ingress_digest,ingress_request_id) \
-         SELECT ?1,?2,?3,?4,'inbound',CAST(?5 AS INTEGER),CAST(?6 AS INTEGER),?7,?8,?9,?10,?11,?12,?13,?14 \
-         WHERE EXISTS(SELECT 1 FROM crm_email_accounts a JOIN crm_users u ON u.tenant_id=a.tenant \
+         reference_keys,ciphertext,nonce,key_version,ingress_actor_identity,ingress_key,ingress_digest,ingress_request_id,\
+         intake_contact_id,intake_contact_version,intake_adapter_version,intake_config_version) \
+         SELECT ?1,?2,?3,?4,'inbound',CAST(?5 AS INTEGER),CAST(?6 AS INTEGER),?7,?8,?9,?10,?11,?12,?13,?14,\
+         CASE WHEN a.auto_case_queue_id IS NOT NULL THEN cp.id END,\
+         CASE WHEN a.auto_case_queue_id IS NOT NULL THEN cp.version END,\
+         CASE WHEN a.auto_case_queue_id IS NOT NULL AND cp.id IS NOT NULL THEN u.version END,\
+         CASE WHEN a.auto_case_queue_id IS NOT NULL AND cp.id IS NOT NULL THEN a.intake_config_version END \
+         FROM crm_email_accounts a JOIN crm_users u ON u.tenant_id=a.tenant \
          AND u.email=a.ingress_adapter_identity AND u.active=1 AND u.role='admin' \
-         WHERE a.tenant=?1 AND a.account_id=?2 AND u.email=?11) ON CONFLICT DO NOTHING",
+         LEFT JOIN crm_contact_point_records cp ON cp.tenant=a.tenant AND cp.id=?15 AND cp.version=CAST(?16 AS INTEGER) \
+         AND json_extract(cp.state,'$.kind')='email' AND json_extract(cp.state,'$.status')='active' \
+         AND json_extract(cp.state,'$.verification.state')='verified' AND json_extract(cp.state,'$.normalized_value')=?17 \
+         AND (json_extract(cp.state,'$.valid_from_unix_nanos') IS NULL OR CAST(json_extract(cp.state,'$.valid_from_unix_nanos') AS INTEGER)<=CAST(?6 AS INTEGER)) \
+         AND (json_extract(cp.state,'$.valid_until_unix_nanos') IS NULL OR CAST(json_extract(cp.state,'$.valid_until_unix_nanos') AS INTEGER)>CAST(?6 AS INTEGER)) \
+         WHERE a.tenant=?1 AND a.account_id=?2 AND u.email=?11 AND (?15 IS NULL OR cp.id IS NOT NULL) \
+         ON CONFLICT DO NOTHING",
         &[
             j(tenant),
             j(account),
@@ -1343,6 +1410,9 @@ pub async fn ingest_observation(
             j(op.key),
             j(&hash),
             j(op.request_id),
+            sender_evidence.map_or(JsValue::NULL, |e| j(&e.contact_point_id)),
+            sender_evidence.map_or(JsValue::NULL, |e| j(&e.contact_version.to_string())),
+            j(&payload.sender),
         ],
     )
     .map_err(|_| Error::Storage)?

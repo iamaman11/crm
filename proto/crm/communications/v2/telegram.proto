@@ -672,6 +672,7 @@ message EmailAccount {
   int64 version = 8;
   // Management metadata only. No provider connection is implied.
   optional string ingress_adapter_identity = 9;
+  optional string auto_case_queue_id = 10;
 }
 
 message EmailAccountGrant {
@@ -691,6 +692,7 @@ message CreateEmailAccountRequest {
   crm.core.v2.MutationPrecondition precondition = 5;
   // Absent means the mailbox has no authorized inbound adapter.
   optional string ingress_adapter_identity = 6;
+  optional string auto_case_queue_id = 7;
 }
 
 message CreateEmailAccountResponse {
@@ -959,6 +961,16 @@ message IngestEmailAttachmentMetadata {
   optional uint64 size_bytes = 3;
 }
 
+// Explicit assertion by the configured signed adapter; never inferred from From.
+// Evidence is preserved encrypted with the original observation. The CRM also
+// requires the exact currently verified contact record and its revision.
+message EmailSenderEvidence {
+  string authenticated_address = 1;
+  string contact_point_id = 2;
+  int64 contact_version = 3;
+  string evidence_ref = 4;
+}
+
 // Signed adapter observation, not a proof of external transport or sender identity.
 message IngestEmailObservationRequest {
   string account_id = 1;
@@ -974,6 +986,7 @@ message IngestEmailObservationRequest {
   bool attachment_metadata_observed = 11;
   repeated IngestEmailAttachmentMetadata attachments = 12;
   crm.core.v2.MutationPrecondition precondition = 13;
+  EmailSenderEvidence sender_evidence = 14;
 }
 message IngestEmailObservationResponse {
   string observation_id = 1;

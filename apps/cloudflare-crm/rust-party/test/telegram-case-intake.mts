@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {createCipheriv,createHash,createHmac,randomBytes,randomUUID} from "node:crypto";
-import {TelegramAccountService,TelegramInboxService,TelegramAccountMode,TelegramAccountPermission} from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
+import {TelegramAccountService,TelegramInboxService,TelegramAccountMode,TelegramAccountPermission,EmailInboxService,EmailAccountMode} from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
 import {ContactPointService,ContactPointKind} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {CaseService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {fixtureRpc,fixtureRpcError,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -96,5 +96,29 @@ export async function verifyTelegramCaseIntake({dispatch,sql,runScheduled,admin,
   await runScheduled();await runScheduled();
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant='tenant-a' AND communication_source_id=? AND communication_record_id=?",accountId,afterEdit.id),[{n:1}]);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a' AND action='communications.telegram.account.configure_intake' AND subject_id=?",accountId),[{n:2}]);
+  // Email uses the actual signed ingress and the same original scheduler/Case owner.
+  const email=EmailInboxService.method,emailAccount="p378-email-"+randomUUID(),emailAddress=emailAccount+"@example.test";
+  const sender="p378-sender-"+randomUUID()+"@example.test",emailContact="p378-email-contact-"+randomUUID();
+  await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{contactPointId:emailContact,partyId,kind:ContactPointKind.EMAIL,value:sender,preferred:false,precondition:pre()});
+  await sql("UPDATE crm_contact_point_records SET state=json_set(state,'$.verification',json_object('state','verified','evidence_ref','fixture:email-intake','verified_at_unix_nanos',json_extract(state,'$.updated_at_unix_nanos')),'$.version',2),version=2,idem_key=?,idem_digest=?,request_id=?,last_action='contact_points.verify' WHERE tenant='tenant-a' AND id=?",randomUUID(),randomUUID(),randomUUID(),emailContact);
+  await fixtureRpc(dispatch,email.createEmailAccount,admin,{accountId:emailAccount,ownerIdentity:"native-viewer@example.test",address:emailAddress,mode:EmailAccountMode.SHARED,ingressAdapterIdentity:adminIdentity,autoCaseQueueId:queueId,precondition:pre()});
+  const emailInput=()=>({accountId:emailAccount,sourceId:"source-"+randomUUID(),messageId:"<"+randomUUID()+"@example.test>",sender,recipients:[emailAddress],subject:"P378 incoming Email",body:"Private Email fixture",occurredAtUnixNanos:BigInt(Date.now())*1_000_000n,precondition:pre()});
+  const unauthenticated=await fixtureRpc(dispatch,email.ingestEmailObservation,admin,emailInput());
+  const senderEvidence={authenticatedAddress:sender,contactPointId:emailContact,contactVersion:2n,evidenceRef:"fixture:authenticated-sender"};
+  assert.equal((await fixtureRpcError(dispatch,email.ingestEmailObservation,admin,{...emailInput(),senderEvidence:{...senderEvidence,authenticatedAddress:"other@example.test"}})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,email.ingestEmailObservation,admin,{...emailInput(),senderEvidence:{...senderEvidence,contactVersion:1n}})).status,400);
+  const eligibleInput={...emailInput(),senderEvidence};
+  const eligible=await fixtureRpc(dispatch,email.ingestEmailObservation,admin,eligibleInput);
+  const replay=await fixtureRpc(dispatch,email.ingestEmailObservation,admin,eligibleInput);
+  assert.equal(replay.body.receipt?.replayed,true);
+  await runScheduled();await runScheduled();
+  const emailCase=(await sql("SELECT id,party_id,queue_id,actor,request_id FROM crm_support_cases WHERE tenant='tenant-a' AND communication_channel='email' AND communication_source_id=? AND communication_record_id=?",emailAccount,eligible.body.observationId))[0];
+  assert.ok(emailCase?.id);assert.equal(emailCase.party_id,partyId);assert.equal(emailCase.queue_id,queueId);assert.equal(emailCase.actor,adminIdentity);assert.equal(emailCase.request_id,eligible.body.receipt!.requestId);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant='tenant-a' AND communication_channel='email' AND communication_source_id=?",emailAccount),[{n:1}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_support_cases WHERE tenant='tenant-a' AND communication_record_id=?",unauthenticated.body.observationId),[{n:0}]);
+  assert.deepEqual(await sql("SELECT original_request_id FROM crm_support_receipts WHERE tenant='tenant-a' AND resource_kind='case' AND resource_id=?",String(emailCase.id)),[{original_request_id:eligible.body.receipt!.requestId}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a' AND action='support.case.create' AND subject_id=? AND request_id=?",String(emailCase.id),eligible.body.receipt!.requestId),[{n:1}]);
+  assert.equal((await fixtureRpcError(dispatch,email.getEmailObservation,tenantB,{accountId:emailAccount,observationId:eligible.body.observationId})).status,403);
+  console.log(JSON.stringify({event:"crm.wave10.p378-email-intake",result:"PASS",signed_ingress:true,explicit_sender_evidence:true,header_only_zero_case:true,original_case_owner:true,receipt_audit:true,physical_provider:false}));
   console.log(JSON.stringify({event:"crm.wave10.p378-telegram-intake",result:"PASS",original_support_owner:true,one_case:true,source_correlation:true,grant_revocation_zero_effect:true,regrant_no_resurrection:true,receipt_audit:true,editable_intake:true,configuration_fence:true,no_retroactive_link:true,physical_provider:false}));
 }
