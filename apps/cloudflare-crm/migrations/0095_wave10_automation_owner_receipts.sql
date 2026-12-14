@@ -912,3 +912,45 @@ WHEN length(NEW.key)=75 AND substr(NEW.key,1,11)='automation-' AND substr(NEW.ke
  AND p.actor='service:crm-automation' AND p.action='apply_template'
  AND p.idem_key=NEW.key AND p.idem_digest=NEW.digest AND p.request_id=NEW.original_request_id AND p.state=NEW.state)
 BEGIN SELECT RAISE(ABORT,'PROJECTS_AUTOMATION_EFFECT_FENCE'); END;
+
+-- P348: original Case / risk evaluation / Task receipts are read-only source evidence.
+CREATE VIEW crm_sales_cadence_followup_sources AS
+ SELECT r.tenant,json_extract(r.state,'$.account_id') account_id,
+ json_extract(r.state,'$.party_id') party_id,'support_case' kind,r.resource_id source_id,
+ r.version source_version,'' snapshot_id,r.original_request_id,
+ NULL task_id,NULL task_version,NULL task_request_id
+ FROM crm_support_receipts r JOIN crm_support_case_events e
+ ON e.tenant=r.tenant AND e.case_id=r.resource_id AND e.version=r.version AND e.request_id=r.original_request_id
+ JOIN crm_support_cases c ON c.tenant=r.tenant AND c.id=r.resource_id
+ WHERE r.resource_kind='case' AND json_extract(r.state,'$.account_id')=c.account_id
+ AND json_extract(r.state,'$.party_id') IS c.party_id
+ UNION ALL
+ SELECT e.tenant,e.account_id,NULL,'risk_evaluation',e.playbook_id,e.playbook_version,e.snapshot_id,e.request_id,
+ e.task_id,e.task_version,t.original_request_id
+ FROM crm_customer_success_risk_evaluations e
+ JOIN crm_customer_success_review_versions p ON p.tenant=e.tenant AND p.kind='risk_playbook'
+ AND p.id=e.playbook_id AND p.version=e.playbook_version AND p.account_id=e.account_id
+ JOIN crm_activity_task_receipts t ON t.tenant=e.tenant AND t.key=e.task_id
+ AND json_extract(t.state,'$.task_id')=e.task_id AND json_extract(t.state,'$.version')=e.task_version
+ AND json_extract(t.state,'$.account_id')=e.account_id
+ WHERE e.decision='threshold_crossed' AND e.task_version IS NOT NULL;
+
+CREATE TRIGGER crm_sales_cadence_followup_source_guard
+BEFORE INSERT ON crm_sales_cadence_enrollments
+WHEN NEW.followup_evidence IS NOT NULL
+BEGIN
+ SELECT RAISE(ABORT,'SALES_CADENCE_SOURCE_FENCE') WHERE NEW.actor_identity='service:crm-automation'
+ OR NOT EXISTS(SELECT 1 FROM crm_sales_cadence_followup_sources s
+ WHERE s.tenant=NEW.tenant AND s.account_id=NEW.account_id
+ AND (s.party_id IS NULL OR s.party_id=NEW.party_id)
+ AND s.kind=json_extract(NEW.followup_evidence,'$.source.kind')
+ AND s.source_id=CASE s.kind WHEN 'support_case' THEN json_extract(NEW.followup_evidence,'$.source.case_id')
+ ELSE json_extract(NEW.followup_evidence,'$.source.playbook_id') END
+ AND s.source_version=CASE s.kind WHEN 'support_case' THEN json_extract(NEW.followup_evidence,'$.source.case_version')
+ ELSE json_extract(NEW.followup_evidence,'$.source.playbook_version') END
+ AND s.snapshot_id=COALESCE(json_extract(NEW.followup_evidence,'$.source.snapshot_id'),'')
+ AND s.original_request_id=json_extract(NEW.followup_evidence,'$.original_request_id')
+ AND s.task_id IS json_extract(NEW.followup_evidence,'$.task_id')
+ AND s.task_version IS json_extract(NEW.followup_evidence,'$.task_version')
+ AND s.task_request_id IS json_extract(NEW.followup_evidence,'$.task_request_id'));
+END;

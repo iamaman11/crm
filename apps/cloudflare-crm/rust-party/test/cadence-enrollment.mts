@@ -449,6 +449,27 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
     assert.equal(replay.receipt?.replayed,true);assert.equal(replay.receipt?.originalRequestId,result.receipt.requestId);
     return caseId;
   };
+  const serviceFollowup=await create("Service follow-up source");
+  const sourceCase=randomUUID();
+  const sourceCaseResult=(await fixtureRpc(dispatch,cases.createCase,admin,{
+    caseId:sourceCase,accountId:serviceFollowup.input.accountId,partyId:serviceFollowup.input.partyId,
+    queueId:urgentQueue,priority:CasePriority.NORMAL,subject:"Service follow-up",description:"Original case",precondition:key()
+  })).body;
+  const serviceInput={...serviceFollowup.input,followupSource:{source:{case:"supportCase" as const,value:{caseId:sourceCase,caseVersion:1n}}}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.enrollCadence,admin,{...independent.input,followupSource:serviceInput.followupSource})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.enrollCadence,viewer,serviceInput)).status,403);
+  const serviceReceipt=(await fixtureRpc(dispatch,rpc.enrollCadence,admin,serviceInput)).body.receipt;
+  assert.ok(serviceReceipt?.requestId);
+  assert.equal((await fixtureRpc(dispatch,rpc.enrollCadence,admin,serviceInput)).body.receipt?.replayed,true);
+  const serviceRead=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:serviceInput.enrollmentId,receiptIdempotencyKey:serviceInput.precondition.idempotencyKey})).body;
+  assert.equal(serviceRead.enrollment?.followupEvidence?.source?.source.case,"supportCase");
+  assert.equal(serviceRead.enrollment?.followupEvidence?.originalRequestId,sourceCaseResult.receipt?.requestId);
+  assert.equal(serviceRead.confirmedMutation?.originalRequestId,serviceReceipt.requestId);
+  await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{authorizationId:serviceFollowup.authorizationId,precondition:{...key(),expectedVersion:1n}});
+  await runScheduled(300001);
+  assert.equal((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:serviceInput.enrollmentId})).body.enrollment?.status,Status.STOPPED);
+  assert.equal((await fixtureRpc(dispatch,cases.getCase,viewer,{caseId:sourceCase})).body.case?.version,1n);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",serviceInput.enrollmentId),[{n:0}]);
   const urgentSegment="urgent-segment-"+randomUUID(),urgentCampaign="urgent-campaign-"+randomUUID();
   await fixtureRpc(dispatch,MarketingSegmentService.method.captureMarketingSegment,admin,{segmentId:urgentSegment,name:"Urgent service audience",
     selection:{selection:{case:"staticAccounts",value:{accountIds:[lateUrgent.input.accountId]}}},precondition:key()});

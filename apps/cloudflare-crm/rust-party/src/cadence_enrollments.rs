@@ -139,6 +139,7 @@ pub(super) struct Row {
     pub last_task_id: Option<String>,
     pub last_task_request_id: Option<String>,
     pub outcome_code: String,
+    pub followup_evidence: Option<String>,
 }
 impl Row {
     pub fn value(&self) -> Result<CadenceEnrollment> {
@@ -161,8 +162,8 @@ impl Row {
         self.publisher_version.parse().map_err(|_| storage())
     }
 }
-const ROW: &str = "e.tenant,e.id,e.account_id,e.deal_id,e.campaign_id,CAST(e.campaign_version AS TEXT) campaign_version,e.segment_id,CAST(e.segment_version AS TEXT) segment_version,e.timezone,CAST(e.started_at AS TEXT) started_at,e.state,e.assignee_identity,CAST(e.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,e.last_task_id,e.last_task_request_id,e.outcome_code";
-const HISTORY: &str = "e.tenant,e.id,e.account_id,e.deal_id,e.campaign_id,CAST(e.campaign_version AS TEXT) campaign_version,e.segment_id,CAST(e.segment_version AS TEXT) segment_version,e.timezone,CAST(e.started_at AS TEXT) started_at,h.state,h.assignee_identity,CAST(h.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,h.last_task_id,h.last_task_request_id,h.outcome_code";
+const ROW: &str = "e.tenant,e.id,e.account_id,e.deal_id,e.campaign_id,CAST(e.campaign_version AS TEXT) campaign_version,e.segment_id,CAST(e.segment_version AS TEXT) segment_version,e.followup_evidence,e.timezone,CAST(e.started_at AS TEXT) started_at,e.state,e.assignee_identity,CAST(e.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,e.last_task_id,e.last_task_request_id,e.outcome_code";
+const HISTORY: &str = "e.tenant,e.id,e.account_id,e.deal_id,e.campaign_id,CAST(e.campaign_version AS TEXT) campaign_version,e.segment_id,CAST(e.segment_version AS TEXT) segment_version,e.followup_evidence,e.timezone,CAST(e.started_at AS TEXT) started_at,h.state,h.assignee_identity,CAST(h.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,h.last_task_id,h.last_task_request_id,h.outcome_code";
 pub(super) async fn get(
     db: &D1Database,
     tenant: &str,
@@ -393,6 +394,80 @@ async fn admin(db: &D1Database, actor: &Actor) -> Result<i64> {
     }
     Ok(m.version)
 }
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum FollowupSource {
+    SupportCase {
+        case_id: String,
+        case_version: i64,
+    },
+    RiskEvaluation {
+        playbook_id: String,
+        playbook_version: i64,
+        snapshot_id: String,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct FollowupEvidence {
+    pub source: FollowupSource,
+    pub original_request_id: String,
+    pub task_id: Option<String>,
+    pub task_version: Option<i64>,
+    pub task_request_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SourceReceipt {
+    original_request_id: String,
+    task_id: Option<String>,
+    task_version: Option<i64>,
+    task_request_id: Option<String>,
+}
+
+async fn resolve_followup(
+    db: &D1Database,
+    tenant: &str,
+    input: &Input,
+) -> Result<Option<FollowupEvidence>> {
+    let Some(source) = &input.followup_source else {
+        return Ok(None);
+    };
+    let (kind, source_id, version, snapshot_id) = match source {
+        FollowupSource::SupportCase { case_id, case_version } => {
+            ("support_case", case_id, *case_version, "")
+        }
+        FollowupSource::RiskEvaluation { playbook_id, playbook_version, snapshot_id } => {
+            id(snapshot_id)?;
+            ("risk_evaluation", playbook_id, *playbook_version, snapshot_id.as_str())
+        }
+    };
+    id(source_id)?;
+    if version < 1 {
+        return Err(invalid());
+    }
+    let evidence = bind(
+        db,
+        "SELECT original_request_id,task_id,task_version,task_request_id
+         FROM crm_sales_cadence_followup_sources WHERE tenant=? AND account_id=?
+         AND (party_id IS NULL OR party_id=?) AND kind=? AND source_id=?
+         AND source_version=CAST(? AS INTEGER) AND snapshot_id=?",
+        &[j(tenant), j(&input.account_id), j(&input.party_id), j(kind), j(source_id), n(version), j(snapshot_id)],
+    )
+    .map_err(|_| storage())?
+    .first::<SourceReceipt>(None)
+    .await
+    .map_err(|_| storage())?
+    .ok_or_else(missing)?;
+    Ok(Some(FollowupEvidence {
+        source: source.clone(),
+        original_request_id: evidence.original_request_id,
+        task_id: evidence.task_id,
+        task_version: evidence.task_version,
+        task_request_id: evidence.task_request_id,
+    }))
+}
+
 #[derive(Serialize)]
 pub(super) struct Input {
     pub enrollment_id: String,
@@ -408,6 +483,8 @@ pub(super) struct Input {
     pub segment_version: Option<i64>,
     pub assignee_identity: String,
     pub timezone: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub followup_source: Option<FollowupSource>,
 }
 pub(super) struct Mutation<'a> {
     pub actor: &'a Actor,
@@ -551,6 +628,7 @@ pub(super) async fn enroll_automation(
             segment_version: None,
             assignee_identity: target.assignee_identity,
             timezone: target.timezone,
+            followup_source: None,
         },
     )
     .await
@@ -716,9 +794,15 @@ async fn enroll_with_authority(
     if !purpose_contact::grant(db, tenant, &grant_input).await? {
         return Err(forbidden());
     }
+    let followup = resolve_followup(db, tenant, &input).await?;
+    let followup_evidence = followup
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| storage())?;
     let state = serde_json::to_string(&value).map_err(|_| storage())?;
     let sql = format!(
-        "INSERT INTO crm_sales_cadence_enrollments(tenant,id,cadence_id,cadence_version,account_id,party_id,contact_point_id,deal_id,campaign_id,campaign_version,segment_id,segment_version,publisher_identity,publisher_version,assignee_identity,assignee_version,timezone,started_at,version,state,status,next_check_at,outcome_code,actor_identity,request_id,idem_key,command_digest) SELECT ?,?,?,CAST(? AS INTEGER),?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),1,?,'active',CAST(? AS INTEGER),'',?,?,?,? WHERE {}=? ON CONFLICT DO NOTHING",
+        "INSERT INTO crm_sales_cadence_enrollments(tenant,id,cadence_id,cadence_version,account_id,party_id,contact_point_id,deal_id,campaign_id,campaign_version,segment_id,segment_version,publisher_identity,publisher_version,assignee_identity,assignee_version,timezone,started_at,version,state,status,next_check_at,outcome_code,actor_identity,request_id,idem_key,command_digest,followup_evidence) SELECT ?,?,?,CAST(? AS INTEGER),?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),1,?,'active',CAST(? AS INTEGER),'',?,?,?,?,? WHERE {}=? ON CONFLICT DO NOTHING",
         purpose_contact::grant_revision_sql("?1", "?5", "?6", "?7"),
     );
     let write = bind(
@@ -749,6 +833,7 @@ async fn enroll_with_authority(
             j(op.request_id),
             j(op.key),
             j(&d),
+            opt(followup_evidence.as_deref()),
             j(&grant_revision),
         ],
     )

@@ -116,6 +116,7 @@ export function CadenceEnrollmentPanel({definition,campaign,audience}:{definitio
       <p><PartyName partyId={v.partyId}/> · <AccountName accountId={v.accountId}/> · редакция {String(v.cadenceVersion)}{v.campaignId&&" · кампания "+v.campaignId+" v"+String(v.campaignVersion)}</p>
       {v.segmentId&&<p>Сегмент {v.segmentId} · снимок {String(v.segmentVersion)}</p>}
       {v.dealId&&<p><a href={dealHref(v.dealId)}>Связанная сделка</a></p>}
+      {v.followupEvidence&&<p>Источник: {v.followupEvidence.source?.source.case==="supportCase"?"Обращение "+v.followupEvidence.source.source.value.caseId+" v"+String(v.followupEvidence.source.source.value.caseVersion):v.followupEvidence.source?.source.case==="riskEvaluation"?"RiskPlaybook "+v.followupEvidence.source.source.value.playbookId+" v"+String(v.followupEvidence.source.source.value.playbookVersion):"—"} · квитанция {v.followupEvidence.originalRequestId}{v.followupEvidence.taskId&&" · исходная задача "+v.followupEvidence.taskId}</p>}
       <CadenceProgress participation={v}/>
       {admin&&(v.status===S.CLAIMED||v.status===S.UNKNOWN)&&<Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();change(v,C.CANCEL);}}>Остановить, если действие ещё не создано</Button>}
       {admin&&(v.status===S.ACTIVE||v.status===S.PAUSED)&&<>

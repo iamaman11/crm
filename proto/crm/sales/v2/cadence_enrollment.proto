@@ -24,6 +24,29 @@ enum CadenceEnrollmentCommand {
   CADENCE_ENROLLMENT_COMMAND_ASSESS = 5;
 }
 
+message CadenceCaseSource {
+  string case_id = 1;
+  int64 case_version = 2;
+}
+message CadenceRiskSource {
+  string playbook_id = 1;
+  int64 playbook_version = 2;
+  string snapshot_id = 3;
+}
+message CadenceFollowupSource {
+  oneof source {
+    CadenceCaseSource support_case = 1;
+    CadenceRiskSource risk_evaluation = 2;
+  }
+}
+message CadenceFollowupEvidence {
+  CadenceFollowupSource source = 1;
+  string original_request_id = 2;
+  optional string task_id = 3;
+  optional int64 task_version = 4;
+  optional string task_request_id = 5;
+}
+
 message CadenceParticipation {
   string enrollment_id = 1;
   string cadence_id = 2;
@@ -52,6 +75,7 @@ message CadenceParticipation {
   optional string assessment_reason = 25;
   // Planned step from the immutable enrolled version, not permission to execute.
   CadenceStepInput planned_step = 26;
+  CadenceFollowupEvidence followup_evidence = 27;
 }
 
 message EnrollCadenceRequest {
@@ -69,6 +93,7 @@ message EnrollCadenceRequest {
   optional int64 campaign_version = 12;
   optional string segment_id = 13;
   optional int64 segment_version = 14;
+  CadenceFollowupSource followup_source = 15;
 }
 
 message EnrollCadenceResponse {
