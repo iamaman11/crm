@@ -1590,6 +1590,107 @@ pub(super) async fn advance_typed(
 ) -> Result<std::result::Result<AdvanceSaved, MutationFailure>> {
     stage_mutation(StageMutation::Move(input), key, db, tenant, id, context).await
 }
+// The only Automation entry into Sales stage mutation: an immutable admitted
+// owner command. This is not a service-wide Sales administrator grant.
+pub(super) async fn advance_automation_typed(
+    key: &str,
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    actor: &str,
+    trace: &str,
+) -> Result<std::result::Result<AdvanceSaved, MutationFailure>> {
+    #[derive(Deserialize)]
+    struct PinnedRow {
+        intent_json: String,
+    }
+    #[derive(Deserialize)]
+    struct PinnedIntent {
+        resource_id: String,
+        expected_resource_version: i64,
+        advance_stage: crm_activities::automation::AdvanceStageAction,
+    }
+    if actor != "service:crm-automation" {
+        return Ok(rejected(
+            "AUTOMATION_ADVANCE_STAGE_SYSTEM_ADMISSION_REQUIRED",
+            ErrorCategory::Authorization,
+        ));
+    }
+    let pinned = bind(
+        db,
+        "SELECT intent_json FROM crm_activity_automation_action_intents WHERE tenant=? AND effect_key=? AND action_kind='advance_stage' AND capability_version=2",
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?.first::<PinnedRow>(None).await?;
+    let Some(pinned) = pinned else {
+        return Ok(rejected(
+            "AUTOMATION_ADVANCE_STAGE_EFFECT_FENCE",
+            ErrorCategory::Authorization,
+        ));
+    };
+    let pinned: PinnedIntent = serde_json::from_str(&pinned.intent_json)
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
+    if pinned.resource_id != id || pinned.expected_resource_version < 1 {
+        return Ok(rejected(
+            "AUTOMATION_ADVANCE_STAGE_EFFECT_FENCE",
+            ErrorCategory::Authorization,
+        ));
+    }
+    if let Err(error) = pinned.advance_stage.validate() {
+        return Ok(rejected_sdk(error));
+    }
+    let advance = pinned.advance_stage;
+    let input = StageInput {
+        expected_version: pinned.expected_resource_version,
+        pipeline_id: advance.pipeline_id,
+        stage_id: advance.stage_id,
+        status: StatusInput::Open,
+        close_reason_code: None,
+        transition_reason_code: advance.transition_reason_code,
+        transfer: None,
+        exit_checklist: (advance.exit_checklist_catalog_version > 0).then_some(
+            crm_sales::StageChecklistCompletion {
+                catalog_version: advance.exit_checklist_catalog_version,
+                completed_item_ids: advance.completed_exit_item_ids,
+            },
+        ),
+    };
+    // A prior commit is reconciled from the original Sales digest, even
+    // when the publication was revoked after the write. No second effect.
+    let digest = hash("advance", id, &input)?;
+    match prior(db, tenant, key).await {
+        Ok(Some(receipt)) => return Ok(replay(receipt, &digest).map(|saved| AdvanceSaved { saved, link: None })),
+        Ok(None) => (),
+        Err(_) => return Ok(Err(unconfirmed(ReceiptUncertainty::ReadFailed))),
+    }
+    let admitted = bind(
+        db,
+        concat!(
+            "SELECT a.seq FROM crm_activity_automation_action_intents i ",
+            "JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq ",
+            "JOIN crm_activity_automation_action_admissions d ON d.tenant=i.tenant AND d.run_seq=i.run_seq ",
+            "AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count ",
+            "WHERE i.tenant=? AND i.effect_key=? AND i.action_kind='advance_stage' ",
+            "AND a.status='pending' AND a.cancel_request_id IS NULL AND a.source_stale=0 ",
+            "AND a.lease_request_id=? AND a.lease_actor=? AND a.lease_until_unix_millis>unixepoch('now')*1000 ",
+            "AND d.request_id=a.lease_request_id AND d.actor=a.lease_actor ",
+            "AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version) ",
+            "AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version v WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version)"
+        ),
+        &[JsValue::from_str(tenant), JsValue::from_str(key), JsValue::from_str(trace), JsValue::from_str(actor)],
+    )?.first::<serde_json::Value>(None).await?.is_some();
+    if !admitted {
+        return Ok(rejected(
+            "AUTOMATION_ADVANCE_STAGE_EFFECT_FENCE",
+            ErrorCategory::Authorization,
+        ));
+    }
+    // The D1 trigger repeats exact live admission and authority checks in
+    // the same Sales CAS transaction, including approval and payload.
+    advance_typed(input, key, db, tenant, id, DealMutationContext {
+        actor, trace, admin: true,
+    }).await
+}
+
 pub(super) async fn close_typed(
     input: CloseInput,
     key: &str,

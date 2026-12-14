@@ -457,6 +457,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .map(|id| id.as_str().to_owned())
                                 .collect(),
                             subject: effect.subject,
+                            advance_stage: effect.advance_stage.as_ref().map(Self::advance_stage_wire).into(),
                             description_patch: effect.description_patch,
                             clear_due: effect.clear_due,
                             wait_for_completion: effect.wait_for_completion,
@@ -489,6 +490,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 effect.kind,
                                 automation::ActionKind::UpdateTask
                                     | automation::ActionKind::CompleteTask
+                                    | automation::ActionKind::AdvanceStage
                             ) {
                                 0
                             } else {
@@ -1174,6 +1176,22 @@ impl AutomationV2Service {
             automation::ActionKind::CompleteTask => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_COMPLETE_TASK
             }
+            automation::ActionKind::AdvanceStage => {
+                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ADVANCE_STAGE
+            }
+        }
+    }
+
+    fn advance_stage_wire(
+        value: &crm_activities::automation::AdvanceStageAction,
+    ) -> auto_wire::AutomationAdvanceStage {
+        auto_wire::AutomationAdvanceStage {
+            pipeline_id: value.pipeline_id.clone(),
+            stage_id: value.stage_id.clone(),
+            transition_reason_code: value.transition_reason_code.clone(),
+            exit_checklist_catalog_version: value.exit_checklist_catalog_version,
+            completed_exit_item_ids: value.completed_exit_item_ids.clone(),
+            ..Default::default()
         }
     }
 
@@ -1212,6 +1230,9 @@ impl AutomationV2Service {
                     Known(
                         auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_COMPLETE_TASK,
                     ) => automation::ActionKind::CompleteTask,
+                    Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ADVANCE_STAGE) => {
+                        automation::ActionKind::AdvanceStage
+                    }
                     _ => {
                         return Err(ConnectError::invalid_argument(
                             "ACTIVITIES_AUTOMATION_CAPABILITY_UNSUPPORTED",
@@ -1229,6 +1250,15 @@ impl AutomationV2Service {
                         crm_activities::automation::ExistingTaskTarget {
                             task_id: target.task_id.clone(),
                             version: target.version,
+                        }
+                    }),
+                    advance_stage: node.advance_stage.as_option().map(|value| {
+                        crm_activities::automation::AdvanceStageAction {
+                            pipeline_id: value.pipeline_id.clone(),
+                            stage_id: value.stage_id.clone(),
+                            transition_reason_code: value.transition_reason_code.clone(),
+                            exit_checklist_catalog_version: value.exit_checklist_catalog_version,
+                            completed_exit_item_ids: value.completed_exit_item_ids.clone(),
                         }
                     }),
                     description_patch: node.description_patch.clone(),
@@ -2049,6 +2079,7 @@ impl AutomationV2Service {
                                 ..Default::default()
                             })
                             .into(),
+                        advance_stage: node.advance_stage.as_ref().map(Self::advance_stage_wire).into(),
                         description_patch: node.description_patch,
                         clear_due: node.clear_due,
                         priority: match node.priority {
@@ -2550,6 +2581,7 @@ impl AutomationV2Service {
                         .or(approval_gate.as_ref())
                         .map_or_else(Default::default, |gate| gate.status);
                     evidence.push(auto_wire::AutomationActionEvidence {
+                        advance_stage: action.advance_stage()?.as_ref().map(Self::advance_stage_wire).into(),
                         action_number: action.action_number,
                         kind: Self::action_kind_wire(action.action_kind).into(),
                         resource_id: action.resource_id,

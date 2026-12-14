@@ -183,10 +183,7 @@ impl Interaction {
         Ok(self)
     }
 
-    pub fn with_documents(
-        mut self,
-        documents: Vec<InteractionDocument>,
-    ) -> Result<Self, SdkError> {
+    pub fn with_documents(mut self, documents: Vec<InteractionDocument>) -> Result<Self, SdkError> {
         let selections = documents
             .iter()
             .map(|value| DocumentSelection {

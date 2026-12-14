@@ -2,7 +2,7 @@
 -- No stored copy of receipts or additional execution owner. A matching key in
 -- another owner's receipt table is not proof of this action. Sales stage
 -- moves require the exact original resource/version and immutable move event.
--- The action-kind admission constraint is intentionally unchanged here.
+-- The existing graph admission includes the typed Sales stage action.
 CREATE VIEW crm_activity_automation_owner_receipts AS
  SELECT i.tenant,i.effect_key AS key,r.digest,r.state,r.original_request_id,
  json_extract(r.state,'$.task_id') AS resource_id,
@@ -24,7 +24,9 @@ CREATE VIEW crm_activity_automation_owner_receipts AS
  AND json_extract(r.state,'$.version')=e.deal_version
  AND json_extract(r.state,'$.stage.pipeline_id')=e.pipeline_id
  AND json_extract(r.state,'$.stage.stage_id')=e.stage_id
- AND json_extract(r.state,'$.status')='open';
+ AND json_extract(r.state,'$.status')='open'
+ AND e.pipeline_id=json_extract(i.intent_json,'$.advance_stage.pipeline_id')
+ AND e.stage_id=json_extract(i.intent_json,'$.advance_stage.stage_id');
 
 DROP TRIGGER crm_activity_automation_run_commit_guard;
 CREATE TRIGGER crm_activity_automation_run_commit_guard
@@ -347,3 +349,64 @@ CREATE VIEW crm_activity_automation_cancel_ready AS
       AND r.original_request_id=c.receipt_request_id
      WHERE c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=i.action_number)))
  );
+
+
+-- P303: reserved graph effects cannot enter another owner operation.
+-- The service has no general Sales authority. The atomic owner write must
+-- match the exact admitted action, original source CAS, and live publisher.
+CREATE TRIGGER crm_sales_automation_insert_guard
+BEFORE INSERT ON crm_sales_deal_records
+WHEN NEW.actor='service:crm-automation' OR (length(NEW.idem_key)=75 AND substr(NEW.idem_key,1,11)='automation-'
+ AND substr(NEW.idem_key,12) NOT GLOB '*[^0-9a-f]*')
+ OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ADVANCE_STAGE_EFFECT_FENCE'); END;
+
+CREATE TRIGGER crm_sales_automation_advance_guard
+BEFORE UPDATE ON crm_sales_deal_records
+WHEN (NEW.version<>OLD.version OR NEW.idem_key IS NOT OLD.idem_key) AND (
+ NEW.actor='service:crm-automation' OR (length(NEW.idem_key)=75 AND substr(NEW.idem_key,1,11)='automation-'
+ AND substr(NEW.idem_key,12) NOT GLOB '*[^0-9a-f]*')
+ OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key))
+BEGIN
+ SELECT RAISE(ABORT,'AUTOMATION_ADVANCE_STAGE_EFFECT_FENCE') WHERE NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_action_admissions d ON d.tenant=i.tenant AND d.run_seq=i.run_seq
+ AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key
+ AND i.action_kind='advance_stage' AND i.capability_version=2 AND NEW.actor='service:crm-automation'
+ AND a.manual_initiator_version=0 AND a.status='pending' AND a.cancel_request_id IS NULL
+ AND a.source_stale=0 AND a.condition_outcome='matched'
+ AND a.wait_released_at_unix_millis>=a.wait_until_unix_millis
+ AND a.lease_actor=NEW.actor AND a.lease_request_id=NEW.request_id AND a.lease_until_unix_millis>unixepoch('now')*1000
+ AND d.actor=NEW.actor AND d.request_id=NEW.request_id);
+ SELECT RAISE(ABORT,'AUTOMATION_ADVANCE_STAGE_EFFECT_FENCE') WHERE NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key
+ AND json_extract(i.intent_json,'$.resource_id')=OLD.id
+ AND json_extract(i.intent_json,'$.account_id')=OLD.account_id
+ AND OLD.version=json_extract(i.intent_json,'$.expected_resource_version')
+ AND OLD.version=a.source_version AND NEW.version=OLD.version+1
+ AND NEW.account_id IS OLD.account_id AND NEW.id IS OLD.id
+ AND NEW.last_action='sales_deals.advance'
+ AND json_extract(OLD.state,'$.status')='open' AND json_extract(NEW.state,'$.status')='open'
+ AND json_extract(OLD.state,'$.stage.pipeline_id')=json_extract(i.intent_json,'$.advance_stage.pipeline_id')
+ AND json_extract(NEW.state,'$.stage.pipeline_id')=json_extract(i.intent_json,'$.advance_stage.pipeline_id')
+ AND json_extract(NEW.state,'$.stage.stage_id')=json_extract(i.intent_json,'$.advance_stage.stage_id')
+ AND NEW.last_reason_code IS json_extract(i.intent_json,'$.advance_stage.transition_reason_code'));
+ SELECT RAISE(ABORT,'AUTOMATION_ADVANCE_STAGE_EFFECT_FENCE') WHERE NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version)
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version v WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f WHERE f.tenant=i.tenant AND f.run_seq=i.run_seq
+ AND f.action_number=i.action_number AND f.run_attempt=a.attempt_count));
+ SELECT RAISE(ABORT,'AUTOMATION_ADVANCE_STAGE_EFFECT_FENCE') WHERE NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g WHERE g.tenant=i.tenant AND g.run_seq=i.run_seq
+ AND g.action_number IN (0,i.action_number) AND g.gate_status<>'ready')
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies_ready g WHERE g.tenant=i.tenant AND g.run_seq=i.run_seq AND g.action_number=i.action_number));
+END;

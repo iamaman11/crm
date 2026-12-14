@@ -501,6 +501,20 @@ impl ActionEvidenceRow {
         })
     }
 
+    pub(super) fn advance_stage(
+        &self,
+    ) -> Result<Option<crm_activities::automation::AdvanceStageAction>, ConnectError> {
+        #[derive(Deserialize)]
+        struct Intent {
+            advance_stage: Option<crm_activities::automation::AdvanceStageAction>,
+        }
+        let intent: Intent = serde_json::from_str(&self.intent_json).map_err(|_| storage())?;
+        if intent.advance_stage.is_some() != (self.action_kind == ActionKind::AdvanceStage) {
+            return Err(storage());
+        }
+        Ok(intent.advance_stage)
+    }
+
     pub(super) fn task_intent(&self) -> Result<ActionTaskIntent, ConnectError> {
         serde_json::from_str(&self.intent_json).map_err(|_| storage())
     }
@@ -547,6 +561,20 @@ impl RunRow {
                                 action.resource_id == action.effect_key
                                     && action.expected_resource_version == 0
                             }
+                            ActionKind::AdvanceStage => {
+                                action.action_number > 1
+                                    && matches!(self.source_type.as_str(), "deal_created" | "deal_changed")
+                                    && action.effect_key != action.resource_id
+                                    && action.resource_id == if self.source_type == "deal_changed" {
+                                        self.source_deal_id.as_str()
+                                    } else {
+                                        self.source_id.as_str()
+                                    }
+                                    && action.expected_resource_version == self.source_version
+                                    && action.due_delay_seconds == 0
+                                    && action.reminder_after_seconds == 0
+                                    && action.advance_stage().is_ok_and(|value| value.is_some_and(|value| value.validate().is_ok()))
+                            }
                             ActionKind::UpdateTask
                             | ActionKind::ScheduleReminder
                             | ActionKind::CompleteTask => {
@@ -586,7 +614,7 @@ impl RunRow {
                                             == 1 + actions[..index]
                                                 .iter()
                                                 .filter(|prior| {
-                                                    !prior.action_kind.is_create_task()
+                                                    matches!(prior.action_kind, ActionKind::UpdateTask | ActionKind::ScheduleReminder | ActionKind::CompleteTask)
                                                         && prior.resource_id == action.resource_id
                                                 })
                                                 .count()
@@ -1481,6 +1509,9 @@ pub(super) fn normalize_task_nodes(
             .collect::<Vec<_>>();
     for node in &mut ordered {
         node.depends_on.sort_unstable();
+        if node.kind == ActionKind::AdvanceStage && !matches!(input.trigger.as_str(), "deal_created" | "deal_changed") {
+            return Err(invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_SOURCE_REQUIRED"));
+        }
         if let Some(email) = &node.assignee_email {
             let canonical = super::access_members::email(email)
                 .map_err(|_| invalid("ACTIVITIES_AUTOMATION_ASSIGNEE_INVALID"))?;
@@ -2532,7 +2563,7 @@ const RUN_SELECT: &str = concat!(
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].due_after_seconds')",
     " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant",
     " AND v.rule_id=a.rule_id AND v.version=a.rule_version),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END) END,",
-    "'reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task') THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
+    "'reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage') THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].reminder_after_seconds') END,",
     " json_extract(v.state,'$.reminder_after_seconds')) FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) END,",
@@ -2575,7 +2606,7 @@ const RUN_SELECT: &str = concat!(
     "'pinned_due_after_seconds',COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].due_after_seconds'),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END),",
     "'pinned_task_priority',json_extract(e.intent_json,'$.priority'),",
-    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task') THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
+    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage') THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0) END)",
     " FROM crm_activity_automation_approval_state g JOIN crm_activity_automation_rule_versions v",
     " ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version",
@@ -3056,6 +3087,17 @@ async fn validate_existing_targets(
     let conditions =
         RuleConditions::decode(&input.conditions_json).map_err(|error| invalid_code(error.code))?;
     for node in draft_actions(&input.draft_actions_json)? {
+        if let Some(advance) = &node.advance_stage {
+            if input.enabled {
+                let pipeline = super::sales_pipelines::get(db, tenant, &advance.pipeline_id)
+                    .await.map_err(|_| storage())?
+                    .filter(|pipeline| !pipeline.archived)
+                    .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_TARGET_NOT_FOUND"))?;
+                if !pipeline.stage(&advance.stage_id).is_some_and(|stage| !stage.archived) {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_TARGET_NOT_FOUND"));
+                }
+            }
+        }
         let Some(target) = node.existing_task.as_ref() else {
             continue;
         };
@@ -4339,81 +4381,116 @@ async fn execute_graph_action(
     } else {
         action
     };
-    let result = if !action.action_kind.is_create_task() {
-        let principal = if context.system_actor {
-            None
-        } else {
-            Some(
-                context
-                    .principal
-                    .filter(|actor| {
-                        actor.role == "admin"
-                            && !actor.identity.starts_with("service:")
-                            && actor.scope_grant_id.is_none()
-                    })
-                    .ok_or_else(|| {
-                        ConnectError::permission_denied(
-                            "AUTOMATION_TASK_UPDATE_HUMAN_ADMIN_REQUIRED",
-                        )
-                    })?,
-            )
-        };
-        activity_tasks::mutate_automation_typed(
+    let result = if action.action_kind == ActionKind::AdvanceStage {
+        if !context.system_actor {
+            return Err(ConnectError::permission_denied(
+                "AUTOMATION_ADVANCE_STAGE_SYSTEM_ADMISSION_REQUIRED",
+            ));
+        }
+        super::sales_deals::advance_automation_typed(
             &action.effect_key,
             db,
             context.tenant,
             &action.resource_id,
-            principal,
+            context.actor,
             context.request_id,
         )
         .await
+        .map(|result| {
+            result
+                .map(|outcome| {
+                    (
+                        outcome.saved.deal.deal_id().as_str().to_owned(),
+                        outcome.saved.original_request_id,
+                    )
+                })
+                .map_err(activity_tasks::MutationFailure::Write)
+        })
     } else {
-        let mut input = action.create_task_input()?;
-        if input.id != action.effect_key {
-            return Err(storage());
-        }
-        // The primary retains its original run anchor. Additional effects pin
-        // their own first admission, so human waits do not age their deadlines.
-        let anchor = action.action_due_anchor_millis;
-        let due_delay_seconds = action.due_delay_seconds;
-        if due_delay_seconds > 0 {
-            input.due_at_unix_nanos = Some(
-                crm_activities::automation::deadline_from_attempt(anchor, due_delay_seconds)
-                    .map_err(|error| invalid_code(error.code))?,
-            );
-        }
-        if action.reminder_after_seconds > 0 {
-            input.reminder_at_unix_nanos = Some(
-                crm_activities::automation::deadline_from_attempt(
-                    anchor,
-                    action.reminder_after_seconds,
+        let task_result = if !action.action_kind.is_create_task() {
+            let principal = if context.system_actor {
+                None
+            } else {
+                Some(
+                    context
+                        .principal
+                        .filter(|actor| {
+                            actor.role == "admin"
+                                && !actor.identity.starts_with("service:")
+                                && actor.scope_grant_id.is_none()
+                        })
+                        .ok_or_else(|| {
+                            ConnectError::permission_denied(
+                                "AUTOMATION_TASK_UPDATE_HUMAN_ADMIN_REQUIRED",
+                            )
+                        })?,
                 )
-                .map_err(|error| invalid_code(error.code))?,
-            );
-        }
-        if context.system_actor {
-            activity_tasks::create_automation_typed(
-                input,
+            };
+            activity_tasks::mutate_automation_typed(
                 &action.effect_key,
                 db,
                 context.tenant,
-                context.actor,
+                &action.resource_id,
+                principal,
                 context.request_id,
             )
             .await
         } else {
-            activity_tasks::create_typed(
-                input,
-                &action.effect_key,
-                db,
-                context.tenant,
-                context.actor,
-                context.request_id,
-            )
-            .await
-        }
+            let mut input = action.create_task_input()?;
+            if input.id != action.effect_key {
+                return Err(storage());
+            }
+            // The primary retains its original run anchor. Additional effects pin
+            // their own first admission, so human waits do not age their deadlines.
+            let anchor = action.action_due_anchor_millis;
+            let due_delay_seconds = action.due_delay_seconds;
+            if due_delay_seconds > 0 {
+                input.due_at_unix_nanos = Some(
+                    crm_activities::automation::deadline_from_attempt(anchor, due_delay_seconds)
+                        .map_err(|error| invalid_code(error.code))?,
+                );
+            }
+            if action.reminder_after_seconds > 0 {
+                input.reminder_at_unix_nanos = Some(
+                    crm_activities::automation::deadline_from_attempt(
+                        anchor,
+                        action.reminder_after_seconds,
+                    )
+                    .map_err(|error| invalid_code(error.code))?,
+                );
+            }
+            if context.system_actor {
+                activity_tasks::create_automation_typed(
+                    input,
+                    &action.effect_key,
+                    db,
+                    context.tenant,
+                    context.actor,
+                    context.request_id,
+                )
+                .await
+            } else {
+                activity_tasks::create_typed(
+                    input,
+                    &action.effect_key,
+                    db,
+                    context.tenant,
+                    context.actor,
+                    context.request_id,
+                )
+                .await
+            }
+        };
+        task_result.map(|result| {
+            result.map(|outcome| {
+                (
+                    outcome.task.task_id().as_str().to_owned(),
+                    outcome.original_request_id,
+                )
+            })
+        })
     };
-    let outcome = match result {
+    let (resource_id, original_request_id) = match result {
         Ok(Ok(outcome)) => outcome,
         Ok(Err(error)) => {
             if action.receipt_request_id.is_none() {
@@ -4433,7 +4510,11 @@ async fn execute_graph_action(
                     row,
                     action,
                     context,
-                    "AUTOMATION_TASK_OWNER_UNAVAILABLE",
+                    if action.action_kind == ActionKind::AdvanceStage {
+                        "AUTOMATION_SALES_OWNER_UNAVAILABLE"
+                    } else {
+                        "AUTOMATION_TASK_OWNER_UNAVAILABLE"
+                    },
                     "unknown",
                 )
                 .await?;
@@ -4442,10 +4523,10 @@ async fn execute_graph_action(
             return Err(storage());
         }
     };
-    if outcome.task.task_id().as_str() != action.resource_id {
+    if resource_id != action.resource_id {
         return Err(storage());
     }
-    let Some(trace) = outcome.original_request_id else {
+    let Some(trace) = original_request_id else {
         // The owner legitimately returned Unchanged. Never invent a receipt
         // or consume recovery attempts for an effect that did not occur.
         if action.receipt_request_id.is_none() {
@@ -4866,7 +4947,12 @@ fn graph_intents(
             let mut value = serde_json::to_value(primary).map_err(|_| storage())?;
             value["id"] = json!(effect.task_id.as_str());
             value["subject"] = json!(effect.subject);
-            if !effect.kind.is_create_task() {
+            if let Some(advance_stage) = &effect.advance_stage {
+                value["advance_stage"] = serde_json::to_value(advance_stage).map_err(|_| storage())?;
+                value["resource_id"] = json!(effect.resource_id.as_str());
+                value["expected_resource_version"] = json!(effect.expected_resource_version);
+                value["description"] = json!(null);
+            } else if !effect.kind.is_create_task() {
                 let description = descriptions
                     .entry(effect.resource_id.as_str())
                     .or_insert_with(|| {

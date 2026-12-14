@@ -532,6 +532,7 @@ enum AutomationActionKind {
   AUTOMATION_ACTION_KIND_UPDATE_TASK = 2;
   AUTOMATION_ACTION_KIND_SCHEDULE_REMINDER = 3;
   AUTOMATION_ACTION_KIND_COMPLETE_TASK = 4;
+  AUTOMATION_ACTION_KIND_ADVANCE_STAGE = 5;
 }
 // Current action-level readback; not a separate scheduler or lease.
 // Why an unconfirmed action is stopped in the current authoritative state.
@@ -655,6 +656,7 @@ message AutomationActionEvidence {
   bool clear_due = 35;
   // Present for stopped actions; not an authorization to recover.
   AutomationActionStopReason stop_reason = 36;
+  AutomationAdvanceStage advance_stage = 37;
 }
 // Current admission counters from the same authorized run projection as
 // its disposition. These are not immutable execution evidence or billing.
@@ -933,6 +935,14 @@ message AutomationExistingTaskTarget {
   string task_id = 1;
   int64 version = 2;
 }
+// Exact original Sales move parameters; source Deal/version are event-owned.
+message AutomationAdvanceStage {
+  string pipeline_id = 1;
+  string stage_id = 2;
+  optional string transition_reason_code = 3;
+  int64 exit_checklist_catalog_version = 4;
+  repeated string completed_exit_item_ids = 5;
+}
 message AutomationSimulationTaskNode {
   string key = 1;
   repeated string depends_on = 2;
@@ -970,6 +980,7 @@ message AutomationSimulationTaskNode {
   string target_action_key = 18;
   // Alternative to a graph/source key: immutable owner revision in the source account.
   AutomationExistingTaskTarget existing_task = 19;
+  AutomationAdvanceStage advance_stage = 20;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -998,6 +1009,7 @@ message AutomationSimulationTaskEffect {
   int64 expected_resource_version = 21;
   optional string description_patch = 22;
   bool clear_due = 23;
+  AutomationAdvanceStage advance_stage = 24;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

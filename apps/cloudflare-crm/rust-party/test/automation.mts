@@ -4201,6 +4201,65 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    })).status,200);
  })();
 
+ // P303: the existing scheduler calls the original Sales owner. A manual
+ // CAS winner must not be overwritten by the immutable source revision.
+ await (async function verifyAutomaticStageMove(){
+   const suffix=randomUUID(),ruleId="w10-p303-"+suffix,pipelineId="p303-pipeline-"+suffix;
+   const good="p303-good-"+suffix,stale="p303-stale-"+suffix;
+   const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"p303-"+label+"-"+suffix,...(expectedVersion===undefined?{}:{expectedVersion})});
+   const sales=DealService.method;
+   await fixtureRpc(dispatch,sales.createPipeline,admin,{
+     pipelineId,name:"P303 original Sales",stages:[{stageId:"lead",name:"Lead",probabilityBasisPoints:1000},
+       {stageId:"qualified",name:"Qualified",probabilityBasisPoints:5000}],precondition:key("pipeline")
+   });
+   const action={kind:5,key:"advance",dependsOn:[],subject:"",advanceStage:{pipelineId,stageId:"qualified"}};
+   const rule={ruleId,trigger:AutomationTrigger.DEAL_CREATED,enabled:true,omitPrimaryTask:true,
+     taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",draftActions:[action],
+     conditions:{anyOf:[good,stale].map(dealId=>({allOf:[{field:AutomationConditionField.DEAL_ID,
+       operator:AutomationConditionOperator.EQUAL,textOperand:dealId}]}))}};
+   assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{baseVersion:0n,candidate:{...rule,trigger:AutomationTrigger.INTERACTION_CREATED}})).status,400);
+   const published=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,precondition:key("publish")})).body.rule;
+   assert.equal(published?.draftActions[0]?.kind,5);
+   assert.equal(published?.draftActions[0]?.advanceStage?.stageId,"qualified");
+   for(const [id,label] of [[good,"good"],[stale,"stale"]] as const){
+     await fixtureRpc(dispatch,sales.createDeal,admin,{...dealCreationInput(id,accountId,contactId),
+       stage:{pipelineId,stageId:"lead"},precondition:key(label)});
+   }
+   const preview=(await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,deal:{dealId:good,accountId,sourceVersion:1n}})).body;
+   assert.equal(preview.hypotheticalEffects.length,1);
+   assert.equal(preview.hypotheticalEffects[0]?.resourceId,good);
+   assert.equal(preview.hypotheticalEffects[0]?.expectedResourceVersion,1n);
+   assert.equal(preview.hypotheticalEffects[0]?.capabilityMethod,"crm.sales.v2.DealService/AdvanceStage");
+   const manual=(await fixtureRpc(dispatch,sales.advanceStage,admin,{dealId:stale,targetStage:{pipelineId,stageId:"qualified"},targetStatus:1,precondition:key("manual",1n)})).body;
+   assert.equal(manual.deal?.version,2n);
+   const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
+   await tick();await tick();
+   const runs=(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId,page:{pageSize:10}})).body.runs;
+   const done=runs.find(run=>run.sourceRecordId===good),conflict=runs.find(run=>run.sourceRecordId===stale);
+   assert.ok(done&&conflict);assert.equal(done.status,AutomationRunStatus.COMMITTED);
+   assert.notEqual(conflict.status,AutomationRunStatus.COMMITTED);
+   const effect=done.actionEvidence[0];assert.ok(effect?.confirmedRequestId);
+   assert.equal(effect.kind,5);assert.equal(effect.resourceId,good);assert.equal(effect.expectedResourceVersion,1n);
+   assert.equal(effect.advanceStage?.stageId,"qualified");
+   assert.equal(effect.taskId,preview.hypotheticalEffects[0]?.taskId);
+   assert.equal(conflict.actionEvidence[0]?.receiptObserved,false);
+   const goodDeal=(await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId:good})).body.deal;
+   assert.equal(goodDeal?.stage?.stageId,"qualified");assert.equal(goodDeal?.version,2n);
+   assert.equal((await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId:stale})).body.deal?.version,2n);
+   const receipts=()=>sql("SELECT e.deal_id,e.deal_version,e.actor,e.request_id,r.key,r.digest FROM crm_sales_deal_events e JOIN crm_sales_deal_receipts r ON r.tenant=e.tenant AND r.original_request_id=e.request_id WHERE e.tenant=? AND e.deal_id IN (?,?) AND e.action='moved' ORDER BY e.deal_id","tenant-a",good,stale);
+   const before=await receipts();assert.equal(before.length,2);
+   assert.equal(before.find(row=>row.deal_id===good)?.key,effect.taskId);
+   assert.equal(before.find(row=>row.deal_id===good)?.request_id,effect.confirmedRequestId);
+   assert.equal(before.find(row=>row.deal_id===good)?.actor,"service:crm-automation");
+   assert.equal(before.find(row=>row.deal_id===stale)?.request_id,manual.receipt?.requestId);
+   assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id IN (?,?,?)","tenant-a",done.taskId,effect.taskId,conflict.taskId),[]);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND request_id=? AND action='sales_deals.advance'","tenant-a",good,effect.confirmedRequestId))[0]?.n,1);
+   await reloadAutomationWorker();await tick();await tick();
+   assert.deepEqual(await receipts(),before);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:key("disable",1n)})).status,200);
+   console.log(JSON.stringify({event:"crm.wave10.p303-owner-stage",result:"PASS",original_sales_owner:true,pinned_source_cas:true,original_receipt:true,no_implicit_task:true,manual_winner_preserved:true,reload:true}));
+ })();
+
  // Original immutable Sales lifecycle events, with old/new field operands.
  // Every owner revision is a separate source even for the same Deal.
  await (async function dealLifecycle() {
