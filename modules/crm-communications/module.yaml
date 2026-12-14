@@ -49,6 +49,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.TelegramAccountService.CreateTelegramAccount
+    - id: communications.telegram.account.configure-intake
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.ConfigureAccountIntake
     - id: communications.telegram.account.start-owner-connection
       version: 1.0.0
       binding:
@@ -164,6 +169,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.EmailInboxService.CreateEmailAccount
+    - id: communications.email.configure-intake
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.ConfigureEmailIntake
     - id: communications.email.create-grant
       version: 1.0.0
       binding:
@@ -214,6 +224,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.EmailInboxService.ListEmailThreads
+    - id: communications.email.ingest-observation
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.IngestEmailObservation
     - id: communications.email.list-observations
       version: 1.0.0
       binding:
