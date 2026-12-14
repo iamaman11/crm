@@ -6,7 +6,7 @@ use connectrpc::ConnectError;
 use crm_projects::{
     field_work::WorkOrder,
     grant::{CustomerProject, Grant},
-    project::{Project, TaskLink, WorkTemplate},
+    project::{self, Project, TaskLink, WorkTemplate},
     scheduling::{Appointment, ResourceProfile},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -372,6 +372,122 @@ pub(super) struct Saved<T> {
 }
 
 // Private owner persistence only, not a generic CRUD RPC or second router.
+#[derive(Serialize)]
+pub(super) enum ProjectIntent {
+    Action(project::Action),
+    Link {
+        milestone: String,
+        task: String,
+        version: i64,
+    },
+    Template {
+        id: String,
+        version: i64,
+        period: String,
+        application: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        case_values: Vec<crm_projects::operational_case::FieldValue>,
+    },
+}
+impl ProjectIntent {
+    pub(super) fn action(&self) -> &'static str {
+        match self {
+            Self::Link { .. } => "link_task",
+            Self::Template { .. } => "apply_template",
+            Self::Action(v) => match v {
+                project::Action::Edit(_) => "edit",
+                project::Action::Transition(_) => "transition",
+                project::Action::AddWorkstream(_) => "add_workstream",
+                project::Action::SaveMilestone(_) => "save_milestone",
+                project::Action::SetChecklist { .. } => "set_checklist",
+                project::Action::LinkTask(_) => "link_task",
+                project::Action::CompleteMilestone(_) => "complete_milestone",
+                project::Action::RecordRiskIssueDecision(_) => "record_risk_issue_decision",
+                project::Action::ResolveRecord { .. } => "resolve_record",
+                project::Action::RecordObservation(_) => "record_observation",
+                project::Action::ApplyTemplate { .. } => "apply_template",
+            },
+        }
+    }
+    async fn resolve(
+        self,
+        db: &D1Database,
+        tenant: &str,
+        project: &project::Project,
+    ) -> Result<project::Action> {
+        match self {
+            Self::Action(action) => Ok(action),
+            Self::Link {
+                milestone,
+                task,
+                version,
+            } => Ok(project::Action::LinkTask(
+                task_link(db, tenant, &project.account_id, milestone, task, version).await?,
+            )),
+            Self::Template {
+                id,
+                version,
+                period,
+                application,
+                case_values,
+            } => {
+                if version <= 0 {
+                    return Err(invalid("PROJECTS_TEMPLATE_VERSION_INVALID"));
+                }
+                let template = get::<project::WorkTemplate>(db, tenant, &id, Some(version)).await?;
+                Ok(project::Action::ApplyTemplate {
+                    template,
+                    period_key: period,
+                    application_id: application,
+                    case_values,
+                })
+            }
+        }
+    }
+}
+async fn resolve_project_intent(
+    intent: &ProjectIntent,
+    db: &D1Database,
+    tenant: &str,
+    project: &project::Project,
+) -> Result<project::Action> {
+    // Resolve only after replay lookup so an accepted original command still
+    // replays if a linked Task or template later changes.
+    match intent {
+        ProjectIntent::Action(a) => Ok(a.clone()),
+        ProjectIntent::Link {
+            milestone,
+            task,
+            version,
+        } => {
+            ProjectIntent::Link {
+                milestone: milestone.clone(),
+                task: task.clone(),
+                version: *version,
+            }
+            .resolve(db, tenant, project)
+            .await
+        }
+        ProjectIntent::Template {
+            id,
+            version,
+            period,
+            application,
+            case_values,
+        } => {
+            ProjectIntent::Template {
+                id: id.clone(),
+                version: *version,
+                period: period.clone(),
+                application: application.clone(),
+                case_values: case_values.clone(),
+            }
+            .resolve(db, tenant, project)
+            .await
+        }
+    }
+}
+
 pub(super) struct Mutation<'a> {
     pub db: &'a D1Database,
     pub actor: &'a access::Actor,
@@ -384,6 +500,22 @@ pub(super) struct Mutation<'a> {
 }
 
 impl Mutation<'_> {
+    /// Resolve and apply a typed Project command only after checking its
+    /// original receipt. Transport callers must establish write authority.
+    pub(super) async fn change_project(&self, intent: &ProjectIntent) -> Result<Saved<Project>> {
+        if self.action != intent.action() {
+            return Err(invalid("PROJECTS_CHANGE_REQUIRED"));
+        }
+        if let Some(saved) = self.prior::<Project>(intent).await? {
+            return Ok(saved);
+        }
+        let project = self.current::<Project>().await?;
+        let action = resolve_project_intent(intent, self.db, &self.actor.tenant, &project).await?;
+        let completed = completed_tasks(self.db, &self.actor.tenant, &project).await?;
+        let next = project.apply(action, self.at, &completed).map_err(domain)?;
+        self.append(next, intent).await
+    }
+
     fn fingerprint<T: Versioned>(&self, intent: &impl Serialize) -> Result<String> {
         validate_id::<T>(self.id)?;
         if !(8..=120).contains(&self.key.len())

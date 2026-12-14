@@ -4,7 +4,7 @@ use crate::diagnostics;
 use crate::projects as owner;
 use crm_projects::{Owner, field_work as f, grant as g, project as p, scheduling as s};
 use proto::crm::projects::v2 as wire;
-use serde::Serialize;
+use owner::ProjectIntent;
 
 mod codec;
 use codec::*;
@@ -113,80 +113,6 @@ fn search_filter(value: Option<&str>) -> Checked<Option<&str>> {
     }
     Ok(value)
 }
-#[derive(Serialize)]
-enum ProjectIntent {
-    Action(p::Action),
-    Link {
-        milestone: String,
-        task: String,
-        version: i64,
-    },
-    Template {
-        id: String,
-        version: i64,
-        period: String,
-        application: String,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
-        case_values: Vec<crm_projects::operational_case::FieldValue>,
-    },
-}
-impl ProjectIntent {
-    fn action(&self) -> &'static str {
-        match self {
-            Self::Link { .. } => "link_task",
-            Self::Template { .. } => "apply_template",
-            Self::Action(v) => match v {
-                p::Action::Edit(_) => "edit",
-                p::Action::Transition(_) => "transition",
-                p::Action::AddWorkstream(_) => "add_workstream",
-                p::Action::SaveMilestone(_) => "save_milestone",
-                p::Action::SetChecklist { .. } => "set_checklist",
-                p::Action::LinkTask(_) => "link_task",
-                p::Action::CompleteMilestone(_) => "complete_milestone",
-                p::Action::RecordRiskIssueDecision(_) => "record_risk_issue_decision",
-                p::Action::ResolveRecord { .. } => "resolve_record",
-                p::Action::RecordObservation(_) => "record_observation",
-                p::Action::ApplyTemplate { .. } => "apply_template",
-            },
-        }
-    }
-    async fn resolve(
-        self,
-        db: &D1Database,
-        tenant: &str,
-        project: &p::Project,
-    ) -> Checked<p::Action> {
-        match self {
-            Self::Action(action) => Ok(action),
-            Self::Link {
-                milestone,
-                task,
-                version,
-            } => Ok(p::Action::LinkTask(
-                owner::task_link(db, tenant, &project.account_id, milestone, task, version).await?,
-            )),
-            Self::Template {
-                id,
-                version,
-                period,
-                application,
-                case_values,
-            } => {
-                if version <= 0 {
-                    return Err(owner::invalid("PROJECTS_TEMPLATE_VERSION_INVALID"));
-                }
-                let template =
-                    owner::get::<p::WorkTemplate>(db, tenant, &id, Some(version)).await?;
-                Ok(p::Action::ApplyTemplate {
-                    template,
-                    period_key: period,
-                    application_id: application,
-                    case_values,
-                })
-            }
-        }
-    }
-}
 fn project_intent(input: wire::change_project_request::Change) -> Checked<ProjectIntent> {
     use wire::change_project_request::Change as C;
     Ok(ProjectIntent::Action(match input {
@@ -280,17 +206,7 @@ impl wire::ProjectService for ProjectsV2Service {
                 .ok_or_else(|| owner::invalid("PROJECTS_CHANGE_REQUIRED"))?,
         )?;
         let m = self.mutation(&db, &key, expected, &v.project_id, intent.action());
-        let saved = if let Some(row) = m.prior::<p::Project>(&intent).await? {
-            row
-        } else {
-            let project = m.current::<p::Project>().await?;
-            let action = resolve_project_intent(&intent, &db, &self.actor.tenant, &project).await?;
-            let completed = owner::completed_tasks(&db, &self.actor.tenant, &project).await?;
-            let next = project
-                .apply(action, m.at, &completed)
-                .map_err(owner::domain)?;
-            m.append(next, &intent).await?
-        };
+        let saved = m.change_project(&intent).await?;
         let (project, receipt) = self.saved(saved, "ChangeProject");
         RpcResponse::ok(wire::ChangeProjectResponse {
             project: Some(to_project(project)).into(),
@@ -642,49 +558,6 @@ impl wire::ProjectService for ProjectsV2Service {
         })
     }
 }
-async fn resolve_project_intent(
-    intent: &ProjectIntent,
-    db: &D1Database,
-    tenant: &str,
-    project: &p::Project,
-) -> Checked<p::Action> {
-    // Resolve only after replay lookup so an accepted original command still
-    // replays if a linked Task or template later changes.
-    match intent {
-        ProjectIntent::Action(a) => Ok(a.clone()),
-        ProjectIntent::Link {
-            milestone,
-            task,
-            version,
-        } => {
-            ProjectIntent::Link {
-                milestone: milestone.clone(),
-                task: task.clone(),
-                version: *version,
-            }
-            .resolve(db, tenant, project)
-            .await
-        }
-        ProjectIntent::Template {
-            id,
-            version,
-            period,
-            application,
-            case_values,
-        } => {
-            ProjectIntent::Template {
-                id: id.clone(),
-                version: *version,
-                period: period.clone(),
-                application: application.clone(),
-                case_values: case_values.clone(),
-            }
-            .resolve(db, tenant, project)
-            .await
-        }
-    }
-}
-
 #[derive(Clone)]
 pub(super) struct FieldWorkV2Service(pub(super) ProjectsV2Service);
 impl OwnedService for FieldWorkV2Service {

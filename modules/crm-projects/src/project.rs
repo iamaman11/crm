@@ -769,7 +769,7 @@ mod tests {
         assert_eq!(
             p.apply(
                 Action::ApplyTemplate {
-                    template,
+                    template: template.clone(),
                     period_key: "2026-12".into(),
                     application_id: "second".into(),
                     case_values: Vec::new(),
@@ -779,5 +779,25 @@ mod tests {
             ),
             Err("PROJECTS_TEMPLATE_ALREADY_APPLIED")
         );
+        let next = p
+            .apply(
+                Action::ApplyTemplate {
+                    template,
+                    period_key: "2027-01".into(),
+                    application_id: "second".into(),
+                    case_values: Vec::new(),
+                },
+                4,
+                &empty,
+            )
+            .unwrap();
+        assert_eq!(next.version, p.version + 1);
+        assert_eq!(next.applications.len(), 2);
+        assert_eq!(next.applications[0], p.applications[0]);
+        assert_eq!(next.applications[1].period_key, "2027-01");
+        assert_eq!(next.workstreams.len(), 2);
+        assert_eq!(next.milestones.len(), 2);
+        assert_eq!(next.milestones[0], p.milestones[0]);
+        assert_eq!(next.milestones[1].id, "second.m");
     }
 }
