@@ -4407,6 +4407,34 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
          await layoutViewer.reload();
          await expect(layout).toHaveAttribute("data-account-layout-version",layoutVersion);
          assert.deepEqual(await order(),["commercial","work","relations","timeline"]);
+         // Separate Account created through the original Party -> Account path.
+         const emptyWork=()=>sql("SELECT (SELECT COUNT(*) FROM crm_sales_deal_records WHERE tenant=? AND account_id=?) deals,(SELECT COUNT(*) FROM crm_activity_task_records WHERE tenant=? AND account_id=?) tasks",tenantA,linkedAccountId,tenantA,linkedAccountId);
+         assert.deepEqual(await emptyWork(),[{deals:0,tasks:0}]);
+         const beforeLayoutRead=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA);
+         await layoutViewer.goto(base+"/#accounts/"+encodeURIComponent(linkedAccountId));
+         await expect(layout).toHaveAttribute("data-account-layout-version",layoutVersion);
+         const work=layout.locator('[data-account-related-section="work"] details');
+         const summary=work.locator("summary");
+         await expect(summary).toHaveText("Сделки и задачи · Нет записей");
+         await expect(work).not.toHaveAttribute("open","");
+         await summary.focus();await summary.press("Enter");
+         await expect(work).toHaveAttribute("open","");
+         await expect(work.getByRole("link",{name:"Все сделки клиента",exact:true})).toBeVisible();
+         await expect(work.getByRole("link",{name:"Все задачи клиента",exact:true})).toBeVisible();
+         await layoutViewer.reload();
+         await expect(work).not.toHaveAttribute("open","");
+         await layoutViewer.goto(base+"/#accounts");
+         await layoutViewer.getByLabel("Поиск клиентов",{exact:true}).fill(linkedAccountId);
+         await layoutViewer.getByLabel("Поиск клиентов",{exact:true}).press("Enter");
+         const emptyCard=layoutViewer.locator("section").filter({has:layoutViewer.getByRole("heading",{name:"Browser Party Account "+runId,level:2,exact:true})});
+         await emptyCard.getByRole("button",{name:"Открыть карточку",exact:true}).click();
+         const inlineLayout=emptyCard.locator("[data-account-layout]");
+         await expect(inlineLayout).toHaveAttribute("data-account-layout-version",layoutVersion);
+         assert.deepEqual(await inlineLayout.locator(":scope > [data-account-related-section]").evaluateAll(items=>items.map(item=>item.getAttribute("data-account-related-section"))),["commercial","work","relations","timeline"]);
+         await expect(inlineLayout.locator('[data-account-related-section="work"] summary')).toHaveText("Сделки и задачи · Нет записей");
+         await expect(inlineLayout.locator('[data-account-related-section="work"] details')).not.toHaveAttribute("open","");
+         assert.deepEqual(await emptyWork(),[{deals:0,tasks:0}]);
+         assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA),beforeLayoutRead);
        }finally{await layoutViewer.close();}
        checkpoint("W10 tenant-published Account related-section order and revision in Viewer after reload");
        const formPage=await page.context().newPage();

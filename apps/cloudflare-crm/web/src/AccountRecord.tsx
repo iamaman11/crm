@@ -93,7 +93,7 @@ export function AccountDetails({accountId,workspace}:{accountId:string;workspace
           </>;
         return <div key={section.kind} data-account-related-section={kind}>
           {section.collapseWhenEmpty?<details key={workspace?.version.toString()??"0"} open={!empty}>
-            <summary>{accountSectionLabel(section.kind)}</summary>{content}
+            <summary>{accountSectionLabel(section.kind)}{empty&&" · Нет записей"}</summary>{content}
           </details>:content}
         </div>;
       })}
