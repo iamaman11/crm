@@ -83,7 +83,7 @@ function PreparedContactReceipt({intent,reload}:{intent:PurposeContact;reload:()
   return <>
     {intent.notificationAcknowledged?<span>Получение подтверждено</span>:
       <Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>void mutation.runIntent(()=>prepareMutation(
-        input=>api.purposeContacts.acknowledgePurposeContactNotification(input),{
+        api.purposeContacts.acknowledgePurposeContactNotification,{
           intentId:intent.intentId,precondition:{idempotencyKey:mutation.key,expectedVersion:intent.version}
         },intent.intentId),reload)}>Подтвердить получение</Button>}
     <MutationNotice state={mutation}/>
