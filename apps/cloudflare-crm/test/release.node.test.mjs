@@ -1,11 +1,11 @@
 // Tests of the real release script with a local Cloudflare API substitute.
 // Synthetic fixtures do not constitute live acceptance evidence.
-import test from "node:test";
+import {describe,it as test} from "node:test";
 import assert from "node:assert/strict";
 import {mkdtempSync,mkdirSync,copyFileSync,writeFileSync,readFileSync,rmSync,existsSync,cpSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {spawnSync} from "node:child_process";
+import {execFile} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {canonicalCrmSchema,crmTableSetDigest} from "../scripts/schema-inventory.mts";
 const schemaDigest=crmTableSetDigest(canonicalCrmSchema(fileURLToPath(new URL("../migrations/",import.meta.url))));
@@ -274,7 +274,18 @@ async function subprocessEntry(){
    mock.timers.reset();
  }
 }
-function run(mode,variant="valid"){
+// Only the synthetic fixture process is concurrent. Each invocation has
+// its own cwd, SQLite database, process-local fetch and virtual clock.
+// A launch/overflow/signal error must not be interpreted as a release refusal.
+function executeFixture(args,options){
+ return new Promise((resolve,reject)=>{
+   execFile(process.execPath,args,options,(error,stdout,stderr)=>{
+     if(error&&(typeof error.code!=="number"||error.signal||error.killed))return reject(error);
+     resolve({status:error?.code??0,stdout,stderr});
+   });
+ });
+}
+async function run(mode,variant="valid"){
  const dir=mkdtempSync(join(tmpdir(),"crm-release-test-"));
  const app=join(dir,"apps/cloudflare-crm"),out=join(app,".release");
  mkdirSync(out,{recursive:true});mkdirSync(join(app,"e2e-evidence"));
@@ -364,50 +375,50 @@ function run(mode,variant="valid"){
    synthetic_private_probes:variant==="missing-private-probes"?[]:privacy
  });
  try{
-   const result=spawnSync(process.execPath,["--input-type=module","-e","("+subprocessEntry.toString()+")()"],{cwd:dir,encoding:"utf8",
+   const result=await executeFixture(["--input-type=module","-e","("+subprocessEntry.toString()+")()"],{cwd:dir,encoding:"utf8",
      env:{...process.env,GITHUB_SHA:sha,GITHUB_REF:"refs/heads/dev",GITHUB_EVENT_NAME:"push",
        GITHUB_RUN_ID:"123",GITHUB_RUN_ATTEMPT:"1",
        CLOUDFLARE_ACCOUNT_ID:"5bd5e1e1e813f061afc259e91334262d",CRM_D1_DATABASE_ID:database,
        CLOUDFLARE_API_TOKEN:"synthetic-token",CRM_E2E_A_CLIENT_ID:"synthetic.access",CRM_E2E_A_CLIENT_SECRET:"synthetic-secret",
        CRM_RELEASE_TEST_FIXTURE:JSON.stringify({mode,variant,sha,database,audit,requestId,rpcPath,schemaDigest,fixtureRequests:smokeRequests,fixtureWrites:smokeWrites})}});
-   // A killed/overflowed child is a harness error, never a release refusal.
-   if(result.error)throw result.error;
-   assert.equal(result.signal,null,"Release fixture subprocess terminated by signal");
    return {status:result.status,error:result.stderr,stdout:result.stdout,posts:JSON.parse(readFileSync(join(dir,"posts.json"),"utf8")),
      state:JSON.parse(readFileSync(join(dir,"state.json"),"utf8")),deployed:existsSync(join(out,"deployed.json")),
      stopped:existsSync(join(out,"failed-release.json")),accepted:existsSync(join(out,"accepted.json")),checkpoint:existsSync(join(out,"checkpoint.json"))};
  }finally{rmSync(dir,{recursive:true,force:true});}
 }
-test("failed candidate stops public entry and never redeploys its predecessor",()=>{
- const result=run("fail-closed");
+// Independent scenarios can share CPU but never fixture state. Limit the
+// suite to two children because the normal Node runner also executes other files.
+describe("CRM release safety", {concurrency:2},()=>{
+test("failed candidate stops public entry and never redeploys its predecessor",async()=>{
+ const result=await run("fail-closed");
  assert.equal(result.status,0,result.error);assert.equal(result.stopped,true);
  assert.equal(result.posts.length,1);assert.ok(result.posts[0].endsWith("/subdomain"));
 });
-test("failure before a release checkpoint does not change the deployed app",()=>{
- const result=run("fail-closed","no-checkpoint");
+test("failure before a release checkpoint does not change the deployed app",async()=>{
+ const result=await run("fail-closed","no-checkpoint");
  assert.equal(result.status,0,result.error);assert.deepEqual(result.posts,[]);
 });
-for(const variant of ["unrelated","wrong-database"])test("failure cannot stop "+variant+" deployment",()=>{
- const result=run("fail-closed",variant);
+for(const variant of ["unrelated","wrong-database"])test("failure cannot stop "+variant+" deployment",async()=>{
+ const result=await run("fail-closed",variant);
  assert.notEqual(result.status,0);assert.deepEqual(result.posts,[]);assert.equal(result.stopped,false);
 });
-test("matching browser, D1 and version-specific Logs evidence passes the release validator",()=>{
- const result=run("verify-data");
+test("matching browser, D1 and version-specific Logs evidence passes the release validator",async()=>{
+ const result=await run("verify-data");
  assert.equal(result.status,0,result.error);assert.equal(result.accepted,true);
  assert.equal(result.state.auditAttempts,1,
    "All signed browser mutations and reads share one D1 snapshot");
  assert.equal(result.state.maxTelemetryInFlight,1,
    "Cloudflare Telemetry must use one native cursor reader");
 });
-test("the real release script accepts late telemetry after the old 30-round cutoff",()=>{
- const result=run("verify-data","late-telemetry");
+test("the real release script accepts late telemetry after the old 30-round cutoff",async()=>{
+ const result=await run("verify-data","late-telemetry");
  assert.equal(result.status,0,result.error);
  assert.equal(result.accepted,true);
  assert.equal(result.state.telemetryAttempts,36);
  assert.equal(result.state.maxTelemetryInFlight,1);
 });
-test("338 exact RPC readbacks retain request and span evidence without a burst",()=>{
- const result=run("verify-data","large-telemetry-scope");
+test("338 exact RPC readbacks retain request and span evidence without a burst",async()=>{
+ const result=await run("verify-data","large-telemetry-scope");
  assert.equal(result.status,0,result.error);
  assert.equal(result.accepted,true);
  assert.equal(result.state.maxTelemetryInFlight,1);
@@ -415,8 +426,8 @@ test("338 exact RPC readbacks retain request and span evidence without a burst",
  assert.ok(result.state.telemetryAttempts>=2&&result.state.telemetryAttempts<10,
    "338 RPCs and native spans must use only a few cursor pages");
 });
-test("repeating a Cloudflare telemetry cursor cannot pass release acceptance",()=>{
- const result=run("verify-data","telemetry-cursor-repeat");
+test("repeating a Cloudflare telemetry cursor cannot pass release acceptance",async()=>{
+ const result=await run("verify-data","telemetry-cursor-repeat");
  assert.notEqual(result.status,0);assert.equal(result.accepted,false);
  assert.match(result.error,/CRM_TELEMETRY_CURSOR_REPEATED/);
  assert.ok(result.state.telemetryAttempts<=3);
@@ -447,8 +458,8 @@ test("Retry-After delta-seconds, HTTP-date and invalid headers are parsed safely
 for(const variant of [
  "telemetry-429-transient-seconds","telemetry-429-transient-date",
  "telemetry-429-transient-invalid","telemetry-429-transient-missing"
-])test("transient Telemetry 429 recovers without retrying writes: "+variant,()=>{
- const result=run("verify-data",variant);
+])test("transient Telemetry 429 recovers without retrying writes: "+variant,async()=>{
+ const result=await run("verify-data",variant);
  assert.equal(result.status,0,result.error);
  assert.equal(result.accepted,true);
  assert.equal(result.state.maxTelemetryInFlight,1);
@@ -460,8 +471,8 @@ for(const variant of [
    "A valid Retry-After must not be shortened");
 });
 for(const variant of ["telemetry-429-persistent-seconds","telemetry-429-persistent-date"])
- test("persistent Telemetry 429 stays fail-closed after three reads: "+variant,()=>{
-   const result=run("verify-data",variant);
+ test("persistent Telemetry 429 stays fail-closed after three reads: "+variant,async()=>{
+   const result=await run("verify-data",variant);
    assert.notEqual(result.status,0);
    assert.equal(result.accepted,false);
    assert.match(result.error,/HTTP 429/);
@@ -470,24 +481,24 @@ for(const variant of ["telemetry-429-persistent-seconds","telemetry-429-persiste
    assert.equal(result.state.maxTelemetryInFlight,1);
    assert.equal(result.posts.filter(p=>p.endsWith("/subdomain")).length,0);
  });
-test("Telemetry nonretryable 403 fails closed without another POST",()=>{
- const result=run("verify-data","telemetry-403");
+test("Telemetry nonretryable 403 fails closed without another POST",async()=>{
+ const result=await run("verify-data","telemetry-403");
  assert.notEqual(result.status,0);
  assert.equal(result.accepted,false);
  assert.match(result.error,/HTTP 403/);
  assert.ok(result.state.telemetryAttempts>=1&&result.state.telemetryAttempts<=2);
 });
 for(const variant of ["transient-html-audit","transient-html-telemetry","transient-invalid-json-telemetry"])
- test("transient HTML Cloudflare API readback is retried without replaying a mutation: "+variant,()=>{
-   const result=run("verify-data",variant);
+ test("transient HTML Cloudflare API readback is retried without replaying a mutation: "+variant,async()=>{
+   const result=await run("verify-data",variant);
    assert.equal(result.status,0,result.error);
    assert.equal(result.accepted,true);
    assert.equal(result.posts.filter(p=>p.endsWith("/subdomain")).length,0,
      "readback retries must not change public entry or redeploy");
  });
 for(const variant of ["persistent-html-telemetry","html-success-telemetry","persistent-invalid-json-telemetry"])
- test("non-recoverable HTML Cloudflare response remains fail-closed: "+variant,()=>{
-   const result=run("verify-data",variant);
+ test("non-recoverable HTML Cloudflare response remains fail-closed: "+variant,async()=>{
+   const result=await run("verify-data",variant);
    assert.notEqual(result.status,0);
    assert.equal(result.accepted,false);
    assert.match(result.error,/NON_JSON/);
@@ -510,8 +521,8 @@ for(const variant of [
  "missing-native-span","missing-d1-span","wrong-native-trace-id",
  "unsafe-invocation-event","missing-private-probes",
  "synthetic-private-leak","synthetic-cookie-leak","synthetic-header-leak",
- "synthetic-authorization-leak","synthetic-jwt-leak","synthetic-query-leak"])test("release rejects "+variant,()=>{
- const result=run("verify-data",variant);
+ "synthetic-authorization-leak","synthetic-jwt-leak","synthetic-query-leak"])test("release rejects "+variant,async()=>{
+ const result=await run("verify-data",variant);
  assert.notEqual(result.status,0);assert.equal(result.accepted,false);
  // Deadline exhaustion must be an intentional release failure with its
  // original diagnostic, not a killed child or a missing fixture output.
@@ -522,10 +533,10 @@ for(const variant of [
    assert.equal(result.state.maxTelemetryInFlight,1);
  }
 });
-test("deploy never reopens public entry with unsafe Cloudflare tracing settings",()=>{
+test("deploy never reopens public entry with unsafe Cloudflare tracing settings",async()=>{
   for(const variant of ["trace-redaction-disabled","trace-logs-disabled",
     "trace-invocation-logs-enabled","trace-disabled"]){
-    const result=run("deploy",variant);
+    const result=await run("deploy",variant);
     assert.notEqual(result.status,0);
     assert.equal(result.deployed,false);
     assert.equal(result.state.published,true);
@@ -534,8 +545,8 @@ test("deploy never reopens public entry with unsafe Cloudflare tracing settings"
     assert.match(result.error,/CRM_TRACE_PRIVACY_SETTINGS_UNSAFE/);
   }
 });
-test("unchanged D1 ledger keeps public entry online and signed version checks Access",()=>{
- const result=run("deploy");
+test("unchanged D1 ledger keeps public entry online and signed version checks Access",async()=>{
+ const result=await run("deploy");
  assert.equal(result.status,0,result.error);assert.equal(result.deployed,true);
  assert.equal(result.state.edgeAttempts,3);assert.equal(result.state.enabled,true);
  assert.equal(result.state.migrated,true);assert.equal(result.state.published,true);
@@ -544,52 +555,52 @@ test("unchanged D1 ledger keeps public entry online and signed version checks Ac
    "Code-only release must not stop public entry before deployment");
 });
 for(const variant of ["missing-schema-digest","wrong-schema-digest"]){
- test("deployment refuses to reopen entry with "+variant,()=>{
-   const result=run("deploy",variant);
+ test("deployment refuses to reopen entry with "+variant,async()=>{
+   const result=await run("deploy",variant);
    assert.notEqual(result.status,0);
    assert.equal(result.deployed,false);
    assert.equal(result.state.published,true);
    assert.equal(result.posts.filter(p=>p.endsWith("/subdomain")).length,0);
    assert.match(result.error,/CRM deployment readback mismatch/);
  });
- test("release validator rejects "+variant,()=>{
-   const result=run("verify-data",variant);
+ test("release validator rejects "+variant,async()=>{
+   const result=await run("verify-data",variant);
    assert.notEqual(result.status,0);
    assert.equal(result.accepted,false);
    assert.equal(result.state.telemetryAttempts,0);
  });
 }
-test("rebuilding the same SHA waits for the new active Worker version",()=>{
- const result=run("deploy","repeat-sha");
+test("rebuilding the same SHA waits for the new active Worker version",async()=>{
+ const result=await run("deploy","repeat-sha");
  assert.equal(result.status,0,result.error);
  assert.equal(result.state.postDeployReads,2);
  assert.equal(result.deployed,true);
  assert.equal(result.state.commands.filter(c=>c[2]==="deploy").length,1);
 });
-test("anonymous transport reset recovers through real deploy script without replaying writes",()=>{
- const result=run("deploy","anonymous-reset");
+test("anonymous transport reset recovers through real deploy script without replaying writes",async()=>{
+ const result=await run("deploy","anonymous-reset");
  assert.equal(result.status,0,result.error);
  assert.equal(result.deployed,true);
  assert.equal(result.state.anonymousAttempts,2);
  assert.equal(result.state.commands.filter(c=>c[2]==="deploy").length,1);
 });
-test("temporary anonymous edge 404 requires a later positive denial without redeploying",()=>{
- const result=run("deploy","anonymous-edge-404");
+test("temporary anonymous edge 404 requires a later positive denial without redeploying",async()=>{
+ const result=await run("deploy","anonymous-edge-404");
  assert.equal(result.status,0,result.error);
  assert.equal(result.deployed,true);
  assert.equal(result.state.anonymousAttempts,2);
  assert.equal(result.state.commands.filter(c=>c[2]==="deploy").length,1);
 });
-test("delayed Access edge propagation requires a positive denial, not a 404",()=>{
- const result=run("deploy","anonymous-delayed-edge-404");
+test("delayed Access edge propagation requires a positive denial, not a 404",async()=>{
+ const result=await run("deploy","anonymous-delayed-edge-404");
  assert.equal(result.status,0,result.error);
  assert.equal(result.deployed,true);
  assert.equal(result.state.anonymousAttempts,9);
  assert.equal(result.state.commands.filter(c=>c[2]==="deploy").length,1);
 });
 for(const variant of ["anonymous-persistent-reset","anonymous-persistent-404","anonymous-success"])
- test("release rejects "+variant+" without replaying deployment",()=>{
-   const result=run("deploy",variant);
+ test("release rejects "+variant+" without replaying deployment",async()=>{
+   const result=await run("deploy",variant);
    assert.notEqual(result.status,0);
    assert.equal(result.deployed,false);
    assert.equal(result.state.anonymousAttempts,
@@ -598,25 +609,25 @@ for(const variant of ["anonymous-persistent-reset","anonymous-persistent-404","a
      assert.match(result.error,/CRM_ACCESS_ANONYMOUS_DENIAL_READBACK_DEADLINE_EXCEEDED/);
    assert.equal(result.state.commands.filter(c=>c[2]==="deploy").length,1);
  });
-test("unknown D1 migration history rejects the release before changing public entry",()=>{
- const result=run("deploy","migration-history-drift");
+test("unknown D1 migration history rejects the release before changing public entry",async()=>{
+ const result=await run("deploy","migration-history-drift");
  assert.notEqual(result.status,0);assert.equal(result.state.published,false);
  assert.equal(result.posts.filter(path=>path.endsWith("/subdomain")).length,0);
 });
-test("failed migration never publishes or reopens the Worker",()=>{
- const result=run("deploy","migration-fails");
+test("failed migration never publishes or reopens the Worker",async()=>{
+ const result=await run("deploy","migration-fails");
  assert.notEqual(result.status,0);assert.equal(result.deployed,false);
  assert.equal(result.state.enabled,false);assert.equal(result.state.published,false);
  assert.equal(result.state.commands.filter(c=>c[2]==="deploy").length,0);
 });
-test("failure cleanup restores only the current run's signed E2E actor",()=>{
- const result=run("fail-closed","restore-role");
+test("failure cleanup restores only the current run's signed E2E actor",async()=>{
+ const result=await run("fail-closed","restore-role");
  assert.equal(result.status,0,result.error);assert.equal(result.stopped,true);
  assert.equal(result.state.role,"admin");
  assert.equal(result.posts.filter(path=>path.endsWith("/query")).length,2);
 });
-test("failure cleanup refuses to change a role in an unrelated tenant",()=>{
- const result=run("fail-closed","wrong-role-tenant");
+test("failure cleanup refuses to change a role in an unrelated tenant",async()=>{
+ const result=await run("fail-closed","wrong-role-tenant");
  assert.notEqual(result.status,0);assert.equal(result.stopped,true);
  assert.equal(result.posts.filter(path=>path.endsWith("/query")).length,0);
 });
@@ -667,16 +678,16 @@ test("NFC migration preflight fails closed and does not expose names",async()=>{
  assert.equal(calls,3);
 });
 
-test("pending NFC migration runs under the same protected release path",()=>{
- const result=run("deploy","nfc-migration");
+test("pending NFC migration runs under the same protected release path",async()=>{
+ const result=await run("deploy","nfc-migration");
  assert.equal(result.status,0,result.error);
  assert.equal(result.deployed,true);
  assert.equal(result.state.migrated,true);
  assert.equal(result.state.enabled,true);
  assert.equal(result.state.commands.filter(c=>c[2]==="d1"&&c[3]==="migrations").length,1);
 });
-test("noncanonical existing names block release before checkpoint and traffic closure",()=>{
- const result=run("deploy","nfc-noncanonical");
+test("noncanonical existing names block release before checkpoint and traffic closure",async()=>{
+ const result=await run("deploy","nfc-noncanonical");
  assert.notEqual(result.status,0);
  assert.match(result.error,/CRM_NFC_MIGRATION_NONCANONICAL_EXISTING_NAME/);
  assert.equal(result.checkpoint,false);
@@ -684,4 +695,5 @@ test("noncanonical existing names block release before checkpoint and traffic cl
  assert.equal(result.state.published,false);
  assert.equal(result.state.commands.filter(c=>c[2]==="d1"&&c[3]==="migrations").length,0);
  assert.equal(result.posts.filter(p=>p.endsWith("/subdomain")).length,0);
+});
 });
