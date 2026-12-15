@@ -5534,7 +5534,7 @@ pub(super) struct InboundCheckpoint {
     pub(super) artifact_sha256: String,
 }
 
-#[derive(Clone, Debug, serde::Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 pub(super) struct OutboundAcknowledgement {
     pub(super) source_id: String,
     pub(super) external_id_sha256: String,
@@ -6087,6 +6087,35 @@ pub(super) async fn list_outbound_sync(
     Ok((records, next))
 }
 
+// The mutation response, lost-ack reconciliation and historical readback must
+// agree on one original immutable journal/receipt pair. A receipt alone is
+// insufficient evidence of this exact outbound acknowledgement.
+async fn outbound_replay(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    hash: &str,
+    expected: &OutboundAcknowledgement,
+) -> Result<Option<std::result::Result<SyncSaved<OutboundAcknowledgement>, OwnerFailure>>> {
+    let Some(saved) = sync_replay::<OutboundAcknowledgement>(db, tenant, key, hash).await? else {
+        return Ok(None);
+    };
+    let saved = match saved {
+        Ok(saved) => saved,
+        Err(failure) => return Ok(Some(Err(failure))),
+    };
+    let proof = sync_receipt_proof(db, tenant, &expected.source_id, key)
+        .await?
+        .ok_or_else(sync_invalid)?;
+    if saved.evidence != *expected
+        || proof.resource_version != expected.party_version
+        || proof.original_request_id != saved.original_request_id
+    {
+        return Err(sync_invalid());
+    }
+    Ok(Some(Ok(saved)))
+}
+
 pub(super) async fn acknowledge_outbound_sync(
     db: &D1Database,
     actor: &access::Actor,
@@ -6098,7 +6127,7 @@ pub(super) async fn acknowledge_outbound_sync(
     let tenant = actor.tenant.as_str();
     let legacy_hash = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
     let hash = sync_contract::operation_digest(&legacy_hash, contract_revision);
-    if let Some(saved) = sync_replay(db, tenant, key, &hash).await? {
+    if let Some(saved) = outbound_replay(db, tenant, key, &hash, &evidence).await? {
         return Ok(saved);
     }
     let source = evidence.source_id.as_str();
@@ -6163,17 +6192,29 @@ pub(super) async fn acknowledge_outbound_sync(
     )?.run().await;
     match super::d1_write::confirm(
         result,
-        sync_replay(db, tenant, key, &hash),
+        outbound_replay(db, tenant, key, &hash, &evidence),
         "CUSTOMER_DATA_SYNC_OUTBOUND_VERSION_CONFLICT",
         "CUSTOMER_DATA_SYNC_OUTBOUND_UNCONFIRMED",
     )
     .await
     {
-        Ok(Confirmation::Applied) => Ok(Ok(SyncSaved {
-            evidence,
-            replayed: false,
-            original_request_id: trace.to_owned(),
-        })),
+        Ok(Confirmation::Applied) => {
+            let verified = super::d1_write::require_receipt(
+                async {
+                    match outbound_replay(db, tenant, key, &hash, &evidence).await? {
+                        Some(Ok(mut saved)) if saved.original_request_id == trace => {
+                            saved.replayed = false;
+                            Ok(Some(saved))
+                        }
+                        None => Ok(None),
+                        _ => Err(sync_invalid()),
+                    }
+                },
+                "CUSTOMER_DATA_SYNC_OUTBOUND_UNCONFIRMED",
+            )
+            .await;
+            Ok(verified)
+        }
         Ok(Confirmation::Replayed(saved)) => Ok(saved),
         Err(failure) => {
             if matches!(&failure, crate::diagnostics::MutationFailure::Rejected(_))

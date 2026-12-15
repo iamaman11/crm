@@ -736,7 +736,11 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_customer_data_sync_receipts WHERE tenant='tenant-a' AND key=?","sync-outbound-restarted-consumer"),0);
   assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{...eventProof,sourceId:"missing-source"})).body.confirmedMutation,undefined);
   assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,tenantB,eventProof)).body.confirmedMutation,undefined);
-  assert.equal((await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack)).body.receipt?.replayed,true);
+  const firstReplay=(await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack)).body;
+  assert.equal(firstReplay.receipt?.replayed,true);
+  assert.equal(firstReplay.receipt?.originalRequestId,eventReceipt?.originalRequestId);
+  assert.deepEqual(firstReplay.acknowledgement,acknowledged.body.acknowledgement);
+  assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{...ack,envelopeSha256:"0".repeat(64)})).body.code,"aborted");
   assert.notEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:1}})).body.records[0]?.externalIdSha256,outgoing.externalIdSha256);
   const changed=await fixtureRpc(dispatch,PartyService.method.updateParty,admin,{partyId:outgoing.partyId,
     displayName:"Locally edited sync participant",precondition:{expectedVersion:outgoing.partyVersion,idempotencyKey:"sync-party-update-native"}});
@@ -755,6 +759,13 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   const historicalEvent=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,eventProof)).body.confirmedMutation;
   assert.equal(historicalEvent?.originalRequestId,eventReceipt?.originalRequestId);
   assert.equal(historicalEvent?.resourceVersion,eventReceipt?.resourceVersion);
+  // A replay of the original committed event never confirms the newer Party.
+  const beforeHistoricalReplay=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+  const historicalReplay=(await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack)).body;
+  assert.equal(historicalReplay.receipt?.replayed,true);
+  assert.equal(historicalReplay.receipt?.originalRequestId,eventReceipt?.originalRequestId);
+  assert.deepEqual(historicalReplay.acknowledgement,acknowledged.body.acknowledgement);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeHistoricalReplay);
   const beforeOutboundProofAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
   const outboundProof=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{
     sourceId,receiptIdempotencyKey:ack.precondition.idempotencyKey
@@ -803,6 +814,14 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(managedEventRecovery?.originalRequestId,managedReceipt?.originalRequestId);
   assert.equal(managedEventRecovery?.resourceVersion,managed.partyVersion);
   assert.equal(managedEventRecovery?.resourceVersion,recovery?.resourceVersion);
+  // Suspension forbids a new effect but must not hide a prior commit from
+  // its authorized operator or relabel it as a commit at the new revision.
+  const suspendedReplay=(await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,managedAck)).body;
+  assert.equal(suspendedReplay.receipt?.replayed,true);
+  assert.equal(suspendedReplay.receipt?.originalRequestId,managedReceipt?.originalRequestId);
+  assert.equal(suspendedReplay.acknowledgement?.envelopeSha256,managed.envelopeSha256);
+  assert.equal(suspendedReplay.acknowledgement?.partyVersion,managed.partyVersion);
+  assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{...managedAck,contractRevision:2n})).body.code,"aborted");
   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeIdentityRecovery);
   assert.deepEqual((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId,contractRevision:1n})).body.contract,pinnedContract.body.contract);
   assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,admin,{...suspend,precondition:{expectedVersion:1n,idempotencyKey:"sync-contract-stale-native"}})).body.code,"aborted");
