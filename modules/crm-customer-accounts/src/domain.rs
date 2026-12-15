@@ -1,5 +1,247 @@
 use crm_module_sdk::{ErrorCategory, FieldName, FieldViolation, RecordId, SdkError};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+
+// Shared typed definitions: Access owns their publication; Accounts owns record values.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountFieldKind {
+    Text,
+    Integer,
+    Boolean,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AccountField {
+    pub key: String,
+    pub label: String,
+    pub kind: AccountFieldKind,
+    pub required: bool,
+    pub text_max_length: Option<i32>,
+    pub integer_min: Option<i32>,
+    pub integer_max: Option<i32>,
+}
+
+pub fn valid_account_metadata_key(key: &str) -> bool {
+    key.len() <= 48
+        && key.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+pub fn validate_account_fields(fields: &[AccountField]) -> std::result::Result<(), &'static str> {
+    if fields.len() > 32 {
+        return Err("ACCESS_ACCOUNT_FIELD_LIMIT");
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    let mut labels = std::collections::BTreeSet::new();
+    for field in fields {
+        if !valid_account_metadata_key(&field.key)
+            || field.label.is_empty()
+            || field.label.trim() != field.label
+            || field.label.chars().count() > 80
+            || field.label.chars().any(char::is_control)
+        {
+            return Err("ACCESS_ACCOUNT_FIELD_INVALID");
+        }
+        if !keys.insert(field.key.as_str()) || !labels.insert(field.label.to_lowercase()) {
+            return Err("ACCESS_ACCOUNT_FIELD_DUPLICATE");
+        }
+        let valid = match field.kind {
+            AccountFieldKind::Text => {
+                field.integer_min.is_none()
+                    && field.integer_max.is_none()
+                    && field.text_max_length.is_none_or(|v| (1..=240).contains(&v))
+            }
+            AccountFieldKind::Integer => {
+                field.text_max_length.is_none()
+                    && field.integer_min.unwrap_or(i32::MIN)
+                        <= field.integer_max.unwrap_or(i32::MAX)
+            }
+            AccountFieldKind::Boolean => {
+                field.text_max_length.is_none()
+                    && field.integer_min.is_none()
+                    && field.integer_max.is_none()
+            }
+        };
+        if !valid {
+            return Err("ACCESS_ACCOUNT_FIELD_CONSTRAINT_INVALID");
+        }
+    }
+    Ok(())
+}
+
+/// Explicit values distinguish false and zero from an absent optional field.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum AccountFieldValue {
+    Text(String),
+    Integer(i32),
+    Boolean(bool),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AccountFieldEntry {
+    pub key: String,
+    pub value: AccountFieldValue,
+}
+
+/// Validate a complete replacement against the exact published definitions.
+/// The caller must pin the publication version at the Account commit boundary.
+/// Canonical key order makes the result independent of request ordering.
+pub fn validate_account_field_values(
+    fields: &[AccountField],
+    mut values: Vec<AccountFieldEntry>,
+) -> Result<Vec<AccountFieldEntry>, &'static str> {
+    validate_account_fields(fields)?;
+    if values.len() > fields.len() {
+        return Err("CUSTOMER_ACCOUNTS_FIELD_COUNT_INVALID");
+    }
+    let mut keys = BTreeSet::new();
+    for entry in &values {
+        if !keys.insert(entry.key.as_str()) {
+            return Err("CUSTOMER_ACCOUNTS_FIELD_DUPLICATE");
+        }
+        let field = fields
+            .iter()
+            .find(|field| field.key == entry.key)
+            .ok_or("CUSTOMER_ACCOUNTS_FIELD_UNKNOWN")?;
+        let valid = match (&entry.value, field.kind) {
+            (AccountFieldValue::Text(value), AccountFieldKind::Text) => {
+                (!field.required || !value.is_empty())
+                    && value.trim() == value
+                    && !value.chars().any(char::is_control)
+                    && value.chars().count() <= field.text_max_length.unwrap_or(240) as usize
+            }
+            (AccountFieldValue::Integer(value), AccountFieldKind::Integer) => {
+                (field.integer_min.unwrap_or(i32::MIN)..=field.integer_max.unwrap_or(i32::MAX))
+                    .contains(value)
+            }
+            (AccountFieldValue::Boolean(_), AccountFieldKind::Boolean) => true,
+            _ => false,
+        };
+        if !valid {
+            return Err("CUSTOMER_ACCOUNTS_FIELD_VALUE_INVALID");
+        }
+    }
+    if fields
+        .iter()
+        .any(|field| field.required && !keys.contains(field.key.as_str()))
+    {
+        return Err("CUSTOMER_ACCOUNTS_FIELD_REQUIRED");
+    }
+    values.sort_by(|left, right| left.key.cmp(&right.key));
+    Ok(values)
+}
+
+#[cfg(test)]
+mod account_field_tests {
+    use super::*;
+
+    fn field(key: &str, kind: AccountFieldKind, required: bool) -> AccountField {
+        AccountField {
+            key: key.to_owned(),
+            label: key.to_owned(),
+            kind,
+            required,
+            text_max_length: None,
+            integer_min: None,
+            integer_max: None,
+        }
+    }
+
+    fn entry(key: &str, value: AccountFieldValue) -> AccountFieldEntry {
+        AccountFieldEntry {
+            key: key.to_owned(),
+            value,
+        }
+    }
+
+    #[test]
+    fn published_fields_accept_boundaries_and_keep_false_and_zero() {
+        let mut number = field("number", AccountFieldKind::Integer, true);
+        number.integer_min = Some(0);
+        number.integer_max = Some(2);
+        let mut text = field("text", AccountFieldKind::Text, false);
+        text.text_max_length = Some(2);
+        let schema = [
+            number,
+            text,
+            field("enabled", AccountFieldKind::Boolean, true),
+        ];
+        let values = vec![
+            entry("text", AccountFieldValue::Text("ąб".into())),
+            entry("number", AccountFieldValue::Integer(0)),
+            entry("enabled", AccountFieldValue::Boolean(false)),
+        ];
+        let checked = validate_account_field_values(&schema, values.clone()).unwrap();
+        assert_eq!(
+            checked,
+            vec![values[2].clone(), values[1].clone(), values[0].clone()]
+        );
+        let mut upper = values;
+        upper[1].value = AccountFieldValue::Integer(2);
+        assert!(validate_account_field_values(&schema, upper).is_ok());
+    }
+
+    #[test]
+    fn rejects_missing_duplicate_unknown_wrong_kind_and_out_of_range_values() {
+        let mut number = field("number", AccountFieldKind::Integer, true);
+        number.integer_min = Some(0);
+        number.integer_max = Some(2);
+        let schema = [number, field("other", AccountFieldKind::Boolean, false)];
+        assert_eq!(
+            validate_account_field_values(&schema, vec![]),
+            Err("CUSTOMER_ACCOUNTS_FIELD_REQUIRED")
+        );
+        let valid = entry("number", AccountFieldValue::Integer(1));
+        assert_eq!(
+            validate_account_field_values(&schema, vec![valid.clone(), valid]),
+            Err("CUSTOMER_ACCOUNTS_FIELD_DUPLICATE")
+        );
+        assert_eq!(
+            validate_account_field_values(
+                &schema,
+                vec![entry("foreign", AccountFieldValue::Integer(1))]
+            ),
+            Err("CUSTOMER_ACCOUNTS_FIELD_UNKNOWN")
+        );
+        for value in [
+            AccountFieldValue::Integer(-1),
+            AccountFieldValue::Integer(3),
+            AccountFieldValue::Boolean(false),
+            AccountFieldValue::Text("1".into()),
+        ] {
+            assert_eq!(
+                validate_account_field_values(&schema, vec![entry("number", value)]),
+                Err("CUSTOMER_ACCOUNTS_FIELD_VALUE_INVALID")
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_schema_and_required_empty_or_oversized_text() {
+        let mut definition = field("text", AccountFieldKind::Text, true);
+        definition.text_max_length = Some(2);
+        for value in ["", "abc", " a", "a\n"] {
+            assert_eq!(
+                validate_account_field_values(
+                    &[definition.clone()],
+                    vec![entry("text", AccountFieldValue::Text(value.into()))],
+                ),
+                Err("CUSTOMER_ACCOUNTS_FIELD_VALUE_INVALID")
+            );
+        }
+        definition.text_max_length = Some(0);
+        assert_eq!(
+            validate_account_field_values(&[definition], vec![]),
+            Err("ACCESS_ACCOUNT_FIELD_CONSTRAINT_INVALID")
+        );
+    }
+}
 
 const MAX_ACCOUNT_NAME_BYTES: usize = 240;
 const MAX_PARTY_ASSOCIATIONS: usize = 500;

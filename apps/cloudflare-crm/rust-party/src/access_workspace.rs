@@ -5,30 +5,12 @@ use super::d1_write::{self, Confirmation, OwnerFailure};
 use super::diagnostics::{MutationFailure, ReceiptUncertainty};
 use super::{access_members, bind};
 use connectrpc::ErrorCode;
+pub(super) use crm_customer_accounts::{AccountField, AccountFieldKind};
+use crm_customer_accounts::{valid_account_metadata_key, validate_account_fields};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum AccountFieldKind {
-    Text,
-    Integer,
-    Boolean,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(super) struct AccountField {
-    pub key: String,
-    pub label: String,
-    pub kind: AccountFieldKind,
-    pub required: bool,
-    pub text_max_length: Option<i32>,
-    pub integer_min: Option<i32>,
-    pub integer_max: Option<i32>,
-}
 
 fn decode_list<'de, D, T>(deserializer: D) -> std::result::Result<Vec<T>, D::Error>
 where
@@ -37,14 +19,6 @@ where
 {
     let encoded = String::deserialize(deserializer)?;
     serde_json::from_str(&encoded).map_err(serde::de::Error::custom)
-}
-
-fn valid_key(key: &str) -> bool {
-    key.len() <= 48
-        && key.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -142,7 +116,7 @@ fn validate_account_views(views: &[AccountListView]) -> std::result::Result<(), 
     let mut keys = std::collections::BTreeSet::new();
     let mut names = std::collections::BTreeSet::new();
     for view in views {
-        if !valid_key(&view.key)
+        if !valid_account_metadata_key(&view.key)
             || view.name.is_empty()
             || view.name.chars().count() > 80
             || view.name.trim() != view.name
@@ -155,48 +129,6 @@ fn validate_account_views(views: &[AccountListView]) -> std::result::Result<(), 
         }
         if !keys.insert(view.key.as_str()) || !names.insert(view.name.to_lowercase()) {
             return Err("ACCESS_ACCOUNT_LIST_VIEW_DUPLICATE");
-        }
-    }
-    Ok(())
-}
-
-fn validate_account_fields(fields: &[AccountField]) -> std::result::Result<(), &'static str> {
-    if fields.len() > 32 {
-        return Err("ACCESS_ACCOUNT_FIELD_LIMIT");
-    }
-    let mut keys = std::collections::BTreeSet::new();
-    let mut labels = std::collections::BTreeSet::new();
-    for field in fields {
-        if !valid_key(&field.key)
-            || field.label.is_empty()
-            || field.label.trim() != field.label
-            || field.label.chars().count() > 80
-            || field.label.chars().any(char::is_control)
-        {
-            return Err("ACCESS_ACCOUNT_FIELD_INVALID");
-        }
-        if !keys.insert(field.key.as_str()) || !labels.insert(field.label.to_lowercase()) {
-            return Err("ACCESS_ACCOUNT_FIELD_DUPLICATE");
-        }
-        let valid = match field.kind {
-            AccountFieldKind::Text => {
-                field.integer_min.is_none()
-                    && field.integer_max.is_none()
-                    && field.text_max_length.is_none_or(|v| (1..=240).contains(&v))
-            }
-            AccountFieldKind::Integer => {
-                field.text_max_length.is_none()
-                    && field.integer_min.unwrap_or(i32::MIN)
-                        <= field.integer_max.unwrap_or(i32::MAX)
-            }
-            AccountFieldKind::Boolean => {
-                field.text_max_length.is_none()
-                    && field.integer_min.is_none()
-                    && field.integer_max.is_none()
-            }
-        };
-        if !valid {
-            return Err("ACCESS_ACCOUNT_FIELD_CONSTRAINT_INVALID");
         }
     }
     Ok(())
