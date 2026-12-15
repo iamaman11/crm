@@ -323,16 +323,16 @@ jobs:
             (cd "$GITHUB_WORKSPACE" && node apps/cloudflare-crm/scripts/test-rust-owners.mts)
           }
           resource_snapshot start
-          run_phase worker build_test_worker &
-          worker_pid=$!
-          run_phase owners test_original_owners &
-          owners_pid=$!
+          # Isolate native and WASM compilation after repeated runner shutdowns.
+          # Chromium preparation can overlap the Worker build; no test is removed.
+          run_phase chromium bash scripts/prepare-chromium.sh &
+          chromium_pid=$!
           chromium_rc=0
           owners_rc=0
           worker_rc=0
-          run_phase chromium bash scripts/prepare-chromium.sh || chromium_rc=$?
-          wait "$owners_pid" || owners_rc=$?
-          wait "$worker_pid" || worker_rc=$?
+          run_phase worker build_test_worker || worker_rc=$?
+          wait "$chromium_pid" || chromium_rc=$?
+          run_phase owners test_original_owners || owners_rc=$?
           printf 'CRM_OWNER_PHASE_SUMMARY worker=%s owners=%s chromium=%s\n' "$worker_rc" "$owners_rc" "$chromium_rc"
           status=$chromium_rc
           if (( owners_rc != 0 )); then status=$owners_rc; fi
