@@ -785,7 +785,7 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
   });
   const employeeVersion=BigInt(String((await sql("SELECT CAST(version AS TEXT) version FROM crm_users WHERE tenant_id=? AND email=?","tenant-a",employeeIdentity))[0]?.version));
   const prepare=async(label:string)=>{
-    const source="p220-source-"+randomUUID(),site="https://p220.example.test";
+    const source="p220-source-"+randomUUID(),site=`https://${source}.example.test`;
     const person="p220-person-"+randomUUID(),account="p220-account-"+randomUUID(),email="p220-email-"+randomUUID(),contact="p220-contact-"+randomUUID();
     await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId:person,kind:1,displayName:label,precondition:k()});
     await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId:account,primaryPartyId:person,name:label,precondition:k()});
