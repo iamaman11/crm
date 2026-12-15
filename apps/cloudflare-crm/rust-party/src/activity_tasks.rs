@@ -585,6 +585,8 @@ pub(super) async fn mutate_automation_typed(
         TaskActionKind::CreateTask
         | TaskActionKind::AdvanceStage
         | TaskActionKind::EnrollCadence
+        | TaskActionKind::ChangeCadence
+        | TaskActionKind::CreateDocument
         | TaskActionKind::EscalateSla
         | TaskActionKind::ApplyProjectTemplate
         | TaskActionKind::ApproveQuote => {
