@@ -37,6 +37,22 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
     contactPointId:target.contactPointId,purpose:target.purpose,subject:"P204 authorized follow-up",assigneeIdentity:"native-a@example.test",
     dueAtUnixNanos:BigInt(Date.now())*1000000n,precondition:key()});
   const first=input(denied),second=input(allowed);
+  // A verified email grant cannot authorize a different channel or purpose.
+  const scope={partyId:allowed.partyId,contactPointId:allowed.contactPointId,purpose:allowed.purpose};
+  const positive=(await fixtureRpc(dispatch,consent.evaluateConsent,viewer,{...scope,channel:1})).body;
+  assert.equal(positive.allowed,true);
+  for(const channel of [2,3,4,5,6]){
+    const rejected=(await fixtureRpc(dispatch,consent.evaluateConsent,viewer,{...scope,channel})).body;
+    assert.equal(rejected.allowed,false,"email evidence must not authorize channel "+channel);
+  }
+  const rejectedPurpose={...input(allowed),purpose:"marketing.ungranted"};
+  const rejectedAccount={...input(allowed),accountId:denied.accountId};
+  const rejectedContact={...input(allowed),contactPointId:denied.contactPointId};
+  for(const rejected of [rejectedPurpose,rejectedAccount,rejectedContact]){
+    assert.equal((await fixtureRpcError(dispatch,rpc.queuePurposeContact,admin,rejected)).status,403);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_events WHERE tenant=? AND idem_key=?","tenant-a",rejected.precondition.idempotencyKey),[{n:0}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND id=?","tenant-a",rejected.intentId),[{n:0}]);
+  }
   assert.equal((await fixtureRpcError(dispatch,rpc.queuePurposeContact,viewer,first)).status,403);
   const queued=await fixtureRpc(dispatch,rpc.queuePurposeContact,admin,first);
   assert.equal(queued.body.receipt?.resourceVersion,1n);
@@ -51,6 +67,9 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   const withdrawal={authorizationId:denied.authorizationId,precondition:{...key(),expectedVersion:1n}};
   await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,withdrawal);
   assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,{partyId:denied.partyId,contactPointId:denied.contactPointId,purpose:denied.purpose,channel:1})).body.allowed,false);
+  const afterWithdrawal=input(denied);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queuePurposeContact,admin,afterWithdrawal)).status,403);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_events WHERE tenant=? AND idem_key=?","tenant-a",afterWithdrawal.precondition.idempotencyKey),[{n:0}]);
   await runScheduled();await runScheduled();
   const firstRead=(await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,{intentId:first.intentId,receiptIdempotencyKey:first.precondition.idempotencyKey})).body;
   assert.equal(firstRead.intent?.status,PurposeContactStatus.DENIED);

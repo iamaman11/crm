@@ -92,6 +92,25 @@ pub(super) struct ConsentDecision {
     pub(super) determining_ids: Vec<String>,
     pub(super) blocking_restriction_id: Option<String>,
 }
+impl ConsentDecision {
+    /// Proactive contact always requires positive, currently applicable consent.
+    /// The absence of a prohibition is not an authorization to initiate contact.
+    pub(super) fn permits_proactive(&self) -> bool {
+        self.allowed
+            && self.reason == CommunicationAuthorizationReason::ActiveGrant
+            && self.blocking_restriction_id.is_none()
+            && !self.determining_ids.is_empty()
+    }
+
+    /// Only for a reply in an already authorized inbound support conversation.
+    /// The channel owner still verifies its reply permit and recipient.
+    pub(super) fn permits_inbound_support(&self) -> bool {
+        self.blocking_restriction_id.is_none()
+            && (self.permits_proactive()
+                || self.reason == CommunicationAuthorizationReason::NoApplicableGrant)
+    }
+}
+
 pub(super) use super::d1_write::OwnerFailure as OperationFailure;
 use super::d1_write::Receipt;
 use connectrpc::ErrorCode;
@@ -768,7 +787,9 @@ pub(super) async fn evaluate_typed(
     // A past grant is ineffective if the endpoint was changed, deactivated
     // or verified again. The original evidence is bound to its verification
     // epoch, not only to a reusable contact ID.
-    let current_proof = if let Some(contact_id) = scope.contact_point_ref.as_ref() {
+    let current_proof = if scope.channel == CommunicationChannel::Email
+        && let Some(contact_id) = scope.contact_point_ref.as_ref()
+    {
         let point = contact_points::load(db, tenant, contact_id.as_str()).await?;
         point
             .filter(|p| {
@@ -789,12 +810,14 @@ pub(super) async fn evaluate_typed(
             }
             // The dev agent's grant uses the same contact-proof evaluation,
             // but its source stays distinguishable from human Access consent.
-            matches!(
-                item.source().as_str(),
-                "cloudflare.access.email" | "crm.dev.agent"
-            ) && item
-                .contact_point_ref()
-                .is_some_and(|c| scope.contact_point_ref.as_ref().is_some_and(|r| r == c))
+            scope.channel == CommunicationChannel::Email
+                && matches!(
+                    item.source().as_str(),
+                    "cloudflare.access.email" | "crm.dev.agent"
+                )
+                && item
+                    .contact_point_ref()
+                    .is_some_and(|c| scope.contact_point_ref.as_ref().is_some_and(|r| r == c))
                 && current_proof.as_deref() == Some(item.evidence_ref().as_str())
         })
         .collect();
@@ -860,4 +883,48 @@ pub(super) async fn list_page_typed(
         .map(|r| decode(&r.state))
         .collect::<Result<Vec<_>>>()?;
     Ok((decoded, next))
+}
+
+#[cfg(test)]
+mod communication_admission_tests {
+    use super::*;
+
+    fn decision(
+        allowed: bool,
+        reason: CommunicationAuthorizationReason,
+        determining_ids: Vec<String>,
+        restriction: Option<String>,
+    ) -> ConsentDecision {
+        ConsentDecision {
+            allowed,
+            reason,
+            determining_ids,
+            blocking_restriction_id: restriction,
+        }
+    }
+
+    #[test]
+    fn proactive_requires_positive_evidence_and_support_is_not_proactive() {
+        use CommunicationAuthorizationReason::{ActiveDeny, ActiveGrant, NoApplicableGrant};
+        let granted = decision(true, ActiveGrant, vec!["grant-1".into()], None);
+        assert!(granted.permits_proactive());
+        assert!(granted.permits_inbound_support());
+        let absent = decision(false, NoApplicableGrant, vec![], None);
+        assert!(!absent.permits_proactive());
+        assert!(absent.permits_inbound_support());
+        let denied = decision(false, ActiveDeny, vec!["deny-1".into()], None);
+        assert!(!denied.permits_proactive());
+        assert!(!denied.permits_inbound_support());
+        let restricted = decision(
+            true,
+            ActiveGrant,
+            vec!["grant-1".into()],
+            Some("privacy-1".into()),
+        );
+        assert!(!restricted.permits_proactive());
+        assert!(!restricted.permits_inbound_support());
+        let missing_evidence = decision(true, ActiveGrant, vec![], None);
+        assert!(!missing_evidence.permits_proactive());
+        assert!(!missing_evidence.permits_inbound_support());
+    }
 }

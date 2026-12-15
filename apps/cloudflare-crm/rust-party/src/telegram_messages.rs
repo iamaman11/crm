@@ -813,11 +813,7 @@ async fn require_support_policy(
         .await
         .map_err(|_| OwnerConnectionError::Storage)?
         .map_err(|_| OwnerConnectionError::NotAuthorized)?;
-        if !matches!(
-            decision.reason,
-            crm_consents::CommunicationAuthorizationReason::ActiveGrant
-                | crm_consents::CommunicationAuthorizationReason::NoApplicableGrant
-        ) {
+        if !decision.permits_inbound_support() {
             return Err(OwnerConnectionError::NotAuthorized);
         }
         super::communication_preferences::check_support(

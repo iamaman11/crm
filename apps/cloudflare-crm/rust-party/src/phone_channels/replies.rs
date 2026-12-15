@@ -323,11 +323,7 @@ async fn support_policy(
     .await
     .map_err(|_| Error::Storage)?
     .map_err(|_| Error::Forbidden)?;
-    if !matches!(
-        decision.reason,
-        crm_consents::CommunicationAuthorizationReason::ActiveGrant
-            | crm_consents::CommunicationAuthorizationReason::NoApplicableGrant
-    ) {
+    if !decision.permits_inbound_support() {
         return Err(Error::Forbidden);
     }
     crate::communication_preferences::check_support(

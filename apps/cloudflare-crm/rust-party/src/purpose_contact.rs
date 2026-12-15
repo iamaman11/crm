@@ -204,10 +204,7 @@ pub(super) async fn grant(db: &D1Database, tenant: &str, input: &Input) -> Resul
     )
     .await
     .map_err(|_| storage())?;
-    Ok(outcome.is_ok_and(|decision| {
-        decision.allowed
-            && decision.reason == crm_consents::CommunicationAuthorizationReason::ActiveGrant
-    }))
+    Ok(outcome.is_ok_and(|decision| decision.permits_proactive()))
 }
 
 pub(super) async fn queue(db: &D1Database, op: &Mutation<'_>, input: Input) -> Result<Receipt> {
