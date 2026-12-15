@@ -1271,10 +1271,13 @@ END;
 CREATE TRIGGER crm_activity_automation_web_chat_rule_insert
 BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
 BEGIN
+ -- Separate disjunctions keep each D1 expression below its depth limit.
  SELECT RAISE(ABORT,'AUTOMATION_WEB_CHAT_RULE_INVALID') WHERE EXISTS(
  SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
- (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'send_web_chat' AND json_type(n.value,'$.send_web_chat') IS NOT NULL)
- OR (json_extract(n.value,'$.kind')='send_web_chat' AND (
+ (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'send_web_chat' AND json_type(n.value,'$.send_web_chat') IS NOT NULL));
+ SELECT RAISE(ABORT,'AUTOMATION_WEB_CHAT_RULE_INVALID') WHERE EXISTS(
+ SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
+ json_extract(n.value,'$.kind')='send_web_chat' AND (
  NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0 OR NEW.omit_primary_task<>1
  OR CAST(n.key AS INTEGER)<>json_array_length(NEW.draft_actions_json)-1
  OR json_array_length(n.value,'$.depends_on')<>json_array_length(NEW.draft_actions_json)-1
@@ -1282,19 +1285,28 @@ BEGIN
  AND NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') p WHERE p.value=json_extract(d.value,'$.key')))
  OR NEW.schedule_interval_seconds<>0 OR NEW.schedule_calendar_frequency<>0
  OR json_type(n.value,'$.send_web_chat') IS NOT 'object'
- OR json_extract(n.value,'$.send_web_chat.account_id') IS NOT NEW.schedule_account_id
- OR json_type(n.value,'$.send_web_chat.party_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.party_id')))=0
+ OR json_extract(n.value,'$.send_web_chat.account_id') IS NOT NEW.schedule_account_id));
+ SELECT RAISE(ABORT,'AUTOMATION_WEB_CHAT_RULE_INVALID') WHERE EXISTS(
+ SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
+ json_extract(n.value,'$.kind')='send_web_chat' AND (
+ json_type(n.value,'$.send_web_chat.party_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.party_id')))=0
  OR json_type(n.value,'$.send_web_chat.contact_point_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.contact_point_id')))=0
  OR json_type(n.value,'$.send_web_chat.thread_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.thread_id')))=0
  OR json_type(n.value,'$.send_web_chat.employee_identity') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.employee_identity')))=0
  OR json_type(n.value,'$.send_web_chat.template_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.template_id')))=0
- OR json_extract(n.value,'$.send_web_chat.employee_identity') LIKE 'service:%'
- OR json_type(n.value,'$.send_web_chat.thread_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.thread_version')<1
+ OR json_extract(n.value,'$.send_web_chat.employee_identity') LIKE 'service:%'));
+ SELECT RAISE(ABORT,'AUTOMATION_WEB_CHAT_RULE_INVALID') WHERE EXISTS(
+ SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
+ json_extract(n.value,'$.kind')='send_web_chat' AND (
+ json_type(n.value,'$.send_web_chat.thread_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.thread_version')<1
  OR json_type(n.value,'$.send_web_chat.source_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.source_version')<1
  OR json_type(n.value,'$.send_web_chat.grant_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.grant_version')<1
  OR json_type(n.value,'$.send_web_chat.membership_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.membership_version')<1
- OR json_type(n.value,'$.send_web_chat.template_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.template_version')<1
- OR COALESCE(json_extract(n.value,'$.subject'),'')<>''
+ OR json_type(n.value,'$.send_web_chat.template_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.template_version')<1));
+ SELECT RAISE(ABORT,'AUTOMATION_WEB_CHAT_RULE_INVALID') WHERE EXISTS(
+ SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
+ json_extract(n.value,'$.kind')='send_web_chat' AND (
+ COALESCE(json_extract(n.value,'$.subject'),'')<>''
  OR COALESCE(json_extract(n.value,'$.target_action_key'),'')<>''
  OR json_type(n.value,'$.existing_task') IS NOT NULL
  OR json_type(n.value,'$.description_patch') IS NOT NULL
@@ -1305,16 +1317,19 @@ BEGIN
  OR json_type(n.value,'$.assignee_email') IS NOT NULL
  OR json_type(n.value,'$.owner_team_id') IS NOT NULL
  OR COALESCE(json_extract(n.value,'$.wait_for_completion'),0)<>0
- OR COALESCE(json_extract(n.value,'$.completion_join_any'),0)<>0)));
+ OR COALESCE(json_extract(n.value,'$.completion_join_any'),0)<>0));
 END;
 
 CREATE TRIGGER crm_activity_automation_web_chat_rule_update
 BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
 BEGIN
+ -- Separate disjunctions keep each D1 expression below its depth limit.
  SELECT RAISE(ABORT,'AUTOMATION_WEB_CHAT_RULE_INVALID') WHERE EXISTS(
  SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
- (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'send_web_chat' AND json_type(n.value,'$.send_web_chat') IS NOT NULL)
- OR (json_extract(n.value,'$.kind')='send_web_chat' AND (
+ (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'send_web_chat' AND json_type(n.value,'$.send_web_chat') IS NOT NULL));
+ SELECT RAISE(ABORT,'AUTOMATION_WEB_CHAT_RULE_INVALID') WHERE EXISTS(
+ SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
+ json_extract(n.value,'$.kind')='send_web_chat' AND (
  NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0 OR NEW.omit_primary_task<>1
  OR CAST(n.key AS INTEGER)<>json_array_length(NEW.draft_actions_json)-1
  OR json_array_length(n.value,'$.depends_on')<>json_array_length(NEW.draft_actions_json)-1
@@ -1322,19 +1337,28 @@ BEGIN
  AND NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') p WHERE p.value=json_extract(d.value,'$.key')))
  OR NEW.schedule_interval_seconds<>0 OR NEW.schedule_calendar_frequency<>0
  OR json_type(n.value,'$.send_web_chat') IS NOT 'object'
- OR json_extract(n.value,'$.send_web_chat.account_id') IS NOT NEW.schedule_account_id
- OR json_type(n.value,'$.send_web_chat.party_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.party_id')))=0
+ OR json_extract(n.value,'$.send_web_chat.account_id') IS NOT NEW.schedule_account_id));
+ SELECT RAISE(ABORT,'AUTOMATION_WEB_CHAT_RULE_INVALID') WHERE EXISTS(
+ SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
+ json_extract(n.value,'$.kind')='send_web_chat' AND (
+ json_type(n.value,'$.send_web_chat.party_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.party_id')))=0
  OR json_type(n.value,'$.send_web_chat.contact_point_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.contact_point_id')))=0
  OR json_type(n.value,'$.send_web_chat.thread_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.thread_id')))=0
  OR json_type(n.value,'$.send_web_chat.employee_identity') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.employee_identity')))=0
  OR json_type(n.value,'$.send_web_chat.template_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.template_id')))=0
- OR json_extract(n.value,'$.send_web_chat.employee_identity') LIKE 'service:%'
- OR json_type(n.value,'$.send_web_chat.thread_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.thread_version')<1
+ OR json_extract(n.value,'$.send_web_chat.employee_identity') LIKE 'service:%'));
+ SELECT RAISE(ABORT,'AUTOMATION_WEB_CHAT_RULE_INVALID') WHERE EXISTS(
+ SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
+ json_extract(n.value,'$.kind')='send_web_chat' AND (
+ json_type(n.value,'$.send_web_chat.thread_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.thread_version')<1
  OR json_type(n.value,'$.send_web_chat.source_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.source_version')<1
  OR json_type(n.value,'$.send_web_chat.grant_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.grant_version')<1
  OR json_type(n.value,'$.send_web_chat.membership_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.membership_version')<1
- OR json_type(n.value,'$.send_web_chat.template_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.template_version')<1
- OR COALESCE(json_extract(n.value,'$.subject'),'')<>''
+ OR json_type(n.value,'$.send_web_chat.template_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.template_version')<1));
+ SELECT RAISE(ABORT,'AUTOMATION_WEB_CHAT_RULE_INVALID') WHERE EXISTS(
+ SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
+ json_extract(n.value,'$.kind')='send_web_chat' AND (
+ COALESCE(json_extract(n.value,'$.subject'),'')<>''
  OR COALESCE(json_extract(n.value,'$.target_action_key'),'')<>''
  OR json_type(n.value,'$.existing_task') IS NOT NULL
  OR json_type(n.value,'$.description_patch') IS NOT NULL
@@ -1345,7 +1369,7 @@ BEGIN
  OR json_type(n.value,'$.assignee_email') IS NOT NULL
  OR json_type(n.value,'$.owner_team_id') IS NOT NULL
  OR COALESCE(json_extract(n.value,'$.wait_for_completion'),0)<>0
- OR COALESCE(json_extract(n.value,'$.completion_join_any'),0)<>0)));
+ OR COALESCE(json_extract(n.value,'$.completion_join_any'),0)<>0));
 END;
 
 CREATE TRIGGER crm_activity_automation_send_web_chat_claim_guard

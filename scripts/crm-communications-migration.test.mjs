@@ -345,3 +345,62 @@ test("combined Automation receipt projections respect the D1 five-term compound 
     database.close();
   }
 });
+
+test("Web Chat Workflow rule guards retain each validation group on insert and update", () => {
+  const database = new DatabaseSync(":memory:");
+  try {
+    // Exercise the exact migration triggers in isolation; full D1 migration
+    // and signed owner behavior remain mandatory in the workerd gate.
+    database.exec(`CREATE TABLE crm_activity_automation_rules(
+      draft_actions_json TEXT, trigger_kind TEXT, schedule_start_millis INTEGER,
+      omit_primary_task INTEGER, schedule_interval_seconds INTEGER,
+      schedule_calendar_frequency INTEGER, schedule_account_id TEXT)`);
+    const migration = readMigration("0118_wave10_cadence_workflow.sql");
+    for (const suffix of ["insert", "update"]) {
+      const name = "crm_activity_automation_web_chat_rule_" + suffix;
+      const start = migration.indexOf("CREATE TRIGGER " + name + "\n");
+      const end = migration.indexOf("\nEND;", start);
+      assert.ok(start >= 0 && end > start, name);
+      database.exec(migration.slice(start, end + 5));
+    }
+    const node = {
+      key: "send", kind: "send_web_chat", depends_on: [],
+      send_web_chat: {account_id: "account", party_id: "party",
+        contact_point_id: "contact", thread_id: "thread", employee_identity: "owner@example.test",
+        template_id: "template", thread_version: 1, source_version: 1, grant_version: 1,
+        membership_version: 1, template_version: 1},
+    };
+    const insert = database.prepare("INSERT INTO crm_activity_automation_rules VALUES(?,?,?,?,?,?,?)");
+    const update = database.prepare("UPDATE crm_activity_automation_rules SET draft_actions_json=?,trigger_kind=?,schedule_start_millis=?,omit_primary_task=?,schedule_interval_seconds=?,schedule_calendar_frequency=?,schedule_account_id=?");
+    const values = (nodes, overrides = {}) => {
+      const schedule = {trigger: "deal_created", start: 1, omit: 1, interval: 0, calendar: 0, account: "account", ...overrides};
+      return [JSON.stringify(nodes), schedule.trigger, schedule.start, schedule.omit, schedule.interval, schedule.calendar, schedule.account];
+    };
+    const baseline = values([node]);
+    insert.run(...baseline);
+    update.run(...baseline);
+    const bad = [
+      values([{...node, kind: "create_task"}]),
+      values([node], {start: 0}),
+      values([node], {omit: 0}),
+      values([node], {interval: 1}),
+      values([node], {account: "wrong"}),
+      values([{...node, send_web_chat: {...node.send_web_chat, party_id: ""}}]),
+      values([{...node, send_web_chat: {...node.send_web_chat, employee_identity: "service:crm-automation"}}]),
+      values([{...node, send_web_chat: {...node.send_web_chat, grant_version: 0}}]),
+      values([{...node, subject: "not a Task"}]),
+      values([{...node, wait_for_completion: true}]),
+      values([node, {key: "later", kind: "create_task"}]),
+      values([{key: "prior", kind: "create_task"}, {...node, depends_on: ["wrong"]}]),
+    ];
+    for (const args of bad) {
+      assert.throws(() => insert.run(...args), /AUTOMATION_WEB_CHAT_RULE_INVALID/);
+      assert.throws(() => update.run(...args), /AUTOMATION_WEB_CHAT_RULE_INVALID/);
+    }
+    const withDependency = values([{key: "prior", kind: "create_task"}, {...node, depends_on: ["prior"]}]);
+    update.run(...withDependency);
+    assert.equal(database.prepare("SELECT count(*) AS n FROM crm_activity_automation_rules").get().n, 1);
+  } finally {
+    database.close();
+  }
+});
