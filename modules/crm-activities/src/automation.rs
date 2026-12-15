@@ -956,7 +956,9 @@ impl TaskActionKind {
             Self::EnrollCadence => "crm.sales.v2.CadenceEnrollmentService/EnrollCadence",
             Self::ChangeCadence => "crm.sales.v2.CadenceEnrollmentService/ChangeCadenceEnrollment",
             Self::CreateDocument => "crm.documents.v2.DocumentService/CreateDocument",
-            Self::QueuePurposeContact => "crm.communications.v2.PurposeContactService/QueuePurposeContact",
+            Self::QueuePurposeContact => {
+                "crm.communications.v2.PurposeContactService/QueuePurposeContact"
+            }
             Self::IssueDocument => "crm.documents.v2.DocumentService/IssueDocument",
             Self::CancelDocumentDraft => "crm.documents.v2.DocumentService/CancelDocumentDraft",
             Self::VoidDocument => "crm.documents.v2.DocumentService/VoidDocument",

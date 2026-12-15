@@ -184,6 +184,7 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   // publication and before the original scheduler admits the action.
   const automation=AutomationService.method;
   const workflowAllowed=await create("Workflow contact allowed"),workflowDenied=await create("Workflow contact revoked");
+  const lateRevoked=await create("Workflow contact revoked after queue"),disabled=await create("Workflow contact disabled after queue");
   const member=(await sql("SELECT CAST(version AS TEXT) version FROM crm_users WHERE tenant_id=? AND email=?","tenant-a","native-a@example.test"))[0];
   assert.ok(member?.version);
   const target=(customer:typeof workflowAllowed)=>({accountId:customer.accountId,partyId:customer.partyId,
@@ -195,13 +196,20 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
     scheduleAccountId:customer.accountId,scheduleStartMillis:scheduledAt,scheduleIntervalSeconds:0n,
     draftActions:[{kind:AutomationActionKind.QUEUE_PURPOSE_CONTACT,key:"contact",subject:"",dependsOn:[],queuePurposeContact:target(customer)}]});
   const permittedRule=rule(workflowAllowed),revokedRule=rule(workflowDenied);
+  const lateRule=rule(lateRevoked),disabledRule=rule(disabled);
+  for(const reserved of [
+    {...input(workflowAllowed),intentId:"automation-"+randomUUID()},
+    {...input(workflowAllowed),precondition:{idempotencyKey:"automation-"+randomUUID()}},
+  ]){
+    assert.equal((await fixtureRpcError(dispatch,rpc.queuePurposeContact,admin,reserved)).status,400);
+  }
   const intentCount=(partyId:string)=>sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND party_id=?","tenant-a",partyId);
   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...permittedRule,precondition:key()})).status,403);
   const invalidTarget={...permittedRule,draftActions:[{...permittedRule.draftActions[0]!,queuePurposeContact:{...target(workflowAllowed),contactPointId:workflowDenied.contactPointId}}]};
   assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...invalidTarget,precondition:key()})).status>=400);
   const staleAssignee={...permittedRule,draftActions:[{...permittedRule.draftActions[0]!,queuePurposeContact:{...target(workflowAllowed),assigneeVersion:target(workflowAllowed).assigneeVersion+1n}}]};
   assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...staleAssignee,precondition:key()})).status>=400);
-  for(const definition of [permittedRule,revokedRule]){
+  for(const definition of [permittedRule,revokedRule,lateRule,disabledRule]){
     const published=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...definition,precondition:key()})).body.rule;
     const pinned=published?.draftActions[0]?.queuePurposeContact;
     const expected=definition.draftActions[0]!.queuePurposeContact;
@@ -213,7 +221,18 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
     assert.deepEqual(await intentCount(definition.draftActions[0]!.queuePurposeContact.partyId),[{n:0}]);
   }
   await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{authorizationId:workflowDenied.authorizationId,precondition:{...key(),expectedVersion:1n}});
-  await runScheduled(180001);await runScheduled(180001);
+  // The existing Cron dispatches PurposeContact before Workflow. The first
+  // occurrence therefore queues the original intent but cannot prepare it
+  // until a subsequent tick. Revoke consent / disable the rule at that seam.
+  await runScheduled(180001);
+  for(const customer of [lateRevoked,disabled]){
+    const queued=await sql("SELECT state FROM crm_purpose_contact_intents WHERE tenant=? AND party_id=?","tenant-a",customer.partyId);
+    assert.deepEqual(queued,[{state:"queued"}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects WHERE tenant=? AND party_id=?","tenant-a",customer.partyId),[{n:0}]);
+  }
+  await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{authorizationId:lateRevoked.authorizationId,precondition:{...key(),expectedVersion:1n}});
+  await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...disabledRule,enabled:false,precondition:{...key(),expectedVersion:1n}});
+  await runScheduled(180001);
   const confirmedRun:AutomationRun|undefined=(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:permittedRule.ruleId,page:{pageSize:10}})).body.runs[0];
   assert.equal(confirmedRun?.status,AutomationRunStatus.COMMITTED);
   const action=confirmedRun?.actionEvidence[0];
@@ -239,7 +258,17 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   await runScheduled(180001);
   assert.deepEqual(await intentCount(workflowAllowed.partyId),[{n:1}]);
   assert.deepEqual(await intentCount(workflowDenied.partyId),[{n:0}]);
-  for(const definition of [permittedRule,revokedRule])await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...definition,enabled:false,precondition:{...key(),expectedVersion:1n}});
-  console.log(JSON.stringify({event:"crm.wave10.workflow-purpose-contact",result:"PASS",source_sha:sourceSha,original_communications_receipt:true,exact_recipient:true,revoked_zero_intents:true,simulation_no_write:true,prepared_original_task:true,external_delivery:false}));
+  for(const [customer,code] of [[lateRevoked,"CONSENT_DENIED"],[disabled,"AUTHORITY_REVOKED"]] as const){
+    const deniedRows=await sql("SELECT id,state,outcome_code,task_id FROM crm_purpose_contact_intents WHERE tenant=? AND party_id=?","tenant-a",customer.partyId);
+    assert.equal(deniedRows.length,1);
+    const deniedRow=deniedRows[0]!;
+    assert.equal(deniedRow.state,"denied");
+    assert.equal(deniedRow.outcome_code,code);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects WHERE tenant=? AND intent_id=?","tenant-a",String(deniedRow.id)),[{n:0}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",String(deniedRow.task_id)),[{n:0}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(deniedRow.task_id)),[{n:0}]);
+  }
+  for(const definition of [permittedRule,revokedRule,lateRule])await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...definition,enabled:false,precondition:{...key(),expectedVersion:1n}});
+  console.log(JSON.stringify({event:"crm.wave10.workflow-purpose-contact",result:"PASS",source_sha:sourceSha,original_communications_receipt:true,exact_recipient:true,revoked_zero_intents:true,simulation_no_write:true,prepared_original_task:true,post_queue_revocation_zero_effects:true,disabled_workflow_zero_effects:true,reserved_keys_denied:true,external_delivery:false}));
   console.log(JSON.stringify({event:"crm.native.p204-purpose-contact",result:"PASS",source_sha:sourceSha,grant_queue_withdraw:true,scheduled:true,zero_prohibited_tasks:true,late_claim_withdrawal:true,zero_task_receipts:true,original_grant_withdrawal_receipts:true,independent_party:true,replay:true,original_task_receipt:true,role_tenant:true}));
 }

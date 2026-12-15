@@ -852,8 +852,22 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
     }
 }
 pub(super) async fn dispatch(db: &D1Database, now: i64) -> Result<(u32, u32)> {
-    let rows=stmt(db,&format!("SELECT {ROW} FROM crm_purpose_contact_intents WHERE state IN ('queued','claimed') AND next_check_at<=CAST(? AS INTEGER) ORDER BY next_check_at,tenant,id LIMIT 50"), &[number(now)])?
-        .all().await.map_err(|_|storage())?.results::<Row>().map_err(|_|storage())?;
+    // A queued owner receipt can precede the Workflow confirmation if its
+    // response is lost. Reconcile any already recorded Task, but do not
+    // prepare a new contact while the still-authorized run is pending.
+    // Cancelled/revoked/failed runs remain selectable for terminal denial.
+    let rows = stmt(
+        db,
+        &format!(
+            "SELECT {ROW} FROM crm_purpose_contact_intents WHERE state IN ('queued','claimed') AND next_check_at<=CAST(? AS INTEGER) AND (EXISTS(SELECT 1 FROM crm_purpose_contact_effects e WHERE e.tenant=crm_purpose_contact_intents.tenant AND e.intent_id=crm_purpose_contact_intents.id) OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_intents a JOIN crm_activity_automation_runs r ON r.tenant=a.tenant AND r.seq=a.run_seq JOIN crm_activity_automation_rule_authority v ON v.tenant=r.tenant AND v.rule_id=r.rule_id AND v.version=r.rule_version JOIN crm_activity_automation_execution_version e ON e.tenant=r.tenant AND e.rule_id=r.rule_id AND e.version=r.rule_version WHERE a.tenant=crm_purpose_contact_intents.tenant AND a.effect_key=crm_purpose_contact_intents.id AND a.action_kind='queue_purpose_contact' AND r.status='pending' AND r.cancel_request_id IS NULL AND r.source_stale=0)) ORDER BY next_check_at,tenant,id LIMIT 50"
+        ),
+        &[number(now)],
+    )?
+    .all()
+    .await
+    .map_err(|_| storage())?
+    .results::<Row>()
+    .map_err(|_| storage())?;
     let mut processed = 0;
     let mut failed = 0;
     for row in rows {
