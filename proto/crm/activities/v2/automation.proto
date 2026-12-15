@@ -539,6 +539,7 @@ enum AutomationActionKind {
   AUTOMATION_ACTION_KIND_APPLY_PROJECT_TEMPLATE = 8;
   AUTOMATION_ACTION_KIND_APPROVE_QUOTE = 9;
   AUTOMATION_ACTION_KIND_CHANGE_CADENCE = 10;
+  AUTOMATION_ACTION_KIND_CREATE_DOCUMENT = 11;
 }
 // Current action-level readback; not a separate scheduler or lease.
 // Why an unconfirmed action is stopped in the current authoritative state.
@@ -668,6 +669,7 @@ message AutomationActionEvidence {
   AutomationPlannedProjectTemplate apply_project_template = 40;
   AutomationApproveQuote approve_quote = 41;
   AutomationChangeCadence change_cadence = 42;
+  AutomationCreateDocument create_document = 43;
 }
 // Current admission counters from the same authorized run projection as
 // its disposition. These are not immutable execution evidence or billing.
@@ -982,6 +984,13 @@ message AutomationChangeCadence {
   int64 enrollment_version = 3;
   AutomationCadenceChangeCommand command = 4;
 }
+message AutomationCreateDocument {
+  string account_id = 1;
+  string template_id = 2;
+  int64 template_revision = 3;
+  string source_id = 4;
+  int64 source_version = 5;
+}
 enum AutomationSlaClock {
   AUTOMATION_SLA_CLOCK_UNSPECIFIED = 0;
   AUTOMATION_SLA_CLOCK_FIRST_RESPONSE = 1;
@@ -1065,6 +1074,7 @@ message AutomationSimulationTaskNode {
   AutomationApplyProjectTemplate apply_project_template = 23;
   AutomationApproveQuote approve_quote = 24;
   AutomationChangeCadence change_cadence = 25;
+  AutomationCreateDocument create_document = 26;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -1099,6 +1109,7 @@ message AutomationSimulationTaskEffect {
   AutomationPlannedProjectTemplate apply_project_template = 27;
   AutomationApproveQuote approve_quote = 28;
   AutomationChangeCadence change_cadence = 29;
+  AutomationCreateDocument create_document = 30;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

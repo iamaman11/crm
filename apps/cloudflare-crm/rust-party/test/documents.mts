@@ -5,6 +5,7 @@ import {chromium} from "playwright";
 import {getDocument as readPdf} from "pdfjs-dist/legacy/build/pdf.mjs";
 import type {Page} from "playwright";
 import {DocumentService,DocumentKind,DocumentSourceKind,DocumentStatus,DocumentDeliveryAction,SignatureState,SignatureEvidenceOrigin} from "../../../../packages/client/gen/crm/documents/v2/document_pb.js";
+import {AutomationActionKind,AutomationRunStatus,AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {IdentityResolutionService,UnmergeLinkKind} from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
 import {AccountService,AccountPartyRole} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
@@ -1025,4 +1026,49 @@ async function browserAcceptance(f:Fixture,order:Order,voidedId:string,templateT
       await assertDirectPdf(page,["Счёт на оплату",templateTitle]);
     }finally{await viewer.close();}
   }finally{await browser.close();}
+}
+
+export async function verifyDocumentWorkflow({dispatch,sql,admin,viewer,tenantB,sourceSha,runScheduled}:Pick<Fixture,"dispatch"|"sql"|"admin"|"viewer"|"tenantB"|"sourceSha">&{runScheduled:(offsetMs?:number)=>Promise<void>},documentId:string){
+  const automation=AutomationService.method;
+  const source=(await fixtureRpc(dispatch,rpc.getDocument,viewer,{documentId})).body.document;
+  assert.ok(source?.template&&source.source);
+  const target={accountId:source.source.accountId,templateId:source.template.templateId,
+    templateRevision:source.template.revision,sourceId:source.source.sourceId,sourceVersion:source.source.sourceVersion};
+  const rule={ruleId:"workflow-document-"+randomUUID(),trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,
+    omitPrimaryTask:true,taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",
+    scheduleAccountId:target.accountId,scheduleStartMillis:BigInt(Date.now()+120000),scheduleIntervalSeconds:0n,
+    draftActions:[{kind:AutomationActionKind.CREATE_DOCUMENT,key:"document",subject:"",dependsOn:[],createDocument:target}]};
+  const count=()=>sql("SELECT COUNT(*) n FROM crm_document_events WHERE tenant=? AND actor='service:crm-automation'","tenant-a");
+  const before=await count();
+  assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...rule,precondition:key()})).status,403);
+  const stale={...rule,draftActions:[{...rule.draftActions[0]!,createDocument:{...target,sourceVersion:target.sourceVersion+1n}}]};
+  assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...stale,precondition:key()})).status>=400);
+  const published=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,precondition:key()})).body.rule;
+  assert.equal(published?.draftActions[0]?.createDocument?.sourceVersion,target.sourceVersion);
+  const preview=(await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:rule.ruleId,version:1n,scheduleOccurrenceMillis:rule.scheduleStartMillis})).body;
+  assert.equal(preview.hypotheticalEffects.length,1);
+  assert.equal(preview.hypotheticalEffects[0]?.capabilityMethod,"crm.documents.v2.DocumentService/CreateDocument");
+  assert.deepEqual(await count(),before);
+  await runScheduled(180001);await runScheduled(180001);
+  const run=(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:rule.ruleId,page:{pageSize:10}})).body.runs[0];
+  assert.equal(run?.status,AutomationRunStatus.COMMITTED);
+  const effect=run?.actionEvidence[0];
+  assert.ok(effect?.confirmedRequestId);
+  assert.equal(effect.kind,AutomationActionKind.CREATE_DOCUMENT);
+  assert.equal(effect.resourceId,effect.taskId);
+  const result=(await fixtureRpc(dispatch,rpc.getDocument,viewer,{documentId:effect.resourceId,receiptIdempotencyKey:effect.taskId})).body;
+  assert.equal(result.document?.status,DocumentStatus.DRAFT);
+  assert.equal(result.document?.version,1n);
+  assert.equal(result.document?.template?.revision,target.templateRevision);
+  assert.equal(result.document?.source?.sourceVersion,target.sourceVersion);
+  assert.equal(result.confirmedMutation?.originalRequestId,effect.confirmedRequestId);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_document_events WHERE tenant=? AND document_id=? AND actor='service:crm-automation' AND request_id=?","tenant-a",effect.resourceId,effect.confirmedRequestId),[{n:1}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",effect.resourceId),[{n:0}]);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getDocument,tenantB,{documentId:effect.resourceId})).status,404);
+  const after=await count();
+  await runScheduled(180001);
+  assert.deepEqual(await count(),after);
+  await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:pre(1n)});
+  await fixtureRpc(dispatch,rpc.cancelDocumentDraft,admin,{documentId:effect.resourceId,reason:"Workflow fixture cleanup",precondition:pre(1n)});
+  console.log(JSON.stringify({event:"crm.wave10.p223-document-workflow",result:"PASS",source_sha:sourceSha,original_document_owner:true,pinned_source_and_template:true,simulation_no_write:true,original_receipt:true,no_task_proxy:true,repeat_scheduler_no_duplicate:true}));
 }

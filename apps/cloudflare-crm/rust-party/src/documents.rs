@@ -120,6 +120,29 @@ impl Context<'_> {
     }
 }
 
+// Internal commit identity, separate from the signed Access principal.
+// None membership is reserved for an admitted original Workflow effect.
+struct MutationContext<'a> {
+    db: &'a D1Database,
+    tenant: &'a str,
+    actor: &'a str,
+    key: &'a str,
+    trace: &'a str,
+    member_version: Option<i64>,
+}
+impl Context<'_> {
+    fn mutation(&self, version: i64) -> MutationContext<'_> {
+        MutationContext {
+            db: self.db,
+            tenant: &self.actor.tenant,
+            actor: &self.actor.identity,
+            key: self.key,
+            trace: self.trace,
+            member_version: Some(version),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Row {
     state: String,
@@ -155,18 +178,18 @@ fn replay<T: DeserializeOwned>(r: Receipt, digest: &str, resource_type: &str) ->
     })
 }
 async fn prior<T: DeserializeOwned>(
-    ctx: &Context<'_>,
+    ctx: &MutationContext<'_>,
     digest: &str,
     resource_type: &str,
 ) -> Result<Option<Saved<T>>> {
-    receipt(ctx.db, &ctx.actor.tenant, ctx.key)
+    receipt(ctx.db, ctx.tenant, ctx.key)
         .await
         .map_err(|_| storage())?
         .map(|r| replay(r, digest, resource_type))
         .transpose()
 }
 async fn finish<T: DeserializeOwned + PartialEq>(
-    ctx: &Context<'_>,
+    ctx: &MutationContext<'_>,
     digest: &str,
     resource_type: &str,
     expected: T,
@@ -174,7 +197,7 @@ async fn finish<T: DeserializeOwned + PartialEq>(
 ) -> Result<Saved<T>> {
     match d1_write::confirm(
         write,
-        receipt(ctx.db, &ctx.actor.tenant, ctx.key),
+        receipt(ctx.db, ctx.tenant, ctx.key),
         "DOCUMENT_VERSION_OR_SOURCE_CONFLICT",
         "DOCUMENT_COMMIT_UNCONFIRMED",
     )
@@ -184,7 +207,7 @@ async fn finish<T: DeserializeOwned + PartialEq>(
         d1_write::Confirmation::Replayed(r) => replay(r, digest, resource_type),
         d1_write::Confirmation::Applied => {
             let r = d1_write::require_receipt(
-                receipt(ctx.db, &ctx.actor.tenant, ctx.key),
+                receipt(ctx.db, ctx.tenant, ctx.key),
                 "DOCUMENT_COMMIT_UNCONFIRMED",
             )
             .await
@@ -205,6 +228,7 @@ pub(super) async fn publish(
     expected: Option<i64>,
 ) -> Result<Saved<Template>> {
     let actor_version = ctx.admin().await?;
+    let mutation = ctx.mutation(actor_version);
     template.validate().map_err(invalid)?;
     let previous = expected.unwrap_or(0);
     if previous == 0 && template.archived {
@@ -214,7 +238,7 @@ pub(super) async fn publish(
         return Err(invalid("DOCUMENT_TEMPLATE_VERSION_INVALID"));
     }
     let digest = hash(&("publish", &ctx.actor.identity, expected, &template))?;
-    if let Some(saved) = prior(ctx, &digest, "template").await? {
+    if let Some(saved) = prior(&mutation, &digest, "template").await? {
         return Ok(saved);
     }
     let state = encode(&template)?;
@@ -229,7 +253,7 @@ pub(super) async fn publish(
         number(previous),text(&ctx.actor.tenant),text(&template.id),text(&ctx.actor.tenant),text(ctx.key),
         text(&ctx.actor.tenant),text(&ctx.actor.identity),number(actor_version),text(&ctx.actor.tenant),text(&template.id),text(template.kind.as_str())])
         .map_err(|_| storage())?.run().await;
-    finish(ctx, &digest, "template", template, write).await
+    finish(&mutation, &digest, "template", template, write).await
 }
 async fn template(db: &D1Database, tenant: &str, template_id: &str, rev: i64) -> Result<Template> {
     id(template_id)?;
@@ -616,18 +640,28 @@ pub(super) struct Create {
 }
 pub(super) async fn create(ctx: &Context<'_>, input: Create) -> Result<Saved<Document>> {
     let actor_version = ctx.admin().await?;
+    let mutation = ctx.mutation(actor_version);
     let digest = hash(&("create", &ctx.actor.identity, &input))?;
-    if let Some(saved) = prior(ctx, &digest, "document").await? {
+    if let Some(saved) = prior(&mutation, &digest, "document").await? {
         return Ok(saved);
     }
     let draft = prepare_create(ctx.db, &ctx.actor.tenant, input).await?;
-    append(ctx, draft, 0, "create", &digest, actor_version).await
+    append(&mutation, draft, 0, "create", &digest).await
 }
 
 // The original owner resolves and validates a draft without persisting it.
 // Workflow publication/preview can reuse this exact preparation.
 async fn prepare_create(db: &D1Database, tenant: &str, input: Create) -> Result<Document> {
     let template = template(db, tenant, &input.template_id, input.template_revision).await?;
+    prepare_draft(db, tenant, input, template).await
+}
+
+async fn prepare_draft(
+    db: &D1Database,
+    tenant: &str,
+    input: Create,
+    template: Template,
+) -> Result<Document> {
     let facts = source(db, tenant, template.kind, input.source, input.buyer).await?;
     let draft = Document::draft(input.id, template, facts, input.note, input.replaces_id)
         .map_err(invalid)?;
@@ -642,6 +676,106 @@ async fn prepare_create(db: &D1Database, tenant: &str, input: Create) -> Result<
         }
     }
     Ok(draft)
+}
+
+async fn automation_draft(
+    db: &D1Database,
+    tenant: &str,
+    document_id: &str,
+    target: &crm_activities::automation::CreateDocumentAction,
+) -> Result<Document> {
+    target
+        .validate()
+        .map_err(|error| ConnectError::invalid_argument(error.code))?;
+    let template = template(db, tenant, &target.template_id, target.template_revision).await?;
+    let latest = get_template(db, tenant, &target.template_id, None).await?;
+    if latest.archived {
+        return Err(conflict("DOCUMENT_TEMPLATE_ARCHIVED"));
+    }
+    let input = Create {
+        id: document_id.to_owned(),
+        template_id: target.template_id.clone(),
+        template_revision: target.template_revision,
+        source: SourceRef {
+            kind: template.kind.source_kind(),
+            id: target.source_id.clone(),
+            version: target.source_version,
+            account_id: target.account_id.clone(),
+        },
+        buyer: PartyDetails {
+            name: String::new(),
+            address: String::new(),
+            registration: String::new(),
+            payment_details: String::new(),
+        },
+        note: String::new(),
+        replaces_id: None,
+    };
+    prepare_draft(db, tenant, input, template).await
+}
+
+pub(super) async fn validate_automation_target(
+    db: &D1Database,
+    tenant: &str,
+    target: &crm_activities::automation::CreateDocumentAction,
+) -> Result<()> {
+    automation_draft(db, tenant, "automation-preview", target).await?;
+    Ok(())
+}
+
+pub(super) async fn create_automation(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    trace: &str,
+) -> Result<Saved<Document>> {
+    #[derive(Deserialize)]
+    struct Intent {
+        resource_id: String,
+        expected_resource_version: i64,
+        account_id: String,
+        create_document: crm_activities::automation::CreateDocumentAction,
+    }
+    #[derive(Deserialize)]
+    struct Pinned {
+        intent_json: String,
+    }
+    let denied = || ConnectError::permission_denied("DOCUMENT_AUTOMATION_NOT_ADMITTED");
+    let pinned = bind(
+        db,
+        "SELECT intent_json FROM crm_activity_automation_action_intents WHERE tenant=? AND effect_key=? AND action_kind='create_document' AND capability_version=2",
+        &[text(tenant), text(key)],
+    ).map_err(|_| storage())?.first::<Pinned>(None).await.map_err(|_| storage())?.ok_or_else(denied)?;
+    let intent: Intent = decode(&pinned.intent_json)?;
+    let target = intent.create_document;
+    if intent.resource_id != key
+        || intent.expected_resource_version != 0
+        || intent.account_id != target.account_id
+    {
+        return Err(denied());
+    }
+    let ctx = MutationContext {
+        db,
+        tenant,
+        actor: super::activity_automation::AUTOMATION_ACTOR,
+        key,
+        trace,
+        member_version: None,
+    };
+    let digest = hash(&("workflow_create", &target))?;
+    if let Some(saved) = prior(&ctx, &digest, "document").await? {
+        return Ok(saved);
+    }
+    let admitted = bind(
+        db,
+        "SELECT effect_key FROM crm_activity_automation_live_owner_admission WHERE tenant=? AND effect_key=? AND actor=? AND request_id=? AND action_kind='create_document' AND source_schedule_millis>0",
+        &[text(tenant), text(key), text(ctx.actor), text(trace)],
+    ).map_err(|_| storage())?.first::<serde_json::Value>(None).await.map_err(|_| storage())?.is_some();
+    if !admitted {
+        return Err(denied());
+    }
+    let draft = automation_draft(db, tenant, key, &target).await?;
+    append(&ctx, draft, 0, "create", &digest).await
 }
 
 #[derive(Serialize)]
@@ -664,6 +798,7 @@ pub(super) async fn change(
     action: Change,
 ) -> Result<Saved<Document>> {
     let actor_version = ctx.admin().await?;
+    let mutation = ctx.mutation(actor_version);
     id(document_id)?;
     version(expected)?;
     // Preserve the digest of already committed note-only edits from 0065.
@@ -682,7 +817,7 @@ pub(super) async fn change(
         ))?,
         _ => hash(&(&ctx.actor.identity, document_id, expected, &action))?,
     };
-    if let Some(saved) = prior(ctx, &digest, "document").await? {
+    if let Some(saved) = prior(&mutation, &digest, "document").await? {
         return Ok(saved);
     }
     let current = get(ctx.db, &ctx.actor.tenant, document_id, None).await?;
@@ -748,18 +883,17 @@ pub(super) async fn change(
             (current.issue(seq, now()).map_err(invalid)?, "issue")
         }
     };
-    append(ctx, next, expected, label, &digest, actor_version).await
+    append(&mutation, next, expected, label, &digest).await
 }
 async fn append(
-    ctx: &Context<'_>,
+    ctx: &MutationContext<'_>,
     next: Document,
     expected: i64,
     action: &str,
     digest: &str,
-    actor_version: i64,
 ) -> Result<Saved<Document>> {
     if matches!(action, "create" | "edit" | "issue") {
-        let latest = get_template(ctx.db, &ctx.actor.tenant, &next.template.id, None).await?;
+        let latest = get_template(ctx.db, ctx.tenant, &next.template.id, None).await?;
         if next.template.archived || latest.archived {
             return Err(conflict("DOCUMENT_TEMPLATE_ARCHIVED"));
         }
@@ -769,13 +903,14 @@ async fn append(
     if state.len() > 750_000 {
         return Err(invalid("DOCUMENT_SNAPSHOT_TOO_LARGE"));
     }
-    let tenant = &ctx.actor.tenant;
+    let tenant = ctx.tenant;
     let sequence = next.sequence.map(number).unwrap_or(JsValue::NULL);
     let write = bind(ctx.db,concat!(
         "INSERT INTO crm_document_events(tenant,document_id,version,kind,status,account_id,source_id,source_version,template_id,template_revision,action,sequence,number,replaces_id,state,actor,request_id,idem_key,idem_digest,created_at_ms)",
         " SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE CAST(? AS INTEGER)=COALESCE((SELECT MAX(version) FROM crm_document_events WHERE tenant=? AND document_id=?),0)",
         " AND NOT EXISTS(SELECT 1 FROM crm_document_receipts WHERE tenant=? AND key=?)",
-        " AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND role='admin' AND version=CAST(? AS INTEGER))",
+        " AND (EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND role='admin' AND version=CAST(? AS INTEGER) AND email<>'service:crm-automation')",
+        " OR EXISTS(SELECT 1 FROM crm_activity_automation_live_owner_admission l WHERE l.tenant=? AND l.effect_key=? AND l.actor=? AND l.request_id=? AND l.action_kind='create_document' AND l.source_schedule_millis>0))",
         " AND (? NOT IN ('create','edit','issue') OR (EXISTS(SELECT 1 FROM crm_document_current_sources WHERE tenant=? AND source_kind=? AND source_id=? AND source_version=CAST(? AS INTEGER) AND account_id=?)",
         " AND EXISTS(SELECT 1 FROM crm_account_records WHERE tenant=? AND id=? AND json_extract(state,'$.status')='active' AND json_extract(state,'$.name')=?)))",
         " AND (? NOT IN ('create','edit','issue') OR COALESCE((SELECT json_extract(t.state,'$.archived') FROM crm_document_templates t WHERE t.tenant=? AND t.template_id=? ORDER BY t.revision DESC LIMIT 1),0)=0)",
@@ -787,8 +922,9 @@ async fn append(
         &[text(tenant),text(&next.id),number(next.version),text(next.template.kind.as_str()),text(next.status.as_str()),
         text(&next.facts.source.account_id),text(&next.facts.source.id),number(next.facts.source.version),text(&next.template.id),number(next.template.revision),
         text(action),sequence.clone(),optional(next.number.as_deref()),optional(next.replaces_id.as_deref()),text(&state),
-        text(&ctx.actor.identity),text(ctx.trace),text(ctx.key),text(digest),number(now()),number(expected),text(tenant),text(&next.id),
-        text(tenant),text(ctx.key),text(tenant),text(&ctx.actor.identity),number(actor_version),
+        text(ctx.actor),text(ctx.trace),text(ctx.key),text(digest),number(now()),number(expected),text(tenant),text(&next.id),
+        text(tenant),text(ctx.key),text(tenant),text(ctx.actor),ctx.member_version.map_or(JsValue::NULL,number),
+        text(tenant),text(ctx.key),text(ctx.actor),text(ctx.trace),
         text(action),text(tenant),text(next.facts.source.kind.as_str()),text(&next.facts.source.id),number(next.facts.source.version),text(&next.facts.source.account_id),
         text(tenant),text(&next.facts.source.account_id),text(&next.facts.buyer.name),
         text(action),text(tenant),text(&next.template.id),

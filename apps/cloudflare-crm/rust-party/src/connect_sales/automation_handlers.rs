@@ -482,6 +482,11 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .as_ref()
                                 .map(Self::change_cadence_wire)
                                 .into(),
+                            create_document: effect
+                                .create_document
+                                .as_ref()
+                                .map(Self::create_document_wire)
+                                .into(),
                             enroll_cadence: effect
                                 .enroll_cadence
                                 .as_ref()
@@ -537,6 +542,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                     | automation::ActionKind::AdvanceStage
                                     | automation::ActionKind::EnrollCadence
                                     | automation::ActionKind::ChangeCadence
+                                    | automation::ActionKind::CreateDocument
                                     | automation::ActionKind::EscalateSla
                                     | automation::ActionKind::ApplyProjectTemplate
                                     | automation::ActionKind::ApproveQuote
@@ -1234,6 +1240,9 @@ impl AutomationV2Service {
             automation::ActionKind::ChangeCadence => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CHANGE_CADENCE
             }
+            automation::ActionKind::CreateDocument => {
+                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_DOCUMENT
+            }
             automation::ActionKind::ApproveQuote => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_APPROVE_QUOTE
             }
@@ -1279,6 +1288,19 @@ impl AutomationV2Service {
                     ..Default::default()
                 })
                 .into(),
+            ..Default::default()
+        }
+    }
+
+    fn create_document_wire(
+        value: &crm_activities::automation::CreateDocumentAction,
+    ) -> auto_wire::AutomationCreateDocument {
+        auto_wire::AutomationCreateDocument {
+            account_id: value.account_id.clone(),
+            template_id: value.template_id.clone(),
+            template_revision: value.template_revision,
+            source_id: value.source_id.clone(),
+            source_version: value.source_version,
             ..Default::default()
         }
     }
@@ -1533,6 +1555,9 @@ impl AutomationV2Service {
                     Known(
                         auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CHANGE_CADENCE,
                     ) => automation::ActionKind::ChangeCadence,
+                    Known(
+                        auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_DOCUMENT,
+                    ) => automation::ActionKind::CreateDocument,
                     Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_APPROVE_QUOTE) => {
                         automation::ActionKind::ApproveQuote
                     }
@@ -1571,6 +1596,13 @@ impl AutomationV2Service {
                         }
                     }),
                     change_cadence: node.change_cadence.as_option().map(Self::parse_change_cadence).transpose()?,
+                    create_document: node.create_document.as_option().map(|value| crm_activities::automation::CreateDocumentAction {
+                        account_id: value.account_id.clone(),
+                        template_id: value.template_id.clone(),
+                        template_revision: value.template_revision,
+                        source_id: value.source_id.clone(),
+                        source_version: value.source_version,
+                    }),
                     enroll_cadence: node.enroll_cadence.as_option().map(|value| {
                         crm_activities::automation::EnrollCadenceAction {
                             cadence_id: value.cadence_id.clone(),
@@ -2429,6 +2461,7 @@ impl AutomationV2Service {
                         advance_stage: node.advance_stage.as_ref().map(Self::advance_stage_wire).into(),
                         enroll_cadence: node.enroll_cadence.as_ref().map(Self::enroll_cadence_wire).into(),
                         change_cadence: node.change_cadence.as_ref().map(Self::change_cadence_wire).into(),
+                        create_document: node.create_document.as_ref().map(Self::create_document_wire).into(),
                         escalate_sla: node.escalate_sla.as_ref().map(Self::sla_definition_wire).into(),
                         approve_quote: node
                             .approve_quote
@@ -2950,6 +2983,11 @@ impl AutomationV2Service {
                             .change_cadence()?
                             .as_ref()
                             .map(Self::change_cadence_wire)
+                            .into(),
+                        create_document: action
+                            .create_document()?
+                            .as_ref()
+                            .map(Self::create_document_wire)
                             .into(),
                         enroll_cadence: action
                             .enroll_cadence()?

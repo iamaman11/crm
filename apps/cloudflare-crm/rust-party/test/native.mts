@@ -59,6 +59,7 @@ import {verifySalesQuotes} from "./sales-quotes.mts";
 import {verifyOrders,verifyOrderFinancialLineage} from "./orders.mts";
 import {verifyOrderSettlementUpgrade} from "./orders-settlement-upgrade.mts";
 import {verifyContracts} from "./contracts.mts";
+import {verifyDocumentWorkflow} from "./documents.mts";
 import {verifyContractsUpgrade} from "./contracts-upgrade.mts";
 import {verifySubscriptionsUpgrade} from "./subscriptions-upgrade.mts";
 import {verifyBuyerLifecycleUpgrade} from "./buyer-lifecycle-upgrade.mts";
@@ -388,16 +389,19 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    .join("\n").split(/\n(?=CREATE |DROP |INSERT |PRAGMA )/).map(chunk=>chunk.trim()).filter(Boolean);
  const boundary=intentUpgrade.indexOf("DROP TRIGGER crm_activity_automation_serial_rule_insert;");
  assert.ok(boundary>0);
- const oldCheck=intentUpgrade.slice(0,boundary).replace("'enroll_cadence','change_cadence','escalate_sla'","'enroll_cadence','escalate_sla'");
+ const oldCheck=intentUpgrade.slice(0,boundary).replace("'enroll_cadence','change_cadence','create_document','escalate_sla'","'enroll_cadence','escalate_sla'");
  await batch(migrationStatements(oldCheck).map(query=>statement(query)));
  assert.deepEqual(await intentSnapshot(),beforeIntentUpgrade);
  assert.ok(!String((await sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='crm_activity_automation_action_intents'"))[0]?.sql).includes("'change_cadence'"));
  const removeNewGuards=["crm_activity_automation_change_cadence_rule_insert","crm_activity_automation_change_cadence_rule_update",
-   "crm_activity_automation_change_cadence_claim_guard","crm_sales_automation_cadence_change_guard"].map(name=>"DROP TRIGGER "+name+";");
+   "crm_activity_automation_change_cadence_claim_guard","crm_sales_automation_cadence_change_guard",
+   "crm_activity_automation_create_document_rule_insert","crm_activity_automation_create_document_rule_update",
+   "crm_activity_automation_create_document_claim_guard"].map(name=>"DROP TRIGGER "+name+";");
  await batch([...removeNewGuards,...migrationStatements(intentUpgrade)].map(query=>statement(query)));
  assert.deepEqual(await intentSnapshot(),beforeIntentUpgrade,"populated action upgrade must retain original immutable history");
  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
  assert.ok(String((await sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='crm_activity_automation_action_intents'"))[0]?.sql).includes("'change_cadence'"));
+ assert.ok(String((await sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='crm_activity_automation_action_intents'"))[0]?.sql).includes("'create_document'"));
  console.log(JSON.stringify({event:"crm.wave10.automation-populated-0118-upgrade",result:"PASS",rows_preserved:true,child_foreign_keys:true,original_rowids:true,old_kind_check:true,new_kind_check:true}));
 
  await verifySalesLeads({dispatch:rpcFetch,sql,admin,viewer,tenantB});
@@ -445,6 +449,10 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  // Reuse real typed-owner synthetic rows for the populated F3.1 upgrade.
  const issuedDocument=(await sql("SELECT document_id,source_id,source_version,account_id,version FROM crm_document_heads WHERE tenant=? AND kind='payment_request' AND status='issued' ORDER BY sequence LIMIT 1","tenant-a"))[0];
  assert.ok(typeof issuedDocument?.document_id==="string"&&typeof issuedDocument.source_id==="string"&&typeof issuedDocument.account_id==="string"&&typeof issuedDocument.source_version==="number");
+ await verifyDocumentWorkflow({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha,runScheduled:async(offsetMs=0)=>{
+   const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Date.now()+offsetMs)});
+   assert.equal(result.outcome,"ok");
+ }},issuedDocument.document_id);
  const issuedDocumentVersion=issuedDocument.version;
  assert.ok(typeof issuedDocumentVersion==="number");
  const otherFinancialOrder=(await sql("SELECT order_id FROM crm_order_records WHERE tenant=? AND order_id LIKE 'order-cancel-%' AND order_id<>? ORDER BY order_id LIMIT 1","tenant-a",settlementOrderId))[0]?.order_id;
