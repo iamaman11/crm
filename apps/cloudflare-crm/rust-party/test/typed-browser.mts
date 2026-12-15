@@ -6234,6 +6234,45 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      }finally{await foreign.close();}
      assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA),notificationAudit);
      checkpoint("W10C personal Task notification types, server clock, signed recipient, disabled read suppression, reload, original deep link and no read audit");
+     // Complete the original Task through its signed owner while the
+     // notification panel remains open. Global refresh must not close it.
+     const complete=TaskService.method.completeTask;
+     const completedReminder=await page.request.post(base+fixtureRpcPath(complete),{
+       headers:{"content-type":"application/proto","connect-protocol-version":"1"},
+       data:Buffer.from(encodeFixtureRpcInput(complete,{
+         taskId:reminderId,precondition:{expectedVersion:1n,idempotencyKey:crypto.randomUUID()},
+       })),
+     });
+     assert.equal(completedReminder.status(),200);
+     const completion=decodeFixtureRpcOutput(complete,new Uint8Array(await completedReminder.body()));
+     assert.equal(completion.changed,true);
+     assert.equal(completion.receipt?.resourceVersion,2n);
+     assert.ok(completion.receipt?.requestId);
+     const afterCompletionAudit=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA);
+     assert.equal(afterCompletionAudit.length,notificationAudit.length+1);
+     let refreshReads=0;
+     const observeRefresh=(request:Request)=>{
+       if(request.method()==="POST"&&new URL(request.url()).pathname===fixtureRpcPath(list)){
+         const input=fromBinary(list.input,new Uint8Array(request.postDataBuffer()??[]));
+         if(input.reminderDueOnly)refreshReads++;
+       }
+     };
+     page.on("request",observeRefresh);
+     try{
+       await page.getByRole("button",{name:"Обновить рабочий день",exact:true}).click();
+       await expect(notifications.getByRole("button",{name:"Закрыть уведомления",exact:true})).toBeVisible();
+       await expect(reminderRegion.getByRole("button",{name:"Обновить: Наступившие напоминания",exact:true})).toBeEnabled();
+       await expect(reminderLink).toHaveCount(0);
+       assert.ok(refreshReads>=1);
+       const beforeRefresh=refreshReads;
+       await notifications.getByRole("button",{name:"Обновить все уведомления",exact:true}).click();
+       await expect(reminderRegion.getByRole("button",{name:"Обновить: Наступившие напоминания",exact:true})).toBeEnabled();
+       assert.ok(refreshReads>beforeRefresh);
+       await expect(overdueRegion).toHaveCount(0);
+       await expect(reminderLink).toHaveCount(0);
+     }finally{page.off("request",observeRefresh);}
+     assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA),afterCompletionAudit);
+     checkpoint("W10 internal notifications preserve open panel on signed Workday refresh, remove completed original Task, refresh enabled types without write");
 
    }
    await flushHeaderReads();

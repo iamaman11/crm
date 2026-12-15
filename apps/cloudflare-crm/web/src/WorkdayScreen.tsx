@@ -147,6 +147,9 @@ export function WorkdayScreen({day,mine=false,teamId=""}:{day:string;mine?:boole
   const members=useQuery(useCallback((signal:AbortSignal)=>canAdmin?allMembers(signal):Promise.resolve([]),[canAdmin]));
   const choices=members.busy||members.error||teams.busy||teams.error?[]:ownerChoices(members.data??[],teams.data??[]);
   const [revision,setRevision]=useState(0);
+  // Preserve panel visibility through a signed membership refresh, but
+  // never carry an open panel over to a different confirmed identity.
+  const [notificationIdentity,setNotificationIdentity]=useState<string>();
   const batch=useWorkdayBulk(()=>setRevision(value=>value+1),canAdmin,choices);
   const refreshWorkday=()=>{
     // Do not discard an outstanding bulk intent or its receipt markers.
@@ -190,7 +193,9 @@ export function WorkdayScreen({day,mine=false,teamId=""}:{day:string;mine?:boole
       идентичность Cloudflare Access, не строку email из браузера.</p>
     <QueryNotice query={me}/>{canAdmin&&<QueryNotice query={members}/>}
     {!me.busy&&!me.error&&!me.stale&&me.data?.active&&humanMember(me.data.email)&&
-      <><TaskNotifications key={me.data.email} identity={me.data.email}/>
+      <><TaskNotifications key={me.data.email} identity={me.data.email}
+        open={notificationIdentity===me.data.email}
+        onOpenChange={open=>setNotificationIdentity(open?me.data?.email:undefined)}/>
         <WorkdayGuide canAdmin={canAdmin} day={day} teamId={teamId}/></>}
     {!me.busy&&!me.error&&me.data?.active&&humanMember(me.data.email)&&<WorkdayBulkPanel batch={batch} canAdmin={canAdmin} choices={choices}/>}
     <TaskBucket key={chosen+"/before/"+revision} title="До выбранной даты" kind="before"

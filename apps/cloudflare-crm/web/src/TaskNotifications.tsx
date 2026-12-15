@@ -1,4 +1,4 @@
-import {useCallback,useState} from "react";
+import {useCallback,useEffect,useState} from "react";
 import {Button} from "@ultimate-crm/ui";
 import {TaskStatus} from "@ultimate-crm/client/cloudflare";
 import {api,dateText} from "./api";
@@ -73,6 +73,15 @@ function MentionNotifications(){
 }
 
 function NotificationPreferences({storageKey}:{storageKey:string}){
+  const [revision,setRevision]=useState(0);
+  const refresh=useCallback(()=>setRevision(value=>value+1),[]);
+  // Re-read enabled owner projections on return to a visible tab. No polling,
+  // client-side notification clock, persisted message, or background request.
+  useEffect(()=>{
+    const onVisible=()=>{if(document.visibilityState==="visible")refresh();};
+    document.addEventListener("visibilitychange",onVisible);
+    return ()=>document.removeEventListener("visibilitychange",onVisible);
+  },[refresh]);
   const [state,setState]=useState<{preferences?:Preferences;error:string}>(()=>{
     try{return {preferences:readPreferences(storageKey),error:""};}
     catch{return {error:"Настройки не прочитаны. Уведомления скрыты до восстановления настроек."};}
@@ -95,9 +104,11 @@ function NotificationPreferences({storageKey}:{storageKey:string}){
       {" "}<label><input type="checkbox" checked={prefs.overdue} onChange={event=>save({...prefs,overdue:event.target.checked})}/> Показывать просроченные задачи</label>
       {" "}<label><input type="checkbox" checked={prefs.mentions} onChange={event=>save({...prefs,mentions:event.target.checked})}/> Показывать упоминания</label>
       {!prefs.reminders&&!prefs.overdue&&!prefs.mentions&&<p>Все виды уведомлений отключены.</p>}
-      {prefs.reminders&&<NotificationList kind="reminders"/>}
-      {prefs.overdue&&<NotificationList kind="overdue"/>}
-      {prefs.mentions&&<MentionNotifications/>}
+      {(prefs.reminders||prefs.overdue||prefs.mentions)&&
+        <Button variant="secondary" onClick={refresh}>Обновить все уведомления</Button>}
+      {prefs.reminders&&<NotificationList key={"reminders/"+revision} kind="reminders"/>}
+      {prefs.overdue&&<NotificationList key={"overdue/"+revision} kind="overdue"/>}
+      {prefs.mentions&&<MentionNotifications key={"mentions/"+revision}/>}
     </>}
   </>;
 }
@@ -112,11 +123,10 @@ function ConfirmedPreferences({identity}:{identity:string}){
 
 // Mounted only after Workday has confirmed a live human membership.
 // Closing or disabling a type unmounts and cancels its original-owner read.
-export function TaskNotifications({identity}:{identity:string}){
-  const [open,setOpen]=useState(false);
+export function TaskNotifications({identity,open,onOpenChange}:{identity:string;open:boolean;onOpenChange:(open:boolean)=>void}){
   return <section aria-label="Личные уведомления">
     <h2>Личные уведомления</h2>
-    <Button variant="secondary" onClick={()=>setOpen(!open)}>{open?"Закрыть уведомления":"Открыть уведомления"}</Button>
+    <Button variant="secondary" onClick={()=>onOpenChange(!open)}>{open?"Закрыть уведомления":"Открыть уведомления"}</Button>
     {open&&<ConfirmedPreferences identity={identity}/>}
   </section>;
 }
