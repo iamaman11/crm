@@ -29,6 +29,8 @@ message PurposeContact {
   string outcome_code = 11;
   optional string task_id = 12;
   optional string task_request_id = 13;
+  // Explicit acknowledgement by the original signed in-app recipient.
+  bool notification_acknowledged = 14;
 }
 
 message QueuePurposeContactRequest {
@@ -75,7 +77,8 @@ message ListPurposeContactsRequest {
   crm.core.v2.PageRequest page = 2;
   // Personal in-app channel: only completed preparations for the signed
   // human recipient whose original Task remains open and whose contact
-  // grant is current. No external send or delivery receipt. Max page 25.
+  // grant is current. No external send. In-app receipt requires the signed
+  // recipient's explicit acknowledgement. Max page 25.
   // A filtered page can be empty while next_page_token is present.
   bool personal_prepared_only = 3;
 }
@@ -84,7 +87,18 @@ message ListPurposeContactsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+message AcknowledgePurposeContactNotificationRequest {
+  string intent_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message AcknowledgePurposeContactNotificationResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+
 service PurposeContactService {
+  rpc AcknowledgePurposeContactNotification(AcknowledgePurposeContactNotificationRequest) returns (AcknowledgePurposeContactNotificationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc QueuePurposeContact(QueuePurposeContactRequest) returns (QueuePurposeContactResponse) {
     option idempotency_level = IDEMPOTENT;
   }

@@ -1,8 +1,8 @@
 import {useCallback,useEffect,useState} from "react";
 import {Button} from "@ultimate-crm/ui";
-import {TaskStatus} from "@ultimate-crm/client/cloudflare";
+import {TaskStatus,type PurposeContact} from "@ultimate-crm/client/cloudflare";
 import {api,dateText} from "./api";
-import {QueryNotice,useQuery} from "./hooks";
+import {MutationNotice,QueryNotice,prepareMutation,useMutation,useQuery} from "./hooks";
 import {interactionHref,taskHref} from "./routes";
 
 type Preferences={reminders:boolean;overdue:boolean;mentions:boolean};
@@ -72,6 +72,24 @@ function MentionNotifications(){
   </section>;
 }
 
+function PreparedContactReceipt({intent,reload}:{intent:PurposeContact;reload:()=>Promise<unknown>}){
+  const mutation=useMutation({
+    storageKey:"crm.purpose-contact-notification."+intent.intentId,
+    lookup:async(marker,signal)=>(await api.purposeContacts.getPurposeContact({
+      intentId:marker.resourceId,receiptIdempotencyKey:marker.key
+    },{signal})).confirmedMutation,
+    refresh:reload,
+  });
+  return <>
+    {intent.notificationAcknowledged?<span>Получение подтверждено</span>:
+      <Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>void mutation.runIntent(()=>prepareMutation(
+        input=>api.purposeContacts.acknowledgePurposeContactNotification(input),{
+          intentId:intent.intentId,precondition:{idempotencyKey:mutation.key,expectedVersion:intent.version}
+        },intent.intentId),reload)}>Подтвердить получение</Button>}
+    <MutationNotice state={mutation}/>
+  </>;
+}
+
 function PreparedContactNotifications(){
   const [cursor,setCursor]=useState("");
   const query=useQuery(useCallback((signal:AbortSignal)=>api.purposeContacts.listPurposeContacts({
@@ -85,7 +103,8 @@ function PreparedContactNotifications(){
     {data?.intents.length===0&&<p>{next?"На этой странице нет разрешённых контактов.":"Нет подготовленных контактов."}</p>}
     <ul>{data?.intents.map(intent=><li key={intent.intentId}>
       {intent.taskId&&<a href={taskHref(intent.taskId,intent.accountId)}>{intent.subject}</a>}
-      {" · "}{intent.purpose}
+      {" · "}{intent.purpose}{" · "}
+      <PreparedContactReceipt intent={intent} reload={query.reload}/>
     </li>)}</ul>
     <Button variant="secondary" disabled={query.busy} onClick={()=>{if(cursor)setCursor("");else void query.reload().catch(()=>{});}}>Обновить подготовленные контакты</Button>
     {next&&<Button variant="secondary" onClick={()=>setCursor(next)}>Следующие подготовленные контакты</Button>}

@@ -397,6 +397,26 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
       await expect(taskLink).toBeVisible();
       await expect(taskLink).toHaveText(prepared.subject);
       assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),readAudit);
+      const ackInput={intentId:queuedIntentId,precondition:{...key(),expectedVersion:prepared.version}};
+      assert.equal((await fixtureRpcError(dispatch,rpc.acknowledgePurposeContactNotification,viewer,ackInput)).status,403);
+      assert.equal((await fixtureRpcError(dispatch,rpc.acknowledgePurposeContactNotification,tenantB,ackInput)).status,404);
+      const ackResponse=page.waitForResponse(response=>response.url().endsWith(fixtureRpcPath(rpc.acknowledgePurposeContactNotification))&&response.request().method()==="POST");
+      const notice=taskLink.locator("..");
+      await notice.getByRole("button",{name:"Подтвердить получение",exact:true}).click();
+      const ackHttp=await ackResponse;
+      assert.equal(ackHttp.status(),200);
+      const ackBytes=ackHttp.request().postDataBuffer();
+      assert.ok(ackBytes);
+      const originalAck=fromBinary(rpc.acknowledgePurposeContactNotification.input,ackBytes);
+      await expect(notice.getByText("Получение подтверждено",{exact:true})).toBeVisible();
+      const ackReplay=(await fixtureRpc(dispatch,rpc.acknowledgePurposeContactNotification,admin,originalAck)).body.receipt;
+      assert.ok(ackReplay?.replayed&&ackReplay.originalRequestId);
+      assert.equal(ackReplay.resourceVersion,prepared.version+1n);
+      assert.equal((await fixtureRpcError(dispatch,rpc.acknowledgePurposeContactNotification,admin,{...ackInput,precondition:{...key(),expectedVersion:ackReplay.resourceVersion}})).status,409);
+      const evidence=await sql("SELECT actor_identity,request_id,outcome_code FROM crm_purpose_contact_events WHERE tenant=? AND intent_id=? AND outcome_code='NOTIFICATION_ACKNOWLEDGED'","tenant-a",queuedIntentId);
+      assert.deepEqual(evidence,[{actor_identity:prepared.assigneeIdentity,request_id:ackReplay.originalRequestId,outcome_code:"NOTIFICATION_ACKNOWLEDGED"}]);
+      const ackAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='communications.purpose_contact.notification_acknowledged'","tenant-a",queuedIntentId);
+      assert.deepEqual(ackAudit,[{n:1}]);
       await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{
         authorizationId:workflowAllowed.authorizationId,precondition:{...key(),expectedVersion:1n}
       });
@@ -409,7 +429,7 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
     }finally{await context.close();}
   }finally{await browser.close();}
   const revokedContext=(await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,byTask)).body;
-  assert.deepEqual(revokedContext.intent,prepared);
+  assert.deepEqual(revokedContext.intent,{...prepared,version:prepared.version+1n,notificationAcknowledged:true});
   assert.equal(revokedContext.currentContactGranted,false);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",queuedTaskId),[{n:1}]);
   // A different, still-authorized preparation isolates the Task lifecycle
@@ -432,6 +452,9 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   assert.equal(reassigned.task.assigneeIdentity,recipient.email);
   const reassignedAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
   assert.ok(!(await personalIds(admin)).includes(second.intentId));
+  const reassignedAck={intentId:second.intentId,precondition:{...key(),expectedVersion:secondRead.version}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.acknowledgePurposeContactNotification,admin,reassignedAck)).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.acknowledgePurposeContactNotification,viewer,reassignedAck)).status,403);
   // The original purpose-contact recipient is immutable; reassignment
   // cannot silently deliver that original notification to another member.
   assert.ok(!(await personalIds(viewer)).includes(second.intentId));
@@ -456,7 +479,7 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   assert.deepEqual(retained.intent,secondRead);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects e JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.key=e.task_id AND r.original_request_id=e.task_request_id WHERE e.tenant=? AND e.intent_id=?","tenant-a",second.intentId),[{n:1}]);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),completedAudit);
-  console.log(JSON.stringify({event:"crm.wave10.p219-native-in-app-notification",result:"PASS",source_sha:sourceSha,actual_signed_recipient:true,browser_rendered:true,original_task_receipt:true,other_recipient_excluded:true,withdrawal_removes_notification:true,reassignment_excludes_original_and_new_recipient:true,completion_removes_notification_with_live_consent:true,original_effect_retained:true,no_read_write:true,external_delivery:false}));
+  console.log(JSON.stringify({event:"crm.wave10.p219-native-in-app-notification",result:"PASS",source_sha:sourceSha,actual_signed_recipient:true,browser_rendered:true,original_task_receipt:true,explicit_signed_channel_ack:true,one_ack_event:true,other_recipient_excluded:true,withdrawal_removes_notification:true,reassignment_excludes_original_and_new_recipient:true,completion_removes_notification_with_live_consent:true,original_effect_retained:true,no_read_write:true,external_delivery:false}));
   console.log(JSON.stringify({event:"crm.wave10.prepared-contact-task-context",result:"PASS",original_task_receipt:true,current_consent:true,withdrawal_visible:true,tenant_isolation:true,read_only:true,external_delivery:false}));
   console.log(JSON.stringify({event:"crm.wave10.workflow-purpose-contact",result:"PASS",source_sha:sourceSha,original_communications_receipt:true,exact_recipient:true,revoked_zero_intents:true,simulation_no_write:true,prepared_original_task:true,post_queue_revocation_zero_effects:true,disabled_workflow_zero_effects:true,reserved_keys_denied:true,pending_confirmation_zero_effects:true,exact_deferred_task_id:true,external_delivery:false}));
   console.log(JSON.stringify({event:"crm.native.p204-purpose-contact",result:"PASS",source_sha:sourceSha,grant_queue_withdraw:true,scheduled:true,zero_prohibited_tasks:true,late_claim_withdrawal:true,zero_task_receipts:true,original_grant_withdrawal_receipts:true,independent_party:true,replay:true,original_task_receipt:true,role_tenant:true}));

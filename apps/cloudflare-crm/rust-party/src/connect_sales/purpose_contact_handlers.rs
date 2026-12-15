@@ -49,6 +49,7 @@ fn projection(row: owner::Row) -> std::result::Result<wire::PurposeContact, Conn
     };
     let version = row.resource_version()?;
     let due_at_unix_nanos = row.due()?;
+    let notification_acknowledged = row.notification_acknowledged();
     Ok(wire::PurposeContact {
         intent_id: row.id,
         party_id: row.party_id,
@@ -63,10 +64,34 @@ fn projection(row: owner::Row) -> std::result::Result<wire::PurposeContact, Conn
         outcome_code: row.outcome_code,
         task_id: row.task_request_id.as_ref().map(|_| row.task_id),
         task_request_id: row.task_request_id,
+        notification_acknowledged,
         ..Default::default()
     })
 }
 impl wire::PurposeContactService for PurposeContactV2Service {
+    #[worker::send]
+    async fn acknowledge_purpose_contact_notification(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::AcknowledgePurposeContactNotificationRequest>,
+    ) -> ServiceResult<wire::AcknowledgePurposeContactNotificationResponse> {
+        let input = req.to_owned_message();
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        let saved = owner::acknowledge_notification(
+            &self.db()?,
+            &self.op(&key),
+            &input.intent_id,
+            expected.ok_or_else(|| {
+                ConnectError::invalid_argument("PURPOSE_CONTACT_VERSION_REQUIRED")
+            })?,
+        )
+        .await?;
+        RpcResponse::ok(wire::AcknowledgePurposeContactNotificationResponse {
+            receipt: Some(self.receipt(&saved)?).into(),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn queue_purpose_contact(
         &self,

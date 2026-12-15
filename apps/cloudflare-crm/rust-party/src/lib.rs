@@ -678,6 +678,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.communications.v2.PurposeContactService/AcknowledgePurposeContactNotification",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
         "/crm.communications.v2.PurposeContactService/QueuePurposeContact",
         RpcPolicy {
             permission: RpcPermission::Write,

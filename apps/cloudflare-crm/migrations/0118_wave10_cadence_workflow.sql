@@ -1734,3 +1734,52 @@ CREATE INDEX idx_crm_sales_view_receipt_revision ON crm_sales_saved_view_receipt
 
 -- Existing in-app contact preparation channel, scoped to the signed recipient.
 CREATE INDEX idx_crm_purpose_contact_personal ON crm_purpose_contact_intents(tenant,assignee_identity,state,id);
+
+-- P219: original recipient acknowledgement uses the existing event ledger.
+DROP TRIGGER crm_purpose_contact_update_guard;
+CREATE TRIGGER crm_purpose_contact_update_guard BEFORE UPDATE ON crm_purpose_contact_intents
+WHEN OLD.state<>'completed' BEGIN
+ SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.id<>OLD.id OR NEW.party_id<>OLD.party_id
+ OR NEW.contact_point_id<>OLD.contact_point_id OR NEW.account_id<>OLD.account_id OR NEW.purpose<>OLD.purpose
+ OR NEW.subject<>OLD.subject OR NEW.assignee_identity<>OLD.assignee_identity OR NEW.assignee_version<>OLD.assignee_version
+ OR NEW.publisher_identity<>OLD.publisher_identity OR NEW.publisher_version<>OLD.publisher_version
+ OR NEW.cadence_enrollment_id IS NOT OLD.cadence_enrollment_id
+ OR NEW.task_id<>OLD.task_id OR NEW.due_at<>OLD.due_at OR NEW.version<>OLD.version+1
+ OR OLD.state NOT IN ('queued','claimed')
+ OR (NEW.state='cancelled' AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+  AND u.email=NEW.actor_identity AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'))
+ OR (NEW.state<>'cancelled' AND NEW.actor_identity<>'service:crm-automation')
+ OR (NEW.state IN ('claimed','denied') AND NOT EXISTS(SELECT 1 FROM crm_purpose_contact_policy p WHERE p.tenant=NEW.tenant
+  AND p.id=NEW.id AND (NEW.state='denied' OR p.authority=1) AND p.revision=NEW.policy_revision))
+ OR (NEW.state='completed' AND NOT EXISTS(SELECT 1 FROM crm_purpose_contact_effects e
+  JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.key=e.task_id AND r.original_request_id=e.task_request_id
+  WHERE e.tenant=NEW.tenant AND e.intent_id=NEW.id AND e.task_request_id=NEW.task_request_id))
+ OR (NEW.state<>'completed' AND EXISTS(SELECT 1 FROM crm_purpose_contact_effects e
+  WHERE e.tenant=NEW.tenant AND e.intent_id=NEW.id))
+ THEN RAISE(ABORT,'PURPOSE_CONTACT_TRANSITION_FENCE') END;
+END;
+
+CREATE TRIGGER crm_purpose_contact_notification_guard BEFORE UPDATE ON crm_purpose_contact_intents
+WHEN OLD.state='completed' BEGIN
+ SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.id<>OLD.id OR NEW.party_id<>OLD.party_id
+ OR NEW.contact_point_id<>OLD.contact_point_id OR NEW.account_id<>OLD.account_id OR NEW.purpose<>OLD.purpose
+ OR NEW.subject<>OLD.subject OR NEW.assignee_identity<>OLD.assignee_identity OR NEW.assignee_version<>OLD.assignee_version
+ OR NEW.publisher_identity<>OLD.publisher_identity OR NEW.publisher_version<>OLD.publisher_version
+ OR NEW.cadence_enrollment_id IS NOT OLD.cadence_enrollment_id OR NEW.task_id<>OLD.task_id OR NEW.due_at<>OLD.due_at
+ OR NEW.next_check_at<>OLD.next_check_at OR NEW.state<>OLD.state OR NEW.version<>OLD.version+1
+ OR NEW.policy_revision IS NOT OLD.policy_revision OR NEW.outcome_code<>OLD.outcome_code OR NEW.task_request_id IS NOT OLD.task_request_id
+ OR NEW.actor_identity<>OLD.assignee_identity OR NEW.actor_identity LIKE 'service:%'
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=OLD.tenant AND u.email=NEW.actor_identity AND u.active=1 AND u.role IN ('admin','viewer'))
+ OR NOT EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=OLD.tenant AND t.id=OLD.task_id AND t.account_id=OLD.account_id AND json_extract(t.state,'$.status')='open' AND json_extract(t.state,'$.owner.actor_id')=OLD.assignee_identity)
+ OR NOT EXISTS(SELECT 1 FROM crm_purpose_contact_effects e JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.key=e.task_id AND r.original_request_id=e.task_request_id WHERE e.tenant=OLD.tenant AND e.intent_id=OLD.id AND e.task_id=OLD.task_id AND e.party_id=OLD.party_id AND e.task_request_id=OLD.task_request_id)
+ OR EXISTS(SELECT 1 FROM crm_purpose_contact_events n WHERE n.tenant=OLD.tenant AND n.intent_id=OLD.id AND n.outcome_code='NOTIFICATION_ACKNOWLEDGED')
+ THEN RAISE(ABORT,'PURPOSE_CONTACT_NOTIFICATION_FENCE') END;
+END;
+DROP TRIGGER crm_purpose_contact_update_event;
+CREATE TRIGGER crm_purpose_contact_update_event AFTER UPDATE ON crm_purpose_contact_intents BEGIN
+ INSERT INTO crm_purpose_contact_events VALUES(NEW.tenant,NEW.id,NEW.version,NEW.state,CASE WHEN OLD.state='completed' THEN 'NOTIFICATION_ACKNOWLEDGED' ELSE NEW.outcome_code END,
+  NEW.task_request_id,NEW.actor_identity,NEW.request_id,NEW.idem_key,NEW.command_digest);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,CASE WHEN OLD.state='completed' THEN 'communications.purpose_contact.notification_acknowledged' ELSE 'communications.purpose_contact.'||NEW.state END,NEW.id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+

@@ -539,8 +539,13 @@ pub(super) struct Row {
     pub outcome_code: String,
     pub task_id: String,
     pub task_request_id: Option<String>,
+    notification_acknowledged: i64,
 }
 impl Row {
+    pub fn notification_acknowledged(&self) -> bool {
+        self.notification_acknowledged == 1
+    }
+
     pub fn resource_version(&self) -> Result<i64> {
         self.version.parse().map_err(|_| storage())
     }
@@ -560,7 +565,7 @@ impl Row {
         })
     }
 }
-const ROW: &str = "tenant,id,party_id,contact_point_id,account_id,purpose,subject,assignee_identity,CAST(due_at AS TEXT) due_at,state,CAST(version AS TEXT) version,outcome_code,task_id,task_request_id,(SELECT e.deal_id FROM crm_sales_cadence_enrollments e WHERE e.tenant=crm_purpose_contact_intents.tenant AND e.id=crm_purpose_contact_intents.cadence_enrollment_id) AS deal_id";
+const ROW: &str = "tenant,id,party_id,contact_point_id,account_id,purpose,subject,assignee_identity,CAST(due_at AS TEXT) due_at,state,CAST(version AS TEXT) version,outcome_code,task_id,task_request_id,CAST(EXISTS(SELECT 1 FROM crm_purpose_contact_events n WHERE n.tenant=crm_purpose_contact_intents.tenant AND n.intent_id=crm_purpose_contact_intents.id AND n.outcome_code='NOTIFICATION_ACKNOWLEDGED') AS INTEGER) notification_acknowledged,(SELECT e.deal_id FROM crm_sales_cadence_enrollments e WHERE e.tenant=crm_purpose_contact_intents.tenant AND e.id=crm_purpose_contact_intents.cadence_enrollment_id) AS deal_id";
 pub(super) async fn get(db: &D1Database, tenant: &str, intent_id: &str) -> Result<Row> {
     id(intent_id)?;
     stmt(
@@ -626,6 +631,87 @@ async fn prepared_grant(db: &D1Database, row: &Row) -> Result<bool> {
     Ok(granted)
 }
 
+const OPEN_RECIPIENT_TASK: &str = "EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=crm_purpose_contact_intents.tenant AND t.id=crm_purpose_contact_intents.task_id AND t.account_id=crm_purpose_contact_intents.account_id AND json_extract(t.state,'$.status')='open' AND json_extract(t.state,'$.owner.actor_id')=crm_purpose_contact_intents.assignee_identity)";
+
+/// Record the original signed recipient's acknowledgement using the existing
+/// intent/event ledger. This does not complete the Task or send a message.
+pub(super) async fn acknowledge_notification(
+    db: &D1Database,
+    op: &Mutation<'_>,
+    intent_id: &str,
+    expected: i64,
+) -> Result<Receipt> {
+    let actor = op.actor;
+    let member = access_members::get(db, &actor.tenant, &actor.identity)
+        .await
+        .map_err(|_| storage())?
+        .filter(|m| {
+            m.active == 1
+                && m.role == actor.role
+                && matches!(m.role.as_str(), "admin" | "viewer")
+                && !actor.identity.starts_with("service:")
+        })
+        .ok_or_else(forbidden)?;
+    let row = get(db, &actor.tenant, intent_id).await?;
+    if row.assignee_identity != actor.identity {
+        return Err(forbidden());
+    }
+    let digest = hash(&(
+        "notification_acknowledged",
+        intent_id,
+        expected,
+        &actor.identity,
+    ))?;
+    if let Some(saved) = receipt(db, &actor.tenant, op.key).await? {
+        return saved.check(&digest);
+    }
+    if row.state != "completed"
+        || row.resource_version()? != expected
+        || row.notification_acknowledged()
+    {
+        return Err(conflict());
+    }
+    let revision = grant_revision(
+        db,
+        &actor.tenant,
+        &row.account_id,
+        &row.party_id,
+        &row.contact_point_id,
+    )
+    .await?;
+    if !prepared_grant(db, &row).await? {
+        return Err(forbidden());
+    }
+    let sql = format!(
+        "UPDATE crm_purpose_contact_intents SET version=version+1,actor_identity=?4,request_id=?5,idem_key=?6,command_digest=?7 WHERE tenant=?1 AND id=?2 AND version=CAST(?3 AS INTEGER) AND state='completed' AND assignee_identity=?4 AND {OPEN_RECIPIENT_TASK} AND NOT EXISTS(SELECT 1 FROM crm_purpose_contact_events n WHERE n.tenant=?1 AND n.intent_id=?2 AND n.outcome_code='NOTIFICATION_ACKNOWLEDGED') AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=?1 AND u.email=?4 AND u.active=1 AND u.role=?8 AND u.version=CAST(?9 AS INTEGER)) AND {}=?10",
+        grant_revision_sql(
+            "crm_purpose_contact_intents.tenant",
+            "crm_purpose_contact_intents.account_id",
+            "crm_purpose_contact_intents.party_id",
+            "crm_purpose_contact_intents.contact_point_id",
+        )
+    );
+    let result = stmt(
+        db,
+        &sql,
+        &[
+            j(&actor.tenant),
+            j(intent_id),
+            number(expected),
+            j(&actor.identity),
+            j(op.request_id),
+            j(op.key),
+            j(&digest),
+            j(&actor.role),
+            number(member.version),
+            j(&revision),
+        ],
+    )?
+    .run()
+    .await;
+    confirm(db, &actor.tenant, op.key, &digest, result.is_ok()).await
+}
+
 /// The recipient is the signed human, not a caller-selected identity.
 /// Candidate selection uses the original Task and Communications owners.
 /// The current grant is re-evaluated before any notification is returned.
@@ -648,7 +734,7 @@ pub(super) async fn personal_prepared(
                 && !actor.identity.starts_with("service:")
         })
         .ok_or_else(forbidden)?;
-    let task_condition = "EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=crm_purpose_contact_intents.tenant AND t.id=crm_purpose_contact_intents.task_id AND t.account_id=crm_purpose_contact_intents.account_id AND json_extract(t.state,'$.status')='open' AND json_extract(t.state,'$.owner.actor_id')=crm_purpose_contact_intents.assignee_identity)";
+    let task_condition = OPEN_RECIPIENT_TASK;
     let sql = format!(
         "SELECT {ROW} FROM crm_purpose_contact_intents WHERE tenant=? AND id>? AND assignee_identity=? AND state='completed' AND {task_condition} ORDER BY id LIMIT ?"
     );

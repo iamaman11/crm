@@ -19,6 +19,11 @@ dependencies:
   conflicts: []
 provides:
   capabilities:
+    - id: communications.purpose-contact.acknowledge-notification
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PurposeContactService.AcknowledgePurposeContactNotification
     - id: communications.purpose-contact.queue
       version: 1.0.0
       binding:
