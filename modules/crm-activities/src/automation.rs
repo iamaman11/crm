@@ -933,9 +933,7 @@ impl TaskActionKind {
             Self::CompleteTask => "crm.activities.v2.TaskService/CompleteTask",
             Self::AdvanceStage => "crm.sales.v2.DealService/AdvanceStage",
             Self::EnrollCadence => "crm.sales.v2.CadenceEnrollmentService/EnrollCadence",
-            Self::ChangeCadence => {
-                "crm.sales.v2.CadenceEnrollmentService/ChangeCadenceEnrollment"
-            }
+            Self::ChangeCadence => "crm.sales.v2.CadenceEnrollmentService/ChangeCadenceEnrollment",
             Self::EscalateSla => "crm.support.v2.SlaService/EscalateCase",
             Self::ApplyProjectTemplate => "crm.projects.v2.ProjectService/ChangeProject",
             Self::ApproveQuote => "crm.sales.v2.QuoteService/ApproveQuote",
@@ -1506,7 +1504,9 @@ pub fn ordered_task_nodes(
                 .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_INVALID"))?
                 .validate()?;
             if include_primary || additional.len() != 1 {
-                return Err(invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_ONE_OFF_REQUIRED"));
+                return Err(invalid(
+                    "ACTIVITIES_AUTOMATION_CHANGE_CADENCE_ONE_OFF_REQUIRED",
+                ));
             }
         } else if node.change_cadence.is_some() {
             return Err(invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_INVALID"));
@@ -1855,7 +1855,9 @@ impl PlannedAutomationTask {
                 if self.source_trigger != AutomationTrigger::ScheduleDue
                     || target.account_id != self.account_id
                 {
-                    return Err(invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_SOURCE_REQUIRED"));
+                    return Err(invalid(
+                        "ACTIVITIES_AUTOMATION_CHANGE_CADENCE_SOURCE_REQUIRED",
+                    ));
                 }
                 let resource_id = RecordId::try_new(target.enrollment_id.as_str())
                     .map_err(|_| invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_INVALID"))?;
