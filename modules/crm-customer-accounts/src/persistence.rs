@@ -260,6 +260,7 @@ mod tests {
             text_max_length: None,
             integer_min: Some(0),
             integer_max: Some(10),
+            calculation: None,
         }];
         let values = |value| {
             vec![AccountFieldEntry {

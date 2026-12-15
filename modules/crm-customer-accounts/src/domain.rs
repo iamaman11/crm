@@ -21,6 +21,25 @@ pub struct AccountField {
     pub text_max_length: Option<i32>,
     pub integer_min: Option<i32>,
     pub integer_max: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calculation: Option<AccountFieldCalculation>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountCalculationOperation {
+    Add,
+    Subtract,
+    Multiply,
+    DivideExact,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AccountFieldCalculation {
+    pub operation: AccountCalculationOperation,
+    pub left_key: String,
+    pub right_key: String,
 }
 
 pub fn valid_account_metadata_key(key: &str) -> bool {
@@ -31,7 +50,11 @@ pub fn valid_account_metadata_key(key: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-pub fn validate_account_fields(fields: &[AccountField]) -> std::result::Result<(), &'static str> {
+pub fn validate_account_fields(fields: &[AccountField]) -> Result<(), &'static str> {
+    validated_calculation_order(fields).map(|_| ())
+}
+
+fn validated_calculation_order(fields: &[AccountField]) -> Result<Vec<&AccountField>, &'static str> {
     if fields.len() > 32 {
         return Err("ACCESS_ACCOUNT_FIELD_LIMIT");
     }
@@ -69,8 +92,43 @@ pub fn validate_account_fields(fields: &[AccountField]) -> std::result::Result<(
         if !valid {
             return Err("ACCESS_ACCOUNT_FIELD_CONSTRAINT_INVALID");
         }
+        if let Some(calculation) = &field.calculation {
+            if field.kind != AccountFieldKind::Integer
+                || [&calculation.left_key, &calculation.right_key]
+                    .into_iter()
+                    .any(|key| {
+                        !fields.iter().any(|source| {
+                            &source.key == key && source.kind == AccountFieldKind::Integer
+                        })
+                    })
+            {
+                return Err("ACCESS_ACCOUNT_CALCULATION_SOURCE_INVALID");
+            }
+        }
     }
-    Ok(())
+    // A maximum of 32 definitions, no arbitrary code or unbounded iteration.
+    // Publication order is presentation only, not calculation execution order.
+    let mut available: BTreeSet<&str> = fields
+        .iter()
+        .filter(|field| field.calculation.is_none())
+        .map(|field| field.key.as_str())
+        .collect();
+    let mut order = Vec::new();
+    while available.len() < fields.len() {
+        let next = fields
+            .iter()
+            .filter(|field| !available.contains(field.key.as_str()))
+            .find(|field| {
+                field.calculation.as_ref().is_some_and(|formula| {
+                    available.contains(formula.left_key.as_str())
+                        && available.contains(formula.right_key.as_str())
+                })
+            })
+            .ok_or("ACCESS_ACCOUNT_CALCULATION_CYCLE")?;
+        available.insert(next.key.as_str());
+        order.push(next);
+    }
+    Ok(order)
 }
 
 /// Explicit values distinguish false and zero from an absent optional field.
@@ -96,7 +154,7 @@ pub fn validate_account_field_values(
     fields: &[AccountField],
     mut values: Vec<AccountFieldEntry>,
 ) -> Result<Vec<AccountFieldEntry>, &'static str> {
-    validate_account_fields(fields)?;
+    let order = validated_calculation_order(fields)?;
     if values.len() > fields.len() {
         return Err("CUSTOMER_ACCOUNTS_FIELD_COUNT_INVALID");
     }
@@ -109,6 +167,9 @@ pub fn validate_account_field_values(
             .iter()
             .find(|field| field.key == entry.key)
             .ok_or("CUSTOMER_ACCOUNTS_FIELD_UNKNOWN")?;
+        if field.calculation.is_some() {
+            return Err("CUSTOMER_ACCOUNTS_CALCULATED_FIELD_READ_ONLY");
+        }
         let valid = match (&entry.value, field.kind) {
             (AccountFieldValue::Text(value), AccountFieldKind::Text) => {
                 (!field.required || !value.is_empty())
@@ -127,9 +188,54 @@ pub fn validate_account_field_values(
             return Err("CUSTOMER_ACCOUNTS_FIELD_VALUE_INVALID");
         }
     }
+    for field in order {
+        let formula = field
+            .calculation
+            .as_ref()
+            .ok_or("ACCESS_ACCOUNT_CALCULATION_SOURCE_INVALID")?;
+        let integer = |key: &str| {
+            values.iter().find_map(|entry| {
+                if entry.key == key {
+                    if let AccountFieldValue::Integer(value) = &entry.value {
+                        return Some(*value);
+                    }
+                }
+                None
+            })
+        };
+        let (Some(left), Some(right)) = (
+            integer(&formula.left_key),
+            integer(&formula.right_key),
+        ) else {
+            // Missing optional input is not a fabricated zero.
+            if field.required {
+                return Err("CUSTOMER_ACCOUNTS_CALCULATION_INPUT_REQUIRED");
+            }
+            continue;
+        };
+        let result = match formula.operation {
+            AccountCalculationOperation::Add => left.checked_add(right),
+            AccountCalculationOperation::Subtract => left.checked_sub(right),
+            AccountCalculationOperation::Multiply => left.checked_mul(right),
+            AccountCalculationOperation::DivideExact => left
+                .checked_rem(right)
+                .filter(|remainder| *remainder == 0)
+                .and_then(|_| left.checked_div(right)),
+        }
+        .ok_or("CUSTOMER_ACCOUNTS_CALCULATION_ARITHMETIC_INVALID")?;
+        if !(field.integer_min.unwrap_or(i32::MIN)..=field.integer_max.unwrap_or(i32::MAX))
+            .contains(&result)
+        {
+            return Err("CUSTOMER_ACCOUNTS_CALCULATION_RANGE_INVALID");
+        }
+        values.push(AccountFieldEntry {
+            key: field.key.clone(),
+            value: AccountFieldValue::Integer(result),
+        });
+    }
     if fields
         .iter()
-        .any(|field| field.required && !keys.contains(field.key.as_str()))
+        .any(|field| field.required && !values.iter().any(|entry| entry.key == field.key))
     {
         return Err("CUSTOMER_ACCOUNTS_FIELD_REQUIRED");
     }
@@ -219,6 +325,7 @@ mod account_field_tests {
             text_max_length: None,
             integer_min: None,
             integer_max: None,
+            calculation: None,
         }
     }
 
@@ -289,6 +396,92 @@ mod account_field_tests {
                 Err("CUSTOMER_ACCOUNTS_FIELD_VALUE_INVALID")
             );
         }
+    }
+
+    #[test]
+    fn calculates_in_dependency_order_and_rejects_spoofing() {
+        let mut total = field("total", AccountFieldKind::Integer, true);
+        total.calculation = Some(AccountFieldCalculation {
+            operation: AccountCalculationOperation::Multiply,
+            left_key: "sum".into(),
+            right_key: "a".into(),
+        });
+        let mut sum = field("sum", AccountFieldKind::Integer, true);
+        sum.calculation = Some(AccountFieldCalculation {
+            operation: AccountCalculationOperation::Add,
+            left_key: "a".into(),
+            right_key: "b".into(),
+        });
+        let schema = [
+            total,
+            sum,
+            field("b", AccountFieldKind::Integer, true),
+            field("a", AccountFieldKind::Integer, true),
+        ];
+        let inputs = vec![
+            entry("a", AccountFieldValue::Integer(3)),
+            entry("b", AccountFieldValue::Integer(2)),
+        ];
+        let checked = validate_account_field_values(&schema, inputs.clone()).unwrap();
+        assert_eq!(checked[2], entry("sum", AccountFieldValue::Integer(5)));
+        assert_eq!(checked[3], entry("total", AccountFieldValue::Integer(15)));
+        let mut forged = inputs;
+        forged.push(entry("total", AccountFieldValue::Integer(0)));
+        assert_eq!(
+            validate_account_field_values(&schema, forged),
+            Err("CUSTOMER_ACCOUNTS_CALCULATED_FIELD_READ_ONLY")
+        );
+        let mut cycle = schema;
+        cycle[1].calculation.as_mut().unwrap().left_key = "total".into();
+        assert_eq!(
+            validate_account_fields(&cycle),
+            Err("ACCESS_ACCOUNT_CALCULATION_CYCLE")
+        );
+    }
+
+    #[test]
+    fn rejects_calculation_overflow_range_and_non_exact_division() {
+        let mut result = field("result", AccountFieldKind::Integer, false);
+        result.calculation = Some(AccountFieldCalculation {
+            operation: AccountCalculationOperation::Add,
+            left_key: "a".into(),
+            right_key: "b".into(),
+        });
+        let mut schema = [
+            result,
+            field("a", AccountFieldKind::Integer, false),
+            field("b", AccountFieldKind::Integer, false),
+        ];
+        let values = |a, b| {
+            vec![
+                entry("a", AccountFieldValue::Integer(a)),
+                entry("b", AccountFieldValue::Integer(b)),
+            ]
+        };
+        assert_eq!(
+            validate_account_field_values(&schema, values(i32::MAX, 1)),
+            Err("CUSTOMER_ACCOUNTS_CALCULATION_ARITHMETIC_INVALID")
+        );
+        assert!(validate_account_field_values(&schema, vec![]).unwrap().is_empty());
+        schema[0].required = true;
+        assert_eq!(
+            validate_account_field_values(&schema, vec![]),
+            Err("CUSTOMER_ACCOUNTS_CALCULATION_INPUT_REQUIRED")
+        );
+        schema[0].integer_max = Some(3);
+        assert_eq!(
+            validate_account_field_values(&schema, values(2, 2)),
+            Err("CUSTOMER_ACCOUNTS_CALCULATION_RANGE_INVALID")
+        );
+        schema[0].calculation.as_mut().unwrap().operation =
+            AccountCalculationOperation::DivideExact;
+        for (a, b) in [(3, 2), (1, 0), (i32::MIN, -1)] {
+            assert_eq!(
+                validate_account_field_values(&schema, values(a, b)),
+                Err("CUSTOMER_ACCOUNTS_CALCULATION_ARITHMETIC_INVALID")
+            );
+        }
+        assert!(validate_account_field_values(&schema, values(6, 2)).is_ok());
     }
 
     #[test]

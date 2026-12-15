@@ -5603,6 +5603,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Представление журнала процессов").selectOption("");
        await workspaceForm.getByRole("button",{name:"Стандартный порядок карточки",exact:true}).click();
        await workspaceForm.getByRole("button",{name:"Стандартные формы клиента",exact:true}).click();
+       await workspaceForm.getByRole("button",{name:"Удалить атрибут 1",exact:true}).click();
        await workspaceForm.getByLabel("Название текстового поля процесса").fill("");
        await workspaceForm.getByLabel("Название числового поля процесса").fill("");
        await workspaceForm.getByLabel("Профиль навигации").selectOption("standard");

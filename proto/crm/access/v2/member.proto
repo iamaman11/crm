@@ -157,6 +157,19 @@ enum AccountFieldKind {
   ACCOUNT_FIELD_KIND_INTEGER = 2;
   ACCOUNT_FIELD_KIND_BOOLEAN = 3;
 }
+// A bounded integer calculation over attributes of the same original Account.
+enum AccountCalculationOperation {
+  ACCOUNT_CALCULATION_OPERATION_UNSPECIFIED = 0;
+  ACCOUNT_CALCULATION_OPERATION_ADD = 1;
+  ACCOUNT_CALCULATION_OPERATION_SUBTRACT = 2;
+  ACCOUNT_CALCULATION_OPERATION_MULTIPLY = 3;
+  ACCOUNT_CALCULATION_OPERATION_DIVIDE_EXACT = 4;
+}
+message AccountFieldCalculation {
+  AccountCalculationOperation operation = 1;
+  string left_key = 2;
+  string right_key = 3;
+}
 message AccountFieldDefinition {
   string key = 1;
   string label = 2;
@@ -165,6 +178,7 @@ message AccountFieldDefinition {
   optional int32 text_max_length = 5;
   optional int32 integer_min = 6;
   optional int32 integer_max = 7;
+  AccountFieldCalculation calculation = 8;
 }
 // Ordered shared list configuration; the original Account read owner applies filters.
 message AccountListView {

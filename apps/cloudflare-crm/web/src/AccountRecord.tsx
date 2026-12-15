@@ -52,6 +52,7 @@ function accountFieldInputs(data:FormData,workspace:WorkspaceSettings,previous:A
   if(!definitions.length&&!previous)return {};
   const values:Array<{key:string;value:AccountFieldValue["value"]}>=[];
   for(const definition of definitions){
+    if(definition.calculation)continue;
     const raw=field(data,"attribute:"+definition.key);
     if(raw==="")continue;
     switch(definition.kind){
@@ -80,6 +81,7 @@ function AccountFieldEditor({workspace,previous}:{workspace:WorkspaceSettings;pr
     {definitions.map(definition=>{
       const stored=previous?.values.find(entry=>entry.key===definition.key)?.value;
       const name="attribute:"+definition.key;
+      if(definition.calculation)return <p key={definition.key}>{definition.label}: рассчитывается сервером при сохранении{previous?.workspaceVersion===workspace.version&&stored?.case==="integer"?" · "+stored.value:""}</p>;
       switch(definition.kind){
         case AccountFieldKind.TEXT:return <TextField key={definition.key} name={name} label={definition.label} required={definition.required} defaultValue={stored?.case==="text"?stored.value:""}/>;
         case AccountFieldKind.INTEGER:return <TextField key={definition.key} name={name} label={definition.label} type="number" step={1} required={definition.required} defaultValue={stored?.case==="integer"?stored.value:""}/>;
