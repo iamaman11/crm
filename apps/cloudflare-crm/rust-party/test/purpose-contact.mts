@@ -5,6 +5,8 @@ import {expect} from "playwright/test";
 import {fromBinary} from "@bufbuild/protobuf";
 import {AutomationActionKind,AutomationRunStatus,AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import type {AutomationRun} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import {TaskService,TaskStatus} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
+import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {PurposeContactService,PurposeContactStatus} from "../../../../packages/client/gen/crm/communications/v2/purpose_contact_pb.js";
 import {CommunicationPreferencesService,PreferenceChannel,PreferenceMode} from "../../../../packages/client/gen/crm/communications/v2/communication_preferences_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
@@ -410,7 +412,51 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   assert.deepEqual(revokedContext.intent,prepared);
   assert.equal(revokedContext.currentContactGranted,false);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",queuedTaskId),[{n:1}]);
-  console.log(JSON.stringify({event:"crm.wave10.p219-native-in-app-notification",result:"PASS",source_sha:sourceSha,actual_signed_recipient:true,browser_rendered:true,original_task_receipt:true,other_recipient_excluded:true,withdrawal_removes_notification:true,no_read_write:true,external_delivery:false}));
+  // A different, still-authorized preparation isolates the Task lifecycle
+  // from the consent-withdrawal case above. Use the real signed Task owner,
+  // not SQL fixture mutations or another scheduler invocation.
+  const tasks=TaskService.method;
+  const recipient=(await fixtureRpc(dispatch,MemberService.method.getMyMembership,viewer,{})).body.member;
+  assert.ok(recipient?.active&&recipient.email&&recipient.email!==second.assigneeIdentity);
+  const lifecycleTask=(await fixtureRpc(dispatch,tasks.getTask,admin,{taskId:secondRead.taskId})).body.task;
+  assert.ok(lifecycleTask);
+  assert.equal(lifecycleTask.status,TaskStatus.OPEN);
+  assert.equal(lifecycleTask.assigneeIdentity,second.assigneeIdentity);
+  assert.equal((await fixtureRpc(dispatch,rpc.getPurposeContact,admin,{taskId:secondRead.taskId})).body.currentContactGranted,true);
+  assert.ok((await personalIds(admin)).includes(second.intentId));
+  const reassigned=(await fixtureRpc(dispatch,tasks.updateTask,admin,{
+    taskId:secondRead.taskId,assigneeEmail:recipient.email,
+    precondition:{...key(),expectedVersion:lifecycleTask.version},
+  })).body;
+  assert.ok(reassigned.task&&reassigned.receipt);
+  assert.equal(reassigned.task.assigneeIdentity,recipient.email);
+  const reassignedAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  assert.ok(!(await personalIds(admin)).includes(second.intentId));
+  // The original purpose-contact recipient is immutable; reassignment
+  // cannot silently deliver that original notification to another member.
+  assert.ok(!(await personalIds(viewer)).includes(second.intentId));
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),reassignedAudit);
+  const restored=(await fixtureRpc(dispatch,tasks.updateTask,admin,{
+    taskId:secondRead.taskId,assigneeEmail:second.assigneeIdentity,
+    precondition:{...key(),expectedVersion:reassigned.task.version},
+  })).body;
+  assert.ok(restored.task&&restored.receipt);
+  assert.equal(restored.task.assigneeIdentity,second.assigneeIdentity);
+  assert.ok((await personalIds(admin)).includes(second.intentId));
+  const completed=(await fixtureRpc(dispatch,tasks.completeTask,admin,{
+    taskId:secondRead.taskId,precondition:{...key(),expectedVersion:restored.task.version},
+  })).body;
+  assert.ok(completed.task&&completed.receipt&&completed.changed);
+  assert.equal(completed.task.status,TaskStatus.COMPLETED);
+  const completedAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  assert.ok(!(await personalIds(admin)).includes(second.intentId));
+  assert.ok(!(await personalIds(viewer)).includes(second.intentId));
+  const retained=(await fixtureRpc(dispatch,rpc.getPurposeContact,admin,{taskId:secondRead.taskId})).body;
+  assert.equal(retained.currentContactGranted,true);
+  assert.deepEqual(retained.intent,secondRead);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects e JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.key=e.task_id AND r.original_request_id=e.task_request_id WHERE e.tenant=? AND e.intent_id=?","tenant-a",second.intentId),[{n:1}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),completedAudit);
+  console.log(JSON.stringify({event:"crm.wave10.p219-native-in-app-notification",result:"PASS",source_sha:sourceSha,actual_signed_recipient:true,browser_rendered:true,original_task_receipt:true,other_recipient_excluded:true,withdrawal_removes_notification:true,reassignment_excludes_original_and_new_recipient:true,completion_removes_notification_with_live_consent:true,original_effect_retained:true,no_read_write:true,external_delivery:false}));
   console.log(JSON.stringify({event:"crm.wave10.prepared-contact-task-context",result:"PASS",original_task_receipt:true,current_consent:true,withdrawal_visible:true,tenant_isolation:true,read_only:true,external_delivery:false}));
   console.log(JSON.stringify({event:"crm.wave10.workflow-purpose-contact",result:"PASS",source_sha:sourceSha,original_communications_receipt:true,exact_recipient:true,revoked_zero_intents:true,simulation_no_write:true,prepared_original_task:true,post_queue_revocation_zero_effects:true,disabled_workflow_zero_effects:true,reserved_keys_denied:true,pending_confirmation_zero_effects:true,exact_deferred_task_id:true,external_delivery:false}));
   console.log(JSON.stringify({event:"crm.native.p204-purpose-contact",result:"PASS",source_sha:sourceSha,grant_queue_withdraw:true,scheduled:true,zero_prohibited_tasks:true,late_claim_withdrawal:true,zero_task_receipts:true,original_grant_withdrawal_receipts:true,independent_party:true,replay:true,original_task_receipt:true,role_tenant:true}));
