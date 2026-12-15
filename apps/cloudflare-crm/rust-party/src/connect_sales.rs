@@ -2039,6 +2039,7 @@ data_operations_jobs_service_adapter!(
         commit_inbound_sync_checkpoint, CommitInboundSyncCheckpointRequest, CommitInboundSyncCheckpointResponse;
         list_outbound_sync_records, ListOutboundSyncRecordsRequest, ListOutboundSyncRecordsResponse;
         acknowledge_outbound_sync_record, AcknowledgeOutboundSyncRecordRequest, AcknowledgeOutboundSyncRecordResponse;
+        publish_outbound_sync_record, PublishOutboundSyncRecordRequest, PublishOutboundSyncRecordResponse;
     }
 );
 

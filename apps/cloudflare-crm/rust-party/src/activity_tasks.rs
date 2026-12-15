@@ -588,6 +588,8 @@ pub(super) async fn mutate_automation_typed(
         | TaskActionKind::ChangeCadence
         | TaskActionKind::CreateDocument
         | TaskActionKind::QueuePurposeContact
+        | TaskActionKind::PublishOutbound
+        | TaskActionKind::SendWebChat
         | TaskActionKind::IssueDocument
         | TaskActionKind::CancelDocumentDraft
         | TaskActionKind::VoidDocument
