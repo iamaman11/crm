@@ -736,6 +736,16 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_customer_data_sync_receipts WHERE tenant='tenant-a' AND key=?","sync-outbound-restarted-consumer"),0);
   assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{...eventProof,sourceId:"missing-source"})).body.confirmedMutation,undefined);
   assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,tenantB,eventProof)).body.confirmedMutation,undefined);
+  // Tenant-wide idempotency keys cannot be reinterpreted as a different
+  // outbound source or as a new outbound acknowledgement of an inbound key.
+  const collisionAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+  assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{
+    ...ack,sourceId:"missing-source"
+  })).body.code,"aborted");
+  assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{
+    ...ack,precondition:{idempotencyKey:inbound.precondition.idempotencyKey}
+  })).body.code,"aborted");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),collisionAudit);
   const firstReplay=(await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack)).body;
   assert.equal(firstReplay.receipt?.replayed,true);
   assert.equal(firstReplay.receipt?.originalRequestId,eventReceipt?.originalRequestId);

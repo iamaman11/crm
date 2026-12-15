@@ -6097,23 +6097,46 @@ async fn outbound_replay(
     hash: &str,
     expected: &OutboundAcknowledgement,
 ) -> Result<Option<std::result::Result<SyncSaved<OutboundAcknowledgement>, OwnerFailure>>> {
-    let Some(saved) = sync_replay::<OutboundAcknowledgement>(db, tenant, key, hash).await? else {
-        return Ok(None);
+    // Resolve the original journal even if its receipt is absent. Otherwise
+    // an incomplete commit would look like an unused idempotency key.
+    let sql = format!("{OUTBOUND_PROOF_SELECT} WHERE o.tenant=? AND o.idem_key=? LIMIT 2");
+    let rows = bind(
+        db,
+        &sql,
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?
+    .all()
+    .await?
+    .results::<OutboundEvidenceRow>()?;
+    let mut rows = rows.into_iter();
+    let Some(row) = rows.next() else {
+        return match sync_replay::<OutboundAcknowledgement>(db, tenant, key, hash).await? {
+            None => Ok(None),
+            Some(Err(failure)) => Ok(Some(Err(failure))),
+            Some(Ok(_)) => Err(sync_invalid()),
+        };
     };
-    let saved = match saved {
-        Ok(saved) => saved,
-        Err(failure) => return Ok(Some(Err(failure))),
-    };
-    let proof = sync_receipt_proof(db, tenant, &expected.source_id, key)
-        .await?
-        .ok_or_else(sync_invalid)?;
-    if saved.evidence != *expected
-        || proof.resource_version != expected.party_version
-        || proof.original_request_id != saved.original_request_id
-    {
+    if rows.next().is_some() {
         return Err(sync_invalid());
     }
-    Ok(Some(Ok(saved)))
+    validate_outbound_evidence(&row)?;
+    if row.idem_digest != hash {
+        return Ok(Some(Err(OwnerFailure::domain(
+            "IDEMPOTENCY_CONFLICT",
+            ErrorCode::Aborted,
+        ))));
+    }
+    let evidence: OutboundAcknowledgement =
+        serde_json::from_str(row.receipt_state.as_deref().ok_or_else(sync_invalid)?)
+            .map_err(|_| sync_invalid())?;
+    if evidence != *expected {
+        return Err(sync_invalid());
+    }
+    Ok(Some(Ok(SyncSaved {
+        evidence,
+        replayed: true,
+        original_request_id: row.request_id,
+    })))
 }
 
 pub(super) async fn acknowledge_outbound_sync(
@@ -6127,8 +6150,17 @@ pub(super) async fn acknowledge_outbound_sync(
     let tenant = actor.tenant.as_str();
     let legacy_hash = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
     let hash = sync_contract::operation_digest(&legacy_hash, contract_revision);
-    if let Some(saved) = outbound_replay(db, tenant, key, &hash, &evidence).await? {
-        return Ok(saved);
+    match outbound_replay(db, tenant, key, &hash, &evidence).await {
+        Ok(Some(saved)) => return Ok(saved),
+        Ok(None) => {}
+        Err(_) => {
+            return Ok(Err(OwnerFailure::Write(
+                crate::diagnostics::MutationFailure::CommitUnconfirmed {
+                    code: "CUSTOMER_DATA_SYNC_OUTBOUND_UNCONFIRMED",
+                    reason: crate::diagnostics::ReceiptUncertainty::ReadFailed,
+                },
+            )));
+        }
     }
     let source = evidence.source_id.as_str();
     if let Err(failure) = require_contract(db, tenant, source, contract_revision).await? {
