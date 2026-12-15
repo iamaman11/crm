@@ -1396,7 +1396,8 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   // Privacy is independent of Consent and need not change its row versions.
   const policyRevision=async()=>{
     const row=(await sql("SELECT revision FROM crm_telegram_support_policy_revision WHERE tenant=? AND conversation_id=?","tenant-a",conversationId))[0];
-    assert.equal(typeof row?.revision,"string");
+    assert.ok(row);
+    assert.equal(typeof row.revision,"string");
     return String(row.revision);
   };
   const privacyBefore=await policyRevision();
@@ -1404,6 +1405,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   const originalConsentVersions=await consentVersions();
   const privacyRestrictionId="telegram-privacy-"+randomUUID();
   const privacyDeniedKey=randomUUID();
+  const privacyOutboxCount=()=>sql("SELECT COUNT(*) n FROM crm_telegram_outbox WHERE tenant=? AND conversation_id=?","tenant-a",conversationId);
   const restriction=await fixtureRpc(dispatch,PrivacyCaseService.method.placeCommunicationRestriction,admin,{
     restrictionId:privacyRestrictionId,partyId,precondition:{idempotencyKey:randomUUID()},
   });
@@ -1412,9 +1414,13 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.notEqual(privacyBlocked,privacyBefore);
   assert.deepEqual(await consentVersions(),originalConsentVersions);
   assert.equal((await fixtureRpc(dispatch,inbox.getConversation,viewer,{conversationId})).body.canReply,false);
-  assert.equal((await fixtureRpcError(dispatch,inbox.queueReply,viewer,{
-    conversationId,text:"Must not queue after privacy restriction",precondition:{idempotencyKey:privacyDeniedKey},
-  })).status,403);
+  const beforePrivacyDeniedOutbox=await privacyOutboxCount();
+  for(let attempt=0;attempt<2;attempt++){
+    assert.equal((await fixtureRpcError(dispatch,inbox.queueReply,viewer,{
+      conversationId,text:"Must not queue after privacy restriction",precondition:{idempotencyKey:privacyDeniedKey},
+    })).status,403);
+  }
+  assert.deepEqual(await privacyOutboxCount(),beforePrivacyDeniedOutbox);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_telegram_mutation_receipts WHERE tenant=? AND idempotency_key=?","tenant-a",privacyDeniedKey),[{n:0}]);
   await fixtureRpc(dispatch,PrivacyCaseService.method.releaseCommunicationRestriction,admin,{
     restrictionId:privacyRestrictionId,precondition:{idempotencyKey:randomUUID(),expectedVersion:1n},
