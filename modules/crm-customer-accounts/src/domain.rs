@@ -137,6 +137,75 @@ pub fn validate_account_field_values(
     Ok(values)
 }
 
+/// Values are owned by the Account and retain the publication used for validation.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AccountFieldState {
+    workspace_version: i64,
+    values: Vec<AccountFieldEntry>,
+}
+
+impl AccountFieldState {
+    pub fn from_publication(
+        workspace_version: i64,
+        fields: &[AccountField],
+        values: Vec<AccountFieldEntry>,
+    ) -> Result<Self, SdkError> {
+        if workspace_version <= 0 {
+            return Err(invalid(
+                "CUSTOMER_ACCOUNTS_FIELD_SCHEMA_INVALID",
+                "account.fields",
+                "Account fields require a published workspace version.",
+            ));
+        }
+        let values = validate_account_field_values(fields, values).map_err(|code| {
+            invalid(code, "account.fields", "Account field validation failed.")
+        })?;
+        Ok(Self {
+            workspace_version,
+            values,
+        })
+    }
+
+    pub const fn workspace_version(&self) -> i64 {
+        self.workspace_version
+    }
+
+    pub fn values(&self) -> &[AccountFieldEntry] {
+        &self.values
+    }
+
+    // Historical records must remain readable after a new schema is published.
+    // Validate the persisted shape without substituting the current definition.
+    fn validate_stored(&self) -> Result<(), SdkError> {
+        let valid = self.workspace_version > 0
+            && self.values.len() <= 32
+            && self
+                .values
+                .windows(2)
+                .all(|pair| pair[0].key < pair[1].key)
+            && self.values.iter().all(|entry| {
+                valid_account_metadata_key(&entry.key)
+                    && match &entry.value {
+                        AccountFieldValue::Text(value) => {
+                            value.trim() == value
+                                && value.chars().count() <= 240
+                                && !value.chars().any(char::is_control)
+                        }
+                        AccountFieldValue::Integer(_) | AccountFieldValue::Boolean(_) => true,
+                    }
+            });
+        if !valid {
+            return Err(invalid(
+                "CUSTOMER_ACCOUNTS_PERSISTED_FIELDS_INVALID",
+                "account.fields",
+                "Invalid persisted Account fields.",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod account_field_tests {
     use super::*;
@@ -327,6 +396,7 @@ pub struct Account {
     created_at_unix_nanos: i64,
     updated_at_unix_nanos: i64,
     version: i64,
+    fields: Option<AccountFieldState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -338,6 +408,7 @@ pub struct AccountSnapshot {
     pub created_at_unix_nanos: i64,
     pub updated_at_unix_nanos: i64,
     pub version: i64,
+    pub fields: Option<AccountFieldState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,7 +445,20 @@ impl Account {
             created_at_unix_nanos: command.occurred_at_unix_nanos,
             updated_at_unix_nanos: command.occurred_at_unix_nanos,
             version: 1,
+            fields: None,
         })
+    }
+
+    pub fn create_with_fields(
+        command: CreateAccount,
+        workspace_version: i64,
+        definitions: &[AccountField],
+        values: Vec<AccountFieldEntry>,
+    ) -> Result<Self, SdkError> {
+        let fields = AccountFieldState::from_publication(workspace_version, definitions, values)?;
+        let mut account = Self::create(command)?;
+        account.fields = Some(fields);
+        Ok(account)
     }
 
     pub fn rehydrate(snapshot: AccountSnapshot) -> Result<Self, SdkError> {
@@ -403,6 +487,10 @@ impl Account {
             ));
         }
 
+        if let Some(fields) = &snapshot.fields {
+            fields.validate_stored()?;
+        }
+
         Ok(Self {
             account_id: snapshot.account_id,
             name,
@@ -411,10 +499,37 @@ impl Account {
             created_at_unix_nanos: snapshot.created_at_unix_nanos,
             updated_at_unix_nanos: snapshot.updated_at_unix_nanos,
             version: snapshot.version,
+            fields: snapshot.fields,
         })
     }
 
     pub fn apply_update(&mut self, command: UpdateAccount) -> Result<(), SdkError> {
+        self.apply_update_state(command, self.fields.clone())
+    }
+
+    pub fn apply_update_with_fields(
+        &mut self,
+        command: UpdateAccount,
+        workspace_version: i64,
+        definitions: &[AccountField],
+        values: Vec<AccountFieldEntry>,
+    ) -> Result<(), SdkError> {
+        self.require_version(command.expected_version)?;
+        let fields = AccountFieldState::from_publication(workspace_version, definitions, values)?;
+        self.apply_update_state(command, Some(fields))
+    }
+
+    /// The original Privacy owner invokes this only for an authorized,
+    /// subject-exclusive minimization, never for ordinary editing.
+    pub fn apply_minimization(&mut self, command: UpdateAccount) -> Result<(), SdkError> {
+        self.apply_update_state(command, None)
+    }
+
+    fn apply_update_state(
+        &mut self,
+        command: UpdateAccount,
+        fields: Option<AccountFieldState>,
+    ) -> Result<(), SdkError> {
         self.require_version(command.expected_version)?;
         self.require_monotonic_time(command.occurred_at_unix_nanos)?;
         let name = normalize_name(&command.name)?;
@@ -422,24 +537,27 @@ impl Account {
         if name == self.name
             && command.status == self.status
             && party_associations == self.party_associations
+            && fields == self.fields
         {
             return Err(invalid(
                 "CUSTOMER_ACCOUNTS_UPDATE_EMPTY",
                 "account",
-                "Account update must change name, lifecycle status, or Party associations",
+                "Account update must change name, lifecycle status, Party associations, or fields",
             ));
         }
 
-        self.name = name;
-        self.status = command.status;
-        self.party_associations = party_associations;
-        self.updated_at_unix_nanos = command.occurred_at_unix_nanos;
-        self.version = self.version.checked_add(1).ok_or_else(|| {
+        let version = self.version.checked_add(1).ok_or_else(|| {
             conflict(
                 "CUSTOMER_ACCOUNTS_VERSION_EXHAUSTED",
                 "Account version cannot be advanced further.",
             )
         })?;
+        self.name = name;
+        self.status = command.status;
+        self.party_associations = party_associations;
+        self.fields = fields;
+        self.updated_at_unix_nanos = command.occurred_at_unix_nanos;
+        self.version = version;
         Ok(())
     }
 
@@ -452,7 +570,12 @@ impl Account {
             created_at_unix_nanos: self.created_at_unix_nanos,
             updated_at_unix_nanos: self.updated_at_unix_nanos,
             version: self.version,
+            fields: self.fields.clone(),
         }
+    }
+
+    pub fn fields(&self) -> Option<&AccountFieldState> {
+        self.fields.as_ref()
     }
 
     pub fn account_id(&self) -> &AccountId {

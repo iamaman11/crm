@@ -143,7 +143,7 @@ pub(super) async fn prepare_privacy_minimization(
         name.push_str("-v");
     }
     account
-        .apply_update(UpdateAccount {
+        .apply_minimization(UpdateAccount {
             expected_version: source_version,
             name,
             status: account.status(),
