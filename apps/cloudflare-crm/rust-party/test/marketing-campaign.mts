@@ -631,6 +631,26 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getCampaignCohortSummary,admin,{campaignId:moneyCampaignId,campaignVersion:1n})).body.cohorts,await summary(moneyCampaignId,1n));
   assert.equal((await fixtureRpcError(dispatch,rpc.getCampaignCohortSummary,tenantB,{campaignId:moneyCampaignId,campaignVersion:1n})).status,404);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),monetaryAudit);
+  // C242: the original win remains the inclusive cutoff even after a reopen and reclose.
+  const beforeCutoff=(await fixtureRpc(dispatch,rpc.getCampaignDealAttribution,viewer,attributionRequest)).body;
+  const atClose={...prior,eventId:prefix+"-at-close",sourceRecordId:prefix+"-at-close",
+    occurredAtUnixNanos:conversion.occurredAtUnixNanos,precondition:key()};
+  const afterClose={...atClose,eventId:prefix+"-after-close",sourceRecordId:prefix+"-after-close",
+    occurredAtUnixNanos:atClose.occurredAtUnixNanos+1n,precondition:key()};
+  await fixtureRpc(dispatch,rpc.recordCampaignEvent,admin,afterClose);
+  const later=(await fixtureRpc(dispatch,rpc.getCampaignEvent,viewer,{sourceSystem:afterClose.sourceSystem,sourceRecordId:afterClose.sourceRecordId})).body;
+  assert.equal(later.fact?.occurredAtUnixNanos,afterClose.occurredAtUnixNanos);
+  const excluded=(await fixtureRpc(dispatch,rpc.getCampaignDealAttribution,viewer,attributionRequest)).body;
+  assert.equal(excluded.observedTouchCount,beforeCutoff.observedTouchCount);
+  assert.deepEqual(excluded.lastObservedTouch,beforeCutoff.lastObservedTouch);
+  await fixtureRpc(dispatch,rpc.recordCampaignEvent,admin,atClose);
+  assert.equal((await fixtureRpc(dispatch,rpc.recordCampaignEvent,admin,atClose)).body.receipt?.replayed,true);
+  const included=(await fixtureRpc(dispatch,rpc.getCampaignDealAttribution,viewer,attributionRequest)).body;
+  assert.equal(included.observedTouchCount,beforeCutoff.observedTouchCount+1);
+  assert.deepEqual(included.firstObservedTouch,beforeCutoff.firstObservedTouch);
+  assert.equal(included.lastObservedTouch?.sourceRecordId,atClose.sourceRecordId);
+  assert.equal(included.won?.originalRequestId,conversion.originalRequestId);
+  console.log(JSON.stringify({event:"crm.wave10.c242-attribution-cutoff",result:"PASS",source_sha:sourceSha,originalWin:true,inclusive:true,plusOneNanoExcluded:true,replay:true}));
   console.log(JSON.stringify({event:"crm.native.w10-campaign-multicurrency-close",result:"PASS",source_sha:sourceSha,originalClose:true,exactBeyondJsSafeInteger:true,separateCurrencies:true,knownZero:true,unknownAmount:true,pagedSourceParity:true,replay:true,viewerParity:true,tenantIsolation:true,readOnly:true}));
   console.log(JSON.stringify({event:"crm.native.referral-repeat-goal",result:"PASS",source_sha:sourceSha,first_won_retained:true,second_won_no_duplicate:true}));
   console.log(JSON.stringify({event:"crm.native.marketing-campaign",result:"PASS",source_sha:sourceSha,immutable:true,cohort:true,suppression:true,exact_money:true,hierarchy:true,unknown_cost:true,source_replay:true,separate_currency:true,campaign_execution:true,registration_attendance:true,source_lineage:true,linked_deal_task:true,won_deal_fact:true,role_tenant:true}));
