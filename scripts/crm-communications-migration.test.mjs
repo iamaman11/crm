@@ -328,7 +328,7 @@ test("combined Automation receipt projections respect the D1 five-term compound 
     database.exec("PRAGMA foreign_keys=ON");
     apply(database, migrationNames);
     for (const [name, expectedTerms] of [
-      ["crm_sales_automation_owner_receipts", 3],
+      ["crm_sales_automation_owner_receipts", 4],
       ["crm_activity_automation_owner_receipts", 4],
     ]) {
       const row = database.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name=?").get(name);
