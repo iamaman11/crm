@@ -2000,8 +2000,7 @@ async fn validate_dependencies(
         // its original effects; no new run or mutable runtime lookup.
         let extends_source = composed.starts_with(&pinned)
             && composed[pinned.len()..].iter().all(|node| {
-                (input.omit_primary_task
-                    || node.depends_on.iter().any(|key| key == "primary"))
+                (input.omit_primary_task || node.depends_on.iter().any(|key| key == "primary"))
                     && pinned
                         .iter()
                         .all(|original| node.depends_on.contains(&original.key))
@@ -4587,14 +4586,15 @@ async fn execute_claimed(
                         .await?
                         .ok_or_else(storage)?;
                     let evidence = fresh.action_evidence()?;
-                    let in_flight = evidence
-                        .iter()
-                        .flat_map(|saved| &saved.admissions)
-                        .any(|admission| {
-                            admission.run_attempt == row.attempt_count
-                                && admission.request_id == context.request_id
-                                && admission.outcome == ActionAdmissionOutcome::InFlight
-                        });
+                    let in_flight =
+                        evidence
+                            .iter()
+                            .flat_map(|saved| &saved.admissions)
+                            .any(|admission| {
+                                admission.run_attempt == row.attempt_count
+                                    && admission.request_id == context.request_id
+                                    && admission.outcome == ActionAdmissionOutcome::InFlight
+                            });
                     if fresh.status == "pending"
                         && fresh.attempt_count == row.attempt_count
                         && fresh.lease_request_id.as_deref() == Some(context.request_id)
