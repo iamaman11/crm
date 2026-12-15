@@ -700,11 +700,19 @@ pub(crate) async fn transition_reply(
             row.policy_revision.clone()
         }
     };
+    // A queued anonymous support reply cannot become a message authorized
+    // for a newly linked CRM recipient. Re-evaluate the live policy, but
+    // keep the original Party/contact coordinates across the Begin CAS.
+    // The existing SQL trigger also checks the new revision against live
+    // owner state, closing a link/consent race between evaluation and write.
     let stmt = statement(
         &db,
         "UPDATE crm_web_chat_replies SET state=?1,provider_receipt_id=?2,provider_message_id=?3,\
         policy_revision=?4,version=version+1,actor_identity=?5,request_id=?6,idem_key=?7,command_digest=?8 \
-        WHERE tenant=?9 AND reply_id=?10 AND version=CAST(?11 AS INTEGER) AND state=?12",
+        WHERE tenant=?9 AND reply_id=?10 AND version=CAST(?11 AS INTEGER) AND state=?12 \
+        AND (?1<>'started' OR (json_type(policy_revision,'$[0]')='array' \
+        AND json_extract(policy_revision,'$[0][0]') IS json_extract(?4,'$[0][0]') \
+        AND json_extract(policy_revision,'$[0][1]') IS json_extract(?4,'$[0][1]')))",
         &[
             j(state),
             optional(provider),

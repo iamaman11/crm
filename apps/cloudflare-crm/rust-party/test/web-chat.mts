@@ -308,6 +308,11 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
   await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{contactPointId,partyId,
     kind:ContactPointKind.MESSAGING,value:endpoint,preferred:false,
     validFrom:{seconds:1577836800n,nanos:0},validUntil:{seconds:4070908800n,nanos:0},precondition:{idempotencyKey:randomUUID()}});
+  // Queue under the anonymous inbound-support authority, then establish
+  // a CRM contact through the original signed link operation. The old
+  // queued effect must not acquire this new recipient's authorization.
+  const unlinkedReply=createReply("w10-webchat-before-recipient-link",await version(),"Original anonymous support reply");
+  await fixtureRpc(dispatch,rpc.queueWebChatReply,viewer,unlinkedReply);
   const link={threadId,partyId,contactPointId,precondition:{idempotencyKey:randomUUID(),expectedVersion:await version()}};
   assert.equal((await fixtureRpcError(dispatch,rpc.linkWebChatParticipant,viewer,link)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.linkWebChatParticipant,admin,link)).status,403);
@@ -322,7 +327,30 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
   assert.equal((await currentThread())?.partyId,partyId);
   assert.equal((await currentThread())?.contactPointId,contactPointId);
   assert.deepEqual(await sql("SELECT state,version FROM crm_contact_point_records WHERE tenant='tenant-a' AND id=?",contactPointId),contactBefore);
+  assert.equal((await currentThread())?.canQueueReply,false);
+  const staleRecipientBegin=begin(unlinkedReply.replyId);
+  const staleRecipientAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionWebChatReply,knownService,staleRecipientBegin)).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionWebChatReply,knownService,staleRecipientBegin)).status,409);
+  assert.equal((await findReply(unlinkedReply.replyId))?.state,S.QUEUED);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_contact_attempt_starts WHERE tenant=? AND operation_id=?","tenant-a",unlinkedReply.replyId),[{n:0}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),staleRecipientAudit);
+  await fixtureRpc(dispatch,rpc.transitionWebChatReply,viewer,cancel(unlinkedReply.replyId));
   assert.equal((await currentThread())?.canQueueReply,true);
+  // A fresh signed queue under the now-linked recipient can actually
+  // obtain one adapter permit. A retry never obtains another permit.
+  const linkedReply=createReply("w10-webchat-after-recipient-link",await version(),"New linked support reply");
+  await fixtureRpc(dispatch,rpc.queueWebChatReply,viewer,linkedReply);
+  const linkedBegin=begin(linkedReply.replyId);
+  const linkedStart=await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,linkedBegin);
+  assert.equal(linkedStart.body.mayInvokeProvider,true);
+  assert.equal((await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,linkedBegin)).body.mayInvokeProvider,false);
+  assert.deepEqual(await sql("SELECT party_id FROM crm_contact_attempt_starts WHERE tenant=? AND channel='web_chat' AND operation_id=?","tenant-a",linkedReply.replyId),[{party_id:partyId}]);
+  await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,{replyId:linkedReply.replyId,
+    transition:{case:"reject",value:{providerReceiptId:"fixture-linked-recipient-rejection"}},
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}});
+  assert.equal((await findReply(linkedReply.replyId))?.state,S.REJECTED);
+  console.log(JSON.stringify({event:"crm.wave10.p220-webchat-original-recipient",result:"PASS",old_anonymous_queue_denied:true,zero_old_effects:true,new_linked_queue_permit:true,replay_no_permit:true,physical_provider:false}));
   // The existing Support owner is read only. Link / replace / clear are
   // Communications mutations, not edits to the Case or its original history.
   const caseBefore=(await fixtureRpc(dispatch,CaseService.method.getCase,viewer,{caseId})).body.case;
@@ -451,11 +479,13 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
     [replyInput.replyId,S.CANCELLED],
     [confirmInput.replyId,S.CONFIRMED],
     [rejectedInput.replyId,S.REJECTED],
+    [unlinkedReply.replyId,S.CANCELLED],
+    [linkedReply.replyId,S.REJECTED],
     [preferenceRace.replyId,S.CANCELLED],
     [policyInput.replyId,S.CANCELLED],
   ] as const;
-  assert.equal(unified.length,10);
-  assert.equal(new Set(unified.map(entry=>entry.entryId)).size,10);
+  assert.equal(unified.length,12);
+  assert.equal(new Set(unified.map(entry=>entry.entryId)).size,12);
   assert.deepEqual(unified.filter(entry=>entry.entry.case!=="reply").map(entry=>entry.providerSequence),[1n,2n,3n,4n,5n]);
   const outbound=unified.filter(entry=>entry.entry.case==="reply");
   assert.equal(outbound.length,expectedReplies.length);
