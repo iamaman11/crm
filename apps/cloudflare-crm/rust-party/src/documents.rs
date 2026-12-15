@@ -744,10 +744,7 @@ fn workflow_context<'a>(
     }
 }
 
-async fn workflow_intent<T: DeserializeOwned>(
-    ctx: &MutationContext<'_>,
-    kind: &str,
-) -> Result<T> {
+async fn workflow_intent<T: DeserializeOwned>(ctx: &MutationContext<'_>, kind: &str) -> Result<T> {
     #[derive(Deserialize)]
     struct Pinned {
         intent_json: String,
@@ -885,9 +882,7 @@ async fn prepare_change(
             }
             let template = match (template_id, template_revision) {
                 (None, None) => current.template.clone(),
-                (Some(id), Some(revision)) => {
-                    template(db, tenant, &id, revision).await?
-                }
+                (Some(id), Some(revision)) => template(db, tenant, &id, revision).await?,
                 _ => return Err(invalid("DOCUMENT_TEMPLATE_VERSION_REQUIRED")),
             };
             let mut reference = current.facts.source.clone();
@@ -933,10 +928,7 @@ async fn prepare_change(
     };
     Ok(next)
 }
-fn automation_change(
-    kind: TaskActionKind,
-    reason: &str,
-) -> Result<(&'static str, Change)> {
+fn automation_change(kind: TaskActionKind, reason: &str) -> Result<(&'static str, Change)> {
     match kind {
         TaskActionKind::IssueDocument => Ok(("issue_document", Change::Issue)),
         TaskActionKind::CancelDocumentDraft => {
