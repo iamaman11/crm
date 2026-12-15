@@ -2,6 +2,7 @@
 //! owners. A single append commits the snapshot, receipt and audit together.
 use super::{access, accounts, bind, contracts, d1_write, now_nanos, orders, sales_quotes};
 use connectrpc::ConnectError;
+use crm_activities::automation::{ChangeDocumentAction, TaskActionKind};
 use crm_documents::{Document, Facts, Kind, Line, PartyDetails, SourceRef, Status, Template};
 use crm_sales::quotes::{QuoteCalculation, QuoteStatus};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -723,6 +724,67 @@ pub(super) async fn validate_automation_target(
     Ok(())
 }
 
+fn workflow_denied() -> ConnectError {
+    ConnectError::permission_denied("DOCUMENT_AUTOMATION_NOT_ADMITTED")
+}
+
+fn workflow_context<'a>(
+    db: &'a D1Database,
+    tenant: &'a str,
+    key: &'a str,
+    trace: &'a str,
+) -> MutationContext<'a> {
+    MutationContext {
+        db,
+        tenant,
+        actor: super::activity_automation::AUTOMATION_ACTOR,
+        key,
+        trace,
+        member_version: None,
+    }
+}
+
+async fn workflow_intent<T: DeserializeOwned>(
+    ctx: &MutationContext<'_>,
+    kind: &str,
+) -> Result<T> {
+    #[derive(Deserialize)]
+    struct Pinned {
+        intent_json: String,
+    }
+    let pinned = bind(
+        ctx.db,
+        "SELECT intent_json FROM crm_activity_automation_action_intents WHERE tenant=? AND effect_key=? AND action_kind=? AND capability_version=2",
+        &[text(ctx.tenant), text(ctx.key), text(kind)],
+    )
+    .map_err(|_| storage())?
+    .first::<Pinned>(None)
+    .await
+    .map_err(|_| storage())?
+    .ok_or_else(workflow_denied)?;
+    decode(&pinned.intent_json)
+}
+
+async fn require_workflow_admission(ctx: &MutationContext<'_>, kind: &str) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Admission {
+        admitted: i32,
+    }
+    let row = bind(
+        ctx.db,
+        "SELECT 1 admitted FROM crm_activity_automation_live_owner_admission WHERE tenant=? AND effect_key=? AND actor=? AND request_id=? AND action_kind=? AND source_schedule_millis>0",
+        &[text(ctx.tenant), text(ctx.key), text(ctx.actor), text(ctx.trace), text(kind)],
+    )
+    .map_err(|_| storage())?
+    .first::<Admission>(None)
+    .await
+    .map_err(|_| storage())?;
+    if row.is_none_or(|value| value.admitted != 1) {
+        return Err(workflow_denied());
+    }
+    Ok(())
+}
+
 pub(super) async fn create_automation(
     db: &D1Database,
     tenant: &str,
@@ -736,44 +798,20 @@ pub(super) async fn create_automation(
         account_id: String,
         create_document: crm_activities::automation::CreateDocumentAction,
     }
-    #[derive(Deserialize)]
-    struct Pinned {
-        intent_json: String,
-    }
-    let denied = || ConnectError::permission_denied("DOCUMENT_AUTOMATION_NOT_ADMITTED");
-    let pinned = bind(
-        db,
-        "SELECT intent_json FROM crm_activity_automation_action_intents WHERE tenant=? AND effect_key=? AND action_kind='create_document' AND capability_version=2",
-        &[text(tenant), text(key)],
-    ).map_err(|_| storage())?.first::<Pinned>(None).await.map_err(|_| storage())?.ok_or_else(denied)?;
-    let intent: Intent = decode(&pinned.intent_json)?;
+    let ctx = workflow_context(db, tenant, key, trace);
+    let intent: Intent = workflow_intent(&ctx, "create_document").await?;
     let target = intent.create_document;
     if intent.resource_id != key
         || intent.expected_resource_version != 0
         || intent.account_id != target.account_id
     {
-        return Err(denied());
+        return Err(workflow_denied());
     }
-    let ctx = MutationContext {
-        db,
-        tenant,
-        actor: super::activity_automation::AUTOMATION_ACTOR,
-        key,
-        trace,
-        member_version: None,
-    };
     let digest = hash(&("workflow_create", &target))?;
     if let Some(saved) = prior(&ctx, &digest, "document").await? {
         return Ok(saved);
     }
-    let admitted = bind(
-        db,
-        "SELECT effect_key FROM crm_activity_automation_live_owner_admission WHERE tenant=? AND effect_key=? AND actor=? AND request_id=? AND action_kind='create_document' AND source_schedule_millis>0",
-        &[text(tenant), text(key), text(ctx.actor), text(trace)],
-    ).map_err(|_| storage())?.first::<serde_json::Value>(None).await.map_err(|_| storage())?.is_some();
-    if !admitted {
-        return Err(denied());
-    }
+    require_workflow_admission(&ctx, "create_document").await?;
     let draft = automation_draft(db, tenant, key, &target).await?;
     append(&ctx, draft, 0, "create", &digest).await
 }
@@ -824,7 +862,17 @@ pub(super) async fn change(
     if current.version != expected {
         return Err(conflict("DOCUMENT_VERSION_CONFLICT"));
     }
-    let (next, label) = match action {
+    let (next, label) = prepare_change(ctx.db, &ctx.actor.tenant, current, action).await?;
+    append(&mutation, next, expected, label, &digest).await
+}
+
+async fn prepare_change(
+    db: &D1Database,
+    tenant: &str,
+    current: Document,
+    action: Change,
+) -> Result<(Document, &'static str)> {
+    let next = match action {
         Change::Edit {
             note,
             source_version,
@@ -838,7 +886,7 @@ pub(super) async fn change(
             let template = match (template_id, template_revision) {
                 (None, None) => current.template.clone(),
                 (Some(id), Some(revision)) => {
-                    template(ctx.db, &ctx.actor.tenant, &id, revision).await?
+                    template(db, tenant, &id, revision).await?
                 }
                 _ => return Err(invalid("DOCUMENT_TEMPLATE_VERSION_REQUIRED")),
             };
@@ -847,7 +895,7 @@ pub(super) async fn change(
                 reference.version = version;
             }
             let buyer = buyer.unwrap_or_else(|| current.facts.buyer.clone());
-            let facts = source(ctx.db, &ctx.actor.tenant, template.kind, reference, buyer).await?;
+            let facts = source(db, tenant, template.kind, reference, buyer).await?;
             (
                 current.revise(template, facts, note).map_err(invalid)?,
                 "edit",
@@ -862,8 +910,8 @@ pub(super) async fn change(
             // Validate current owner version and state. Do not replace the
             // original draft's captured buyer/template/price information.
             source(
-                ctx.db,
-                &ctx.actor.tenant,
+                db,
+                tenant,
                 current.template.kind,
                 current.facts.source.clone(),
                 current.facts.buyer.clone(),
@@ -875,16 +923,131 @@ pub(super) async fn change(
             struct Count {
                 maximum: i64,
             }
-            let maximum = bind(ctx.db,"SELECT COALESCE(MAX(sequence),0) maximum FROM crm_document_events WHERE tenant=? AND action='issue'",
-                &[text(&ctx.actor.tenant)]).map_err(|_| storage())?.first::<Count>(None).await.map_err(|_| storage())?.ok_or_else(storage)?.maximum;
+            let maximum = bind(db,"SELECT COALESCE(MAX(sequence),0) maximum FROM crm_document_events WHERE tenant=? AND action='issue'",
+                &[text(tenant)]).map_err(|_| storage())?.first::<Count>(None).await.map_err(|_| storage())?.ok_or_else(storage)?.maximum;
             let seq = maximum
                 .checked_add(1)
                 .ok_or_else(|| conflict("DOCUMENT_SEQUENCE_OVERFLOW"))?;
             (current.issue(seq, now()).map_err(invalid)?, "issue")
         }
     };
-    append(&mutation, next, expected, label, &digest).await
+    Ok(next)
 }
+fn automation_change(
+    kind: TaskActionKind,
+    reason: &str,
+) -> Result<(&'static str, Change)> {
+    match kind {
+        TaskActionKind::IssueDocument => Ok(("issue_document", Change::Issue)),
+        TaskActionKind::CancelDocumentDraft => {
+            Ok(("cancel_document_draft", Change::Cancel(reason.to_owned())))
+        }
+        TaskActionKind::VoidDocument => Ok(("void_document", Change::Void(reason.to_owned()))),
+        _ => Err(invalid("DOCUMENT_AUTOMATION_CHANGE_INVALID")),
+    }
+}
+
+async fn original_document_for_change(
+    db: &D1Database,
+    tenant: &str,
+    kind: TaskActionKind,
+    target: &ChangeDocumentAction,
+) -> Result<Document> {
+    target
+        .validate(kind)
+        .map_err(|error| ConnectError::invalid_argument(error.code))?;
+    let current = get(db, tenant, &target.document_id, None).await?;
+    if current.version != target.document_version
+        || current.facts.source.account_id != target.account_id
+    {
+        return Err(conflict("DOCUMENT_AUTOMATION_TARGET_CHANGED"));
+    }
+    // Both the receipt and immutable event must identify the exact current
+    // revision. Compensation never applies to a later edited/reissued state.
+    #[derive(Deserialize)]
+    struct Original {
+        action: String,
+        state: String,
+    }
+    let original = bind(
+        db,
+        "SELECT e.action,e.state FROM crm_document_receipts r JOIN crm_document_events e ON e.tenant=r.tenant AND e.document_id=r.resource_id AND e.version=r.resource_version AND e.request_id=r.original_request_id AND e.idem_key=r.key AND e.idem_digest=r.digest AND e.state=r.state WHERE r.tenant=? AND r.key=? AND r.resource_type='document' AND r.resource_id=? AND r.resource_version=CAST(? AS INTEGER)",
+        &[text(tenant),text(&target.original_receipt_key),text(&target.document_id),number(target.document_version)],
+    )
+    .map_err(|_| storage())?
+    .first::<Original>(None)
+    .await
+    .map_err(|_| storage())?
+    .ok_or_else(|| conflict("DOCUMENT_AUTOMATION_ORIGINAL_RECEIPT_REQUIRED"))?;
+    let compatible = match kind {
+        TaskActionKind::IssueDocument => {
+            current.status == Status::Draft && matches!(original.action.as_str(), "create" | "edit")
+        }
+        TaskActionKind::CancelDocumentDraft => {
+            current.status == Status::Draft && original.action == "create"
+        }
+        TaskActionKind::VoidDocument => {
+            current.status == Status::Issued && original.action == "issue"
+        }
+        _ => false,
+    };
+    if !compatible || decode::<Document>(&original.state)? != current {
+        return Err(conflict("DOCUMENT_AUTOMATION_ORIGINAL_ACTION_CHANGED"));
+    }
+    Ok(current)
+}
+
+pub(super) async fn validate_automation_change(
+    db: &D1Database,
+    tenant: &str,
+    kind: TaskActionKind,
+    target: &ChangeDocumentAction,
+) -> Result<()> {
+    let current = original_document_for_change(db, tenant, kind, target).await?;
+    let (_, action) = automation_change(kind, &target.reason)?;
+    prepare_change(db, tenant, current, action).await?;
+    Ok(())
+}
+
+pub(super) async fn change_automation(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    trace: &str,
+    kind: TaskActionKind,
+) -> Result<Saved<Document>> {
+    #[derive(Deserialize)]
+    struct Intent {
+        resource_id: String,
+        expected_resource_version: i64,
+        account_id: String,
+        change_document: ChangeDocumentAction,
+    }
+    let ctx = workflow_context(db, tenant, key, trace);
+    let (kind_name, _) = automation_change(kind, "")?;
+    let intent: Intent = workflow_intent(&ctx, kind_name).await?;
+    let target = intent.change_document;
+    target
+        .validate(kind)
+        .map_err(|error| ConnectError::invalid_argument(error.code))?;
+    if intent.resource_id != target.document_id
+        || intent.resource_id == key
+        || intent.expected_resource_version != target.document_version
+        || intent.account_id != target.account_id
+    {
+        return Err(workflow_denied());
+    }
+    let digest = hash(&("workflow_change", kind, &target))?;
+    if let Some(saved) = prior(&ctx, &digest, "document").await? {
+        return Ok(saved);
+    }
+    require_workflow_admission(&ctx, kind_name).await?;
+    let current = original_document_for_change(db, tenant, kind, &target).await?;
+    let (_, action) = automation_change(kind, &target.reason)?;
+    let (next, label) = prepare_change(db, tenant, current, action).await?;
+    append(&ctx, next, target.document_version, label, &digest).await
+}
+
 async fn append(
     ctx: &MutationContext<'_>,
     next: Document,
@@ -910,7 +1073,7 @@ async fn append(
         " SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE CAST(? AS INTEGER)=COALESCE((SELECT MAX(version) FROM crm_document_events WHERE tenant=? AND document_id=?),0)",
         " AND NOT EXISTS(SELECT 1 FROM crm_document_receipts WHERE tenant=? AND key=?)",
         " AND (EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND role='admin' AND version=CAST(? AS INTEGER) AND email<>'service:crm-automation')",
-        " OR EXISTS(SELECT 1 FROM crm_activity_automation_live_owner_admission l WHERE l.tenant=? AND l.effect_key=? AND l.actor=? AND l.request_id=? AND l.action_kind='create_document' AND l.source_schedule_millis>0))",
+        " OR EXISTS(SELECT 1 FROM crm_activity_automation_live_owner_admission l WHERE l.tenant=? AND l.effect_key=? AND l.actor=? AND l.request_id=? AND l.action_kind IN ('create_document','issue_document','cancel_document_draft','void_document') AND l.source_schedule_millis>0))",
         " AND (? NOT IN ('create','edit','issue') OR (EXISTS(SELECT 1 FROM crm_document_current_sources WHERE tenant=? AND source_kind=? AND source_id=? AND source_version=CAST(? AS INTEGER) AND account_id=?)",
         " AND EXISTS(SELECT 1 FROM crm_account_records WHERE tenant=? AND id=? AND json_extract(state,'$.status')='active' AND json_extract(state,'$.name')=?)))",
         " AND (? NOT IN ('create','edit','issue') OR COALESCE((SELECT json_extract(t.state,'$.archived') FROM crm_document_templates t WHERE t.tenant=? AND t.template_id=? ORDER BY t.revision DESC LIMIT 1),0)=0)",

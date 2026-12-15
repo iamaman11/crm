@@ -540,6 +540,9 @@ enum AutomationActionKind {
   AUTOMATION_ACTION_KIND_APPROVE_QUOTE = 9;
   AUTOMATION_ACTION_KIND_CHANGE_CADENCE = 10;
   AUTOMATION_ACTION_KIND_CREATE_DOCUMENT = 11;
+  AUTOMATION_ACTION_KIND_ISSUE_DOCUMENT = 12;
+  AUTOMATION_ACTION_KIND_CANCEL_DOCUMENT_DRAFT = 13;
+  AUTOMATION_ACTION_KIND_VOID_DOCUMENT = 14;
 }
 // Current action-level readback; not a separate scheduler or lease.
 // Why an unconfirmed action is stopped in the current authoritative state.
@@ -670,6 +673,7 @@ message AutomationActionEvidence {
   AutomationApproveQuote approve_quote = 41;
   AutomationChangeCadence change_cadence = 42;
   AutomationCreateDocument create_document = 43;
+  AutomationChangeDocument change_document = 44;
 }
 // Current admission counters from the same authorized run projection as
 // its disposition. These are not immutable execution evidence or billing.
@@ -991,6 +995,14 @@ message AutomationCreateDocument {
   string source_id = 4;
   int64 source_version = 5;
 }
+// Exact prior owner receipt and revision; no automatic rebase or generic rollback.
+message AutomationChangeDocument {
+  string account_id = 1;
+  string document_id = 2;
+  int64 document_version = 3;
+  string original_receipt_key = 4;
+  string reason = 5;
+}
 enum AutomationSlaClock {
   AUTOMATION_SLA_CLOCK_UNSPECIFIED = 0;
   AUTOMATION_SLA_CLOCK_FIRST_RESPONSE = 1;
@@ -1075,6 +1087,7 @@ message AutomationSimulationTaskNode {
   AutomationApproveQuote approve_quote = 24;
   AutomationChangeCadence change_cadence = 25;
   AutomationCreateDocument create_document = 26;
+  AutomationChangeDocument change_document = 27;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -1110,6 +1123,7 @@ message AutomationSimulationTaskEffect {
   AutomationApproveQuote approve_quote = 28;
   AutomationChangeCadence change_cadence = 29;
   AutomationCreateDocument create_document = 30;
+  AutomationChangeDocument change_document = 31;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

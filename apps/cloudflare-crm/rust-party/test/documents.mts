@@ -5,6 +5,8 @@ import {chromium} from "playwright";
 import {getDocument as readPdf} from "pdfjs-dist/legacy/build/pdf.mjs";
 import type {Page} from "playwright";
 import {DocumentService,DocumentKind,DocumentSourceKind,DocumentStatus,DocumentDeliveryAction,SignatureState,SignatureEvidenceOrigin} from "../../../../packages/client/gen/crm/documents/v2/document_pb.js";
+import type {AutomationActionEvidence,AutomationRun} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import type {GetDocumentResponse} from "../../../../packages/client/gen/crm/documents/v2/document_pb.js";
 import {AutomationActionKind,AutomationRunStatus,AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {IdentityResolutionService,UnmergeLinkKind} from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
 import {AccountService,AccountPartyRole} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
@@ -1069,6 +1071,68 @@ export async function verifyDocumentWorkflow({dispatch,sql,admin,viewer,tenantB,
   await runScheduled(180001);
   assert.deepEqual(await count(),after);
   await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:pre(1n)});
-  await fixtureRpc(dispatch,rpc.cancelDocumentDraft,admin,{documentId:effect.resourceId,reason:"Workflow fixture cleanup",precondition:pre(1n)});
+  type Target={accountId:string;documentId:string;documentVersion:bigint;originalReceiptKey:string;reason:string};
+  async function mutate(kind:AutomationActionKind,changeDocument:Target,status:DocumentStatus,method:string):Promise<AutomationActionEvidence>{
+    const lifecycleRule={...rule,ruleId:"workflow-document-lifecycle-"+randomUUID(),scheduleAccountId:changeDocument.accountId,
+      scheduleStartMillis:BigInt(Date.now()+120000),draftActions:[{kind,key:"change-document",subject:"",dependsOn:[],changeDocument}]};
+    const history=()=>sql("SELECT version,action,request_id,idem_key,actor,state FROM crm_document_events WHERE tenant=? AND document_id=? ORDER BY version","tenant-a",changeDocument.documentId);
+    const original=await history();
+    const wrong={...lifecycleRule,draftActions:[{...lifecycleRule.draftActions[0]!,changeDocument:{...changeDocument,originalReceiptKey:"missing-"+randomUUID()}}]};
+    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...lifecycleRule,precondition:key()})).status,403);
+    assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...wrong,precondition:key()})).status>=400);
+    const staleRevision={...lifecycleRule,draftActions:[{...lifecycleRule.draftActions[0]!,changeDocument:{...changeDocument,documentVersion:changeDocument.documentVersion+1n}}]};
+    assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...staleRevision,precondition:key()})).status>=400);
+    const saved=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...lifecycleRule,precondition:key()})).body.rule;
+    assert.equal(saved?.draftActions[0]?.changeDocument?.originalReceiptKey,changeDocument.originalReceiptKey);
+    const plan=(await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:lifecycleRule.ruleId,version:1n,scheduleOccurrenceMillis:lifecycleRule.scheduleStartMillis})).body;
+    assert.equal(plan.hypotheticalEffects.length,1);
+    assert.equal(plan.hypotheticalEffects[0]?.capabilityMethod,"crm.documents.v2.DocumentService/"+method);
+    assert.equal(plan.hypotheticalEffects[0]?.expectedResourceVersion,changeDocument.documentVersion);
+    assert.deepEqual(await history(),original);
+    await runScheduled(180001);await runScheduled(180001);
+    const completed:AutomationRun|undefined=(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:lifecycleRule.ruleId,page:{pageSize:10}})).body.runs[0];
+    assert.equal(completed?.status,AutomationRunStatus.COMMITTED,JSON.stringify(completed,(_key,value)=>typeof value==="bigint"?value.toString():value));
+    const action=completed?.actionEvidence[0];
+    assert.ok(action?.confirmedRequestId);
+    assert.equal(action.kind,kind);
+    assert.equal(action.resourceId,changeDocument.documentId);
+    assert.notEqual(action.taskId,action.resourceId);
+    assert.equal(action.changeDocument?.originalReceiptKey,changeDocument.originalReceiptKey);
+    const confirmed:GetDocumentResponse=(await fixtureRpc(dispatch,rpc.getDocument,viewer,{documentId:action.resourceId,receiptIdempotencyKey:action.taskId})).body;
+    assert.equal(confirmed.document?.status,status);
+    assert.equal(confirmed.document?.version,changeDocument.documentVersion+1n);
+    assert.equal(confirmed.confirmedMutation?.originalRequestId,action.confirmedRequestId);
+    assert.equal(confirmed.confirmedMutation?.resourceVersion,changeDocument.documentVersion+1n);
+    const changed=await history();
+    assert.equal(changed.length,original.length+1);
+    assert.equal(changed.at(-1)?.actor,"service:crm-automation");
+    assert.equal(changed.at(-1)?.idem_key,action.taskId);
+    assert.equal(changed.at(-1)?.request_id,action.confirmedRequestId);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",action.taskId),[{n:0}]);
+    await runScheduled(180001);
+    assert.deepEqual(await history(),changed);
+    await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...lifecycleRule,enabled:false,precondition:pre(1n)});
+    return action;
+  }
+  await mutate(AutomationActionKind.CANCEL_DOCUMENT_DRAFT,{accountId:target.accountId,documentId:effect.resourceId,
+    documentVersion:1n,originalReceiptKey:effect.taskId,reason:"Compensate exact Workflow creation"},DocumentStatus.CANCELLED,"CancelDocumentDraft");
+  // Use another current original Order source that has no issued/void Order
+  // document. Do not void the payment document used by financial-lineage tests.
+  const available=(await sql("SELECT c.source_id,CAST(c.source_version AS TEXT) source_version,c.account_id,t.template_id,CAST(t.revision AS TEXT) template_revision FROM crm_document_current_sources c JOIN crm_account_records a ON a.tenant=c.tenant AND a.id=c.account_id JOIN crm_document_templates t ON t.tenant=c.tenant AND t.kind='order' WHERE c.tenant=? AND c.source_kind='order' AND json_extract(a.state,'$.status')='active' AND t.revision=(SELECT MAX(x.revision) FROM crm_document_templates x WHERE x.tenant=t.tenant AND x.template_id=t.template_id) AND COALESCE(json_extract(t.state,'$.archived'),0)=0 AND NOT EXISTS(SELECT 1 FROM crm_document_heads d WHERE d.tenant=c.tenant AND d.kind='order' AND d.source_id=c.source_id AND d.status IN ('issued','void')) ORDER BY c.source_id,t.template_id LIMIT 1","tenant-a"))[0];
+  assert.ok(available,"native Order fixture for Workflow issuance");
+  const issueDraftId="workflow-issue-"+randomUUID(),issueDraftKey=key();
+  const issueDraft=(await fixtureRpc(dispatch,rpc.createDocument,admin,{documentId:issueDraftId,templateId:String(available.template_id),
+    templateRevision:BigInt(String(available.template_revision)),source:{kind:DocumentSourceKind.ORDER,sourceId:String(available.source_id),
+      sourceVersion:BigInt(String(available.source_version)),accountId:String(available.account_id)},precondition:issueDraftKey})).body;
+  assert.equal(issueDraft.document?.version,1n);
+  const issueTarget={accountId:String(available.account_id),documentId:issueDraftId,documentVersion:1n,originalReceiptKey:issueDraftKey.idempotencyKey,reason:""};
+  const issuedEffect=await mutate(AutomationActionKind.ISSUE_DOCUMENT,issueTarget,DocumentStatus.ISSUED,"IssueDocument");
+  const issuedFile=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:issueDraftId,version:2n})).body;
+  assert.match(issuedFile.sha256,/^[0-9a-f]{64}$/);
+  await mutate(AutomationActionKind.VOID_DOCUMENT,{...issueTarget,documentVersion:2n,originalReceiptKey:issuedEffect.taskId,
+    reason:"Compensate exact Workflow issuance"},DocumentStatus.VOID,"VoidDocument");
+  const historical=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:issueDraftId,version:2n})).body;
+  assert.equal(historical.sha256,issuedFile.sha256);
+  console.log(JSON.stringify({event:"crm.wave10.p229-p248-document-compensation",result:"PASS",source_sha:sourceSha,issue:true,cancel:true,void:true,exact_original_receipt:true,stale_denied:true,immutable_issued_artifact:true,no_task_proxy:true,repeat_scheduler_no_duplicate:true}));
   console.log(JSON.stringify({event:"crm.wave10.p223-document-workflow",result:"PASS",source_sha:sourceSha,original_document_owner:true,pinned_source_and_template:true,simulation_no_write:true,original_receipt:true,no_task_proxy:true,repeat_scheduler_no_duplicate:true}));
 }

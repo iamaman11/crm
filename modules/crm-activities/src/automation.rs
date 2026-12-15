@@ -901,6 +901,9 @@ pub enum TaskActionKind {
     EnrollCadence,
     ChangeCadence,
     CreateDocument,
+    IssueDocument,
+    CancelDocumentDraft,
+    VoidDocument,
     EscalateSla,
     ApplyProjectTemplate,
     ApproveQuote,
@@ -922,6 +925,22 @@ impl TaskActionKind {
         matches!(self, Self::ScheduleReminder | Self::CompleteTask)
     }
 
+    pub const fn is_document_change(self) -> bool {
+        matches!(
+            self,
+            Self::IssueDocument | Self::CancelDocumentDraft | Self::VoidDocument
+        )
+    }
+
+    pub const fn document_change_subject(self) -> Option<&'static str> {
+        match self {
+            Self::IssueDocument => Some("IssueDocument"),
+            Self::CancelDocumentDraft => Some("CancelDocumentDraft"),
+            Self::VoidDocument => Some("VoidDocument"),
+            _ => None,
+        }
+    }
+
     pub const fn capability_version(self) -> i32 {
         2
     }
@@ -936,6 +955,9 @@ impl TaskActionKind {
             Self::EnrollCadence => "crm.sales.v2.CadenceEnrollmentService/EnrollCadence",
             Self::ChangeCadence => "crm.sales.v2.CadenceEnrollmentService/ChangeCadenceEnrollment",
             Self::CreateDocument => "crm.documents.v2.DocumentService/CreateDocument",
+            Self::IssueDocument => "crm.documents.v2.DocumentService/IssueDocument",
+            Self::CancelDocumentDraft => "crm.documents.v2.DocumentService/CancelDocumentDraft",
+            Self::VoidDocument => "crm.documents.v2.DocumentService/VoidDocument",
             Self::EscalateSla => "crm.support.v2.SlaService/EscalateCase",
             Self::ApplyProjectTemplate => "crm.projects.v2.ProjectService/ChangeProject",
             Self::ApproveQuote => "crm.sales.v2.QuoteService/ApproveQuote",
@@ -1091,6 +1113,42 @@ impl CreateDocumentAction {
                 .any(|value| RecordId::try_new(value.as_str()).is_err())
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_DOCUMENT_TARGET_INVALID"));
+        }
+        Ok(())
+    }
+}
+
+/// A mutation of the exact document revision produced by an original
+/// owner receipt. The action kind determines the owner operation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeDocumentAction {
+    pub account_id: String,
+    pub document_id: String,
+    pub document_version: i64,
+    pub original_receipt_key: String,
+    pub reason: String,
+}
+
+impl ChangeDocumentAction {
+    pub fn validate(&self, kind: TaskActionKind) -> Result<(), SdkError> {
+        if !kind.is_document_change()
+            || self.document_version < 1
+            || self.document_version == i64::MAX
+            || [&self.account_id, &self.document_id]
+                .into_iter()
+                .any(|value| RecordId::try_new(value.as_str()).is_err())
+            || !(8..=120).contains(&self.original_receipt_key.len())
+            || self.original_receipt_key.trim() != self.original_receipt_key
+            || self.original_receipt_key.chars().any(char::is_control)
+            || self.reason.len() > 2000
+            || if kind == TaskActionKind::IssueDocument {
+                !self.reason.is_empty()
+            } else {
+                self.reason.trim().is_empty()
+            }
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_DOCUMENT_CHANGE_INVALID"));
         }
         Ok(())
     }
@@ -1334,6 +1392,8 @@ pub struct TaskActionNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub create_document: Option<CreateDocumentAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_document: Option<ChangeDocumentAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub escalate_sla: Option<SlaEscalationDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apply_project_template: Option<ApplyProjectTemplateAction>,
@@ -1395,6 +1455,7 @@ pub struct PlannedTaskEffect {
     pub enroll_cadence: Option<EnrollCadenceAction>,
     pub change_cadence: Option<ChangeCadenceAction>,
     pub create_document: Option<CreateDocumentAction>,
+    pub change_document: Option<ChangeDocumentAction>,
     pub escalate_sla: Option<EscalateSlaAction>,
     pub apply_project_template: Option<PlannedProjectTemplate>,
     pub approve_quote: Option<ApproveQuoteAction>,
@@ -1529,6 +1590,17 @@ pub fn ordered_task_nodes(
         } else if node.escalate_sla.is_some() {
             return Err(invalid("ACTIVITIES_AUTOMATION_ESCALATE_SLA_INVALID"));
         }
+        if node.kind.is_document_change() {
+            node.change_document
+                .as_ref()
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_DOCUMENT_CHANGE_INVALID"))?
+                .validate(node.kind)?;
+            if include_primary || additional.len() != 1 {
+                return Err(invalid("ACTIVITIES_AUTOMATION_DOCUMENT_ONE_OFF_REQUIRED"));
+            }
+        } else if node.change_document.is_some() {
+            return Err(invalid("ACTIVITIES_AUTOMATION_DOCUMENT_CHANGE_INVALID"));
+        }
         if node.kind == TaskActionKind::CreateDocument {
             node.create_document
                 .as_ref()
@@ -1575,6 +1647,9 @@ pub fn ordered_task_nodes(
                 | TaskActionKind::EnrollCadence
                 | TaskActionKind::ChangeCadence
                 | TaskActionKind::CreateDocument
+                | TaskActionKind::IssueDocument
+                | TaskActionKind::CancelDocumentDraft
+                | TaskActionKind::VoidDocument
                 | TaskActionKind::EscalateSla
                 | TaskActionKind::ApplyProjectTemplate
                 | TaskActionKind::ApproveQuote
@@ -1713,6 +1788,9 @@ pub fn ordered_task_nodes(
                 | TaskActionKind::EnrollCadence
                 | TaskActionKind::ChangeCadence
                 | TaskActionKind::CreateDocument
+                | TaskActionKind::IssueDocument
+                | TaskActionKind::CancelDocumentDraft
+                | TaskActionKind::VoidDocument
                 | TaskActionKind::EscalateSla
                 | TaskActionKind::ApplyProjectTemplate
                 | TaskActionKind::ApproveQuote
@@ -1802,6 +1880,7 @@ impl PlannedAutomationTask {
             enroll_cadence: None,
             change_cadence: None,
             create_document: None,
+            change_document: None,
             escalate_sla: None,
             apply_project_template: None,
             approve_quote: None,
@@ -1870,6 +1949,7 @@ impl PlannedAutomationTask {
                     enroll_cadence: None,
                     change_cadence: None,
                     create_document: None,
+                    change_document: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -1901,9 +1981,7 @@ impl PlannedAutomationTask {
                 if self.source_trigger != AutomationTrigger::ScheduleDue
                     || target.account_id != self.account_id
                 {
-                    return Err(invalid(
-                        "ACTIVITIES_AUTOMATION_DOCUMENT_SOURCE_REQUIRED",
-                    ));
+                    return Err(invalid("ACTIVITIES_AUTOMATION_DOCUMENT_SOURCE_REQUIRED"));
                 }
                 let resource_id = task_id.clone();
                 effects.push(PlannedTaskEffect {
@@ -1912,6 +1990,7 @@ impl PlannedAutomationTask {
                     enroll_cadence: None,
                     change_cadence: None,
                     create_document: Some(target.clone()),
+                    change_document: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -1924,6 +2003,52 @@ impl PlannedAutomationTask {
                     account_id: self.account_id.clone(),
                     deal_id: None,
                     subject: "CreateDocument".to_owned(),
+                    description_patch: None,
+                    clear_due: false,
+                    target: self.target.clone(),
+                    priority: self.priority,
+                    due_after_seconds: None,
+                    retry_delay_seconds: node.retry_delay_seconds,
+                    retry_attempt_limit: node.retry_attempt_limit,
+                    approval_policy: node.approval_policy.clone(),
+                    reminder_after_seconds: None,
+                    wait_for_completion: false,
+                    completion_join_any: false,
+                    start_after_seconds: node.start_after_seconds,
+                });
+                continue;
+            }
+            if let Some(target) = &node.change_document {
+                if self.source_trigger != AutomationTrigger::ScheduleDue
+                    || target.account_id != self.account_id
+                {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_DOCUMENT_SOURCE_REQUIRED"));
+                }
+                let resource_id = RecordId::try_new(target.document_id.as_str())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_DOCUMENT_CHANGE_INVALID"))?;
+                effects.push(PlannedTaskEffect {
+                    source_task: None,
+                    advance_stage: None,
+                    enroll_cadence: None,
+                    change_cadence: None,
+                    create_document: None,
+                    change_document: Some(target.clone()),
+                    escalate_sla: None,
+                    apply_project_template: None,
+                    approve_quote: None,
+                    kind: node.kind,
+                    key: node.key.clone(),
+                    task_id,
+                    resource_id,
+                    expected_resource_version: target.document_version,
+                    depends_on,
+                    account_id: self.account_id.clone(),
+                    deal_id: None,
+                    subject: node
+                        .kind
+                        .document_change_subject()
+                        .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_DOCUMENT_CHANGE_INVALID"))?
+                        .to_owned(),
                     description_patch: None,
                     clear_due: false,
                     target: self.target.clone(),
@@ -1955,6 +2080,7 @@ impl PlannedAutomationTask {
                     enroll_cadence: None,
                     change_cadence: Some(target.clone()),
                     create_document: None,
+                    change_document: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -1998,6 +2124,7 @@ impl PlannedAutomationTask {
                     enroll_cadence: Some(enroll_cadence.clone()),
                     change_cadence: None,
                     create_document: None,
+                    change_document: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -2044,6 +2171,7 @@ impl PlannedAutomationTask {
                     enroll_cadence: None,
                     change_cadence: None,
                     create_document: None,
+                    change_document: None,
                     escalate_sla: Some(escalate_sla.clone()),
                     apply_project_template: None,
                     approve_quote: None,
@@ -2085,6 +2213,7 @@ impl PlannedAutomationTask {
                     enroll_cadence: None,
                     change_cadence: None,
                     create_document: None,
+                    change_document: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: Some(target.clone()),
@@ -2138,6 +2267,7 @@ impl PlannedAutomationTask {
                     enroll_cadence: None,
                     change_cadence: None,
                     create_document: None,
+                    change_document: None,
                     escalate_sla: None,
                     apply_project_template: Some(project_template),
                     approve_quote: None,
@@ -2247,6 +2377,7 @@ impl PlannedAutomationTask {
                 enroll_cadence: None,
                 change_cadence: None,
                 create_document: None,
+                change_document: None,
                 escalate_sla: None,
                 apply_project_template: None,
                 approve_quote: None,
@@ -2976,6 +3107,29 @@ mod tests {
     }
 
     #[test]
+    fn document_mutations_require_exact_original_receipt_and_typed_operation() {
+        let mut target = ChangeDocumentAction {
+            account_id: "account-1".into(),
+            document_id: "document-1".into(),
+            document_version: 2,
+            original_receipt_key: "receipt-1".into(),
+            reason: String::new(),
+        };
+        assert!(target.validate(TaskActionKind::IssueDocument).is_ok());
+        assert!(target.validate(TaskActionKind::VoidDocument).is_err());
+        assert!(target.validate(TaskActionKind::CreateDocument).is_err());
+        target.reason = "Original action compensation".into();
+        assert!(target.validate(TaskActionKind::IssueDocument).is_err());
+        assert!(target.validate(TaskActionKind::CancelDocumentDraft).is_ok());
+        assert!(target.validate(TaskActionKind::VoidDocument).is_ok());
+        target.document_version = i64::MAX;
+        assert!(target.validate(TaskActionKind::VoidDocument).is_err());
+        target.document_version = 2;
+        target.original_receipt_key.clear();
+        assert!(target.validate(TaskActionKind::VoidDocument).is_err());
+    }
+
+    #[test]
     fn task_effect_graph_is_deterministic_and_requires_confirmed_dependencies() {
         let source = interaction();
         let rule = rule(AutomationTrigger::InteractionCreated);
@@ -2994,6 +3148,7 @@ mod tests {
             enroll_cadence: None,
             change_cadence: None,
             create_document: None,
+            change_document: None,
             escalate_sla: None,
             apply_project_template: None,
             approve_quote: None,
@@ -3133,6 +3288,7 @@ mod tests {
             enroll_cadence: None,
             change_cadence: None,
             create_document: None,
+            change_document: None,
             escalate_sla: None,
             apply_project_template: None,
             approve_quote: None,

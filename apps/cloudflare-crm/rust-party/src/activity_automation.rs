@@ -557,6 +557,20 @@ impl ActionEvidenceRow {
         Ok(intent.create_document)
     }
 
+    pub(super) fn change_document(
+        &self,
+    ) -> Result<Option<crm_activities::automation::ChangeDocumentAction>, ConnectError> {
+        #[derive(Deserialize)]
+        struct Intent {
+            change_document: Option<crm_activities::automation::ChangeDocumentAction>,
+        }
+        let intent: Intent = serde_json::from_str(&self.intent_json).map_err(|_| storage())?;
+        if intent.change_document.is_some() != self.action_kind.is_document_change() {
+            return Err(storage());
+        }
+        Ok(intent.change_document)
+    }
+
     pub(super) fn escalate_sla(
         &self,
     ) -> Result<Option<crm_activities::automation::EscalateSlaAction>, ConnectError> {
@@ -704,6 +718,24 @@ impl RunRow {
                                     && action.reminder_after_seconds == 0
                                     && action.create_document().is_ok_and(|value| {
                                         value.is_some_and(|target| target.validate().is_ok())
+                                    })
+                            }
+                            ActionKind::IssueDocument
+                            | ActionKind::CancelDocumentDraft
+                            | ActionKind::VoidDocument => {
+                                action.action_number > 1
+                                    && self.source_type == "schedule_due"
+                                    && self.manual_initiator_version == 0
+                                    && action.effect_key != action.resource_id
+                                    && action.due_delay_seconds == 0
+                                    && action.reminder_after_seconds == 0
+                                    && action.change_document().is_ok_and(|value| {
+                                        value.is_some_and(|target| {
+                                            target.validate(action.action_kind).is_ok()
+                                                && target.document_id == action.resource_id
+                                                && target.document_version
+                                                    == action.expected_resource_version
+                                        })
                                     })
                             }
                             ActionKind::ApproveQuote => {
@@ -1723,7 +1755,7 @@ pub(super) fn normalize_task_nodes(
                 "ACTIVITIES_AUTOMATION_CHANGE_CADENCE_ONE_OFF_REQUIRED",
             ));
         }
-        if node.kind == ActionKind::CreateDocument
+        if (node.kind == ActionKind::CreateDocument || node.kind.is_document_change())
             && (input.trigger != "schedule_due"
                 || input.schedule_interval_seconds != 0
                 || input.schedule_calendar_frequency != 0
@@ -2808,7 +2840,7 @@ const RUN_SELECT: &str = concat!(
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].due_after_seconds')",
     " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant",
     " AND v.rule_id=a.rule_id AND v.version=a.rule_version),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END) END,",
-    "'reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','escalate_sla','apply_project_template','approve_quote') THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
+    "'reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','escalate_sla','apply_project_template','approve_quote') THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].reminder_after_seconds') END,",
     " json_extract(v.state,'$.reminder_after_seconds')) FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) END,",
@@ -2851,7 +2883,7 @@ const RUN_SELECT: &str = concat!(
     "'pinned_due_after_seconds',COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].due_after_seconds'),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END),",
     "'pinned_task_priority',json_extract(e.intent_json,'$.priority'),",
-    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','escalate_sla','apply_project_template','approve_quote') THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
+    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','escalate_sla','apply_project_template','approve_quote') THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0) END)",
     " FROM crm_activity_automation_approval_state g JOIN crm_activity_automation_rule_versions v",
     " ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version",
@@ -3396,6 +3428,16 @@ async fn validate_existing_targets(
             }
             if input.enabled {
                 super::documents::validate_automation_target(db, tenant, target).await?;
+            }
+        }
+        if let Some(target) = &node.change_document {
+            if input.trigger != "schedule_due" || input.schedule_account_id != target.account_id {
+                return Err(invalid(
+                    "ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED",
+                ));
+            }
+            if input.enabled {
+                super::documents::validate_automation_change(db, tenant, node.kind, target).await?;
             }
         }
         if let Some(enroll) = &node.enroll_cadence {
@@ -4847,6 +4889,29 @@ async fn execute_graph_action(
                 error.code,
             )
         }))
+    } else if action.action_kind.is_document_change() {
+        if !context.system_actor {
+            return Err(ConnectError::permission_denied(
+                "AUTOMATION_DOCUMENT_SYSTEM_ADMISSION_REQUIRED",
+            ));
+        }
+        Ok(super::documents::change_automation(
+            db,
+            context.tenant,
+            &action.effect_key,
+            context.request_id,
+            action.action_kind,
+        )
+        .await
+        .map(|saved| (saved.value.id, Some(saved.original_request_id)))
+        .map_err(|error| {
+            activity_tasks::MutationFailure::domain(
+                error
+                    .message
+                    .unwrap_or_else(|| "AUTOMATION_DOCUMENT_OWNER_FAILED".into()),
+                error.code,
+            )
+        }))
     } else if action.action_kind == ActionKind::ChangeCadence {
         if !context.system_actor {
             return Err(ConnectError::permission_denied(
@@ -5025,7 +5090,10 @@ async fn execute_graph_action(
                         | ActionKind::EnrollCadence
                         | ActionKind::ChangeCadence
                         | ActionKind::ApproveQuote => "AUTOMATION_SALES_OWNER_UNAVAILABLE",
-                        ActionKind::CreateDocument => "AUTOMATION_DOCUMENT_OWNER_UNAVAILABLE",
+                        ActionKind::CreateDocument
+                        | ActionKind::IssueDocument
+                        | ActionKind::CancelDocumentDraft
+                        | ActionKind::VoidDocument => "AUTOMATION_DOCUMENT_OWNER_UNAVAILABLE",
                         ActionKind::EscalateSla => "AUTOMATION_SUPPORT_OWNER_UNAVAILABLE",
                         ActionKind::ApplyProjectTemplate => "AUTOMATION_PROJECT_OWNER_UNAVAILABLE",
                         _ => "AUTOMATION_TASK_OWNER_UNAVAILABLE",
@@ -5483,6 +5551,11 @@ fn graph_intents(
                 value["create_document"] = serde_json::to_value(target).map_err(|_| storage())?;
                 value["resource_id"] = json!(effect.resource_id.as_str());
                 value["expected_resource_version"] = json!(0);
+                value["description"] = json!(null);
+            } else if let Some(target) = &effect.change_document {
+                value["change_document"] = serde_json::to_value(target).map_err(|_| storage())?;
+                value["resource_id"] = json!(effect.resource_id.as_str());
+                value["expected_resource_version"] = json!(effect.expected_resource_version);
                 value["description"] = json!(null);
             } else if let Some(target) = &effect.change_cadence {
                 value["change_cadence"] = serde_json::to_value(target).map_err(|_| storage())?;

@@ -487,6 +487,11 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .as_ref()
                                 .map(Self::create_document_wire)
                                 .into(),
+                            change_document: effect
+                                .change_document
+                                .as_ref()
+                                .map(Self::change_document_wire)
+                                .into(),
                             enroll_cadence: effect
                                 .enroll_cadence
                                 .as_ref()
@@ -543,6 +548,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                     | automation::ActionKind::EnrollCadence
                                     | automation::ActionKind::ChangeCadence
                                     | automation::ActionKind::CreateDocument
+                                    | automation::ActionKind::IssueDocument
+                                    | automation::ActionKind::CancelDocumentDraft
+                                    | automation::ActionKind::VoidDocument
                                     | automation::ActionKind::EscalateSla
                                     | automation::ActionKind::ApplyProjectTemplate
                                     | automation::ActionKind::ApproveQuote
@@ -1243,6 +1251,15 @@ impl AutomationV2Service {
             automation::ActionKind::CreateDocument => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_DOCUMENT
             }
+            automation::ActionKind::IssueDocument => {
+                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ISSUE_DOCUMENT
+            }
+            automation::ActionKind::CancelDocumentDraft => {
+                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CANCEL_DOCUMENT_DRAFT
+            }
+            automation::ActionKind::VoidDocument => {
+                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_VOID_DOCUMENT
+            }
             automation::ActionKind::ApproveQuote => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_APPROVE_QUOTE
             }
@@ -1288,6 +1305,19 @@ impl AutomationV2Service {
                     ..Default::default()
                 })
                 .into(),
+            ..Default::default()
+        }
+    }
+
+    fn change_document_wire(
+        value: &crm_activities::automation::ChangeDocumentAction,
+    ) -> auto_wire::AutomationChangeDocument {
+        auto_wire::AutomationChangeDocument {
+            account_id: value.account_id.clone(),
+            document_id: value.document_id.clone(),
+            document_version: value.document_version,
+            original_receipt_key: value.original_receipt_key.clone(),
+            reason: value.reason.clone(),
             ..Default::default()
         }
     }
@@ -1558,6 +1588,15 @@ impl AutomationV2Service {
                     Known(
                         auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_DOCUMENT,
                     ) => automation::ActionKind::CreateDocument,
+                    Known(
+                        auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ISSUE_DOCUMENT,
+                    ) => automation::ActionKind::IssueDocument,
+                    Known(
+                        auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CANCEL_DOCUMENT_DRAFT,
+                    ) => automation::ActionKind::CancelDocumentDraft,
+                    Known(
+                        auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_VOID_DOCUMENT,
+                    ) => automation::ActionKind::VoidDocument,
                     Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_APPROVE_QUOTE) => {
                         automation::ActionKind::ApproveQuote
                     }
@@ -1602,6 +1641,13 @@ impl AutomationV2Service {
                         template_revision: value.template_revision,
                         source_id: value.source_id.clone(),
                         source_version: value.source_version,
+                    }),
+                    change_document: node.change_document.as_option().map(|value| crm_activities::automation::ChangeDocumentAction {
+                        account_id: value.account_id.clone(),
+                        document_id: value.document_id.clone(),
+                        document_version: value.document_version,
+                        original_receipt_key: value.original_receipt_key.clone(),
+                        reason: value.reason.clone(),
                     }),
                     enroll_cadence: node.enroll_cadence.as_option().map(|value| {
                         crm_activities::automation::EnrollCadenceAction {
@@ -2462,6 +2508,7 @@ impl AutomationV2Service {
                         enroll_cadence: node.enroll_cadence.as_ref().map(Self::enroll_cadence_wire).into(),
                         change_cadence: node.change_cadence.as_ref().map(Self::change_cadence_wire).into(),
                         create_document: node.create_document.as_ref().map(Self::create_document_wire).into(),
+                        change_document: node.change_document.as_ref().map(Self::change_document_wire).into(),
                         escalate_sla: node.escalate_sla.as_ref().map(Self::sla_definition_wire).into(),
                         approve_quote: node
                             .approve_quote
@@ -2988,6 +3035,11 @@ impl AutomationV2Service {
                             .create_document()?
                             .as_ref()
                             .map(Self::create_document_wire)
+                            .into(),
+                        change_document: action
+                            .change_document()?
+                            .as_ref()
+                            .map(Self::change_document_wire)
                             .into(),
                         enroll_cadence: action
                             .enroll_cadence()?
