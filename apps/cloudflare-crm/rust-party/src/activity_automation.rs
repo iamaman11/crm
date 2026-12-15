@@ -688,12 +688,12 @@ impl RunRow {
             })?;
         let intents: Vec<serde_json::Value> = serde_json::from_str(&self.graph_task_intents_json)
             .map_err(|error| {
-                diagnostics::automation_failure(
-                    AutomationFailureStage::GraphIntentsDecode,
-                    &error.to_string(),
-                );
-                storage()
-            })?;
+            diagnostics::automation_failure(
+                AutomationFailureStage::GraphIntentsDecode,
+                &error.to_string(),
+            );
+            storage()
+        })?;
         let graph = !intents.is_empty();
         let primary = self.omit_primary_task == 0;
         let offset = usize::from(!primary);
