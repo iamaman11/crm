@@ -171,7 +171,28 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  assert.equal(preview.hypotheticalEffects[0]?.expectedResourceVersion,1n);
  assert.equal(preview.hypotheticalEffects[0]?.applyProjectTemplate?.periodKey,"schedule-"+automaticStart);
  assert.equal((await fixtureRpc(dispatch,p.getProject,viewer,{projectId:automaticProject})).body.project?.version,1n);
- await tick(automaticStart);await tick(automaticStart);await tick(automaticStart+60_000);await tick(automaticStart+60_000);
+ for(const period of [0,1]){
+   const occurrence=automaticStart+period*60_000;
+   for(const invocation of [1,2]){
+     await tick(occurrence);
+     const snapshot=(await fixtureRpc(dispatch,p.getProject,viewer,{projectId:automaticProject})).body.project;
+     const expected=BigInt(period+2);
+     if(snapshot?.version!==expected){
+       const runs=await sql(`SELECT a.source_schedule_millis AS occurrence,a.status,a.condition_outcome,
+         a.attempt_count,a.failure_kind,a.last_error_code,e.action_number,e.last_error_code AS action_error,
+         (SELECT COUNT(*) FROM crm_activity_automation_action_admissions d WHERE d.tenant=a.tenant AND d.run_seq=a.seq) AS admissions,
+         (SELECT COUNT(*) FROM crm_projects_receipts r WHERE r.tenant=a.tenant AND r.resource_id=?) AS project_receipts
+         FROM crm_activity_automation_runs a LEFT JOIN crm_activity_automation_action_execution e
+         ON e.tenant=a.tenant AND e.run_seq=a.seq WHERE a.rule_id=? ORDER BY a.seq,e.action_number`,automaticProject,automaticRule);
+       const history=await sql(`SELECT h.kind,h.attempt,h.action_number,h.error_code FROM crm_activity_automation_step_history h
+         JOIN crm_activity_automation_runs a ON a.tenant=h.tenant AND a.seq=h.run_seq WHERE a.rule_id=? ORDER BY h.seq`,automaticRule);
+       assert.fail(JSON.stringify({event:"crm.wave10.c207-p434-project-owner",period,invocation,occurrence,
+         version:snapshot?.version.toString(),expected:expected.toString(),runs,history}));
+     }
+     assert.equal(snapshot.applications.length,period+1);
+     assert.equal(snapshot.applications[period]?.periodKey,"schedule-"+occurrence);
+   }
+ }
  const automatic=(await fixtureRpc(dispatch,p.getProject,viewer,{projectId:automaticProject})).body.project;
  assert.equal(automatic?.version,3n);
  assert.equal(automatic?.applications.length,2);
