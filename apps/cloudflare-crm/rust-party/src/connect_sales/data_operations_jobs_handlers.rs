@@ -766,16 +766,29 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
     ) -> ServiceResult<csv_wire::GetSyncMutationReceiptResponse> {
         let source = SourceSystemId::try_new(req.source_id.to_owned())
             .map_err(|error| ConnectError::invalid_argument(error.code))?;
-        if !(8..=120).contains(&req.receipt_idempotency_key.len()) {
-            return Err(ConnectError::invalid_argument("IDEMPOTENCY_KEY_REQUIRED"));
+        let input = req.to_owned_message();
+        let db = self.d1()?;
+        let proof = if let Some(envelope) = input.outbound_envelope_sha256 {
+            if !input.receipt_idempotency_key.is_empty() {
+                return Err(ConnectError::invalid_argument(
+                    "CUSTOMER_DATA_SYNC_RECEIPT_SELECTOR_CONFLICT",
+                ));
+            }
+            let envelope = ExternalPartyIdentifierDigest::try_from_sha256(&envelope)
+                .map_err(|error| ConnectError::invalid_argument(error.code))?;
+            owner::outbound_receipt_proof(&db, &self.actor.tenant, source.as_str(), &envelope).await
+        } else {
+            if !(8..=120).contains(&input.receipt_idempotency_key.len()) {
+                return Err(ConnectError::invalid_argument("IDEMPOTENCY_KEY_REQUIRED"));
+            }
+            owner::sync_receipt_proof(
+                &db,
+                &self.actor.tenant,
+                source.as_str(),
+                &input.receipt_idempotency_key,
+            )
+            .await
         }
-        let proof = owner::sync_receipt_proof(
-            &self.d1()?,
-            &self.actor.tenant,
-            source.as_str(),
-            req.receipt_idempotency_key,
-        )
-        .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         RpcResponse::ok(csv_wire::GetSyncMutationReceiptResponse {
             confirmed_mutation: proof

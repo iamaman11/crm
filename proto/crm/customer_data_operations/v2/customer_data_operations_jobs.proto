@@ -408,6 +408,10 @@ message InboundSyncCheckpoint {
 message GetSyncMutationReceiptRequest {
   string source_id = 1;
   string receipt_idempotency_key = 2;
+  // Alternative to the original mutation key. Recover an already committed
+  // outbound acknowledgement by the exact source-bound envelope identity.
+  // Never acknowledges or exposes an uncommitted outbound record.
+  optional string outbound_envelope_sha256 = 3;
 }
 message GetSyncMutationReceiptResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
@@ -518,6 +522,8 @@ message OutboundSyncEnvelope {
   int64 party_version = 4;
   PartyImportKind kind = 5;
   string display_name = 6;
+  // Stable identity of this exact source/Party revision and payload.
+  // Repeated reads before acknowledgement return the same identity.
   string envelope_sha256 = 7;
   // No export payload when an original owner redirect is unavailable.
   string blocked_reason = 8;

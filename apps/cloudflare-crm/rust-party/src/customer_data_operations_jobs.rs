@@ -5703,6 +5703,47 @@ pub(super) async fn sync_receipt_proof(
     Ok(proof)
 }
 
+/// Recover a consumer's exact original acknowledgement without requiring the
+/// original RPC key. Only immutable journal/receipt pairs qualify.
+pub(super) async fn outbound_receipt_proof(
+    db: &D1Database,
+    tenant: &str,
+    source: &str,
+    envelope: &ExternalPartyIdentifierDigest,
+) -> Result<Option<SyncReceiptProof>> {
+    let rows = bind(
+        db,
+        "SELECT o.party_version AS resource_version,r.original_request_id
+         FROM crm_customer_data_sync_outbound o JOIN crm_customer_data_sync_receipts r
+           ON r.tenant=o.tenant AND r.key=o.idem_key AND r.digest=o.idem_digest
+           AND r.original_request_id=o.request_id
+           AND json_extract(r.state,'$.source_id')=o.source_id
+           AND json_extract(r.state,'$.external_id_sha256')=o.external_id_sha256
+           AND json_extract(r.state,'$.party_id')=o.party_id
+           AND json_extract(r.state,'$.party_version')=o.party_version
+           AND json_extract(r.state,'$.envelope_sha256')=o.envelope_sha256
+         WHERE o.tenant=? AND o.source_id=? AND o.envelope_sha256=? LIMIT 2",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(source),
+            JsValue::from_str(envelope.as_str()),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<SyncReceiptProof>()?;
+    let mut rows = rows.into_iter();
+    let proof = rows.next();
+    if rows.next().is_some()
+        || proof.as_ref().is_some_and(|item| {
+            item.resource_version <= 0 || item.original_request_id.trim().is_empty()
+        })
+    {
+        return Err(sync_invalid());
+    }
+    Ok(proof)
+}
+
 pub(super) async fn inbound_checkpoint(
     db: &D1Database,
     tenant: &str,

@@ -683,6 +683,13 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   const outboundPage=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:1}})).body;
   assert.equal(outboundPage.records.length,1);assert.ok(outboundPage.pageInfo?.nextPageToken);
   const outgoing=outboundPage.records[0];assert.ok(outgoing&&!outgoing.blockedReason);
+  const eventProof={sourceId,outboundEnvelopeSha256:outgoing.envelopeSha256};
+  const retryPage=()=>fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:1}});
+  assert.deepEqual((await retryPage()).body.records[0],outgoing);
+  assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,eventProof)).body.confirmedMutation,undefined);
+  assert.equal((await fixtureRpcError(dispatch,sync.getSyncMutationReceipt,admin,{...eventProof,receiptIdempotencyKey:"ambiguous-selector"})).body.code,"invalid_argument");
+  assert.equal((await fixtureRpcError(dispatch,sync.getSyncMutationReceipt,admin,{...eventProof,outboundEnvelopeSha256:"invalid"})).body.code,"invalid_argument");
+  assert.equal((await fixtureRpcError(dispatch,sync.getSyncMutationReceipt,viewer,eventProof)).body.code,"permission_denied");
   const nextOutbound=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:1,pageToken:outboundPage.pageInfo.nextPageToken}})).body;
   assert.notEqual(nextOutbound.records[0]?.externalIdSha256,outgoing.externalIdSha256);
   const ack={sourceId,externalIdSha256:outgoing.externalIdSha256,partyId:outgoing.partyId,partyVersion:outgoing.partyVersion,
@@ -693,9 +700,16 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   try{
     assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack)).body.code,"unavailable");
     assert.equal(await count("SELECT COUNT(*) AS n FROM crm_customer_data_sync_outbound WHERE tenant='tenant-a' AND external_id_sha256=?",outgoing.externalIdSha256),0);
+    assert.deepEqual((await retryPage()).body.records[0],outgoing);
+    assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,eventProof)).body.confirmedMutation,undefined);
   }finally{await sql("DROP TRIGGER fixture_fail_sync_out_audit");}
   const acknowledged=await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack);
   assert.equal(acknowledged.body.acknowledgement?.partyVersion,outgoing.partyVersion);
+  const eventReceipt=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,eventProof)).body.confirmedMutation;
+  assert.equal(eventReceipt?.originalRequestId,acknowledged.body.receipt?.originalRequestId);
+  assert.equal(eventReceipt?.resourceVersion,outgoing.partyVersion);
+  assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{...eventProof,sourceId:"missing-source"})).body.confirmedMutation,undefined);
+  assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,tenantB,eventProof)).body.confirmedMutation,undefined);
   assert.equal((await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack)).body.receipt?.replayed,true);
   assert.notEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:1}})).body.records[0]?.externalIdSha256,outgoing.externalIdSha256);
   const changed=await fixtureRpc(dispatch,PartyService.method.updateParty,admin,{partyId:outgoing.partyId,
@@ -706,6 +720,9 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(renewed?.externalIdSha256,outgoing.externalIdSha256);
   assert.equal(renewed?.partyVersion,outgoing.partyVersion+1n);
   assert.notEqual(renewed?.envelopeSha256,outgoing.envelopeSha256);
+  const historicalEvent=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,eventProof)).body.confirmedMutation;
+  assert.equal(historicalEvent?.originalRequestId,eventReceipt?.originalRequestId);
+  assert.equal(historicalEvent?.resourceVersion,eventReceipt?.resourceVersion);
   const beforeOutboundProofAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
   const outboundProof=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{
     sourceId,receiptIdempotencyKey:ack.precondition.idempotencyKey
@@ -747,6 +764,11 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{...managedAck,contractRevision:2n,precondition:{idempotencyKey:"sync-managed-new-suspended"}})).body.code,"failed_precondition");
   const recovery=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{sourceId,receiptIdempotencyKey:managedAck.precondition.idempotencyKey})).body.confirmedMutation;
   assert.equal(recovery?.originalRequestId,managedReceipt?.originalRequestId);
+  const beforeIdentityRecovery=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+  const managedEventRecovery=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{sourceId,outboundEnvelopeSha256:managed.envelopeSha256})).body.confirmedMutation;
+  assert.equal(managedEventRecovery?.originalRequestId,managedReceipt?.originalRequestId);
+  assert.equal(managedEventRecovery?.resourceVersion,managed.partyVersion);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeIdentityRecovery);
   assert.deepEqual((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId,contractRevision:1n})).body.contract,pinnedContract.body.contract);
   assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,admin,{...suspend,precondition:{expectedVersion:1n,idempotencyKey:"sync-contract-stale-native"}})).body.code,"aborted");
   assert.equal((await fixtureRpc(dispatch,sync.changeSyncContract,admin,{...contractRequest,reason:"Resume",importedProfile:localProfile,precondition:{expectedVersion:2n,idempotencyKey:"sync-contract-native-resume"}})).body.contract?.revision,3n);
@@ -809,7 +831,7 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal((await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,blocked)).body.receipt?.replayed,false);
   assert.equal((await quotaState())?.used,1);
   console.log(JSON.stringify({event:"crm.wave10.sync-quota",result:"PASS",atomic_rollback:true,committed_only:true,tenant_isolation:true,receipt_replay:true,minute_reset:true}));
-  console.log(JSON.stringify({event:"crm.native-sync-contract-lifecycle",result:"PASS",version_pin:true,viewer_denied:true,audit_rollback:true,replay:true,archive:true,suspend_resume:true,provider_delivery:false}));
+  console.log(JSON.stringify({event:"crm.native-sync-contract-lifecycle",result:"PASS",version_pin:true,viewer_denied:true,audit_rollback:true,replay:true,archive:true,suspend_resume:true,stable_envelope_retry:true,identity_receipt_recovery:true,provider_delivery:false}));
   console.log(JSON.stringify({event:"crm.native-w8-internal-sync",result:"PASS",inbound_complete_only:true,cursor_cas:true,replay:true,
     audit_atomic:true,viewer_denied:true,outbound_versioned:true,local_edit_reappears:true,provider_delivery:false}));
   const listedImportJobs=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportJobs,admin,{
