@@ -295,15 +295,48 @@ jobs:
           # Cargo's own HTML report; no second compilation or custom profiler.
           mkdir -p "$RUNNER_TEMP/crm-cargo-timings"
           rm -f rust-party/target/cargo-timings/cargo-timing.html
-          (cd rust-party && worker-build --dev --locked --features native-ci --timings &&
-            cp target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/crm-cargo-timings/native-ci.html") &
+          resource_snapshot() {
+            printf 'CRM_OWNER_RESOURCES phase=%s\n' "$1"
+            free -m || true
+            df -Pk "$GITHUB_WORKSPACE" "$RUNNER_TEMP" || true
+            for metric in memory.current memory.max memory.peak memory.events; do
+              if [[ -r "/sys/fs/cgroup/$metric" ]]; then
+                printf 'CRM_CGROUP_METRIC=%s\n' "$metric"
+                cat "/sys/fs/cgroup/$metric" || true
+              fi
+            done
+          }
+          run_phase() {
+            local phase=$1 started=$SECONDS rc=0
+            shift
+            printf 'CRM_OWNER_PHASE_START phase=%s pid=%s\n' "$phase" "$BASHPID"
+            "$@" || rc=$?
+            printf 'CRM_OWNER_PHASE_END phase=%s exit=%s elapsed_seconds=%s\n' "$phase" "$rc" "$((SECONDS-started))"
+            resource_snapshot "$phase"
+            return "$rc"
+          }
+          build_test_worker() {
+            (cd rust-party && worker-build --dev --locked --features native-ci --timings &&
+              cp target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/crm-cargo-timings/native-ci.html")
+          }
+          test_original_owners() {
+            (cd "$GITHUB_WORKSPACE" && node apps/cloudflare-crm/scripts/test-rust-owners.mts)
+          }
+          resource_snapshot start
+          run_phase worker build_test_worker &
           worker_pid=$!
-          (cd "$GITHUB_WORKSPACE" && node apps/cloudflare-crm/scripts/test-rust-owners.mts) &
+          run_phase owners test_original_owners &
           owners_pid=$!
-          status=0
-          bash scripts/prepare-chromium.sh || status=$?
-          wait "$owners_pid" || status=$?
-          wait "$worker_pid" || status=$?
+          chromium_rc=0
+          owners_rc=0
+          worker_rc=0
+          run_phase chromium bash scripts/prepare-chromium.sh || chromium_rc=$?
+          wait "$owners_pid" || owners_rc=$?
+          wait "$worker_pid" || worker_rc=$?
+          printf 'CRM_OWNER_PHASE_SUMMARY worker=%s owners=%s chromium=%s\n' "$worker_rc" "$owners_rc" "$chromium_rc"
+          status=$chromium_rc
+          if (( owners_rc != 0 )); then status=$owners_rc; fi
+          if (( worker_rc != 0 )); then status=$worker_rc; fi
           echo "CRM_SCCACHE_STATS_STAGE=owner-tests"
           "$SCCACHE_PATH" --show-stats || echo "CRM_SCCACHE_STATS_UNAVAILABLE"
           exit "$status"
