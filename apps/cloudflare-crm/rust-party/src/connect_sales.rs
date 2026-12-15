@@ -432,12 +432,35 @@ impl AccountV2Service {
                 }
             })
             .collect();
+        let fields = account.fields().map(|state| account_wire::AccountFieldValues {
+            workspace_version: state.workspace_version(),
+            values: state
+                .values()
+                .iter()
+                .map(|entry| {
+                    use account_wire::account_field_value::Value;
+                    use crm_customer_accounts::AccountFieldValue;
+                    let value = match &entry.value {
+                        AccountFieldValue::Text(value) => Value::Text(value.clone()),
+                        AccountFieldValue::Integer(value) => Value::Integer(*value),
+                        AccountFieldValue::Boolean(value) => Value::Boolean(*value),
+                    };
+                    account_wire::AccountFieldValue {
+                        key: entry.key.clone(),
+                        value: Some(value),
+                        ..Default::default()
+                    }
+                })
+                .collect(),
+            ..Default::default()
+        });
         Ok(account_wire::Account {
             account_id: account.account_id().as_str().to_owned(),
             name: account.name().to_owned(),
             status: status.into(),
             parties,
             version: account.version(),
+            fields: fields.into(),
             ..Default::default()
         })
     }

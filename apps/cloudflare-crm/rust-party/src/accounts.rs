@@ -4,8 +4,8 @@
 use super::d1_write::{self, Confirmation, Receipt, WriteResult, rejected};
 use super::diagnostics::{MutationFailure, ReceiptUncertainty};
 use crm_customer_accounts::{
-    Account, AccountId, AccountPartyAssociation, AccountPartyRole, AccountStatus, CreateAccount,
-    PartyReference, UpdateAccount, decode_account_state, encode_account_state,
+    Account, AccountFieldEntry, AccountId, AccountPartyAssociation, AccountPartyRole, AccountStatus,
+    CreateAccount, PartyReference, UpdateAccount, decode_account_state, encode_account_state,
 };
 use crm_module_sdk::ErrorCategory;
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
 
-use super::{access, bind, now_nanos};
+use super::{access, access_workspace, bind, now_nanos};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +22,8 @@ pub(super) struct CreateInput {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) party_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) fields: Option<FieldInput>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,7 +31,17 @@ pub(super) struct UpdateInput {
     pub(super) name: String,
     pub(super) status: AccountStatusInput,
     pub(super) expected_version: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) fields: Option<FieldInput>,
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FieldInput {
+    pub(super) workspace_version: i64,
+    pub(super) values: Vec<AccountFieldEntry>,
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum AccountStatusInput {
@@ -305,6 +317,42 @@ fn replay(receipt: Receipt, digest: &str, id: &str) -> WriteResult<MutationOutco
         original_request_id: receipt.original_request_id,
     })
 }
+// Resolve the schema from the signed tenant. The same version is fenced again
+// in the original D1 statement, not just checked before an asynchronous write.
+async fn field_publication(
+    db: &D1Database,
+    tenant: &str,
+    input: Option<&FieldInput>,
+    existing_fields: bool,
+    minimized: bool,
+) -> WriteResult<access_workspace::Publication> {
+    let publication = access_workspace::read(db, tenant, None)
+        .await
+        .map_err(storage_failure)?
+        .ok_or_else(|| rejected("CUSTOMER_ACCOUNTS_FIELD_SCHEMA_INVALID", ErrorCategory::Conflict))?;
+    if minimized {
+        if input.is_some() {
+            return Err(rejected(
+                "CUSTOMER_ACCOUNTS_PRIVACY_MINIMIZED",
+                ErrorCategory::Conflict,
+            ));
+        }
+    } else if let Some(fields) = input {
+        if fields.workspace_version <= 0 || fields.workspace_version != publication.version {
+            return Err(rejected(
+                "CUSTOMER_ACCOUNTS_FIELD_SCHEMA_CHANGED",
+                ErrorCategory::Conflict,
+            ));
+        }
+    } else if existing_fields || !publication.values.account_fields.is_empty() {
+        return Err(rejected(
+            "CUSTOMER_ACCOUNTS_FIELD_SCHEMA_REQUIRED",
+            ErrorCategory::InvalidArgument,
+        ));
+    }
+    Ok(publication)
+}
+
 pub(super) async fn create_typed(
     input: CreateInput,
     key: &str,
@@ -340,7 +388,18 @@ pub(super) async fn create_typed(
             ErrorCategory::InvalidArgument,
         ));
     }
-    let account = match Account::create(CreateAccount {
+    let publication = field_publication(db, tenant, input.fields.as_ref(), false, false).await?;
+    if input.fields.is_some()
+        && super::parties::privacy_minimized(db, tenant, party.as_str())
+            .await
+            .map_err(storage_failure)?
+    {
+        return Err(rejected(
+            "CUSTOMER_ACCOUNTS_PRIVACY_MINIMIZED",
+            ErrorCategory::Conflict,
+        ));
+    }
+    let command = CreateAccount {
         account_id: id,
         name: input.name,
         party_associations: vec![AccountPartyAssociation::new(
@@ -348,18 +407,32 @@ pub(super) async fn create_typed(
             AccountPartyRole::Primary,
         )],
         occurred_at_unix_nanos: now_nanos(),
-    }) {
+    };
+    let account = match match input.fields {
+        Some(fields) => Account::create_with_fields(
+            command,
+            publication.version,
+            &publication.values.account_fields,
+            fields.values,
+        ),
+        None => Account::create(command),
+    } {
         Ok(v) => v,
         Err(e) => return Err(rejected(e.code, ErrorCategory::InvalidArgument)),
     };
     let snapshot = state(&account).map_err(storage_failure)?;
     let stored=bind(db,
-        "INSERT INTO crm_account_records(tenant,id,primary_party,state,version,idem_key,idem_digest,request_id,actor,search_name) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
+        "INSERT INTO crm_account_records(tenant,id,primary_party,state,version,idem_key,idem_digest,request_id,actor,search_name)
+         SELECT ?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_access_workspace_versions WHERE tenant=?),0)=?
+         AND (?=0 OR NOT EXISTS(SELECT 1 FROM crm_privacy_case_completions WHERE tenant=? AND party_state IS NOT NULL AND json_extract(party_state,'$.party_id')=?))
+         ON CONFLICT(tenant,id) DO NOTHING",
         &[JsValue::from_str(tenant),JsValue::from_str(account.account_id().as_str()),
           JsValue::from_str(&input.party_id),JsValue::from_str(&snapshot),
           JsValue::from_f64(account.version() as f64),JsValue::from_str(key),
           JsValue::from_str(&digest),JsValue::from_str(trace),
-           JsValue::from_str(&actor.identity),JsValue::from_str(&crm_core_contracts::nfc_text_key(account.name()))]).map_err(storage_failure)?.run().await;
+           JsValue::from_str(&actor.identity),JsValue::from_str(&crm_core_contracts::nfc_text_key(account.name())),
+           JsValue::from_str(tenant),JsValue::from_f64(publication.version as f64),
+           JsValue::from_f64(if account.fields().is_some() {1.0} else {0.0}),JsValue::from_str(tenant),JsValue::from_str(&input.party_id)]).map_err(storage_failure)?.run().await;
     match d1_write::confirm(
         stored,
         prior(db, tenant, key),
@@ -400,27 +473,57 @@ pub(super) async fn update_typed(
     let Some(mut account) = current.map_err(storage_failure)? else {
         return Err(rejected("NOT_FOUND", ErrorCategory::NotFound));
     };
-    if privacy_minimized(db, tenant, id)
+    let minimized = privacy_minimized(db, tenant, id)
         .await
-        .map_err(storage_failure)?
-        && input.name != account.name()
-    {
+        .map_err(storage_failure)?;
+    if minimized && input.name != account.name() {
         return Err(rejected(
             "CUSTOMER_ACCOUNTS_PRIVACY_MINIMIZED",
             ErrorCategory::Conflict,
         ));
     }
+    let publication = field_publication(
+        db,
+        tenant,
+        input.fields.as_ref(),
+        account.fields().is_some(),
+        minimized,
+    )
+    .await?;
+    if input.fields.is_some() {
+        for association in account.party_associations() {
+            if super::parties::privacy_minimized(db, tenant, association.party().as_str())
+                .await
+                .map_err(storage_failure)?
+            {
+                return Err(rejected(
+                    "CUSTOMER_ACCOUNTS_PRIVACY_MINIMIZED",
+                    ErrorCategory::Conflict,
+                ));
+            }
+        }
+    }
     let status = match input.status {
         AccountStatusInput::Active => AccountStatus::Active,
         AccountStatusInput::Inactive => AccountStatus::Inactive,
     };
-    if let Err(e) = account.apply_update(UpdateAccount {
+    let command = UpdateAccount {
         expected_version: input.expected_version,
         name: input.name,
         status,
         party_associations: account.party_associations().to_vec(),
         occurred_at_unix_nanos: now_nanos(),
-    }) {
+    };
+    let updated = match input.fields {
+        Some(fields) => account.apply_update_with_fields(
+            command,
+            publication.version,
+            &publication.values.account_fields,
+            fields.values,
+        ),
+        None => account.apply_update(command),
+    };
+    if let Err(e) = updated {
         return Err(rejected(
             e.code.clone(),
             if e.code == "CUSTOMER_ACCOUNTS_VERSION_CONFLICT" {
@@ -432,11 +535,18 @@ pub(super) async fn update_typed(
     }
     let snapshot = state(&account).map_err(storage_failure)?;
     let changed=bind(db,
-        "UPDATE crm_account_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=?,search_name=? WHERE tenant=? AND id=? AND version=?",
+        "UPDATE crm_account_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=?,search_name=?
+         WHERE tenant=? AND id=? AND version=?
+         AND COALESCE((SELECT MAX(version) FROM crm_access_workspace_versions WHERE tenant=?),0)=?
+         AND (?=0 OR (NOT EXISTS(SELECT 1 FROM crm_privacy_account_minimizations WHERE tenant=crm_account_records.tenant AND account_id=crm_account_records.id)
+           AND NOT EXISTS(SELECT 1 FROM crm_privacy_case_completions f JOIN json_each(crm_account_records.state,'$.party_associations') a
+             ON json_extract(f.party_state,'$.party_id')=json_extract(a.value,'$.party_id') WHERE f.tenant=crm_account_records.tenant AND f.party_state IS NOT NULL)))",
         &[JsValue::from_str(&snapshot),JsValue::from_f64(account.version() as f64),
           JsValue::from_str(key),JsValue::from_str(&digest),JsValue::from_str(trace),
           JsValue::from_str(&actor.identity),JsValue::from_str(&crm_core_contracts::nfc_text_key(account.name())),JsValue::from_str(tenant),JsValue::from_str(id),
-          JsValue::from_f64(input.expected_version as f64)]).map_err(storage_failure)?.run().await;
+          JsValue::from_f64(input.expected_version as f64),
+          JsValue::from_str(tenant),JsValue::from_f64(publication.version as f64),
+          JsValue::from_f64(if account.fields().is_some() {1.0} else {0.0})]).map_err(storage_failure)?.run().await;
     match d1_write::confirm(
         changed,
         prior(db, tenant, key),

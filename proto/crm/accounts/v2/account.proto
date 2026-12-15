@@ -23,12 +23,29 @@ message AccountPartyAssociation {
   AccountPartyRole role = 2;
 }
 
+// Values are explicit, including false, zero and an empty optional text.
+message AccountFieldValue {
+  string key = 1;
+  oneof value {
+    string text = 2;
+    int32 integer = 3;
+    bool boolean = 4;
+  }
+}
+
+// Complete field replacement using one exact published workspace revision.
+message AccountFieldValues {
+  int64 workspace_version = 1;
+  repeated AccountFieldValue values = 2;
+}
+
 message Account {
   string account_id = 1;
   string name = 2;
   AccountStatus status = 3;
   repeated AccountPartyAssociation parties = 4;
   int64 version = 5;
+  AccountFieldValues fields = 6;
 }
 
 message CreateAccountRequest {
@@ -36,6 +53,7 @@ message CreateAccountRequest {
   string name = 2;
   string primary_party_id = 3;
   crm.core.v2.MutationPrecondition precondition = 4;
+  AccountFieldValues fields = 5;
 }
 
 message CreateAccountResponse {
@@ -48,6 +66,7 @@ message UpdateAccountRequest {
   string name = 2;
   AccountStatus status = 3;
   crm.core.v2.MutationPrecondition precondition = 4;
+  AccountFieldValues fields = 5;
 }
 
 message UpdateAccountResponse {

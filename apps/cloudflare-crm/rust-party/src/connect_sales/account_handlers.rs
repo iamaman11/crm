@@ -3,6 +3,41 @@
 use super::*;
 use crate::diagnostics;
 
+fn field_input(
+    fields: Option<&account_wire::AccountFieldValues>,
+) -> std::result::Result<Option<accounts::FieldInput>, ConnectError> {
+    use account_wire::account_field_value::Value;
+    use crm_customer_accounts::{AccountFieldEntry, AccountFieldValue};
+    fields
+        .map(|fields| {
+            let values = fields
+                .values
+                .iter()
+                .map(|entry| {
+                    let value = match entry.value.as_ref() {
+                        Some(Value::Text(value)) => AccountFieldValue::Text(value.clone()),
+                        Some(Value::Integer(value)) => AccountFieldValue::Integer(*value),
+                        Some(Value::Boolean(value)) => AccountFieldValue::Boolean(*value),
+                        None => {
+                            return Err(ConnectError::invalid_argument(
+                                "CUSTOMER_ACCOUNTS_FIELD_VALUE_REQUIRED",
+                            ));
+                        }
+                    };
+                    Ok(AccountFieldEntry {
+                        key: entry.key.clone(),
+                        value,
+                    })
+                })
+                .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+            Ok(accounts::FieldInput {
+                workspace_version: fields.workspace_version,
+                values,
+            })
+        })
+        .transpose()
+}
+
 impl account_wire::AccountService for AccountV2Service {
     #[worker::send]
     async fn create_account(
@@ -18,6 +53,7 @@ impl account_wire::AccountService for AccountV2Service {
                 id,
                 name: input.name,
                 party_id: input.primary_party_id,
+                fields: field_input(input.fields.as_option())?,
             },
             &key,
             &self.d1()?,
@@ -57,6 +93,7 @@ impl account_wire::AccountService for AccountV2Service {
                 name: input.name,
                 status,
                 expected_version: version.unwrap_or_default(),
+                fields: field_input(input.fields.as_option())?,
             },
             &key,
             &self.d1()?,

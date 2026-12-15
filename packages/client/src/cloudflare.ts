@@ -51,7 +51,7 @@ import { ContractService } from "../gen/crm/contracts/v2/contract_pb.js";
 import { SubscriptionService } from "../gen/crm/contracts/v2/subscription_pb.js";
 
 export type { Party } from "../gen/crm/parties/v3/party_pb.js";
-export type { Account } from "../gen/crm/accounts/v2/account_pb.js";
+export type { Account, AccountFieldValue, AccountFieldValues } from "../gen/crm/accounts/v2/account_pb.js";
 export type { ContactPoint } from "../gen/crm/contact_points/v2/contact_point_pb.js";
 export type { PartyRelationship } from "../gen/crm/party_relationships/v2/relationship_pb.js";
 export type { Task } from "../gen/crm/activities/v2/task_pb.js";
