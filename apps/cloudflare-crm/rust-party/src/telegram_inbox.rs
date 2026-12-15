@@ -776,6 +776,22 @@ pub struct PartyLink<'a> {
     pub contact_id: &'a str,
 }
 
+/// A recorded link is only valid while the original ContactPoint still
+/// identifies this exact provider peer and is active in its validity window.
+pub(super) fn matches_linked_peer(
+    point: &crm_contact_points::ContactPoint,
+    party_id: &str,
+    peer_user_id: &str,
+    now: i64,
+) -> bool {
+    use crm_contact_points::{ContactPointKind, ContactPointStatus};
+    point.party_ref().as_str() == party_id
+        && point.kind() == ContactPointKind::Messaging
+        && point.status() == ContactPointStatus::Active
+        && point.normalized_value() == format!("telegram:{peer_user_id}")
+        && point.is_valid_at(now)
+}
+
 /// Explicit administrative manual review, plus the same resource READ grant
 /// required by Inbox. A stable messaging ContactPoint must match the peer ID.
 /// A username, display name or arbitrary contact is not identity evidence.
@@ -792,7 +808,6 @@ pub async fn link_party(
         party_id,
         contact_id,
     } = link;
-    use crm_contact_points::{ContactPointKind, ContactPointStatus};
     use sha2::{Digest, Sha256};
     if actor.role != "admin" || expected_version <= 0 || !(8..=120).contains(&key.len()) {
         return Err(OwnerConnectionError::NotAuthorized);
@@ -824,17 +839,7 @@ pub async fn link_party(
         .map_err(|_| OwnerConnectionError::Storage)?
         .ok_or(OwnerConnectionError::InvalidInput)?;
     let now = super::now_nanos();
-    if point.party_ref().as_str() != party_id
-        || point.kind() != ContactPointKind::Messaging
-        || point.status() != ContactPointStatus::Active
-        || point.normalized_value() != format!("telegram:{}", current.peer_user_id)
-        || point
-            .valid_from_unix_nanos()
-            .is_some_and(|value| value > now)
-        || point
-            .valid_until_unix_nanos()
-            .is_some_and(|value| value <= now)
-    {
+    if !matches_linked_peer(&point, party_id, &current.peer_user_id, now) {
         return Err(OwnerConnectionError::InvalidInput);
     }
     let next = expected_version

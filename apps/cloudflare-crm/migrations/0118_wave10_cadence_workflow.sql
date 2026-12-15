@@ -1643,8 +1643,10 @@ CREATE VIEW crm_telegram_support_policy_revision AS
     SELECT id,version FROM crm_privacy_communication_restrictions WHERE tenant=c.tenant
     AND party_id IN (SELECT party_id FROM crm_telegram_conversations
        WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id AND party_id IS NOT NULL) ORDER BY id)),
-  (SELECT json_group_array(json_array(id,CAST(version AS TEXT),party_id)) FROM (
-    SELECT id,version,party_id FROM crm_contact_point_records WHERE tenant=c.tenant
+  (SELECT json_group_array(json_array(id,CAST(version AS TEXT),party_id,
+    json_extract(state,'$.valid_from_unix_nanos')<=(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000),
+    json_extract(state,'$.valid_until_unix_nanos')<=(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000))) FROM (
+    SELECT id,version,party_id,state FROM crm_contact_point_records WHERE tenant=c.tenant
     AND id IN (SELECT contact_point_id FROM crm_telegram_conversations WHERE tenant=c.tenant
       AND peer_user_id=c.peer_user_id AND contact_point_id IS NOT NULL) ORDER BY id)),
   (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM (

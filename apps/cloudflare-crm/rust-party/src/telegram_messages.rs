@@ -791,6 +791,22 @@ async fn require_support_policy(
     .results::<SupportScope>()
     .map_err(|_| OwnerConnectionError::Storage)?;
     for scope in scopes {
+        let contact_id = scope
+            .contact_point_id
+            .as_deref()
+            .ok_or(OwnerConnectionError::NotAuthorized)?;
+        let point = super::contact_points::load(db, tenant, contact_id)
+            .await
+            .map_err(|_| OwnerConnectionError::Storage)?
+            .ok_or(OwnerConnectionError::NotAuthorized)?;
+        if !super::telegram_inbox::matches_linked_peer(
+            &point,
+            &scope.party_id,
+            peer_user_id,
+            now_nanos(),
+        ) {
+            return Err(OwnerConnectionError::NotAuthorized);
+        }
         let decision = super::consents::evaluate_typed(
             super::consents::ScopeInput {
                 party_id: scope.party_id.clone(),

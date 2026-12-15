@@ -1430,6 +1430,55 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.notEqual(privacyReleased,privacyBefore);
   assert.equal((await fixtureRpc(dispatch,inbox.getConversation,viewer,{conversationId})).body.canReply,true);
   console.log(JSON.stringify({event:"crm.native-telegram-privacy-revision",result:"PASS",original_privacy_owner:true,stale_policy_invalidated:true,consent_versions_unchanged:true,denied_zero_receipts:true}));
+  // The original linked ContactPoint can change without changing the
+  // conversation or consent. Reject the old peer link until it is valid again.
+  const contactRpc=ContactPointService.method;
+  const originalPoint=(await fixtureRpc(dispatch,contactRpc.getContactPoint,admin,{contactPointId})).body.contactPoint;
+  assert.ok(originalPoint);
+  let currentPoint=originalPoint;
+  for(const [value,status] of [["telegram:9876543210",1],["telegram:801",2],["telegram:801",1]] as const){
+    const changedPoint=(await fixtureRpc(dispatch,contactRpc.updateContactPoint,admin,{
+      contactPointId,value,status,preferred:false,
+      precondition:{idempotencyKey:randomUUID(),expectedVersion:currentPoint.version},
+    })).body.contactPoint;
+    assert.ok(changedPoint);
+    currentPoint=changedPoint;
+    const valid=value==="telegram:801"&&status===1;
+    assert.equal((await fixtureRpc(dispatch,inbox.getConversation,viewer,{conversationId})).body.canReply,valid);
+    assert.deepEqual(await consentVersions(),originalConsentVersions);
+    if(!valid){
+      const deniedContactKey=randomUUID(),beforeContactDeny=await privacyOutboxCount();
+      assert.equal((await fixtureRpcError(dispatch,inbox.queueReply,viewer,{
+        conversationId,text:"Must not queue for invalid linked contact",
+        precondition:{idempotencyKey:deniedContactKey},
+      })).status,403);
+      assert.deepEqual(await privacyOutboxCount(),beforeContactDeny);
+      assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_telegram_mutation_receipts WHERE tenant=? AND idempotency_key=?","tenant-a",deniedContactKey),[{n:0}]);
+    }
+  }
+  const expiredPoint=(await fixtureRpc(dispatch,contactRpc.updateContactPoint,admin,{
+    contactPointId,value:"telegram:801",status:1,preferred:false,
+    validUntil:{operation:{case:"set",value:{seconds:BigInt(Math.floor(Date.now()/1000)-60),nanos:0}}},
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:currentPoint.version},
+  })).body.contactPoint;
+  assert.ok(expiredPoint);
+  assert.equal((await fixtureRpc(dispatch,inbox.getConversation,viewer,{conversationId})).body.canReply,false);
+  const expiredKey=randomUUID(),beforeExpired=await privacyOutboxCount();
+  assert.equal((await fixtureRpcError(dispatch,inbox.queueReply,viewer,{
+    conversationId,text:"Must not queue for expired linked contact",
+    precondition:{idempotencyKey:expiredKey},
+  })).status,403);
+  assert.deepEqual(await privacyOutboxCount(),beforeExpired);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_telegram_mutation_receipts WHERE tenant=? AND idempotency_key=?","tenant-a",expiredKey),[{n:0}]);
+  await fixtureRpc(dispatch,contactRpc.updateContactPoint,admin,{
+    contactPointId,value:"telegram:801",status:1,preferred:false,
+    validUntil:{operation:{case:"clear",value:true}},
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:expiredPoint.version},
+  });
+  assert.equal((await fixtureRpc(dispatch,inbox.getConversation,viewer,{conversationId})).body.canReply,true);
+  assert.deepEqual(await consentVersions(),originalConsentVersions);
+  assert.notEqual(await policyRevision(),privacyReleased);
+  console.log(JSON.stringify({event:"crm.native-telegram-contact-revalidation",result:"PASS",original_contact_owner:true,changed_endpoint_denied:true,inactive_denied:true,expired_denied:true,restored_link:true,zero_denied_effects:true}));
   const outboxBeforeDeny=Number((await sql("SELECT count(*) AS n FROM crm_telegram_outbox WHERE tenant='tenant-a' AND conversation_id=?",conversationId))[0]?.n);
   const deniedKey=randomUUID();
   const suppression=await fixtureRpc(dispatch,consent.suppressCommunication,admin,{
