@@ -220,6 +220,16 @@ pub enum CadenceState {
     Stopped { reason: CadenceStopReason },
 }
 
+/// Lifecycle operations supported by the original enrollment owner.
+/// An automation caller must still prove its admission and the same CAS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CadenceLifecycleCommand {
+    Pause,
+    Resume,
+    Cancel,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CadenceDecision {
     Idle,
@@ -432,6 +442,27 @@ impl CadenceEnrollment {
         Ok(revised)
     }
 
+    /// Plan only the original lifecycle transition. For cancellation of a
+    /// claimed effect, the storage adapter must atomically prove absence of
+    /// the original effect; a successful plan alone never proves cancellation.
+    pub fn change_lifecycle(
+        &self,
+        expected: i64,
+        command: CadenceLifecycleCommand,
+    ) -> Result<Self, SdkError> {
+        match command {
+            CadenceLifecycleCommand::Pause => self.pause(expected),
+            CadenceLifecycleCommand::Resume => self.resume(expected),
+            CadenceLifecycleCommand::Cancel => match &self.state {
+                CadenceState::Claimed { operation_key }
+                | CadenceState::Unknown { operation_key } => {
+                    self.cancel_unexecuted(expected, operation_key)
+                }
+                _ => self.cancel(expected),
+            },
+        }
+    }
+
     pub fn pause(&self, expected: i64) -> Result<Self, SdkError> {
         let mut revised = self.revision(expected)?;
         if self.state != CadenceState::Active {
@@ -619,6 +650,47 @@ mod tests {
         let mut invalid = edited;
         invalid.steps[1].otherwise = Some(0);
         assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn typed_lifecycle_preserves_step_and_never_restarts_cancelled_enrollment() {
+        use CadenceLifecycleCommand as Command;
+        let first = enrollment();
+        let due = first.due_at().unwrap();
+        let key = first.operation_key();
+        let paused = first.change_lifecycle(1, Command::Pause).unwrap();
+        assert_eq!(paused.version, 2);
+        assert_eq!(paused.step, first.step);
+        assert_eq!(paused.due_at().unwrap(), due);
+        assert_eq!(paused.operation_key(), key);
+        assert_eq!(
+            paused.decide(due + 1, &facts()).unwrap(),
+            CadenceDecision::Wait
+        );
+        assert!(paused.change_lifecycle(1, Command::Resume).is_err());
+        let resumed = paused.change_lifecycle(2, Command::Resume).unwrap();
+        assert_eq!(resumed.version, 3);
+        assert_eq!(resumed.operation_key(), key);
+        assert!(matches!(
+            resumed.decide(due + 1, &facts()).unwrap(),
+            CadenceDecision::Claim { operation_key, .. } if operation_key == key
+        ));
+        let stopped = paused.change_lifecycle(2, Command::Cancel).unwrap();
+        assert_eq!(
+            stopped.decide(due + 1, &facts()).unwrap(),
+            CadenceDecision::Idle
+        );
+        assert!(stopped.change_lifecycle(3, Command::Resume).is_err());
+        assert!(stopped.change_lifecycle(3, Command::Cancel).is_err());
+        let claimed = resumed.apply_due(3, due + 1, &facts()).unwrap();
+        assert!(claimed.change_lifecycle(4, Command::Pause).is_err());
+        let planned_cancel = claimed.change_lifecycle(4, Command::Cancel).unwrap();
+        assert_eq!(
+            planned_cancel.state,
+            CadenceState::Stopped {
+                reason: CadenceStopReason::Cancelled,
+            }
+        );
     }
 
     #[test]

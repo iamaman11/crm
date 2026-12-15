@@ -8,7 +8,7 @@ use crm_sales::{
     DealStatus, SalesOwnerScope,
     cadence::{
         CadenceAction, CadenceDecision, CadenceEligibility, CadenceEnrollment,
-        CadenceEnrollmentInput, CadenceFacts, CadenceState,
+        CadenceEnrollmentInput, CadenceFacts, CadenceLifecycleCommand, CadenceState,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -929,6 +929,7 @@ struct Change<'a> {
     code: &'a str,
     next_check_at: i64,
     actor: &'a str,
+    actor_member_version: Option<i64>,
     trace: &'a str,
     key: &'a str,
     digest: &'a str,
@@ -936,8 +937,8 @@ struct Change<'a> {
 async fn save(db: &D1Database, row: &Row, change: Change<'_>) -> Result<Saved> {
     let old = row.value()?;
     let state = serde_json::to_string(&change.value).map_err(|_| storage())?;
-    let write=bind(db,"UPDATE crm_sales_cadence_enrollments SET version=version+1,state=?,status=?,operation_key=?,assignee_identity=?,assignee_version=CAST(? AS INTEGER),last_task_id=?,last_task_request_id=?,outcome_code=?,next_check_at=CAST(? AS INTEGER),actor_identity=?,request_id=?,idem_key=?,command_digest=? WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND NOT (? IN ('CANCELLED','CRITICAL_SERVICE') AND status IN (\'claimed\',\'unknown\') AND EXISTS(SELECT 1 FROM crm_purpose_contact_effects e WHERE e.tenant=crm_sales_cadence_enrollments.tenant AND e.intent_id=crm_sales_cadence_enrollments.operation_key)) AND (?<>'CRITICAL_SERVICE' OR EXISTS(SELECT 1 FROM crm_purpose_contact_intents i WHERE i.tenant=crm_sales_cadence_enrollments.tenant AND i.id=crm_sales_cadence_enrollments.operation_key AND i.cadence_enrollment_id=crm_sales_cadence_enrollments.id AND i.state='denied' AND i.outcome_code='CRITICAL_SERVICE') OR (NOT EXISTS(SELECT 1 FROM crm_purpose_contact_intents i WHERE i.tenant=crm_sales_cadence_enrollments.tenant AND i.id=crm_sales_cadence_enrollments.operation_key) AND EXISTS(SELECT 1 FROM crm_sales_cadence_safety s WHERE s.tenant=crm_sales_cadence_enrollments.tenant AND s.id=crm_sales_cadence_enrollments.id AND s.critical_service=1)))",
-        &[j(&state),j(status(&change.value.state)),opt(operation(&change.value.state)),j(change.assignee),n(change.assignee_version),opt(change.last_task_id),opt(change.last_task_request_id),j(change.code),n(change.next_check_at),j(change.actor),j(change.trace),j(change.key),j(change.digest),j(&row.tenant),j(&row.id),n(old.version),j(change.code),j(change.code)]).map_err(|_|storage())?.run().await;
+    let write=bind(db,"UPDATE crm_sales_cadence_enrollments SET version=version+1,state=?,status=?,operation_key=?,assignee_identity=?,assignee_version=CAST(? AS INTEGER),last_task_id=?,last_task_request_id=?,outcome_code=?,next_check_at=CAST(? AS INTEGER),actor_identity=?,request_id=?,idem_key=?,command_digest=? WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND NOT (? IN ('CANCELLED','CRITICAL_SERVICE') AND status IN (\'claimed\',\'unknown\') AND EXISTS(SELECT 1 FROM crm_purpose_contact_effects e WHERE e.tenant=crm_sales_cadence_enrollments.tenant AND e.intent_id=crm_sales_cadence_enrollments.operation_key)) AND (? IS NULL OR EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=crm_sales_cadence_enrollments.tenant AND u.email=? AND u.active=1 AND u.role='admin' AND u.version=CAST(? AS INTEGER) AND u.email NOT LIKE 'service:%')) AND (?<>'CRITICAL_SERVICE' OR EXISTS(SELECT 1 FROM crm_purpose_contact_intents i WHERE i.tenant=crm_sales_cadence_enrollments.tenant AND i.id=crm_sales_cadence_enrollments.operation_key AND i.cadence_enrollment_id=crm_sales_cadence_enrollments.id AND i.state='denied' AND i.outcome_code='CRITICAL_SERVICE') OR (NOT EXISTS(SELECT 1 FROM crm_purpose_contact_intents i WHERE i.tenant=crm_sales_cadence_enrollments.tenant AND i.id=crm_sales_cadence_enrollments.operation_key) AND EXISTS(SELECT 1 FROM crm_sales_cadence_safety s WHERE s.tenant=crm_sales_cadence_enrollments.tenant AND s.id=crm_sales_cadence_enrollments.id AND s.critical_service=1)))",
+        &[j(&state),j(status(&change.value.state)),opt(operation(&change.value.state)),j(change.assignee),n(change.assignee_version),opt(change.last_task_id),opt(change.last_task_request_id),j(change.code),n(change.next_check_at),j(change.actor),j(change.trace),j(change.key),j(change.digest),j(&row.tenant),j(&row.id),n(old.version),j(change.code),change.actor_member_version.map_or(JsValue::NULL,n),j(change.actor),change.actor_member_version.map_or(JsValue::NULL,n),j(change.code)]).map_err(|_|storage())?.run().await;
     confirm(db, &row.tenant, change.key, change.digest, write.is_ok()).await
 }
 pub(super) async fn change(
@@ -947,7 +948,7 @@ pub(super) async fn change(
     expected: i64,
     command: Command,
 ) -> Result<Saved> {
-    admin(db, op.actor).await?;
+    let actor_member_version = admin(db, op.actor).await?;
     let tenant = &op.actor.tenant;
     let d = digest(&(
         "change",
@@ -967,24 +968,19 @@ pub(super) async fn change(
         _ => "",
     };
     let (next, assignee, assignee_version) = match command {
-        Command::Pause => (
-            current.pause(expected),
-            row.assignee_identity.clone(),
-            row.assignee_version()?,
-        ),
-        Command::Resume => (
-            current.resume(expected),
-            row.assignee_identity.clone(),
-            row.assignee_version()?,
-        ),
-        Command::Cancel => (
-            match operation(&current.state) {
-                Some(key) => current.cancel_unexecuted(expected, key),
-                None => current.cancel(expected),
-            },
-            row.assignee_identity.clone(),
-            row.assignee_version()?,
-        ),
+        Command::Pause | Command::Resume | Command::Cancel => {
+            let lifecycle = match command {
+                Command::Pause => CadenceLifecycleCommand::Pause,
+                Command::Resume => CadenceLifecycleCommand::Resume,
+                Command::Cancel => CadenceLifecycleCommand::Cancel,
+                _ => return Err(invalid()),
+            };
+            (
+                current.change_lifecycle(expected, lifecycle),
+                row.assignee_identity.clone(),
+                row.assignee_version()?,
+            )
+        }
         Command::Assess { score, reason } => {
             if !(0..=100).contains(&score)
                 || reason.is_empty()
@@ -1023,6 +1019,7 @@ pub(super) async fn change(
             code,
             next_check_at,
             actor: &op.actor.identity,
+            actor_member_version: Some(actor_member_version),
             trace: op.request_id,
             key: op.key,
             digest: &d,
@@ -1078,6 +1075,7 @@ async fn system_save(
             code,
             next_check_at,
             actor: SYSTEM,
+            actor_member_version: None,
             trace: &trace,
             key: &key,
             digest: &d,

@@ -55,9 +55,27 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.equal((await fixtureRpcError(dispatch,rpc.changeCadenceEnrollment,viewer,change)).status,403);
   assert.equal((await fixtureRpc(dispatch,rpc.changeCadenceEnrollment,admin,change)).body.receipt?.resourceVersion,2n);
   assert.equal((await fixtureRpc(dispatch,rpc.changeCadenceEnrollment,admin,change)).body.receipt?.replayed,true);
-  await fixtureRpc(dispatch,rpc.changeCadenceEnrollment,admin,{enrollmentId,command:Command.RESUME,precondition:{...key(),expectedVersion:2n}});
-  await fixtureRpc(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,{cadenceId,name:"Revised cadence",purpose,steps:[{action:A.MANUAL,subject:"Different",condition:C.ALWAYS}],precondition:{...key(),expectedVersion:1n}});
   await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{authorizationId:withdrawn.authorizationId,precondition:{...key(),expectedVersion:1n}});
+  const lifecycleEffects=()=>sql("SELECT (SELECT COUNT(*) FROM crm_purpose_contact_intents i WHERE i.tenant=? AND i.cadence_enrollment_id=?) intents,(SELECT COUNT(*) FROM crm_purpose_contact_effects e JOIN crm_purpose_contact_intents i ON i.tenant=e.tenant AND i.id=e.intent_id WHERE i.tenant=? AND i.cadence_enrollment_id=?) effects","tenant-a",enrollmentId,"tenant-a",enrollmentId);
+  const pausedBefore=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId})).body.enrollment;
+  assert.equal(pausedBefore?.status,Status.PAUSED);
+  assert.equal(pausedBefore?.version,2n);
+  await runScheduled();
+  await runScheduled(300001);
+  assert.deepEqual(await lifecycleEffects(),[{intents:0,effects:0}]);
+  const pausedAfter=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId})).body.enrollment;
+  assert.equal(pausedAfter?.version,2n);
+  assert.equal(pausedAfter?.status,Status.PAUSED);
+  assert.equal(pausedAfter?.dueAtUnixNanos,planned?.dueAtUnixNanos);
+  const resume={enrollmentId,command:Command.RESUME,precondition:{...key(),expectedVersion:2n}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.changeCadenceEnrollment,admin,{...resume,precondition:{...key(),expectedVersion:1n}})).status,409);
+  const resumed=await fixtureRpc(dispatch,rpc.changeCadenceEnrollment,admin,resume);
+  assert.equal(resumed.body.receipt?.resourceVersion,3n);
+  const replayedResume=await fixtureRpc(dispatch,rpc.changeCadenceEnrollment,admin,resume);
+  assert.equal(replayedResume.body.receipt?.replayed,true);
+  assert.equal(replayedResume.body.receipt?.requestId,resumed.body.receipt?.requestId);
+  assert.equal((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId})).body.enrollment?.status,Status.ACTIVE);
+  await fixtureRpc(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,{cadenceId,name:"Revised cadence",purpose,steps:[{action:A.MANUAL,subject:"Different",condition:C.ALWAYS}],precondition:{...key(),expectedVersion:1n}});
   // Drive the real scheduler at its native five-minute cadence. Repeated
   // wall-clock ticks do not make a deferred reconciliation due.
   let active;
@@ -79,6 +97,8 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.equal((await fixtureRpcError(dispatch,rpc.getCadenceEnrollment,tenantB,{enrollmentId})).status,404);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_effects e ON e.tenant=i.tenant AND e.intent_id=i.id JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.key=e.task_id AND r.original_request_id=e.task_request_id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",enrollmentId),[{n:1}]);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",withdrawn.input.enrollmentId),[{n:0}]);
+  assert.deepEqual(await lifecycleEffects(),[{intents:1,effects:1}]);
+  console.log(JSON.stringify({event:"crm.wave10.p221-cadence-owner-lifecycle",result:"PASS",source_sha:sourceSha,paused_scheduler_no_effect:true,resume_original_receipt:true,stale_version_denied:true,original_step_once:true,workflow_invocation:false}));
   const history=(await fixtureRpc(dispatch,rpc.listCadenceEnrollments,viewer,{enrollmentId,page:{pageSize:1}})).body;
   assert.equal(history.enrollments[0]?.version,1n);assert.ok(history.pageInfo?.nextPageToken);
   assert.equal((await fixtureRpc(dispatch,rpc.listCadenceEnrollments,viewer,{cadenceId,page:{pageSize:10}})).body.enrollments.length,2);
