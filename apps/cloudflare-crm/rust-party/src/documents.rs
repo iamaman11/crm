@@ -90,10 +90,10 @@ pub(super) struct Context<'a> {
     pub trace: &'a str,
 }
 impl Context<'_> {
-    async fn admin(&self) -> Result<()> {
+    async fn admin(&self) -> Result<i64> {
         #[derive(Deserialize)]
         struct Active {
-            active: i64,
+            version: String,
         }
         if self.actor.role != "admin" {
             return Err(ConnectError::permission_denied("DOCUMENT_ADMIN_REQUIRED"));
@@ -103,17 +103,20 @@ impl Context<'_> {
         }
         let active = bind(
             self.db,
-            "SELECT active FROM crm_users WHERE tenant_id=? AND email=? AND role='admin' AND active=1",
+            "SELECT CAST(version AS TEXT) version FROM crm_users WHERE tenant_id=? AND email=? AND role='admin' AND active=1",
             &[text(&self.actor.tenant), text(&self.actor.identity)],
         )
         .map_err(|_| storage())?
         .first::<Active>(None)
         .await
         .map_err(|_| storage())?;
-        if active.is_none_or(|a| a.active != 1) {
-            return Err(ConnectError::permission_denied("DOCUMENT_ADMIN_REQUIRED"));
-        }
-        Ok(())
+        active
+            .ok_or_else(|| ConnectError::permission_denied("DOCUMENT_ADMIN_REQUIRED"))?
+            .version
+            .parse::<i64>()
+            .ok()
+            .filter(|version| *version > 0)
+            .ok_or_else(storage)
     }
 }
 
@@ -201,7 +204,7 @@ pub(super) async fn publish(
     template: Template,
     expected: Option<i64>,
 ) -> Result<Saved<Template>> {
-    ctx.admin().await?;
+    let actor_version = ctx.admin().await?;
     template.validate().map_err(invalid)?;
     let previous = expected.unwrap_or(0);
     if previous == 0 && template.archived {
@@ -219,12 +222,12 @@ pub(super) async fn publish(
         "INSERT INTO crm_document_templates(tenant,template_id,revision,kind,state,actor,request_id,idem_key,idem_digest,created_at_ms)",
         " SELECT ?,?,?,?,?,?,?,?,?,? WHERE CAST(? AS INTEGER)=COALESCE((SELECT MAX(revision) FROM crm_document_templates WHERE tenant=? AND template_id=?),0)",
         " AND NOT EXISTS(SELECT 1 FROM crm_document_receipts WHERE tenant=? AND key=?)",
-        " AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND role='admin')",
+        " AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND role='admin' AND version=CAST(? AS INTEGER))",
         " AND NOT EXISTS(SELECT 1 FROM crm_document_templates WHERE tenant=? AND template_id=? AND kind<>?)"),
         &[text(&ctx.actor.tenant),text(&template.id),number(template.revision),text(template.kind.as_str()),text(&state),
         text(&ctx.actor.identity),text(ctx.trace),text(ctx.key),text(&digest),number(now()),
         number(previous),text(&ctx.actor.tenant),text(&template.id),text(&ctx.actor.tenant),text(ctx.key),
-        text(&ctx.actor.tenant),text(&ctx.actor.identity),text(&ctx.actor.tenant),text(&template.id),text(template.kind.as_str())])
+        text(&ctx.actor.tenant),text(&ctx.actor.identity),number(actor_version),text(&ctx.actor.tenant),text(&template.id),text(template.kind.as_str())])
         .map_err(|_| storage())?.run().await;
     finish(ctx, &digest, "template", template, write).await
 }
@@ -612,30 +615,24 @@ pub(super) struct Create {
     pub replaces_id: Option<String>,
 }
 pub(super) async fn create(ctx: &Context<'_>, input: Create) -> Result<Saved<Document>> {
-    ctx.admin().await?;
+    let actor_version = ctx.admin().await?;
     let digest = hash(&("create", &ctx.actor.identity, &input))?;
     if let Some(saved) = prior(ctx, &digest, "document").await? {
         return Ok(saved);
     }
-    let template = template(
-        ctx.db,
-        &ctx.actor.tenant,
-        &input.template_id,
-        input.template_revision,
-    )
-    .await?;
-    let facts = source(
-        ctx.db,
-        &ctx.actor.tenant,
-        template.kind,
-        input.source,
-        input.buyer,
-    )
-    .await?;
+    let draft = prepare_create(ctx.db, &ctx.actor.tenant, input).await?;
+    append(ctx, draft, 0, "create", &digest, actor_version).await
+}
+
+// The original owner resolves and validates a draft without persisting it.
+// Workflow publication/preview can reuse this exact preparation.
+async fn prepare_create(db: &D1Database, tenant: &str, input: Create) -> Result<Document> {
+    let template = template(db, tenant, &input.template_id, input.template_revision).await?;
+    let facts = source(db, tenant, template.kind, input.source, input.buyer).await?;
     let draft = Document::draft(input.id, template, facts, input.note, input.replaces_id)
         .map_err(invalid)?;
     if let Some(replaces_id) = &draft.replaces_id {
-        let old = get(ctx.db, &ctx.actor.tenant, replaces_id, None).await?;
+        let old = get(db, tenant, replaces_id, None).await?;
         if old.status != Status::Void
             || old.template.kind != draft.template.kind
             || old.facts.source.id != draft.facts.source.id
@@ -644,7 +641,7 @@ pub(super) async fn create(ctx: &Context<'_>, input: Create) -> Result<Saved<Doc
             return Err(conflict("DOCUMENT_REPLACEMENT_INVALID"));
         }
     }
-    append(ctx, draft, 0, "create", &digest).await
+    Ok(draft)
 }
 
 #[derive(Serialize)]
@@ -666,7 +663,7 @@ pub(super) async fn change(
     expected: i64,
     action: Change,
 ) -> Result<Saved<Document>> {
-    ctx.admin().await?;
+    let actor_version = ctx.admin().await?;
     id(document_id)?;
     version(expected)?;
     // Preserve the digest of already committed note-only edits from 0065.
@@ -751,7 +748,7 @@ pub(super) async fn change(
             (current.issue(seq, now()).map_err(invalid)?, "issue")
         }
     };
-    append(ctx, next, expected, label, &digest).await
+    append(ctx, next, expected, label, &digest, actor_version).await
 }
 async fn append(
     ctx: &Context<'_>,
@@ -759,6 +756,7 @@ async fn append(
     expected: i64,
     action: &str,
     digest: &str,
+    actor_version: i64,
 ) -> Result<Saved<Document>> {
     if matches!(action, "create" | "edit" | "issue") {
         let latest = get_template(ctx.db, &ctx.actor.tenant, &next.template.id, None).await?;
@@ -777,7 +775,7 @@ async fn append(
         "INSERT INTO crm_document_events(tenant,document_id,version,kind,status,account_id,source_id,source_version,template_id,template_revision,action,sequence,number,replaces_id,state,actor,request_id,idem_key,idem_digest,created_at_ms)",
         " SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE CAST(? AS INTEGER)=COALESCE((SELECT MAX(version) FROM crm_document_events WHERE tenant=? AND document_id=?),0)",
         " AND NOT EXISTS(SELECT 1 FROM crm_document_receipts WHERE tenant=? AND key=?)",
-        " AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND role='admin')",
+        " AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND role='admin' AND version=CAST(? AS INTEGER))",
         " AND (? NOT IN ('create','edit','issue') OR (EXISTS(SELECT 1 FROM crm_document_current_sources WHERE tenant=? AND source_kind=? AND source_id=? AND source_version=CAST(? AS INTEGER) AND account_id=?)",
         " AND EXISTS(SELECT 1 FROM crm_account_records WHERE tenant=? AND id=? AND json_extract(state,'$.status')='active' AND json_extract(state,'$.name')=?)))",
         " AND (? NOT IN ('create','edit','issue') OR COALESCE((SELECT json_extract(t.state,'$.archived') FROM crm_document_templates t WHERE t.tenant=? AND t.template_id=? ORDER BY t.revision DESC LIMIT 1),0)=0)",
@@ -790,7 +788,7 @@ async fn append(
         text(&next.facts.source.account_id),text(&next.facts.source.id),number(next.facts.source.version),text(&next.template.id),number(next.template.revision),
         text(action),sequence.clone(),optional(next.number.as_deref()),optional(next.replaces_id.as_deref()),text(&state),
         text(&ctx.actor.identity),text(ctx.trace),text(ctx.key),text(digest),number(now()),number(expected),text(tenant),text(&next.id),
-        text(tenant),text(ctx.key),text(tenant),text(&ctx.actor.identity),
+        text(tenant),text(ctx.key),text(tenant),text(&ctx.actor.identity),number(actor_version),
         text(action),text(tenant),text(next.facts.source.kind.as_str()),text(&next.facts.source.id),number(next.facts.source.version),text(&next.facts.source.account_id),
         text(tenant),text(&next.facts.source.account_id),text(&next.facts.buyer.name),
         text(action),text(tenant),text(&next.template.id),

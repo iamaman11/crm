@@ -149,7 +149,7 @@ pub(crate) struct RequestDelivery {
 }
 
 pub(crate) async fn request(ctx: &Context<'_>, input: RequestDelivery) -> Result<Saved<Delivery>> {
-    ctx.admin().await?;
+    let actor_version = ctx.admin().await?;
     let digest = hash(&("request", &ctx.actor.identity, &input))?;
     if let Some(event) = event_receipt(ctx.db, &ctx.actor.tenant, ctx.key, true)
         .await
@@ -196,7 +196,7 @@ pub(crate) async fn request(ctx: &Context<'_>, input: RequestDelivery) -> Result
         observation: None,
     };
     next.validate_new(now()).map_err(invalid)?;
-    append_delivery(ctx, &digest, next, "request", 0).await
+    append_delivery(ctx, &digest, next, "request", 0, actor_version).await
 }
 
 pub(crate) async fn change(
@@ -205,7 +205,7 @@ pub(crate) async fn change(
     expected: i64,
     command: Change,
 ) -> Result<Saved<Delivery>> {
-    ctx.admin().await?;
+    let actor_version = ctx.admin().await?;
     let digest = hash(&(
         "change",
         &ctx.actor.identity,
@@ -238,7 +238,7 @@ pub(crate) async fn change(
         Change::ExpireSignature => "expire",
     };
     let next = current.change(command, now()).map_err(invalid)?;
-    append_delivery(ctx, &digest, next, action, expected).await
+    append_delivery(ctx, &digest, next, action, expected, actor_version).await
 }
 
 async fn append_delivery(
@@ -247,11 +247,12 @@ async fn append_delivery(
     next: Delivery,
     action: &str,
     expected: i64,
+    actor_version: i64,
 ) -> Result<Saved<Delivery>> {
     let state = encode(&next)?;
-    let write = bind(ctx.db, "INSERT INTO crm_document_delivery_events(tenant,delivery_id,document_id,document_version,version,action,state,actor,request_id,idem_key,digest) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_document_delivery_events WHERE tenant=? AND delivery_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_document_delivery_events WHERE tenant=? AND idem_key=?) AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND role='admin' AND active=1) AND (?<>'request' OR (EXISTS(SELECT 1 FROM crm_document_heads WHERE tenant=? AND document_id=? AND version=CAST(? AS INTEGER) AND status='issued') AND NOT EXISTS(SELECT 1 FROM crm_document_artifact_policy_heads p WHERE p.tenant=? AND p.document_id=? AND (json_extract(p.state,'$.quarantined')=1 OR COALESCE(json_extract(p.state,'$.retain_until_ms'),9223372036854775807)<=CAST(? AS INTEGER)))))",
+    let write = bind(ctx.db, "INSERT INTO crm_document_delivery_events(tenant,delivery_id,document_id,document_version,version,action,state,actor,request_id,idem_key,digest) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_document_delivery_events WHERE tenant=? AND delivery_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_document_delivery_events WHERE tenant=? AND idem_key=?) AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND role='admin' AND active=1 AND version=CAST(? AS INTEGER)) AND (?<>'request' OR (EXISTS(SELECT 1 FROM crm_document_heads WHERE tenant=? AND document_id=? AND version=CAST(? AS INTEGER) AND status='issued') AND NOT EXISTS(SELECT 1 FROM crm_document_artifact_policy_heads p WHERE p.tenant=? AND p.document_id=? AND (json_extract(p.state,'$.quarantined')=1 OR COALESCE(json_extract(p.state,'$.retain_until_ms'),9223372036854775807)<=CAST(? AS INTEGER)))))",
         &[text(&ctx.actor.tenant),text(&next.id),text(&next.document_id),number(next.document_version),number(next.version),text(action),text(&state),text(&ctx.actor.identity),text(ctx.trace),text(ctx.key),text(digest),
-          text(&ctx.actor.tenant),text(&next.id),number(expected),text(&ctx.actor.tenant),text(ctx.key),text(&ctx.actor.tenant),text(&ctx.actor.identity),
+          text(&ctx.actor.tenant),text(&next.id),number(expected),text(&ctx.actor.tenant),text(ctx.key),text(&ctx.actor.tenant),text(&ctx.actor.identity),number(actor_version),
           text(action),text(&ctx.actor.tenant),text(&next.document_id),number(next.document_version),text(&ctx.actor.tenant),text(&next.document_id),number(now())])
         .map_err(|_| storage())?.run().await;
     confirm_event(ctx, digest, true, next, write).await
@@ -272,7 +273,7 @@ pub(crate) async fn set_policy(
     input: PolicyInput,
     expected: Option<i64>,
 ) -> Result<Saved<ArtifactPolicy>> {
-    ctx.admin().await?;
+    let actor_version = ctx.admin().await?;
     let digest = hash(&("policy", &ctx.actor.identity, expected, &input))?;
     if let Some(event) = event_receipt(ctx.db, &ctx.actor.tenant, ctx.key, false)
         .await
@@ -310,9 +311,9 @@ pub(crate) async fn set_policy(
     };
     next.validate(current.as_ref()).map_err(invalid)?;
     let state = encode(&next)?;
-    let write = bind(ctx.db, "INSERT INTO crm_document_artifact_policy_events(tenant,document_id,document_version,version,state,actor,request_id,idem_key,digest) SELECT ?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_document_artifact_policy_events WHERE tenant=? AND document_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_document_artifact_policy_events WHERE tenant=? AND idem_key=?) AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND role='admin' AND active=1)",
+    let write = bind(ctx.db, "INSERT INTO crm_document_artifact_policy_events(tenant,document_id,document_version,version,state,actor,request_id,idem_key,digest) SELECT ?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_document_artifact_policy_events WHERE tenant=? AND document_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_document_artifact_policy_events WHERE tenant=? AND idem_key=?) AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND role='admin' AND active=1 AND version=CAST(? AS INTEGER))",
         &[text(&ctx.actor.tenant),text(&next.document_id),number(next.document_version),number(next.version),text(&state),text(&ctx.actor.identity),text(ctx.trace),text(ctx.key),text(&digest),
-          text(&ctx.actor.tenant),text(&next.document_id),number(expected.unwrap_or(0)),text(&ctx.actor.tenant),text(ctx.key),text(&ctx.actor.tenant),text(&ctx.actor.identity)])
+          text(&ctx.actor.tenant),text(&next.document_id),number(expected.unwrap_or(0)),text(&ctx.actor.tenant),text(ctx.key),text(&ctx.actor.tenant),text(&ctx.actor.identity),number(actor_version)])
         .map_err(|_| storage())?.run().await;
     confirm_event(ctx, &digest, false, next, write).await
 }
