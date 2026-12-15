@@ -339,7 +339,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const forecastReviewerEmail="native-forecast-reviewer@example.test";
  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",forecastReviewerEmail,"tenant-a","admin");
  const forecastReviewer=jwt(forecastReviewerEmail);
- const tickIntake=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
+ const tickIntake=async(offsetMs=0)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Date.now()+offsetMs)})).outcome,"ok");
  await verifyWebChat({dispatch:rpcFetch,sql,runScheduled:tickIntake,admin,viewer,tenantB,knownService,unknownService,...webChatCaseFixture});
  await verifyPhoneChannels({dispatch:rpcFetch,sql,runScheduled:tickIntake,admin,viewer,tenantB,knownService,unknownService,...webChatCaseFixture});
  await verifyTelegramCaseIntake({dispatch:rpcFetch,sql,runScheduled:tickIntake,admin,viewer,tenantB,...webChatCaseFixture});

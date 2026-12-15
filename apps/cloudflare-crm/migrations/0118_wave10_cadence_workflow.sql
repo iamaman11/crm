@@ -7,7 +7,7 @@ CREATE TABLE crm_activity_automation_action_intents (
  tenant TEXT NOT NULL,
  run_seq INTEGER NOT NULL,
  action_number INTEGER NOT NULL CHECK(action_number BETWEEN 1 AND 16),
- action_kind TEXT NOT NULL CHECK(action_kind IN ('create_task','update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','escalate_sla','apply_project_template','approve_quote')),
+ action_kind TEXT NOT NULL CHECK(action_kind IN ('create_task','update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote')),
  -- create_task is permanently bound to the existing TaskService.CreateTask v2.
  -- A future incompatible capability must have a distinct binding, not reinterpret this one.
  capability_version INTEGER NOT NULL DEFAULT 2 CHECK(capability_version=2),
@@ -89,12 +89,12 @@ BEGIN
  WHEN (json_type(n.value,'$.start_after_seconds') IS NOT NULL AND (
  json_type(n.value,'$.start_after_seconds')<>'integer'
  OR json_extract(n.value,'$.start_after_seconds') NOT BETWEEN 1 AND 31536000)) THEN 1
- WHEN COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','escalate_sla','apply_project_template','approve_quote') THEN 1
+ WHEN COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote') THEN 1
  ELSE 0 END=1);
  SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED') WHERE EXISTS(
  SELECT 1 FROM json_each(NEW.draft_actions_json) n
  WHERE CASE
- WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','escalate_sla','apply_project_template','approve_quote') THEN 0
+ WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote') THEN 0
  WHEN (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'create_task' AND (
  (json_extract(n.value,'$.target_action_key')='source-task' AND (
  (NEW.trigger_kind<>'task_overdue' AND NEW.is_task_assignment_changed<>1)
@@ -265,12 +265,12 @@ BEGIN
  WHEN (json_type(n.value,'$.start_after_seconds') IS NOT NULL AND (
  json_type(n.value,'$.start_after_seconds')<>'integer'
  OR json_extract(n.value,'$.start_after_seconds') NOT BETWEEN 1 AND 31536000)) THEN 1
- WHEN COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','escalate_sla','apply_project_template','approve_quote') THEN 1
+ WHEN COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote') THEN 1
  ELSE 0 END=1);
  SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED') WHERE EXISTS(
  SELECT 1 FROM json_each(NEW.draft_actions_json) n
  WHERE CASE
- WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','escalate_sla','apply_project_template','approve_quote') THEN 0
+ WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote') THEN 0
  WHEN (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'create_task' AND (
  (json_extract(n.value,'$.target_action_key')='source-task' AND (
  (NEW.trigger_kind<>'task_overdue' AND NEW.is_task_assignment_changed<>1)
@@ -452,7 +452,7 @@ BEGIN
 
  WHERE CASE
  WHEN json_type(i.value,'$.id') IS NOT 'text' THEN 1
- WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','escalate_sla','apply_project_template','approve_quote') THEN 0
+ WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote') THEN 0
  WHEN (json_type(n.value,'$.existing_task') IS NOT NULL AND (
  selected_receipt.rowid IS NULL OR json_extract(i.value,'$.resource_id') IS NOT selected_record.id
  OR json_extract(i.value,'$.expected_resource_version') IS NOT json_extract(n.value,'$.existing_task.version')+(SELECT COUNT(*) FROM json_each(json_extract(v.state,'$.draft_actions_json')) q
@@ -521,7 +521,7 @@ BEGIN
  AND json_extract(selected_receipt.state,'$.version')=json_extract(n.value,'$.existing_task.version')
 
  WHERE CASE
- WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','escalate_sla','apply_project_template','approve_quote') THEN 0
+ WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote') THEN 0
  WHEN json_extract(i.value,'$.subject') IS NOT CASE
  WHEN COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'create_task' AND json_extract(n.value,'$.subject')=''
  THEN json_extract(CASE WHEN p.value IS NOT NULL THEN p.value
@@ -581,7 +581,7 @@ BEGIN
  AND json_extract(selected_receipt.state,'$.version')=json_extract(n.value,'$.existing_task.version')
 
  WHERE CASE
- WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','escalate_sla','apply_project_template','approve_quote') THEN 0
+ WHEN json_extract(n.value,'$.kind') IN ('advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote') THEN 0
  WHEN json_extract(i.value,'$.assignee_email') IS NOT CASE
  WHEN json_extract(n.value,'$.owner_team_id') IS NOT NULL THEN NULL
  ELSE COALESCE(json_extract(n.value,'$.assignee_email'),json_extract(CASE WHEN p.value IS NOT NULL THEN p.value
@@ -612,7 +612,7 @@ DROP TRIGGER crm_activity_automation_task_update_key_guard;
 CREATE TRIGGER crm_activity_automation_task_update_key_guard
 BEFORE INSERT ON crm_activity_task_records
 WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
- WHERE i.tenant=NEW.tenant AND i.action_kind IN ('update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','escalate_sla','apply_project_template','approve_quote') AND i.effect_key=NEW.idem_key)
+ WHERE i.tenant=NEW.tenant AND i.action_kind IN ('update_task','schedule_reminder','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote') AND i.effect_key=NEW.idem_key)
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_UPDATE_EFFECT_FENCE'); END;
 DROP VIEW crm_sales_automation_owner_receipts;
 CREATE VIEW crm_sales_automation_owner_receipts AS
@@ -1268,6 +1268,112 @@ BEGIN
  OR json_extract(i.value,'$.description') IS NOT NULL));
 END;
 
+CREATE TRIGGER crm_activity_automation_web_chat_rule_insert
+BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
+BEGIN
+ SELECT RAISE(ABORT,'AUTOMATION_WEB_CHAT_RULE_INVALID') WHERE EXISTS(
+ SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
+ (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'send_web_chat' AND json_type(n.value,'$.send_web_chat') IS NOT NULL)
+ OR (json_extract(n.value,'$.kind')='send_web_chat' AND (
+ NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0 OR NEW.omit_primary_task<>1
+ OR CAST(n.key AS INTEGER)<>json_array_length(NEW.draft_actions_json)-1
+ OR json_array_length(n.value,'$.depends_on')<>json_array_length(NEW.draft_actions_json)-1
+ OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) d WHERE d.key<>n.key
+ AND NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') p WHERE p.value=json_extract(d.value,'$.key')))
+ OR NEW.schedule_interval_seconds<>0 OR NEW.schedule_calendar_frequency<>0
+ OR json_type(n.value,'$.send_web_chat') IS NOT 'object'
+ OR json_extract(n.value,'$.send_web_chat.account_id') IS NOT NEW.schedule_account_id
+ OR json_type(n.value,'$.send_web_chat.party_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.party_id')))=0
+ OR json_type(n.value,'$.send_web_chat.contact_point_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.contact_point_id')))=0
+ OR json_type(n.value,'$.send_web_chat.thread_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.thread_id')))=0
+ OR json_type(n.value,'$.send_web_chat.employee_identity') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.employee_identity')))=0
+ OR json_type(n.value,'$.send_web_chat.template_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.template_id')))=0
+ OR json_extract(n.value,'$.send_web_chat.employee_identity') LIKE 'service:%'
+ OR json_type(n.value,'$.send_web_chat.thread_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.thread_version')<1
+ OR json_type(n.value,'$.send_web_chat.source_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.source_version')<1
+ OR json_type(n.value,'$.send_web_chat.grant_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.grant_version')<1
+ OR json_type(n.value,'$.send_web_chat.membership_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.membership_version')<1
+ OR json_type(n.value,'$.send_web_chat.template_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.template_version')<1
+ OR COALESCE(json_extract(n.value,'$.subject'),'')<>''
+ OR COALESCE(json_extract(n.value,'$.target_action_key'),'')<>''
+ OR json_type(n.value,'$.existing_task') IS NOT NULL
+ OR json_type(n.value,'$.description_patch') IS NOT NULL
+ OR COALESCE(json_extract(n.value,'$.clear_due'),0)<>0
+ OR json_extract(n.value,'$.priority') IS NOT NULL
+ OR json_extract(n.value,'$.due_after_seconds') IS NOT NULL
+ OR json_type(n.value,'$.reminder_after_seconds') IS NOT NULL
+ OR json_type(n.value,'$.assignee_email') IS NOT NULL
+ OR json_type(n.value,'$.owner_team_id') IS NOT NULL
+ OR COALESCE(json_extract(n.value,'$.wait_for_completion'),0)<>0
+ OR COALESCE(json_extract(n.value,'$.completion_join_any'),0)<>0)));
+END;
+
+CREATE TRIGGER crm_activity_automation_web_chat_rule_update
+BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
+BEGIN
+ SELECT RAISE(ABORT,'AUTOMATION_WEB_CHAT_RULE_INVALID') WHERE EXISTS(
+ SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
+ (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'send_web_chat' AND json_type(n.value,'$.send_web_chat') IS NOT NULL)
+ OR (json_extract(n.value,'$.kind')='send_web_chat' AND (
+ NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0 OR NEW.omit_primary_task<>1
+ OR CAST(n.key AS INTEGER)<>json_array_length(NEW.draft_actions_json)-1
+ OR json_array_length(n.value,'$.depends_on')<>json_array_length(NEW.draft_actions_json)-1
+ OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) d WHERE d.key<>n.key
+ AND NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') p WHERE p.value=json_extract(d.value,'$.key')))
+ OR NEW.schedule_interval_seconds<>0 OR NEW.schedule_calendar_frequency<>0
+ OR json_type(n.value,'$.send_web_chat') IS NOT 'object'
+ OR json_extract(n.value,'$.send_web_chat.account_id') IS NOT NEW.schedule_account_id
+ OR json_type(n.value,'$.send_web_chat.party_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.party_id')))=0
+ OR json_type(n.value,'$.send_web_chat.contact_point_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.contact_point_id')))=0
+ OR json_type(n.value,'$.send_web_chat.thread_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.thread_id')))=0
+ OR json_type(n.value,'$.send_web_chat.employee_identity') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.employee_identity')))=0
+ OR json_type(n.value,'$.send_web_chat.template_id') IS NOT 'text' OR length(trim(json_extract(n.value,'$.send_web_chat.template_id')))=0
+ OR json_extract(n.value,'$.send_web_chat.employee_identity') LIKE 'service:%'
+ OR json_type(n.value,'$.send_web_chat.thread_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.thread_version')<1
+ OR json_type(n.value,'$.send_web_chat.source_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.source_version')<1
+ OR json_type(n.value,'$.send_web_chat.grant_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.grant_version')<1
+ OR json_type(n.value,'$.send_web_chat.membership_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.membership_version')<1
+ OR json_type(n.value,'$.send_web_chat.template_version') IS NOT 'integer' OR json_extract(n.value,'$.send_web_chat.template_version')<1
+ OR COALESCE(json_extract(n.value,'$.subject'),'')<>''
+ OR COALESCE(json_extract(n.value,'$.target_action_key'),'')<>''
+ OR json_type(n.value,'$.existing_task') IS NOT NULL
+ OR json_type(n.value,'$.description_patch') IS NOT NULL
+ OR COALESCE(json_extract(n.value,'$.clear_due'),0)<>0
+ OR json_extract(n.value,'$.priority') IS NOT NULL
+ OR json_extract(n.value,'$.due_after_seconds') IS NOT NULL
+ OR json_type(n.value,'$.reminder_after_seconds') IS NOT NULL
+ OR json_type(n.value,'$.assignee_email') IS NOT NULL
+ OR json_type(n.value,'$.owner_team_id') IS NOT NULL
+ OR COALESCE(json_extract(n.value,'$.wait_for_completion'),0)<>0
+ OR COALESCE(json_extract(n.value,'$.completion_join_any'),0)<>0)));
+END;
+
+CREATE TRIGGER crm_activity_automation_send_web_chat_claim_guard
+BEFORE INSERT ON crm_activity_automation_runs WHEN json_array_length(NEW.graph_task_intents_json)>0
+BEGIN
+ SELECT RAISE(ABORT,'AUTOMATION_WEB_CHAT_CLAIM_INVALID') WHERE EXISTS(
+ SELECT 1 FROM crm_activity_automation_rule_versions v
+ JOIN json_each(json_extract(v.state,'$.draft_actions_json')) n
+ JOIN json_each(NEW.graph_task_intents_json) i ON i.key=n.key
+ WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
+ AND json_extract(n.value,'$.kind')='send_web_chat' AND (
+ NEW.source_schedule_millis<=0 OR NEW.manual_initiator_version<>0 OR NEW.omit_primary_task<>1
+ OR json_extract(v.state,'$.trigger') IS NOT 'schedule_due'
+ OR json_type(i.value,'$.id') IS NOT 'text'
+ OR json_extract(i.value,'$.id') IN ('',NEW.task_id)
+ OR json_extract(i.value,'$.send_web_chat') IS NOT json_extract(n.value,'$.send_web_chat')
+ OR json_extract(i.value,'$.resource_id') IS NOT json_extract(i.value,'$.id')
+ OR json_extract(i.value,'$.expected_resource_version') IS NOT 0
+ OR json_extract(i.value,'$.account_id') IS NOT json_extract(n.value,'$.send_web_chat.account_id')
+ OR json_extract(i.value,'$.account_id') IS NOT json_extract(NEW.task_intent,'$.account_id')
+ OR json_extract(i.value,'$.deal_id') IS NOT NULL
+ OR json_extract(i.value,'$.subject') IS NOT 'SendWebChat'
+ OR json_extract(i.value,'$.priority') IS NOT json_extract(NEW.task_intent,'$.priority')
+ OR json_extract(i.value,'$.assignee_email') IS NOT json_extract(NEW.task_intent,'$.assignee_email')
+ OR json_extract(i.value,'$.owner_team_id') IS NOT json_extract(NEW.task_intent,'$.owner_team_id')
+ OR json_extract(i.value,'$.description') IS NOT NULL));
+END;
+
 -- The original scheduler has its own cadence-event keys. A graph effect
 -- can only commit the exact admitted lifecycle transition, never a task,
 -- an invented human identity, a different enrollment or a different step.
@@ -1637,7 +1743,22 @@ CREATE VIEW crm_activity_automation_owner_receipts AS
  AND json_extract(i.intent_json,'$.publish_outbound.envelope_sha256')=json_extract(r.state,'$.coordinate.envelope_sha256')
  AND json_extract(i.intent_json,'$.publish_outbound.contract_revision')=json_extract(r.state,'$.contract_revision')
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions d WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number AND d.request_id=r.original_request_id AND d.actor='service:crm-automation')
- AND EXISTS(SELECT 1 FROM crm_audit a WHERE a.tenant_id=r.tenant AND a.action='customer_data.sync.outbound.publish' AND a.subject_id=json_extract(r.state,'$.event_id') AND a.request_id=r.original_request_id AND a.actor='service:crm-automation');
+ AND EXISTS(SELECT 1 FROM crm_audit a WHERE a.tenant_id=r.tenant AND a.action='customer_data.sync.outbound.publish' AND a.subject_id=json_extract(r.state,'$.event_id') AND a.request_id=r.original_request_id AND a.actor='service:crm-automation')
+ UNION ALL
+ SELECT i.tenant,i.effect_key,r.command_digest,json_object('reply_id',r.resource_id,'version',1,'state','queued'),r.original_request_id,r.resource_id,1
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_web_chat_receipts r ON r.tenant=i.tenant AND r.idem_key=i.effect_key AND r.resource_id=i.effect_key AND r.operation='queue_reply' AND r.resource_version=1 AND r.actor_identity='service:crm-automation'
+ JOIN crm_web_chat_replies q ON q.tenant=r.tenant AND q.reply_id=r.resource_id AND q.source_id=r.source_id
+ WHERE i.capability_version=2 AND i.action_kind='send_web_chat' AND q.participant_source_id IS NULL
+ AND json_extract(i.intent_json,'$.resource_id')=i.effect_key AND json_extract(i.intent_json,'$.expected_resource_version')=0
+ AND q.thread_id=json_extract(i.intent_json,'$.send_web_chat.thread_id')
+ AND q.thread_version=json_extract(i.intent_json,'$.send_web_chat.thread_version')
+ AND q.employee_identity=json_extract(i.intent_json,'$.send_web_chat.employee_identity')
+ AND q.source_version=json_extract(i.intent_json,'$.send_web_chat.source_version')
+ AND q.grant_version=json_extract(i.intent_json,'$.send_web_chat.grant_version')
+ AND q.membership_version=json_extract(i.intent_json,'$.send_web_chat.membership_version')
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions a WHERE a.tenant=i.tenant AND a.run_seq=i.run_seq AND a.action_number=i.action_number AND a.request_id=r.original_request_id AND a.actor=r.actor_identity)
+ AND EXISTS(SELECT 1 FROM crm_audit a WHERE a.tenant_id=r.tenant AND a.action='communications.web_chat.reply.queued' AND a.subject_id=r.resource_id AND a.request_id=r.original_request_id AND a.actor=r.actor_identity);
 
 DROP TRIGGER crm_activity_automation_run_commit_guard;
 CREATE TRIGGER crm_activity_automation_run_commit_guard
@@ -1671,7 +1792,7 @@ BEGIN
    JOIN crm_activity_automation_owner_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key AND r.original_request_id=c.receipt_request_id
    WHERE i.tenant=NEW.tenant AND i.run_seq=NEW.seq AND i.action_number=1+NEW.omit_primary_task
    AND c.receipt_request_id=NEW.task_request_id
-   AND (i.action_kind IN ('advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','escalate_sla','apply_project_template','approve_quote') OR EXISTS(SELECT 1 FROM crm_activity_task_records t
+   AND (i.action_kind IN ('advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote') OR EXISTS(SELECT 1 FROM crm_activity_task_records t
     WHERE t.tenant=i.tenant AND t.id=COALESCE(json_extract(i.intent_json,'$.resource_id'),i.effect_key)))))
  THEN RAISE(ABORT,'AUTOMATION_TASK_RECEIPT_REQUIRED') END;
 END;
@@ -1949,4 +2070,84 @@ CREATE TRIGGER crm_sync_publication_audit AFTER INSERT ON crm_customer_data_sync
 WHEN json_extract(NEW.state,'$.kind')='outbound_publication_v1' BEGIN
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_data.sync.outbound.publish',json_extract(NEW.state,'$.event_id'),datetime('now'),NEW.original_request_id,json_extract(NEW.state,'$.actor'));
+END;
+
+-- P220: reuse the original Web Chat reply and receipt owners. The real
+-- automation service is admitted only by the exact published action.
+DROP TRIGGER crm_web_chat_reply_insert_guard;
+CREATE TRIGGER crm_web_chat_reply_insert_guard BEFORE INSERT ON crm_web_chat_replies BEGIN
+ SELECT CASE WHEN NEW.state<>'queued' OR NEW.version<>1
+ OR CASE WHEN NEW.actor_identity='service:crm-automation' OR NEW.reply_id LIKE 'automation-%' OR NEW.idem_key LIKE 'automation-%'
+ THEN NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_live_owner_admission l
+ JOIN crm_account_records a ON a.tenant=l.tenant AND a.id=json_extract(l.intent_json,'$.send_web_chat.account_id')
+ JOIN crm_web_chat_recipient_policy p ON p.tenant=l.tenant AND p.thread_id=NEW.thread_id AND p.participant_source_id IS NULL
+ JOIN crm_support_reply_template_heads template ON template.tenant=l.tenant AND template.template_id=json_extract(l.intent_json,'$.send_web_chat.template_id')
+ WHERE l.tenant=NEW.tenant AND l.effect_key=NEW.reply_id AND NEW.idem_key=NEW.reply_id
+ AND l.actor=NEW.actor_identity AND l.actor='service:crm-automation' AND l.request_id=NEW.request_id
+ AND l.action_kind='send_web_chat' AND l.source_schedule_millis>0 AND NEW.participant_source_id IS NULL
+ AND json_extract(l.intent_json,'$.resource_id')=NEW.reply_id
+ AND json_extract(l.intent_json,'$.expected_resource_version')=0
+ AND json_extract(l.intent_json,'$.send_web_chat.thread_id')=NEW.thread_id
+ AND json_extract(l.intent_json,'$.send_web_chat.thread_version')=NEW.thread_version
+ AND json_extract(l.intent_json,'$.send_web_chat.employee_identity')=NEW.employee_identity
+ AND json_extract(l.intent_json,'$.send_web_chat.source_version')=NEW.source_version
+ AND json_extract(l.intent_json,'$.send_web_chat.grant_version')=NEW.grant_version
+ AND json_extract(l.intent_json,'$.send_web_chat.membership_version')=NEW.membership_version
+ AND json_extract(l.intent_json,'$.account_id')=a.id
+ AND json_extract(a.state,'$.status')='active'
+ AND p.party_id=json_extract(l.intent_json,'$.send_web_chat.party_id')
+ AND p.contact_point_id=json_extract(l.intent_json,'$.send_web_chat.contact_point_id')
+ AND p.party_id IS NOT NULL AND p.contact_point_id IS NOT NULL
+ AND EXISTS(SELECT 1 FROM json_each(a.state,'$.party_associations') x WHERE json_extract(x.value,'$.party_id')=p.party_id)
+ AND template.active=1 AND json_array_length(template.steps)=0
+ AND template.version=json_extract(l.intent_json,'$.send_web_chat.template_version'))
+ ELSE NEW.actor_identity<>NEW.employee_identity END
+ OR NOT EXISTS(SELECT 1 FROM crm_web_chat_threads t JOIN crm_web_chat_sources s
+   ON s.tenant=t.tenant AND s.source_id=t.source_id
+   JOIN crm_web_chat_reply_grants g ON g.tenant=t.tenant AND g.source_id=t.source_id AND g.employee_identity=NEW.employee_identity
+   JOIN crm_users u ON u.tenant_id=t.tenant AND u.email=NEW.employee_identity
+   JOIN crm_web_chat_recipient_policy p ON p.tenant=t.tenant AND p.thread_id=t.thread_id AND p.participant_source_id IS NEW.participant_source_id
+   WHERE t.tenant=NEW.tenant AND t.thread_id=NEW.thread_id AND t.source_id=NEW.source_id
+   AND t.handling='human' AND t.assigned_identity=NEW.employee_identity AND t.version=NEW.thread_version
+   AND s.enabled=1 AND s.version=NEW.source_version AND g.enabled=1 AND g.version=NEW.grant_version
+   AND u.active=1 AND u.email NOT LIKE 'service:%' AND u.version=NEW.membership_version AND p.revision=NEW.policy_revision
+   AND EXISTS(SELECT 1 FROM crm_web_chat_events e WHERE e.tenant=t.tenant AND e.thread_id=t.thread_id AND e.kind='visitor'))
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_REPLY_QUEUE_FENCE') END;
+END;
+
+CREATE TRIGGER crm_web_chat_workflow_begin_guard BEFORE UPDATE ON crm_web_chat_replies
+WHEN NEW.state='started' AND (OLD.reply_id LIKE 'automation-%' OR EXISTS(SELECT 1 FROM crm_web_chat_receipts r WHERE r.tenant=OLD.tenant AND r.resource_id=OLD.reply_id AND r.idem_key=OLD.reply_id AND r.operation='queue_reply' AND r.actor_identity='service:crm-automation'))
+BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents l
+ JOIN crm_activity_automation_runs run ON run.tenant=l.tenant AND run.seq=l.run_seq
+ JOIN crm_activity_automation_rules rule ON rule.tenant=run.tenant AND rule.id=run.rule_id AND rule.enabled=1 AND rule.version=run.rule_version
+ JOIN crm_activity_automation_rule_authority v ON v.tenant=run.tenant AND v.rule_id=run.rule_id AND v.version=run.rule_version
+ JOIN crm_activity_automation_action_confirmations c ON c.tenant=l.tenant AND c.run_seq=l.run_seq AND c.action_number=l.action_number
+ JOIN crm_web_chat_receipts r ON r.tenant=l.tenant AND r.idem_key=l.effect_key AND r.original_request_id=c.receipt_request_id
+ JOIN crm_account_records a ON a.tenant=l.tenant AND a.id=json_extract(l.intent_json,'$.send_web_chat.account_id')
+ JOIN crm_web_chat_recipient_policy p ON p.tenant=l.tenant AND p.thread_id=NEW.thread_id AND p.participant_source_id IS NULL
+ JOIN crm_support_reply_template_heads template ON template.tenant=l.tenant AND template.template_id=json_extract(l.intent_json,'$.send_web_chat.template_id')
+ WHERE l.tenant=NEW.tenant AND l.effect_key=NEW.reply_id AND l.capability_version=2 AND l.action_kind='send_web_chat'
+ AND run.status='committed' AND run.source_schedule_millis>0
+ AND r.resource_id=NEW.reply_id AND r.resource_version=1 AND r.operation='queue_reply' AND r.actor_identity='service:crm-automation'
+ AND NEW.participant_source_id IS NULL
+ AND json_extract(l.intent_json,'$.resource_id')=NEW.reply_id
+ AND json_extract(l.intent_json,'$.expected_resource_version')=0
+ AND json_extract(l.intent_json,'$.send_web_chat.thread_id')=NEW.thread_id
+ AND json_extract(l.intent_json,'$.send_web_chat.thread_version')=NEW.thread_version
+ AND json_extract(l.intent_json,'$.send_web_chat.employee_identity')=NEW.employee_identity
+ AND json_extract(l.intent_json,'$.send_web_chat.source_version')=NEW.source_version
+ AND json_extract(l.intent_json,'$.send_web_chat.grant_version')=NEW.grant_version
+ AND json_extract(l.intent_json,'$.send_web_chat.membership_version')=NEW.membership_version
+ AND json_extract(l.intent_json,'$.account_id')=a.id
+ AND json_extract(a.state,'$.status')='active'
+ AND p.party_id=json_extract(l.intent_json,'$.send_web_chat.party_id')
+ AND p.contact_point_id=json_extract(l.intent_json,'$.send_web_chat.contact_point_id')
+ AND p.party_id IS NOT NULL AND p.contact_point_id IS NOT NULL
+ AND EXISTS(SELECT 1 FROM json_each(a.state,'$.party_associations') x WHERE json_extract(x.value,'$.party_id')=p.party_id)
+ AND template.active=1 AND json_array_length(template.steps)=0
+ AND template.version=json_extract(l.intent_json,'$.send_web_chat.template_version')
+ ) THEN RAISE(ABORT,'AUTOMATION_WEB_CHAT_BEGIN_FENCE') END;
 END;

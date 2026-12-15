@@ -46,7 +46,7 @@ pub(super) async fn scheduled(event: ScheduledEvent, env: &Env, _ctx: ScheduleCo
             ),
             Err(_) => console_error!("CRM_COMMUNICATION_INTAKE_RECOVERY_STORAGE_FAILED"),
         }
-        let automation = super::activity_automation::dispatch_scheduled(&db, now).await;
+        let automation = super::activity_automation::dispatch_scheduled(&db, env, now).await;
         let report_delivery = super::sales_report_delivery::dispatch(&db, now).await;
         Ok((automation, report_delivery))
     }

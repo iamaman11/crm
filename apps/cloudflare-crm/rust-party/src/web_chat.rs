@@ -376,9 +376,12 @@ const THREAD_FROM: &str = "FROM crm_web_chat_threads t JOIN crm_web_chat_sources
     LEFT JOIN crm_web_chat_current_case_links c ON c.tenant=t.tenant AND c.thread_id=t.thread_id \
     AND c.party_id=l.party_id AND EXISTS(SELECT 1 FROM crm_support_cases sc WHERE sc.tenant=c.tenant AND sc.id=c.case_id AND sc.party_id=c.party_id)";
 async fn thread(db: &D1Database, actor: &Actor, key: &str) -> Result<Option<Thread>> {
+    thread_for_reader(db, &actor.tenant, &actor.identity, key).await
+}
+async fn thread_for_reader(db: &D1Database, tenant: &str, reader: &str, key: &str) -> Result<Option<Thread>> {
     id(key)?;
     let sql = format!("SELECT {THREAD_COLUMNS} {THREAD_FROM} WHERE t.tenant=?1 AND t.thread_id=?3");
-    statement(db, &sql, &[j(&actor.tenant), j(&actor.identity), j(key)])?
+    statement(db, &sql, &[j(tenant), j(reader), j(key)])?
         .first::<Thread>(None)
         .await
         .map_err(|_| Error::Storage)

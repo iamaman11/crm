@@ -589,6 +589,22 @@ impl ActionEvidenceRow {
         Ok(intent.publish_outbound)
     }
 
+    pub(super) fn send_web_chat(
+        &self,
+    ) -> Result<Option<crm_activities::automation::SendWebChatAction>, ConnectError> {
+        #[derive(Deserialize)]
+        struct Intent {
+            send_web_chat: Option<crm_activities::automation::SendWebChatAction>,
+        }
+        let intent: Intent = serde_json::from_str(&self.intent_json).map_err(|_| storage())?;
+        if intent.send_web_chat.is_some()
+            != (self.action_kind == ActionKind::SendWebChat)
+        {
+            return Err(storage());
+        }
+        Ok(intent.send_web_chat)
+    }
+
     pub(super) fn change_document(
         &self,
     ) -> Result<Option<crm_activities::automation::ChangeDocumentAction>, ConnectError> {
@@ -773,6 +789,18 @@ impl RunRow {
                                     && action.due_delay_seconds == 0
                                     && action.reminder_after_seconds == 0
                                     && action.publish_outbound().is_ok_and(|value| {
+                                        value.is_some_and(|target| target.validate().is_ok())
+                                    })
+                            }
+                            ActionKind::SendWebChat => {
+                                action.action_number > 1
+                                    && self.source_type == "schedule_due"
+                                    && self.manual_initiator_version == 0
+                                    && action.effect_key == action.resource_id
+                                    && action.expected_resource_version == 0
+                                    && action.due_delay_seconds == 0
+                                    && action.reminder_after_seconds == 0
+                                    && action.send_web_chat().is_ok_and(|value| {
                                         value.is_some_and(|target| target.validate().is_ok())
                                     })
                             }
@@ -1814,6 +1842,7 @@ pub(super) fn normalize_task_nodes(
         if (node.kind == ActionKind::CreateDocument
             || node.kind == ActionKind::QueuePurposeContact
             || node.kind == ActionKind::PublishOutbound
+            || node.kind == ActionKind::SendWebChat
             || node.kind.is_document_change())
             && (input.trigger != "schedule_due"
                 || input.schedule_interval_seconds != 0
@@ -2907,7 +2936,7 @@ const RUN_SELECT: &str = concat!(
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].due_after_seconds')",
     " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant",
     " AND v.rule_id=a.rule_id AND v.version=a.rule_version),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END) END,",
-    "'reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','escalate_sla','apply_project_template','approve_quote') THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
+    "'reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote') THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].reminder_after_seconds') END,",
     " json_extract(v.state,'$.reminder_after_seconds')) FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) END,",
@@ -2950,7 +2979,7 @@ const RUN_SELECT: &str = concat!(
     "'pinned_due_after_seconds',COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].due_after_seconds'),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END),",
     "'pinned_task_priority',json_extract(e.intent_json,'$.priority'),",
-    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','escalate_sla','apply_project_template','approve_quote') THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
+    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote') THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0) END)",
     " FROM crm_activity_automation_approval_state g JOIN crm_activity_automation_rule_versions v",
     " ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version",
@@ -3513,6 +3542,15 @@ async fn validate_existing_targets(
             }
             if input.enabled {
                 super::customer_data_operations_jobs::validate_workflow_publication(db, tenant, target).await?;
+            }
+        }
+        if let Some(target) = &node.send_web_chat {
+            if input.trigger != "schedule_due" || input.schedule_account_id != target.account_id {
+                return Err(invalid("ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED"));
+            }
+            if input.enabled {
+                super::web_chat::validate_workflow_target(db, tenant, target)
+                    .await.map_err(super::web_chat::workflow_error)?;
             }
         }
         if let Some(target) = &node.change_document {
@@ -4373,6 +4411,7 @@ pub(super) async fn execute_interaction(
         db,
         row,
         ExecutionContext {
+            env: None,
             tenant,
             actor: &principal.identity,
             request_id,
@@ -4386,6 +4425,7 @@ pub(super) async fn execute_interaction(
 }
 
 struct ExecutionContext<'a> {
+    env: Option<&'a worker::Env>,
     tenant: &'a str,
     actor: &'a str,
     request_id: &'a str,
@@ -5047,6 +5087,26 @@ async fn execute_graph_action(
                 error.code,
             )
         }))
+    } else if action.action_kind == ActionKind::SendWebChat {
+        if !context.system_actor {
+            return Err(ConnectError::permission_denied("AUTOMATION_WEB_CHAT_SYSTEM_ADMISSION_REQUIRED"));
+        }
+        let env = context.env.ok_or_else(storage)?;
+        Ok(super::web_chat::queue_workflow_reply(
+            env,
+            context.tenant,
+            &action.effect_key,
+            context.request_id,
+        )
+        .await
+        .map(|saved| (saved.resource_id, Some(saved.original_request_id)))
+        .map_err(|error| {
+            let error = super::web_chat::workflow_error(error);
+            activity_tasks::MutationFailure::domain(
+                error.message.unwrap_or_else(|| "AUTOMATION_WEB_CHAT_OWNER_FAILED".into()),
+                error.code,
+            )
+        }))
     } else if action.action_kind.is_document_change() {
         if !context.system_actor {
             return Err(ConnectError::permission_denied(
@@ -5254,6 +5314,7 @@ async fn execute_graph_action(
                         | ActionKind::VoidDocument => "AUTOMATION_DOCUMENT_OWNER_UNAVAILABLE",
                         ActionKind::QueuePurposeContact => "AUTOMATION_CONTACT_OWNER_UNAVAILABLE",
                         ActionKind::PublishOutbound => "AUTOMATION_PUBLICATION_OWNER_UNAVAILABLE",
+                        ActionKind::SendWebChat => "AUTOMATION_WEB_CHAT_OWNER_UNAVAILABLE",
                         ActionKind::EscalateSla => "AUTOMATION_SUPPORT_OWNER_UNAVAILABLE",
                         ActionKind::ApplyProjectTemplate => "AUTOMATION_PROJECT_OWNER_UNAVAILABLE",
                         _ => "AUTOMATION_TASK_OWNER_UNAVAILABLE",
@@ -5723,6 +5784,11 @@ fn graph_intents(
                 value["resource_id"] = json!(effect.resource_id.as_str());
                 value["expected_resource_version"] = json!(0);
                 value["description"] = json!(null);
+            } else if let Some(target) = &effect.send_web_chat {
+                value["send_web_chat"] = serde_json::to_value(target).map_err(|_| storage())?;
+                value["resource_id"] = json!(effect.resource_id.as_str());
+                value["expected_resource_version"] = json!(0);
+                value["description"] = json!(null);
             } else if let Some(target) = &effect.change_document {
                 value["change_document"] = serde_json::to_value(target).map_err(|_| storage())?;
                 value["resource_id"] = json!(effect.resource_id.as_str());
@@ -5964,6 +6030,7 @@ const SCHEDULED_TENANTS_WITH_WORK: &str = "SELECT t.id FROM crm_tenants t WHERE 
 
 pub(super) async fn dispatch_scheduled(
     db: &D1Database,
+    env: &worker::Env,
     now: i64,
 ) -> Result<ScheduledSummary, ConnectError> {
     let cursor = bind(
@@ -5993,7 +6060,7 @@ pub(super) async fn dispatch_scheduled(
     let mut total = ScheduledSummary::default();
     for tenant in tenants {
         let principal = AutomationSystemActor::for_tenant(tenant.id.clone());
-        match dispatch_tenant(db, &principal, now).await {
+        match dispatch_tenant(db, env, &principal, now).await {
             Ok(summary) => {
                 total.recovered += summary.recovered;
                 total.deals_created += summary.deals_created;
@@ -6071,6 +6138,7 @@ async fn scheduled_rule(
 
 async fn dispatch_tenant(
     db: &D1Database,
+    env: &worker::Env,
     principal: &AutomationSystemActor,
     now: i64,
 ) -> Result<ScheduledSummary, ConnectError> {
@@ -6216,6 +6284,7 @@ async fn dispatch_tenant(
             db,
             row,
             ExecutionContext {
+                env: Some(env),
                 tenant,
                 actor: principal.identity(),
                 request_id: &request_id,
@@ -6345,6 +6414,7 @@ async fn dispatch_tenant(
                 db,
                 row,
                 ExecutionContext {
+                    env: Some(env),
                     tenant,
                     actor: principal.identity(),
                     request_id: &request_id,
@@ -6489,6 +6559,7 @@ async fn dispatch_tenant(
                 db,
                 row,
                 ExecutionContext {
+                    env: Some(env),
                     tenant,
                     actor: principal.identity(),
                     request_id: &request_id,
@@ -6623,6 +6694,7 @@ async fn dispatch_tenant(
                 db,
                 row,
                 ExecutionContext {
+                    env: Some(env),
                     tenant,
                     actor: principal.identity(),
                     request_id: &request_id,
@@ -6775,6 +6847,7 @@ async fn dispatch_tenant(
                 db,
                 row,
                 ExecutionContext {
+                    env: Some(env),
                     tenant,
                     actor: principal.identity(),
                     request_id: &request_id,
@@ -6906,6 +6979,7 @@ async fn dispatch_tenant(
                 db,
                 row,
                 ExecutionContext {
+                    env: Some(env),
                     tenant,
                     actor: principal.identity(),
                     request_id: &request_id,
@@ -7040,6 +7114,7 @@ async fn dispatch_tenant(
                 db,
                 row,
                 ExecutionContext {
+                    env: Some(env),
                     tenant,
                     actor: principal.identity(),
                     request_id: &request_id,
@@ -7190,6 +7265,7 @@ async fn dispatch_tenant(
                 db,
                 row,
                 ExecutionContext {
+                    env: Some(env),
                     tenant,
                     actor: principal.identity(),
                     request_id: &request_id,

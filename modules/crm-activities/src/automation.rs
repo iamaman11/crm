@@ -903,6 +903,7 @@ pub enum TaskActionKind {
     CreateDocument,
     QueuePurposeContact,
     PublishOutbound,
+    SendWebChat,
     IssueDocument,
     CancelDocumentDraft,
     VoidDocument,
@@ -961,6 +962,7 @@ impl TaskActionKind {
                 "crm.communications.v2.PurposeContactService/QueuePurposeContact"
             }
             Self::PublishOutbound => "crm.customer_data_operations.v2.CustomerDataOperationsService/PublishOutboundSyncRecord",
+            Self::SendWebChat => "crm.communications.v2.WebChatService/QueueWebChatReply",
             Self::IssueDocument => "crm.documents.v2.DocumentService/IssueDocument",
             Self::CancelDocumentDraft => "crm.documents.v2.DocumentService/CancelDocumentDraft",
             Self::VoidDocument => "crm.documents.v2.DocumentService/VoidDocument",
@@ -1190,6 +1192,38 @@ impl PublishOutboundAction {
                 })
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_PUBLICATION_INVALID"));
+        }
+        Ok(())
+    }
+}
+
+/// A direct, verified Web Chat recipient and an immutable active Support
+/// reply template. No plaintext message is stored in the Workflow ledger.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SendWebChatAction {
+    pub account_id: String,
+    pub party_id: String,
+    pub contact_point_id: String,
+    pub thread_id: String,
+    pub thread_version: i64,
+    pub source_version: i64,
+    pub grant_version: i64,
+    pub employee_identity: String,
+    pub membership_version: i64,
+    pub template_id: String,
+    pub template_version: i64,
+}
+impl SendWebChatAction {
+    pub fn validate(&self) -> Result<(), SdkError> {
+        if [self.thread_version, self.source_version, self.grant_version,
+            self.membership_version, self.template_version].into_iter().any(|v| v < 1)
+            || [&self.account_id, &self.party_id, &self.contact_point_id, &self.thread_id, &self.template_id]
+                .into_iter().any(|v| RecordId::try_new(v.as_str()).is_err())
+            || ActorId::try_new(self.employee_identity.as_str()).is_err()
+            || self.employee_identity.starts_with("service:")
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_WEB_CHAT_INVALID"));
         }
         Ok(())
     }
@@ -1475,6 +1509,8 @@ pub struct TaskActionNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publish_outbound: Option<PublishOutboundAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_web_chat: Option<SendWebChatAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub escalate_sla: Option<SlaEscalationDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apply_project_template: Option<ApplyProjectTemplateAction>,
@@ -1539,6 +1575,7 @@ pub struct PlannedTaskEffect {
     pub change_document: Option<ChangeDocumentAction>,
     pub queue_purpose_contact: Option<QueuePurposeContactAction>,
     pub publish_outbound: Option<PublishOutboundAction>,
+    pub send_web_chat: Option<SendWebChatAction>,
     pub escalate_sla: Option<EscalateSlaAction>,
     pub apply_project_template: Option<PlannedProjectTemplate>,
     pub approve_quote: Option<ApproveQuoteAction>,
@@ -1727,6 +1764,20 @@ pub fn ordered_task_nodes(
         } else if node.publish_outbound.is_some() {
             return Err(invalid("ACTIVITIES_AUTOMATION_PUBLICATION_INVALID"));
         }
+        if node.kind == TaskActionKind::SendWebChat {
+            node.send_web_chat
+                .as_ref()
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_WEB_CHAT_INVALID"))?
+                .validate()?;
+            // Transport can only begin after the original run commits.
+            if include_primary || node.depends_on.len() != additional.len() - 1
+                || additional.iter().any(|other| other.key != node.key && !node.depends_on.contains(&other.key))
+            {
+                return Err(invalid("ACTIVITIES_AUTOMATION_WEB_CHAT_MUST_BE_LAST"));
+            }
+        } else if node.send_web_chat.is_some() {
+            return Err(invalid("ACTIVITIES_AUTOMATION_WEB_CHAT_INVALID"));
+        }
         if node.kind == TaskActionKind::CreateDocument {
             node.create_document
                 .as_ref()
@@ -1779,6 +1830,7 @@ pub fn ordered_task_nodes(
                 | TaskActionKind::CreateDocument
                 | TaskActionKind::QueuePurposeContact
                 | TaskActionKind::PublishOutbound
+                | TaskActionKind::SendWebChat
                 | TaskActionKind::IssueDocument
                 | TaskActionKind::CancelDocumentDraft
                 | TaskActionKind::VoidDocument
@@ -1922,6 +1974,7 @@ pub fn ordered_task_nodes(
                 | TaskActionKind::CreateDocument
                 | TaskActionKind::QueuePurposeContact
                 | TaskActionKind::PublishOutbound
+                | TaskActionKind::SendWebChat
                 | TaskActionKind::IssueDocument
                 | TaskActionKind::CancelDocumentDraft
                 | TaskActionKind::VoidDocument
@@ -2017,6 +2070,7 @@ impl PlannedAutomationTask {
             change_document: None,
             queue_purpose_contact: None,
             publish_outbound: None,
+            send_web_chat: None,
             escalate_sla: None,
             apply_project_template: None,
             approve_quote: None,
@@ -2088,6 +2142,7 @@ impl PlannedAutomationTask {
                     change_document: None,
                     queue_purpose_contact: None,
                     publish_outbound: None,
+                    send_web_chat: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -2131,6 +2186,7 @@ impl PlannedAutomationTask {
                     change_document: None,
                     queue_purpose_contact: None,
                     publish_outbound: None,
+                    send_web_chat: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -2174,6 +2230,7 @@ impl PlannedAutomationTask {
                     change_document: None,
                     queue_purpose_contact: Some(target.clone()),
                     publish_outbound: None,
+                    send_web_chat: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -2217,6 +2274,7 @@ impl PlannedAutomationTask {
                     change_document: None,
                     queue_purpose_contact: None,
                     publish_outbound: Some(target.clone()),
+                    send_web_chat: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -2229,6 +2287,50 @@ impl PlannedAutomationTask {
                     account_id: self.account_id.clone(),
                     deal_id: None,
                     subject: "PublishOutbound".to_owned(),
+                    description_patch: None,
+                    clear_due: false,
+                    target: self.target.clone(),
+                    priority: self.priority,
+                    due_after_seconds: None,
+                    retry_delay_seconds: node.retry_delay_seconds,
+                    retry_attempt_limit: node.retry_attempt_limit,
+                    approval_policy: node.approval_policy.clone(),
+                    reminder_after_seconds: None,
+                    wait_for_completion: false,
+                    completion_join_any: false,
+                    start_after_seconds: node.start_after_seconds,
+                });
+                continue;
+            }
+            if let Some(target) = &node.send_web_chat {
+                if self.source_trigger != AutomationTrigger::ScheduleDue
+                    || target.account_id != self.account_id
+                {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_WEB_CHAT_SOURCE_REQUIRED"));
+                }
+                let resource_id = task_id.clone();
+                effects.push(PlannedTaskEffect {
+                    source_task: None,
+                    advance_stage: None,
+                    enroll_cadence: None,
+                    change_cadence: None,
+                    create_document: None,
+                    change_document: None,
+                    queue_purpose_contact: None,
+                    publish_outbound: None,
+                    send_web_chat: Some(target.clone()),
+                    escalate_sla: None,
+                    apply_project_template: None,
+                    approve_quote: None,
+                    kind: node.kind,
+                    key: node.key.clone(),
+                    task_id,
+                    resource_id,
+                    expected_resource_version: 0,
+                    depends_on,
+                    account_id: self.account_id.clone(),
+                    deal_id: None,
+                    subject: "SendWebChat".to_owned(),
                     description_patch: None,
                     clear_due: false,
                     target: self.target.clone(),
@@ -2261,6 +2363,7 @@ impl PlannedAutomationTask {
                     change_document: Some(target.clone()),
                     queue_purpose_contact: None,
                     publish_outbound: None,
+                    send_web_chat: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -2311,6 +2414,7 @@ impl PlannedAutomationTask {
                     change_document: None,
                     queue_purpose_contact: None,
                     publish_outbound: None,
+                    send_web_chat: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -2357,6 +2461,7 @@ impl PlannedAutomationTask {
                     change_document: None,
                     queue_purpose_contact: None,
                     publish_outbound: None,
+                    send_web_chat: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -2406,6 +2511,7 @@ impl PlannedAutomationTask {
                     change_document: None,
                     queue_purpose_contact: None,
                     publish_outbound: None,
+                    send_web_chat: None,
                     escalate_sla: Some(escalate_sla.clone()),
                     apply_project_template: None,
                     approve_quote: None,
@@ -2450,6 +2556,7 @@ impl PlannedAutomationTask {
                     change_document: None,
                     queue_purpose_contact: None,
                     publish_outbound: None,
+                    send_web_chat: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: Some(target.clone()),
@@ -2506,6 +2613,7 @@ impl PlannedAutomationTask {
                     change_document: None,
                     queue_purpose_contact: None,
                     publish_outbound: None,
+                    send_web_chat: None,
                     escalate_sla: None,
                     apply_project_template: Some(project_template),
                     approve_quote: None,
@@ -2618,6 +2726,7 @@ impl PlannedAutomationTask {
                 change_document: None,
                 queue_purpose_contact: None,
                 publish_outbound: None,
+                send_web_chat: None,
                 escalate_sla: None,
                 apply_project_template: None,
                 approve_quote: None,
@@ -3392,6 +3501,7 @@ mod tests {
             change_document: None,
             queue_purpose_contact: None,
             publish_outbound: None,
+            send_web_chat: None,
             escalate_sla: None,
             apply_project_template: None,
             approve_quote: None,
@@ -3669,6 +3779,7 @@ mod tests {
             change_document: None,
             queue_purpose_contact: None,
             publish_outbound: None,
+            send_web_chat: None,
             escalate_sla: None,
             apply_project_template: None,
             approve_quote: None,

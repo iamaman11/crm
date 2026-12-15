@@ -4,6 +4,9 @@ import {randomUUID,createHash} from "node:crypto";
 import {WebChatService,WebChatHandling as H,WebChatMessageOrigin as O,WebChatReplyState as S,type WebChatTimelineEntry} from "../../../../packages/client/gen/crm/communications/v2/web_chat_pb.js";
 import {ContactPointService,ContactPointKind} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {ConsentAuthorizationService,CommunicationChannel,EvaluationReason} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
+import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import {AutomationActionKind,AutomationRunStatus,AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {CaseService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {TelegramInboxService,AttachmentAvailability} from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
 import {dispatchFixtureRpc,fixtureRpc,fixtureRpcError,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -14,7 +17,7 @@ export const webChatFixtureBody="W9D fixture transcript searchable phrase";
 type Fixture={
   dispatch:RpcDispatch;
   sql:(query:string,...params:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  runScheduled:()=>Promise<void>;
+  runScheduled:(offsetMs?:number)=>Promise<void>;
   admin:string;viewer:string;tenantB:string;knownService:string;unknownService:string;partyId:string;caseId:string;accountCaseId:string;
 };
 
@@ -771,4 +774,81 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
   console.log(JSON.stringify({event:"crm.wave10.p379-web-chat-group",result:"PASS",same_thread:true,distinct_participants:true,immutable_mode:true,scoped_history:true,unaddressed_group_reply_denied:true,addressed_reply:true,physical_provider:false}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.native-web-chat-ingress",result:"PASS",signed_site:true,encrypted_transcript:true,dedup:true,out_of_order:true,handoff:true,assignment:true,read:true,common_inbox:true,search:true,rollback:true,source_revoke:true,physical_provider:false}));
+  // P220: real signed Workflow -> existing Web Chat reply queue -> mapped
+  // adapter permit -> original provider confirmation. Independent endpoint
+  // verification alone is fixture-seeded; positive consent is a signed RPC.
+  const automation=AutomationService.method, consent=ConsentAuthorizationService.method;
+  const k=()=>({idempotencyKey:randomUUID()});
+  const templateId="p220-template-"+randomUUID(),templateBody="Your requested support follow-up.";
+  await fixtureRpc(dispatch,CaseService.method.saveCaseReplyTemplate,admin,{
+    templateId,name:"P220 support follow-up",text:templateBody,steps:[],active:true,precondition:k(),
+  });
+  const employeeVersion=BigInt(String((await sql("SELECT CAST(version AS TEXT) version FROM crm_users WHERE tenant_id=? AND email=?","tenant-a",employeeIdentity))[0]?.version));
+  const prepare=async(label:string)=>{
+    const source="p220-source-"+randomUUID(),site="https://p220.example.test";
+    const person="p220-person-"+randomUUID(),account="p220-account-"+randomUUID(),email="p220-email-"+randomUUID(),contact="p220-contact-"+randomUUID();
+    await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId:person,kind:1,displayName:label,precondition:k()});
+    await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId:account,primaryPartyId:person,name:label,precondition:k()});
+    await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{partyId:person,contactPointId:email,kind:1,value:"native-a@example.test",preferred:false,precondition:k()});
+    await fixtureRpc(dispatch,ContactPointService.method.verifyOwnEmailContactPoint,admin,{contactPointId:email,precondition:{...k(),expectedVersion:1n}});
+    await fixtureRpc(dispatch,rpc.registerWebChatSource,admin,{...register,sourceId:source,siteOrigin:site,label,precondition:k()});
+    const observation={...first,sourceId:source,siteOrigin:site,providerThreadId:"p220-thread",participantSourceId:"p220-visitor",providerEventId:"p220-message",event:message("p220-inbound",O.VISITOR,"Support requested"),precondition:k()};
+    const observed=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,observation);
+    const thread=observed.body.threadId;
+    await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,{...observation,providerEventId:"p220-handoff",providerSequence:2n,event:{case:"handoff",value:{}},precondition:{...k(),expectedVersion:1n}});
+    await fixtureRpc(dispatch,rpc.setWebChatReplyGrant,admin,{...grant,sourceId:source,precondition:k()});
+    await fixtureRpc(dispatch,rpc.assignWebChatThread,admin,{threadId:thread,employeeIdentity,precondition:{...k(),expectedVersion:2n}});
+    const fingerprint=createHash("sha256");
+    for(const field of ["tenant-a",source,"p220-visitor"]){const bytes=Buffer.from(field),size=Buffer.alloc(8);size.writeBigUInt64BE(BigInt(bytes.length));fingerprint.update(size);fingerprint.update(bytes);}
+    await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{partyId:person,contactPointId:contact,kind:ContactPointKind.MESSAGING,value:"webchat:participant-"+fingerprint.digest("hex"),preferred:false,precondition:k()});
+    await sql("UPDATE crm_contact_point_records SET state=json_set(state,'$.verification',json_object('state','verified','evidence_ref','fixture:p220-provider-verification','verified_at_unix_nanos',json_extract(state,'$.updated_at_unix_nanos')),'$.version',2),version=2,idem_key=?,idem_digest=?,request_id=?,last_action='contact_points.verify' WHERE tenant='tenant-a' AND id=?",randomUUID(),randomUUID(),"fixture-p220-verified",contact);
+    const linked=await fixtureRpc(dispatch,rpc.linkWebChatParticipant,admin,{threadId:thread,partyId:person,contactPointId:contact,precondition:{...k(),expectedVersion:3n}});
+    const target={accountId:account,partyId:person,contactPointId:contact,threadId:thread,threadVersion:linked.body.receipt!.resourceVersion,sourceVersion:1n,grantVersion:1n,employeeIdentity,membershipVersion:employeeVersion,templateId,templateVersion:1n};
+    const grantInput={authorizationId:"p220-consent-"+randomUUID(),partyId:person,contactPointId:contact,identityEmailContactPointId:email,purpose:"customer_support",jurisdiction:"eu",precondition:k()};
+    const rule={ruleId:"p220-workflow-"+randomUUID(),trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,omitPrimaryTask:true,taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",scheduleAccountId:account,scheduleStartMillis:BigInt(Date.now()+120000),scheduleIntervalSeconds:0n,draftActions:[{kind:AutomationActionKind.SEND_WEB_CHAT,key:"send",subject:"",dependsOn:[],sendWebChat:target}]};
+    return {thread,target,grantInput,rule};
+  };
+  const allowed=await prepare("P220 allowed");
+  const withdrawn=await prepare("P220 withdrawn");
+  const lateWithdrawn=await prepare("P220 withdrawn after queue");
+  assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...allowed.rule,precondition:k()})).status,403,"No positive messaging grant is not proactive consent");
+  for(const item of [allowed,withdrawn,lateWithdrawn]){
+    await fixtureRpc(dispatch,consent.grantVerifiedMessagingConsent,admin,item.grantInput);
+    await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...item.rule,precondition:k()});
+    const preview=(await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:item.rule.ruleId,version:1n,scheduleOccurrenceMillis:item.rule.scheduleStartMillis})).body;
+    assert.equal(preview.hypotheticalEffects[0]?.capabilityMethod,"crm.communications.v2.WebChatService/QueueWebChatReply");
+  }
+  await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{authorizationId:withdrawn.grantInput.authorizationId,precondition:{...k(),expectedVersion:1n}});
+  await runScheduled(180001);await runScheduled(180001);
+  const sentRun=(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:allowed.rule.ruleId,page:{pageSize:10}})).body.runs[0];
+  assert.equal(sentRun?.status,AutomationRunStatus.COMMITTED);
+  const effect=sentRun?.actionEvidence.find(node=>node.kind===AutomationActionKind.SEND_WEB_CHAT);
+  assert.ok(effect);
+  const rows=await sql("SELECT reply_id,state,actor_identity FROM crm_web_chat_replies WHERE tenant=? AND thread_id=?","tenant-a",allowed.thread);
+  assert.deepEqual(rows,[{reply_id:effect.taskId,state:"queued",actor_identity:"service:crm-automation"}]);
+  assert.deepEqual(await sql("SELECT reply_id FROM crm_web_chat_replies WHERE tenant=? AND thread_id=?","tenant-a",withdrawn.thread),[]);
+  const lateRun=(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:lateWithdrawn.rule.ruleId,page:{pageSize:10}})).body.runs[0];
+  assert.equal(lateRun?.status,AutomationRunStatus.COMMITTED);
+  const lateEffect=lateRun?.actionEvidence.find(node=>node.kind===AutomationActionKind.SEND_WEB_CHAT);
+  assert.ok(lateEffect);
+  await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{authorizationId:lateWithdrawn.grantInput.authorizationId,precondition:{...k(),expectedVersion:1n}});
+  const deniedBegin=begin(lateEffect.taskId);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionWebChatReply,knownService,deniedBegin)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionWebChatReply,knownService,deniedBegin)).status,403);
+  assert.deepEqual(await sql("SELECT state FROM crm_web_chat_replies WHERE tenant=? AND reply_id=?","tenant-a",lateEffect.taskId),[{state:"queued"}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_contact_attempt_starts WHERE tenant=? AND operation_id=?","tenant-a",lateEffect.taskId),[{n:0}]);
+  await fixtureRpc(dispatch,rpc.transitionWebChatReply,viewer,cancel(lateEffect.taskId));
+  const permitInput=begin(effect.taskId);
+  const permit=(await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,permitInput)).body;
+  assert.equal(permit.mayInvokeProvider,true);
+  assert.equal(permit.permit?.replyId,effect.taskId);
+  assert.equal(permit.permit?.participantSourceId,"p220-visitor");
+  assert.equal(permit.permit?.body,templateBody);
+  assert.equal((await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,permitInput)).body.permit,undefined);
+  await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,{replyId:effect.taskId,transition:{case:"confirm",value:{providerReceiptId:"p220-fixture-receipt",providerMessageId:"p220-fixture-message"}},precondition:{...k(),expectedVersion:2n}});
+  assert.deepEqual(await sql("SELECT state,provider_receipt_id FROM crm_web_chat_replies WHERE tenant=? AND reply_id=?","tenant-a",effect.taskId),[{state:"confirmed",provider_receipt_id:"p220-fixture-receipt"}]);
+  await runScheduled(180001);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_web_chat_replies WHERE tenant=? AND thread_id=?","tenant-a",allowed.thread),[{n:1}]);
+  for(const item of [allowed,withdrawn,lateWithdrawn])await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...item.rule,enabled:false,precondition:{...k(),expectedVersion:1n}});
+  console.log(JSON.stringify({event:"crm.wave10.p220-web-chat-workflow",result:"PASS",signed_personal_consent:true,original_workflow:true,service_actor:true,exact_template:true,withdrawn_denied:true,withdrawn_after_queue_denied:true,one_provider_permit:true,adapter_fixture_confirmation:true,physical_provider:false}));
 }

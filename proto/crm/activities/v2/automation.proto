@@ -545,6 +545,7 @@ enum AutomationActionKind {
   AUTOMATION_ACTION_KIND_VOID_DOCUMENT = 14;
   AUTOMATION_ACTION_KIND_QUEUE_PURPOSE_CONTACT = 15;
   AUTOMATION_ACTION_KIND_PUBLISH_OUTBOUND = 16;
+  AUTOMATION_ACTION_KIND_SEND_WEB_CHAT = 17;
 }
 // Current action-level readback; not a separate scheduler or lease.
 // Why an unconfirmed action is stopped in the current authoritative state.
@@ -678,6 +679,7 @@ message AutomationActionEvidence {
   AutomationChangeDocument change_document = 44;
   AutomationQueuePurposeContact queue_purpose_contact = 45;
   AutomationPublishOutbound publish_outbound = 46;
+  AutomationSendWebChat send_web_chat = 47;
 }
 // Current admission counters from the same authorized run projection as
 // its disposition. These are not immutable execution evidence or billing.
@@ -1026,6 +1028,19 @@ message AutomationPublishOutbound {
   string envelope_sha256 = 6;
   int64 contract_revision = 7;
 }
+message AutomationSendWebChat {
+  string account_id = 1;
+  string party_id = 2;
+  string contact_point_id = 3;
+  string thread_id = 4;
+  int64 thread_version = 5;
+  int64 source_version = 6;
+  int64 grant_version = 7;
+  string employee_identity = 8;
+  int64 membership_version = 9;
+  string template_id = 10;
+  int64 template_version = 11;
+}
 enum AutomationSlaClock {
   AUTOMATION_SLA_CLOCK_UNSPECIFIED = 0;
   AUTOMATION_SLA_CLOCK_FIRST_RESPONSE = 1;
@@ -1113,6 +1128,7 @@ message AutomationSimulationTaskNode {
   AutomationChangeDocument change_document = 27;
   AutomationQueuePurposeContact queue_purpose_contact = 28;
   AutomationPublishOutbound publish_outbound = 29;
+  AutomationSendWebChat send_web_chat = 30;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -1151,6 +1167,7 @@ message AutomationSimulationTaskEffect {
   AutomationChangeDocument change_document = 31;
   AutomationQueuePurposeContact queue_purpose_contact = 32;
   AutomationPublishOutbound publish_outbound = 33;
+  AutomationSendWebChat send_web_chat = 34;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

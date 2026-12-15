@@ -259,6 +259,7 @@ async fn support_policy(
     tenant: &str,
     selected: &Thread,
     participant: Option<&str>,
+    proactive: bool,
 ) -> Result<String> {
     if selected.group_conversation() != participant.is_some() {
         return Err(Error::Forbidden);
@@ -294,7 +295,12 @@ async fn support_policy(
             .await
             .map_err(|_| Error::Storage)?
             .map_err(|_| Error::Forbidden)?;
-            if !decision.permits_inbound_support() {
+            let permitted = if proactive {
+                decision.permits_proactive()
+            } else {
+                decision.permits_inbound_support()
+            };
+            if !permitted {
                 return Err(Error::Forbidden);
             }
             crate::communication_preferences::check_support(
@@ -311,7 +317,7 @@ async fn support_policy(
                 crate::communication_preferences::SupportError::Storage => Error::Storage,
             })?;
         }
-        (None, None) if participant.is_none() => {} // Original inbound support thread.
+        (None, None) if participant.is_none() && !proactive => {} // Original inbound support thread.
         _ => return Err(Error::Storage),
     }
     if before.revision
@@ -385,7 +391,7 @@ pub(super) async fn can_queue_for(
     {
         return Ok(false);
     }
-    match support_policy(&db, &actor.tenant, selected, participant).await {
+    match support_policy(&db, &actor.tenant, selected, participant, false).await {
         Ok(_) => Ok(true),
         Err(
             Error::Forbidden | Error::PreferenceRestricted(_) | Error::NotFound | Error::Conflict,
@@ -406,6 +412,9 @@ pub(crate) async fn queue_reply(
     id(reply_id)?;
     if op.actor.identity.starts_with("service:") {
         return Err(Error::Forbidden);
+    }
+    if reply_id.starts_with("automation-") || op.key.starts_with("automation-") {
+        return Err(Error::Invalid);
     }
     if thread_version <= 0 || body.trim().is_empty() || body.chars().count() > 16000 {
         return Err(Error::Invalid);
@@ -448,7 +457,7 @@ pub(crate) async fn queue_reply(
         participant,
     )
     .await?;
-    let policy = support_policy(&db, &op.actor.tenant, &selected, participant).await?;
+    let policy = support_policy(&db, &op.actor.tenant, &selected, participant, false).await?;
     let (ciphertext, nonce, key_version) = telegram_messages::encrypt_web_chat_body(
         env,
         &op.actor.tenant,
@@ -490,6 +499,156 @@ pub(crate) async fn queue_reply(
     )?;
     commit(&db, op, &hash, stmt).await
 }
+type WorkflowTarget = crm_activities::automation::SendWebChatAction;
+
+pub(crate) fn workflow_error(error: Error) -> connectrpc::ConnectError {
+    use connectrpc::{ConnectError, ErrorCode};
+    match error {
+        Error::Invalid => ConnectError::invalid_argument("AUTOMATION_WEB_CHAT_INVALID"),
+        Error::Forbidden => ConnectError::permission_denied("AUTOMATION_WEB_CHAT_NOT_AUTHORIZED"),
+        Error::PreferenceRestricted(code) => ConnectError::permission_denied(code),
+        Error::Conflict => ConnectError::new(ErrorCode::Aborted, "AUTOMATION_WEB_CHAT_CONFLICT"),
+        Error::NotFound => ConnectError::not_found("AUTOMATION_WEB_CHAT_NOT_FOUND"),
+        Error::Unconfirmed => ConnectError::unavailable("AUTOMATION_WEB_CHAT_UNCONFIRMED"),
+        Error::Storage => ConnectError::unavailable("AUTOMATION_WEB_CHAT_STORAGE"),
+    }
+}
+
+async fn workflow_body(
+    db: &D1Database,
+    tenant: &str,
+    target: &WorkflowTarget,
+) -> Result<Zeroizing<String>> {
+    target.validate().map_err(|_| Error::Invalid)?;
+    let account = crate::accounts::load(db, tenant, &target.account_id)
+        .await.map_err(|_| Error::Storage)?.ok_or(Error::NotFound)?;
+    if account.status() != crm_customer_accounts::AccountStatus::Active
+        || !account.party_associations().iter().any(|a| a.party().as_str() == target.party_id)
+    {
+        return Err(Error::Forbidden);
+    }
+    let (mut templates, _) = crate::support_cases::reply_templates::list(
+        db, tenant, Some(&target.template_id), false, "", 1,
+    ).await.map_err(|_| Error::Storage)?;
+    let template = templates.pop().ok_or(Error::NotFound)?;
+    if template.version != target.template_version || template.active != 1
+        || !template.steps.is_empty() || template.body.trim().is_empty()
+        || template.body.chars().count() > 16000
+    {
+        return Err(Error::Forbidden);
+    }
+    Ok(Zeroizing::new(template.body))
+}
+
+async fn workflow_coordinates(
+    db: &D1Database,
+    tenant: &str,
+    target: &WorkflowTarget,
+) -> Result<(Thread, Authority, String)> {
+    let selected = thread_for_reader(db, tenant, &target.employee_identity, &target.thread_id)
+        .await?.ok_or(Error::NotFound)?;
+    if selected.group_conversation()
+        || selected.version()? != target.thread_version
+        || selected.party_id.as_deref() != Some(target.party_id.as_str())
+        || selected.contact_point_id.as_deref() != Some(target.contact_point_id.as_str())
+    {
+        return Err(Error::Forbidden);
+    }
+    let grant = authority(db, tenant, &target.thread_id, &target.employee_identity, None).await?;
+    if grant.source_version != target.source_version.to_string()
+        || grant.grant_version != target.grant_version.to_string()
+        || grant.membership_version != target.membership_version.to_string()
+    {
+        return Err(Error::Forbidden);
+    }
+    let policy = support_policy(db, tenant, &selected, None, true).await?;
+    Ok((selected, grant, policy))
+}
+
+pub(crate) async fn validate_workflow_target(
+    db: &D1Database,
+    tenant: &str,
+    target: &WorkflowTarget,
+) -> Result<()> {
+    workflow_body(db, tenant, target).await?;
+    workflow_coordinates(db, tenant, target).await?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct WorkflowIntent {
+    account_id: String,
+    resource_id: String,
+    expected_resource_version: i64,
+    send_web_chat: WorkflowTarget,
+}
+async fn workflow_intent(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<WorkflowTarget> {
+    let raw = statement(db,
+        "SELECT i.intent_json FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE i.tenant=? AND i.effect_key=? AND i.action_kind='send_web_chat' AND i.capability_version=2 AND a.source_schedule_millis>0 AND a.manual_initiator_version=0",
+        &[j(tenant),j(key)])?.first::<String>(Some("intent_json")).await
+        .map_err(|_|Error::Storage)?.ok_or(Error::Forbidden)?;
+    let intent: WorkflowIntent = serde_json::from_str(&raw).map_err(|_|Error::Storage)?;
+    if !key.starts_with("automation-") || intent.resource_id != key
+        || intent.expected_resource_version != 0 || intent.account_id != intent.send_web_chat.account_id
+    {
+        return Err(Error::Forbidden);
+    }
+    Ok(intent.send_web_chat)
+}
+async fn workflow_receipt(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<Receipt>> {
+    statement(db,
+        "SELECT resource_id,original_request_id,command_digest,CAST(resource_version AS TEXT) version FROM crm_web_chat_receipts WHERE tenant=?1 AND idem_key=?2 AND resource_id=?2 AND operation='queue_reply' AND actor_identity='service:crm-automation' AND resource_version=1",
+        &[j(tenant),j(key)])?.first::<Receipt>(None).await.map_err(|_|Error::Storage)
+}
+
+/// Queue the exact published action as the actual automation service. The
+/// assigned employee is only the original authorization coordinate, never
+/// a fabricated Actor. The provider adapter remains the transport owner.
+pub(crate) async fn queue_workflow_reply(
+    env: &Env,
+    tenant: &str,
+    key: &str,
+    trace: &str,
+) -> Result<Receipt> {
+    let db = db(env)?;
+    let target = workflow_intent(&db, tenant, key).await?;
+    let encoded = serde_json::to_string(&target).map_err(|_|Error::Storage)?;
+    let hash = digest(&["workflow_reply_v1", tenant, key, &encoded]);
+    if let Some(saved) = workflow_receipt(&db, tenant, key).await? {
+        return saved.check(&hash);
+    }
+    let body = workflow_body(&db, tenant, &target).await?;
+    let (selected, grant, policy) = workflow_coordinates(&db, tenant, &target).await?;
+    let (ciphertext, nonce, key_version) = telegram_messages::encrypt_web_chat_body(
+        env, tenant, &selected.source_id, &format!("reply:{key}"), body.as_str(),
+    ).await.map_err(|_|Error::Storage)?;
+    let stmt = statement(&db,
+        "INSERT INTO crm_web_chat_replies(tenant,source_id,thread_id,reply_id,employee_identity,source_version,grant_version,membership_version,thread_version,policy_revision,body_ciphertext,nonce,key_version,state,version,queued_at,actor_identity,request_id,idem_key,command_digest,participant_source_id)
+         SELECT ?1,?2,?3,?4,?5,CAST(?6 AS INTEGER),CAST(?7 AS INTEGER),CAST(?8 AS INTEGER),CAST(?9 AS INTEGER),?10,?11,?12,?13,'queued',1,CAST(?14 AS INTEGER),'service:crm-automation',?15,?4,?16,NULL
+         WHERE EXISTS(SELECT 1 FROM crm_activity_automation_live_owner_admission l WHERE l.tenant=?1 AND l.effect_key=?4 AND l.request_id=?15 AND l.actor='service:crm-automation' AND l.action_kind='send_web_chat' AND l.source_schedule_millis>0) ON CONFLICT DO NOTHING",
+        &[j(tenant),j(&selected.source_id),j(&selected.thread_id),j(key),j(&target.employee_identity),
+          j(&grant.source_version),j(&grant.grant_version),j(&grant.membership_version),number(target.thread_version),
+          j(&policy),js_sys::Uint8Array::from(ciphertext.as_slice()).buffer().into(),
+          js_sys::Uint8Array::from(nonce.as_slice()).buffer().into(),JsValue::from_f64(f64::from(key_version)),
+          number(now_nanos()),j(trace),j(&hash)])?;
+    let outcome = stmt.run().await;
+    if let Some(saved) = workflow_receipt(&db, tenant, key).await.map_err(|_|Error::Unconfirmed)? {
+        return saved.check(&hash);
+    }
+    match outcome {
+        Ok(_) => Err(Error::Conflict),
+        Err(_) => Err(Error::Unconfirmed),
+    }
+}
+
 #[derive(Deserialize)]
 struct ReplyRow {
     reply_id: String,
@@ -679,11 +838,30 @@ pub(crate) async fn transition_reply(
             )
             .await
             .map_err(|_| Error::Storage)?;
+            let proactive = reply_id.starts_with("automation-");
+            if proactive {
+                if workflow_receipt(&db, &op.actor.tenant, reply_id).await?.is_none() {
+                    return Err(Error::Forbidden);
+                }
+                let target = workflow_intent(&db, &op.actor.tenant, reply_id).await?;
+                // Recheck the active account and exact template revision. The
+                // SQL Begin fence below also requires the committed run and
+                // original still-current publication authority.
+                workflow_body(&db, &op.actor.tenant, &target).await?;
+                if selected.group_conversation()
+                    || selected.party_id.as_deref() != Some(target.party_id.as_str())
+                    || selected.contact_point_id.as_deref() != Some(target.contact_point_id.as_str())
+                    || row.employee_identity != target.employee_identity
+                {
+                    return Err(Error::Forbidden);
+                }
+            }
             let policy = support_policy(
                 &db,
                 &op.actor.tenant,
                 &selected,
                 row.participant_source_id.as_deref(),
+                proactive,
             )
             .await?;
             permit = Some(Permit {
