@@ -543,6 +543,7 @@ enum AutomationActionKind {
   AUTOMATION_ACTION_KIND_ISSUE_DOCUMENT = 12;
   AUTOMATION_ACTION_KIND_CANCEL_DOCUMENT_DRAFT = 13;
   AUTOMATION_ACTION_KIND_VOID_DOCUMENT = 14;
+  AUTOMATION_ACTION_KIND_QUEUE_PURPOSE_CONTACT = 15;
 }
 // Current action-level readback; not a separate scheduler or lease.
 // Why an unconfirmed action is stopped in the current authoritative state.
@@ -674,6 +675,7 @@ message AutomationActionEvidence {
   AutomationChangeCadence change_cadence = 42;
   AutomationCreateDocument create_document = 43;
   AutomationChangeDocument change_document = 44;
+  AutomationQueuePurposeContact queue_purpose_contact = 45;
 }
 // Current admission counters from the same authorized run projection as
 // its disposition. These are not immutable execution evidence or billing.
@@ -1003,6 +1005,16 @@ message AutomationChangeDocument {
   string original_receipt_key = 4;
   string reason = 5;
 }
+// Consent-bound preparation, not external message delivery.
+message AutomationQueuePurposeContact {
+  string account_id = 1;
+  string party_id = 2;
+  string contact_point_id = 3;
+  string purpose = 4;
+  string subject = 5;
+  string assignee_identity = 6;
+  int64 assignee_version = 7;
+}
 enum AutomationSlaClock {
   AUTOMATION_SLA_CLOCK_UNSPECIFIED = 0;
   AUTOMATION_SLA_CLOCK_FIRST_RESPONSE = 1;
@@ -1088,6 +1100,7 @@ message AutomationSimulationTaskNode {
   AutomationChangeCadence change_cadence = 25;
   AutomationCreateDocument create_document = 26;
   AutomationChangeDocument change_document = 27;
+  AutomationQueuePurposeContact queue_purpose_contact = 28;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -1124,6 +1137,7 @@ message AutomationSimulationTaskEffect {
   AutomationChangeCadence change_cadence = 29;
   AutomationCreateDocument create_document = 30;
   AutomationChangeDocument change_document = 31;
+  AutomationQueuePurposeContact queue_purpose_contact = 32;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

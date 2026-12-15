@@ -389,7 +389,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    .join("\n").split(/\n(?=CREATE |DROP |INSERT |PRAGMA )/).map(chunk=>chunk.trim()).filter(Boolean);
  const boundary=intentUpgrade.indexOf("DROP TRIGGER crm_activity_automation_serial_rule_insert;");
  assert.ok(boundary>0);
- const oldCheck=intentUpgrade.slice(0,boundary).replace("'enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','escalate_sla'","'enroll_cadence','escalate_sla'");
+ const oldCheck=intentUpgrade.slice(0,boundary).replace("'enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','escalate_sla'","'enroll_cadence','escalate_sla'");
  await batch(migrationStatements(oldCheck).map(query=>statement(query)));
  assert.deepEqual(await intentSnapshot(),beforeIntentUpgrade);
  assert.ok(!String((await sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='crm_activity_automation_action_intents'"))[0]?.sql).includes("'change_cadence'"));
@@ -397,13 +397,15 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    "crm_activity_automation_change_cadence_claim_guard","crm_sales_automation_cadence_change_guard",
    "crm_activity_automation_create_document_rule_insert","crm_activity_automation_create_document_rule_update",
    "crm_activity_automation_create_document_claim_guard","crm_activity_automation_change_document_rule_insert",
-   "crm_activity_automation_change_document_rule_update","crm_activity_automation_change_document_claim_guard"].map(name=>"DROP TRIGGER "+name+";");
+   "crm_activity_automation_change_document_rule_update","crm_activity_automation_change_document_claim_guard",
+   "crm_activity_automation_queue_purpose_contact_rule_insert","crm_activity_automation_queue_purpose_contact_rule_update",
+   "crm_activity_automation_queue_purpose_contact_claim_guard"].map(name=>"DROP TRIGGER "+name+";");
  await batch([...removeNewGuards,...migrationStatements(intentUpgrade)].map(query=>statement(query)));
  assert.deepEqual(await intentSnapshot(),beforeIntentUpgrade,"populated action upgrade must retain original immutable history");
  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
  assert.ok(String((await sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='crm_activity_automation_action_intents'"))[0]?.sql).includes("'change_cadence'"));
  assert.ok(String((await sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='crm_activity_automation_action_intents'"))[0]?.sql).includes("'create_document'"));
- for(const kind of ["issue_document","cancel_document_draft","void_document"])assert.ok(String((await sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='crm_activity_automation_action_intents'"))[0]?.sql).includes("'"+kind+"'"));
+ for(const kind of ["issue_document","cancel_document_draft","void_document","queue_purpose_contact"])assert.ok(String((await sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='crm_activity_automation_action_intents'"))[0]?.sql).includes("'"+kind+"'"));
  console.log(JSON.stringify({event:"crm.wave10.automation-populated-0118-upgrade",result:"PASS",rows_preserved:true,child_foreign_keys:true,original_rowids:true,old_kind_check:true,new_kind_check:true}));
 
  await verifySalesLeads({dispatch:rpcFetch,sql,admin,viewer,tenantB});
@@ -578,8 +580,8 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Date.now()+offsetMs)});
    assert.equal(result.outcome,"ok");
  }});
- await verifyPurposeContact({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha,runScheduled:async()=>{
-   const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()});
+ await verifyPurposeContact({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha,runScheduled:async(offsetMs=0)=>{
+   const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Date.now()+offsetMs)});
    assert.equal(result.outcome,"ok");
  }});
   // Identity scale is independent of the legacy tenant A bounded CSV fixtures.

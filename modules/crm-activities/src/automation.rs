@@ -901,6 +901,7 @@ pub enum TaskActionKind {
     EnrollCadence,
     ChangeCadence,
     CreateDocument,
+    QueuePurposeContact,
     IssueDocument,
     CancelDocumentDraft,
     VoidDocument,
@@ -955,6 +956,7 @@ impl TaskActionKind {
             Self::EnrollCadence => "crm.sales.v2.CadenceEnrollmentService/EnrollCadence",
             Self::ChangeCadence => "crm.sales.v2.CadenceEnrollmentService/ChangeCadenceEnrollment",
             Self::CreateDocument => "crm.documents.v2.DocumentService/CreateDocument",
+            Self::QueuePurposeContact => "crm.communications.v2.PurposeContactService/QueuePurposeContact",
             Self::IssueDocument => "crm.documents.v2.DocumentService/IssueDocument",
             Self::CancelDocumentDraft => "crm.documents.v2.DocumentService/CancelDocumentDraft",
             Self::VoidDocument => "crm.documents.v2.DocumentService/VoidDocument",
@@ -1113,6 +1115,43 @@ impl CreateDocumentAction {
                 .any(|value| RecordId::try_new(value.as_str()).is_err())
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_DOCUMENT_TARGET_INVALID"));
+        }
+        Ok(())
+    }
+}
+
+/// Prepare a consent-bound human follow-up through the original Communications
+/// owner. This is not an outbound message or a provider delivery receipt.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueuePurposeContactAction {
+    pub account_id: String,
+    pub party_id: String,
+    pub contact_point_id: String,
+    pub purpose: String,
+    pub subject: String,
+    pub assignee_identity: String,
+    pub assignee_version: i64,
+}
+
+impl QueuePurposeContactAction {
+    pub fn validate(&self) -> Result<(), SdkError> {
+        if self.assignee_version < 1
+            || ActorId::try_new(self.assignee_identity.as_str()).is_err()
+            || self.assignee_identity.starts_with("service:")
+            || [&self.account_id, &self.party_id, &self.contact_point_id]
+                .into_iter()
+                .any(|value| RecordId::try_new(value.as_str()).is_err())
+            || [(&self.purpose, 128), (&self.subject, 240)]
+                .into_iter()
+                .any(|(value, limit)| {
+                    value.is_empty()
+                        || value.trim() != value
+                        || value.chars().count() > limit
+                        || value.chars().any(char::is_control)
+                })
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_PURPOSE_CONTACT_INVALID"));
         }
         Ok(())
     }
@@ -1394,6 +1433,8 @@ pub struct TaskActionNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_document: Option<ChangeDocumentAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_purpose_contact: Option<QueuePurposeContactAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub escalate_sla: Option<SlaEscalationDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apply_project_template: Option<ApplyProjectTemplateAction>,
@@ -1456,6 +1497,7 @@ pub struct PlannedTaskEffect {
     pub change_cadence: Option<ChangeCadenceAction>,
     pub create_document: Option<CreateDocumentAction>,
     pub change_document: Option<ChangeDocumentAction>,
+    pub queue_purpose_contact: Option<QueuePurposeContactAction>,
     pub escalate_sla: Option<EscalateSlaAction>,
     pub apply_project_template: Option<PlannedProjectTemplate>,
     pub approve_quote: Option<ApproveQuoteAction>,
@@ -1601,6 +1643,17 @@ pub fn ordered_task_nodes(
         } else if node.change_document.is_some() {
             return Err(invalid("ACTIVITIES_AUTOMATION_DOCUMENT_CHANGE_INVALID"));
         }
+        if node.kind == TaskActionKind::QueuePurposeContact {
+            node.queue_purpose_contact
+                .as_ref()
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_PURPOSE_CONTACT_INVALID"))?
+                .validate()?;
+            if include_primary || additional.len() != 1 {
+                return Err(invalid("ACTIVITIES_AUTOMATION_CONTACT_ONE_OFF_REQUIRED"));
+            }
+        } else if node.queue_purpose_contact.is_some() {
+            return Err(invalid("ACTIVITIES_AUTOMATION_PURPOSE_CONTACT_INVALID"));
+        }
         if node.kind == TaskActionKind::CreateDocument {
             node.create_document
                 .as_ref()
@@ -1647,6 +1700,7 @@ pub fn ordered_task_nodes(
                 | TaskActionKind::EnrollCadence
                 | TaskActionKind::ChangeCadence
                 | TaskActionKind::CreateDocument
+                | TaskActionKind::QueuePurposeContact
                 | TaskActionKind::IssueDocument
                 | TaskActionKind::CancelDocumentDraft
                 | TaskActionKind::VoidDocument
@@ -1788,6 +1842,7 @@ pub fn ordered_task_nodes(
                 | TaskActionKind::EnrollCadence
                 | TaskActionKind::ChangeCadence
                 | TaskActionKind::CreateDocument
+                | TaskActionKind::QueuePurposeContact
                 | TaskActionKind::IssueDocument
                 | TaskActionKind::CancelDocumentDraft
                 | TaskActionKind::VoidDocument
@@ -1881,6 +1936,7 @@ impl PlannedAutomationTask {
             change_cadence: None,
             create_document: None,
             change_document: None,
+            queue_purpose_contact: None,
             escalate_sla: None,
             apply_project_template: None,
             approve_quote: None,
@@ -1950,6 +2006,7 @@ impl PlannedAutomationTask {
                     change_cadence: None,
                     create_document: None,
                     change_document: None,
+                    queue_purpose_contact: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -1991,6 +2048,7 @@ impl PlannedAutomationTask {
                     change_cadence: None,
                     create_document: Some(target.clone()),
                     change_document: None,
+                    queue_purpose_contact: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -2003,6 +2061,48 @@ impl PlannedAutomationTask {
                     account_id: self.account_id.clone(),
                     deal_id: None,
                     subject: "CreateDocument".to_owned(),
+                    description_patch: None,
+                    clear_due: false,
+                    target: self.target.clone(),
+                    priority: self.priority,
+                    due_after_seconds: None,
+                    retry_delay_seconds: node.retry_delay_seconds,
+                    retry_attempt_limit: node.retry_attempt_limit,
+                    approval_policy: node.approval_policy.clone(),
+                    reminder_after_seconds: None,
+                    wait_for_completion: false,
+                    completion_join_any: false,
+                    start_after_seconds: node.start_after_seconds,
+                });
+                continue;
+            }
+            if let Some(target) = &node.queue_purpose_contact {
+                if self.source_trigger != AutomationTrigger::ScheduleDue
+                    || target.account_id != self.account_id
+                {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_CONTACT_SOURCE_REQUIRED"));
+                }
+                let resource_id = task_id.clone();
+                effects.push(PlannedTaskEffect {
+                    source_task: None,
+                    advance_stage: None,
+                    enroll_cadence: None,
+                    change_cadence: None,
+                    create_document: None,
+                    change_document: None,
+                    queue_purpose_contact: Some(target.clone()),
+                    escalate_sla: None,
+                    apply_project_template: None,
+                    approve_quote: None,
+                    kind: node.kind,
+                    key: node.key.clone(),
+                    task_id,
+                    resource_id,
+                    expected_resource_version: 0,
+                    depends_on,
+                    account_id: self.account_id.clone(),
+                    deal_id: None,
+                    subject: "QueuePurposeContact".to_owned(),
                     description_patch: None,
                     clear_due: false,
                     target: self.target.clone(),
@@ -2033,6 +2133,7 @@ impl PlannedAutomationTask {
                     change_cadence: None,
                     create_document: None,
                     change_document: Some(target.clone()),
+                    queue_purpose_contact: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -2081,6 +2182,7 @@ impl PlannedAutomationTask {
                     change_cadence: Some(target.clone()),
                     create_document: None,
                     change_document: None,
+                    queue_purpose_contact: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -2125,6 +2227,7 @@ impl PlannedAutomationTask {
                     change_cadence: None,
                     create_document: None,
                     change_document: None,
+                    queue_purpose_contact: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -2172,6 +2275,7 @@ impl PlannedAutomationTask {
                     change_cadence: None,
                     create_document: None,
                     change_document: None,
+                    queue_purpose_contact: None,
                     escalate_sla: Some(escalate_sla.clone()),
                     apply_project_template: None,
                     approve_quote: None,
@@ -2214,6 +2318,7 @@ impl PlannedAutomationTask {
                     change_cadence: None,
                     create_document: None,
                     change_document: None,
+                    queue_purpose_contact: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: Some(target.clone()),
@@ -2268,6 +2373,7 @@ impl PlannedAutomationTask {
                     change_cadence: None,
                     create_document: None,
                     change_document: None,
+                    queue_purpose_contact: None,
                     escalate_sla: None,
                     apply_project_template: Some(project_template),
                     approve_quote: None,
@@ -2378,6 +2484,7 @@ impl PlannedAutomationTask {
                 change_cadence: None,
                 create_document: None,
                 change_document: None,
+                queue_purpose_contact: None,
                 escalate_sla: None,
                 apply_project_template: None,
                 approve_quote: None,
@@ -3149,6 +3256,7 @@ mod tests {
             change_cadence: None,
             create_document: None,
             change_document: None,
+            queue_purpose_contact: None,
             escalate_sla: None,
             apply_project_template: None,
             approve_quote: None,
@@ -3289,6 +3397,7 @@ mod tests {
             change_cadence: None,
             create_document: None,
             change_document: None,
+            queue_purpose_contact: None,
             escalate_sla: None,
             apply_project_template: None,
             approve_quote: None,

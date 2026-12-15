@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {AutomationActionKind,AutomationRunStatus,AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import type {AutomationRun} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {PurposeContactService,PurposeContactStatus} from "../../../../packages/client/gen/crm/communications/v2/purpose_contact_pb.js";
 import {CommunicationPreferencesService,PreferenceChannel,PreferenceMode} from "../../../../packages/client/gen/crm/communications/v2/communication_preferences_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
@@ -11,7 +13,7 @@ import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-
 
 type Fixture={
   dispatch:RpcDispatch;sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;runScheduled:()=>Promise<unknown>;sourceSha:string;
+  admin:string;viewer:string;tenantB:string;runScheduled:(offsetMs?:number)=>Promise<unknown>;sourceSha:string;
 };
 
 export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,runScheduled,sourceSha}:Fixture){
@@ -177,5 +179,67 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   for(const record of [quietRead,excessRead])await fixtureRpc(dispatch,rpc.cancelPurposeContact,admin,{intentId:record.intentId,precondition:{...key(),expectedVersion:record.version}});
   console.log(JSON.stringify({event:"crm.native.purpose-contact-preferences",result:"PASS",source_sha:sourceSha,late_preference:true,iana_timezone:true,quiet_zero_effects:true,rolling_daily_cap:true,independent_party:true,viewer_denial:true}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  // Workflow uses the original Communications intent, not an external
+  // message receipt or a direct Task write. Revoke one exact grant after
+  // publication and before the original scheduler admits the action.
+  const automation=AutomationService.method;
+  const workflowAllowed=await create("Workflow contact allowed"),workflowDenied=await create("Workflow contact revoked");
+  const member=(await sql("SELECT CAST(version AS TEXT) version FROM crm_users WHERE tenant_id=? AND email=?","tenant-a","native-a@example.test"))[0];
+  assert.ok(member?.version);
+  const target=(customer:typeof workflowAllowed)=>({accountId:customer.accountId,partyId:customer.partyId,
+    contactPointId:customer.contactPointId,purpose:customer.purpose,subject:"Authorized Workflow follow-up",
+    assigneeIdentity:"native-a@example.test",assigneeVersion:BigInt(String(member.version))});
+  const scheduledAt=BigInt(Date.now()+120000);
+  const rule=(customer:typeof workflowAllowed)=>({ruleId:"workflow-contact-"+randomUUID(),trigger:AutomationTrigger.SCHEDULE_DUE,
+    enabled:true,omitPrimaryTask:true,taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",
+    scheduleAccountId:customer.accountId,scheduleStartMillis:scheduledAt,scheduleIntervalSeconds:0n,
+    draftActions:[{kind:AutomationActionKind.QUEUE_PURPOSE_CONTACT,key:"contact",subject:"",dependsOn:[],queuePurposeContact:target(customer)}]});
+  const permittedRule=rule(workflowAllowed),revokedRule=rule(workflowDenied);
+  const intentCount=(partyId:string)=>sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND party_id=?","tenant-a",partyId);
+  assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...permittedRule,precondition:key()})).status,403);
+  const invalidTarget={...permittedRule,draftActions:[{...permittedRule.draftActions[0]!,queuePurposeContact:{...target(workflowAllowed),contactPointId:workflowDenied.contactPointId}}]};
+  assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...invalidTarget,precondition:key()})).status>=400);
+  const staleAssignee={...permittedRule,draftActions:[{...permittedRule.draftActions[0]!,queuePurposeContact:{...target(workflowAllowed),assigneeVersion:target(workflowAllowed).assigneeVersion+1n}}]};
+  assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...staleAssignee,precondition:key()})).status>=400);
+  for(const definition of [permittedRule,revokedRule]){
+    const published=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...definition,precondition:key()})).body.rule;
+    const pinned=published?.draftActions[0]?.queuePurposeContact;
+    const expected=definition.draftActions[0]!.queuePurposeContact;
+    assert.ok(pinned);
+    for(const field of ["accountId","partyId","contactPointId","purpose","subject","assigneeIdentity","assigneeVersion"] as const)assert.equal(pinned[field],expected[field]);
+    const preview=(await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:definition.ruleId,version:1n,scheduleOccurrenceMillis:scheduledAt})).body;
+    assert.equal(preview.hypotheticalEffects.length,1);
+    assert.equal(preview.hypotheticalEffects[0]?.capabilityMethod,"crm.communications.v2.PurposeContactService/QueuePurposeContact");
+    assert.deepEqual(await intentCount(definition.draftActions[0]!.queuePurposeContact.partyId),[{n:0}]);
+  }
+  await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{authorizationId:workflowDenied.authorizationId,precondition:{...key(),expectedVersion:1n}});
+  await runScheduled(180001);await runScheduled(180001);
+  const confirmedRun:AutomationRun|undefined=(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:permittedRule.ruleId,page:{pageSize:10}})).body.runs[0];
+  assert.equal(confirmedRun?.status,AutomationRunStatus.COMMITTED);
+  const action=confirmedRun?.actionEvidence[0];
+  assert.ok(action?.confirmedRequestId);
+  assert.equal(action.kind,AutomationActionKind.QUEUE_PURPOSE_CONTACT);
+  assert.equal(action.resourceId,action.taskId);
+  const original=(await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,{intentId:action.resourceId,receiptIdempotencyKey:action.taskId})).body;
+  assert.equal(original.confirmedMutation?.originalRequestId,action.confirmedRequestId);
+  assert.equal(original.confirmedMutation?.resourceVersion,1n);
+  assert.equal(original.intent?.partyId,workflowAllowed.partyId);
+  assert.equal(original.intent?.contactPointId,workflowAllowed.contactPointId);
+  assert.equal(original.intent?.dueAtUnixNanos,scheduledAt*1000000n);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getPurposeContact,tenantB,{intentId:action.resourceId})).status,404);
+  assert.deepEqual(await intentCount(workflowAllowed.partyId),[{n:1}]);
+  assert.deepEqual(await intentCount(workflowDenied.partyId),[{n:0}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_events WHERE tenant=? AND intent_id=? AND version=1 AND request_id=? AND actor_identity='service:crm-automation'","tenant-a",action.resourceId,action.confirmedRequestId),[{n:1}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",action.resourceId),[{n:0}]);
+  await runScheduled(180001);
+  const prepared=(await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,{intentId:action.resourceId})).body.intent;
+  assert.equal(prepared?.status,PurposeContactStatus.COMPLETED);
+  assert.ok(prepared.taskId&&prepared.taskRequestId);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects e JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.key=e.task_id AND r.original_request_id=e.task_request_id WHERE e.tenant=? AND e.intent_id=?","tenant-a",action.resourceId),[{n:1}]);
+  await runScheduled(180001);
+  assert.deepEqual(await intentCount(workflowAllowed.partyId),[{n:1}]);
+  assert.deepEqual(await intentCount(workflowDenied.partyId),[{n:0}]);
+  for(const definition of [permittedRule,revokedRule])await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...definition,enabled:false,precondition:{...key(),expectedVersion:1n}});
+  console.log(JSON.stringify({event:"crm.wave10.workflow-purpose-contact",result:"PASS",source_sha:sourceSha,original_communications_receipt:true,exact_recipient:true,revoked_zero_intents:true,simulation_no_write:true,prepared_original_task:true,external_delivery:false}));
   console.log(JSON.stringify({event:"crm.native.p204-purpose-contact",result:"PASS",source_sha:sourceSha,grant_queue_withdraw:true,scheduled:true,zero_prohibited_tasks:true,late_claim_withdrawal:true,zero_task_receipts:true,original_grant_withdrawal_receipts:true,independent_party:true,replay:true,original_task_receipt:true,role_tenant:true}));
 }

@@ -2,6 +2,7 @@
 //! The existing Consent decision and original Task owner are authoritative.
 use super::{access::Actor, access_members, accounts, activity_tasks, bind, consents};
 use connectrpc::ConnectError;
+use crm_activities::automation::QueuePurposeContactAction;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
@@ -209,7 +210,10 @@ pub(super) async fn grant(db: &D1Database, tenant: &str, input: &Input) -> Resul
 
 pub(super) async fn queue(db: &D1Database, op: &Mutation<'_>, input: Input) -> Result<Receipt> {
     input.validate()?;
-    if input.id.starts_with("cadence-") {
+    if input.id.starts_with("cadence-")
+        || input.id.starts_with("automation-")
+        || op.key.starts_with("automation-")
+    {
         return Err(invalid());
     }
     let publisher_version = admin(db, op.actor).await?;
@@ -268,6 +272,160 @@ pub(super) async fn queue(db: &D1Database, op: &Mutation<'_>, input: Input) -> R
     .await;
     confirm(db, &op.actor.tenant, op.key, &digest, result.is_ok()).await
 }
+fn workflow_input(target: &QueuePurposeContactAction, key: &str, due_at: i64) -> Result<Input> {
+    target
+        .validate()
+        .map_err(|error| ConnectError::invalid_argument(error.code))?;
+    let input = Input {
+        id: key.to_owned(),
+        party_id: target.party_id.clone(),
+        contact_point_id: target.contact_point_id.clone(),
+        account_id: target.account_id.clone(),
+        purpose: target.purpose.clone(),
+        subject: target.subject.clone(),
+        assignee_identity: target.assignee_identity.clone(),
+        due_at,
+    };
+    input.validate()?;
+    Ok(input)
+}
+
+async fn validate_workflow_input(
+    db: &D1Database,
+    tenant: &str,
+    input: &Input,
+    assignee_version: i64,
+) -> Result<String> {
+    let identity = access_members::email(&input.assignee_identity).map_err(|_| invalid())?;
+    if identity != input.assignee_identity {
+        return Err(invalid());
+    }
+    let member = access_members::get(db, tenant, &identity)
+        .await
+        .map_err(|_| storage())?
+        .filter(|m| m.active == 1 && m.version == assignee_version)
+        .ok_or_else(forbidden)?;
+    if member.role != "admin" && member.role != "viewer" {
+        return Err(forbidden());
+    }
+    let revision = grant_revision(
+        db,
+        tenant,
+        &input.account_id,
+        &input.party_id,
+        &input.contact_point_id,
+    )
+    .await?;
+    if !grant(db, tenant, input).await? {
+        return Err(forbidden());
+    }
+    Ok(revision)
+}
+
+pub(super) async fn validate_workflow_target(
+    db: &D1Database,
+    tenant: &str,
+    target: &QueuePurposeContactAction,
+) -> Result<()> {
+    let input = workflow_input(target, "automation-preview", 1)?;
+    validate_workflow_input(db, tenant, &input, target.assignee_version).await?;
+    Ok(())
+}
+
+/// Queue exactly the pinned contact preparation under a live Workflow
+/// admission. Its own scheduler still rechecks consent before creating a Task.
+pub(super) async fn queue_workflow(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    trace: &str,
+) -> Result<Receipt> {
+    #[derive(Deserialize)]
+    struct Pinned {
+        intent_json: String,
+        publisher_identity: String,
+        publisher_version: String,
+        schedule_millis: String,
+    }
+    #[derive(Deserialize)]
+    struct Intent {
+        resource_id: String,
+        expected_resource_version: i64,
+        account_id: String,
+        queue_purpose_contact: QueuePurposeContactAction,
+    }
+    let pinned = stmt(
+        db,
+        "SELECT i.intent_json,v.actor publisher_identity,CAST(v.publisher_member_version AS TEXT) publisher_version,CAST(a.source_schedule_millis AS TEXT) schedule_millis FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version WHERE i.tenant=? AND i.effect_key=? AND i.action_kind='queue_purpose_contact' AND i.capability_version=2 AND a.source_schedule_millis>0 AND a.manual_initiator_version=0",
+        &[j(tenant), j(key)],
+    )?
+    .first::<Pinned>(None)
+    .await
+    .map_err(|_| storage())?
+    .ok_or_else(forbidden)?;
+    let intent: Intent = serde_json::from_str(&pinned.intent_json).map_err(|_| storage())?;
+    let target = intent.queue_purpose_contact;
+    if !key.starts_with("automation-")
+        || intent.resource_id != key
+        || intent.expected_resource_version != 0
+        || intent.account_id != target.account_id
+    {
+        return Err(forbidden());
+    }
+    let due_at = pinned
+        .schedule_millis
+        .parse::<i64>()
+        .ok()
+        .and_then(|millis| millis.checked_mul(1_000_000))
+        .ok_or_else(invalid)?;
+    let publisher_version = pinned
+        .publisher_version
+        .parse::<i64>()
+        .map_err(|_| storage())?;
+    let input = workflow_input(&target, key, due_at)?;
+    let digest = hash(&(
+        "workflow_queue",
+        &target,
+        due_at,
+        &pinned.publisher_identity,
+        publisher_version,
+    ))?;
+    if let Some(saved) = receipt(db, tenant, key).await? {
+        return saved.check(&digest);
+    }
+    let revision = validate_workflow_input(db, tenant, &input, target.assignee_version).await?;
+    let task_id = format!("purpose-contact-{}", hash(&(tenant, key))?);
+    let sql = format!(
+        "INSERT INTO crm_purpose_contact_intents(tenant,id,party_id,contact_point_id,account_id,purpose,subject,assignee_identity,assignee_version,publisher_identity,publisher_version,task_id,due_at,next_check_at,state,version,outcome_code,actor_identity,request_id,idem_key,command_digest) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,CAST(?9 AS INTEGER),?10,CAST(?11 AS INTEGER),?12,CAST(?13 AS INTEGER),CAST(?13 AS INTEGER),'queued',1,'','service:crm-automation',?14,?2,?15 WHERE {}=?16 AND EXISTS(SELECT 1 FROM crm_activity_automation_live_owner_admission l WHERE l.tenant=?1 AND l.effect_key=?2 AND l.actor='service:crm-automation' AND l.request_id=?14 AND l.action_kind='queue_purpose_contact' AND l.source_schedule_millis>0) ON CONFLICT(tenant,id) DO NOTHING",
+        grant_revision_sql("?1", "?5", "?3", "?4")
+    );
+    let result = stmt(
+        db,
+        &sql,
+        &[
+            j(tenant),
+            j(key),
+            j(&input.party_id),
+            j(&input.contact_point_id),
+            j(&input.account_id),
+            j(&input.purpose),
+            j(&input.subject),
+            j(&input.assignee_identity),
+            number(target.assignee_version),
+            j(&pinned.publisher_identity),
+            number(publisher_version),
+            j(&task_id),
+            number(due_at),
+            j(trace),
+            j(&digest),
+            j(&revision),
+        ],
+    )?
+    .run()
+    .await;
+    confirm(db, tenant, key, &digest, result.is_ok()).await
+}
+
 /// Scheduled internal seam: no synthesized human Actor. SQL binds the
 /// original publisher and assignee versions to the claimed enrollment.
 pub(super) struct CadenceAuthority<'a> {
