@@ -1,9 +1,10 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {exportWorkspaceProfile,parseWorkspaceProfile,AccountCalculationOperation,AccountFieldKind,AccountStatus,AdministrativeAuditScope,CompiledPermission,MemberRole} from "@ultimate-crm/client/cloudflare";
-import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
+import type {PreviewWorkspaceSettingsResponse,SalesPipeline,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
 import {api,dateMillisText,workspaceDisplayTimezones} from "./api";
-import {automationRuleHref} from "./routes";
+import {automationRuleHref,salesPipelineHref} from "./routes";
+import {allPipelines} from "./salesPipelineCatalog";
 import {downloadCsv} from "./downloadCsv";
 import {accountSections,accountSectionLabel,canCollapseSection,describeSections,sameSections,accountFormFields,accountFormLabel,describeForm,sameForm} from "./accountLayout";
 import type {SectionLayout,FormFieldLayout} from "./accountLayout";
@@ -84,7 +85,7 @@ const validVersion=(value:string)=>/^(0|[1-9][0-9]{0,15})$/.test(value)&&BigInt(
 
 export function AdminStudioScreen({current,reload}:{current:WorkspaceSettings|undefined;reload:()=>Promise<unknown>}) {
   const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({}, {signal})).member,[]));
-  const isAdmin=me.data?.active===true&&me.data.role===MemberRole.ADMIN;
+  const isAdmin=!me.busy&&!me.stale&&!me.error&&me.data?.active===true&&me.data.role===MemberRole.ADMIN;
   return <>
     <PageHeader title="Администрирование" description="Управление рабочей областью, настройками и действующими полномочиями."/>
     <QueryNotice query={me}/>
@@ -92,7 +93,7 @@ export function AdminStudioScreen({current,reload}:{current:WorkspaceSettings|un
       {!current?<><p>Настройки пока не получены.</p><Button variant="secondary" onClick={()=>void reload().catch(()=>{})}>Обновить настройки</Button></>:
         <WorkspaceEditor current={current} reload={reload} isAdmin={isAdmin}/>}
     </Card>
-    {isAdmin&&<><CompiledPermissions/><AdministrativeAudit version={current?.version??0n}/></>}
+    {isAdmin&&<><PipelinePublications/><CompiledPermissions/><AdministrativeAudit version={current?.version??0n}/></>}
     <Card title="Встроенные модули">
       <p>Переход к исходным владельцам настроек. Настройки оформления не предоставляют дополнительных прав.</p>
       <ul>
@@ -105,6 +106,62 @@ export function AdminStudioScreen({current,reload}:{current:WorkspaceSettings|un
       <p>Admin публикует поддерживаемые настройки. Viewer читает бизнес-данные и использует только явно разрешённые ограниченные операции. Произвольные права, скрипты и SQL отсутствуют.</p>
     </Card>
   </>;
+}
+
+function criteriaText(criteria:{requireAmount:boolean;requirePrimaryContact:boolean;requireExpectedCloseDate:boolean;adminOnly:boolean}|undefined):string{
+  return [criteria?.requireAmount?"Сумма сделки":"",criteria?.requirePrimaryContact?"Основной контакт":"",
+    criteria?.requireExpectedCloseDate?"Дата закрытия":"",criteria?.adminOnly?"Администратор":""].filter(Boolean).join(", ")||"Нет дополнительных условий";
+}
+function PipelineEdition({pipeline}:{pipeline:SalesPipeline}){
+  return <section aria-label={"Версия воронки "+pipeline.version.toString()}>
+    <h4>{pipeline.name} · версия {pipeline.version.toString()}{pipeline.archived?" (архив)":""}</h4>
+    <ol>{pipeline.stages.map(stage=><li key={stage.stageId}>
+      {stage.name} · {stage.stageId} · {stage.probabilityBasisPoints/100}%{stage.archived?" (архив)":""}
+      {stage.rules&&<ul>
+        <li>Целевой срок: {stage.rules.targetDurationSeconds??"—"} сек. · SLA: {stage.rules.slaDurationSeconds??"—"} сек.</li>
+        <li>Условия входа: {criteriaText(stage.rules.entry)}</li>
+        <li>Условия выхода: {criteriaText(stage.rules.exit)}</li>
+        {stage.rules.exitChecklist.map(item=><li key={item.itemId}>{item.label}</li>)}
+      </ul>}
+    </li>)}</ol>
+  </section>;
+}
+function PipelinePublicationReader(){
+  const catalog=useQuery(useCallback(allPipelines,[]));
+  const [pipelineId,setPipelineId]=useState("");
+  const [version,setVersion]=useState("");
+  const [selectedVersion,setSelectedVersion]=useState<bigint>();
+  const current=!catalog.busy&&!catalog.stale&&!catalog.error?catalog.data?.pipelines.find(p=>p.pipelineId===pipelineId):undefined;
+  const revision=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!pipelineId||selectedVersion===undefined)return undefined;
+    return (await api.deals.getPipeline({pipelineId,version:selectedVersion},{signal})).pipeline;
+  },[pipelineId,selectedVersion]));
+  const valid=validVersion(version)&&BigInt(version)>0n&&!!current&&BigInt(version)<=current.version;
+  return <>
+    <QueryNotice query={catalog}/>
+    <SelectField label="Опубликованная воронка" value={pipelineId} onChange={event=>{
+      setPipelineId(event.target.value);setVersion("");setSelectedVersion(undefined);
+    }}><option value="">Выберите воронку</option>
+      {catalog.data?.pipelines.map(p=><option key={p.pipelineId} value={p.pipelineId}>{p.name}{p.archived?" (архив)":""}</option>)}
+    </SelectField>
+    <Button variant="secondary" disabled={catalog.busy} onClick={()=>void catalog.reload().catch(()=>{})}>Обновить опубликованные воронки</Button>
+    {current&&<>
+      <PipelineEdition pipeline={current}/>
+      <a href={salesPipelineHref("",current.pipelineId)}>Открыть настройки исходной воронки</a>
+      <TextField label="Номер опубликованной версии" value={version} onChange={event=>{setVersion(event.target.value);setSelectedVersion(undefined);}}/>
+      <Button variant="secondary" disabled={!valid||revision.busy} onClick={()=>setSelectedVersion(BigInt(version))}>Прочитать версию воронки</Button>
+      <QueryNotice query={revision}/>
+      {!revision.busy&&!revision.error&&!revision.stale&&revision.data&&<PipelineEdition pipeline={revision.data}/>}
+    </>}
+  </>;
+}
+function PipelinePublications(){
+  const [open,setOpen]=useState(false);
+  return <Card title="Опубликованные воронки">
+    <p>Текущая конфигурация и точные исторические редакции исходного владельца Sales. Изменения выполняются только в его штатном редакторе.</p>
+    <Button variant="secondary" onClick={()=>setOpen(!open)}>{open?"Закрыть воронки":"Просмотреть воронки"}</Button>
+    {open&&<PipelinePublicationReader/>}
+  </Card>;
 }
 
 const permissionLabels:Record<number,string>={

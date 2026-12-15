@@ -1723,3 +1723,7 @@ CREATE VIEW crm_web_chat_recipient_policy AS
    AND e.source_id=t.source_id AND e.thread_id=t.thread_id AND e.participant_source_id=l.participant_source_id
    AND e.kind='visitor')
  ) p;
+
+-- Exact published pipeline revision read from original immutable receipt states.
+CREATE INDEX idx_crm_sales_pipeline_receipt_revision ON crm_sales_pipeline_receipts(
+ tenant,json_extract(state,'$.pipeline_id'),CAST(json_extract(state,'$.version') AS INTEGER));

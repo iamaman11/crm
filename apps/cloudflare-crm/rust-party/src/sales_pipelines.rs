@@ -88,6 +88,42 @@ pub(super) async fn get(db: &D1Database, tenant: &str, id: &str) -> Result<Optio
     .transpose()
     .map_err(|e| worker::Error::RustError(e.code))
 }
+/// Published editions are already stored atomically in original Sales receipts.
+/// Do not reconstruct a former catalog from current stages or a Deal snapshot.
+pub(super) async fn get_revision(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    version: i64,
+) -> Result<Option<SalesPipeline>> {
+    let rows = bind(
+        db,
+        "SELECT state FROM crm_sales_pipeline_receipts WHERE tenant=? \
+         AND json_extract(state,'$.pipeline_id')=? \
+         AND CAST(json_extract(state,'$.version') AS INTEGER)=CAST(? AS INTEGER) LIMIT 2",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(id),
+            JsValue::from_str(&version.to_string()),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<StateRow>()?;
+    let mut rows = rows.into_iter();
+    let Some(row) = rows.next() else {
+        return Ok(None);
+    };
+    let value = SalesPipeline::decode(row.state.as_bytes())
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    if rows.next().is_some() || value.pipeline_id != id || value.version != version {
+        return Err(worker::Error::RustError(
+            "SALES_PIPELINE_REVISION_EVIDENCE_INVALID".into(),
+        ));
+    }
+    Ok(Some(value))
+}
+
 /// The original Rust sales catalog alone assigns the current stage rank.
 pub(super) async fn active_stage(
     db: &D1Database,

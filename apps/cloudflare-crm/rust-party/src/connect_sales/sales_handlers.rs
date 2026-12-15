@@ -3849,17 +3849,26 @@ impl sale_wire::DealService for SalesV2Service {
         let input = req.to_owned_message();
         Self::pipeline_id(&input.pipeline_id)?;
         let db = self.d1()?;
-        let pipeline = sales_pipelines::get(&db, &self.tenant, &input.pipeline_id)
-            .await
-            .map_err(|_| {
-                diagnostics::read_failure(
-                    &self.request_id,
-                    diagnostics::Phase::SalesPipelineRead,
-                    diagnostics::ReadFailureReason::InternalReadError,
-                );
-                ConnectError::internal("Pipeline D1 get failed")
-            })?
-            .ok_or_else(|| ConnectError::not_found("SALES_PIPELINE_NOT_FOUND"))?;
+        let pipeline = match input.version {
+            Some(version) => {
+                if version <= 0 || input.receipt_idempotency_key.is_some() {
+                    return Err(ConnectError::invalid_argument(
+                        "SALES_PIPELINE_REVISION_SELECTOR_INVALID",
+                    ));
+                }
+                sales_pipelines::get_revision(&db, &self.tenant, &input.pipeline_id, version).await
+            }
+            None => sales_pipelines::get(&db, &self.tenant, &input.pipeline_id).await,
+        }
+        .map_err(|_| {
+            diagnostics::read_failure(
+                &self.request_id,
+                diagnostics::Phase::SalesPipelineRead,
+                diagnostics::ReadFailureReason::InternalReadError,
+            );
+            ConnectError::internal("Pipeline D1 get failed")
+        })?
+        .ok_or_else(|| ConnectError::not_found("SALES_PIPELINE_NOT_FOUND"))?;
         let confirmed_mutation = match receipt_key(input.receipt_idempotency_key.as_deref())? {
             None => None,
             Some(key) => {

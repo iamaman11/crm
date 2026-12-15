@@ -489,6 +489,9 @@ message GetPipelineRequest {
   string pipeline_id = 1;
   // Optional opaque key of the original command; never re-executes it.
   optional string receipt_idempotency_key = 2;
+  // Exact published edition from original Sales receipts, not current state.
+  // Omitted selects current. Mutually exclusive with receipt recovery.
+  optional int64 version = 3;
 }
 
 message GetPipelineResponse {

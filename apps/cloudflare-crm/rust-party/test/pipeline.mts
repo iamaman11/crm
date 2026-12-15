@@ -96,6 +96,22 @@ assert.equal(oldPipelineCreateProof.body.confirmedMutation?.originalRequestId,
   pipelineCreated.body.receipt?.requestId);
 assert.equal(oldPipelineCreateProof.body.confirmedMutation?.resourceVersion,1n,
   "A later update must not overwrite immutable create evidence");
+const beforeHistoryAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'");
+for(const [version,expected] of [[1n,pipelineCreated.body.pipeline],[2n,pipelineUpdated.body.pipeline]] as const){
+  const read=await fixtureRpc(dispatch,sales.getPipeline,viewer,{pipelineId:pipelineSeed.pipelineId,version});
+  assert.deepEqual(read.body.pipeline,expected);
+  assert.equal(read.body.confirmedMutation,undefined);
+}
+for(const version of [0n,-1n]){
+  assert.equal((await fixtureRpcError(dispatch,sales.getPipeline,viewer,{pipelineId:pipelineSeed.pipelineId,version})).status,400);
+}
+assert.equal((await fixtureRpcError(dispatch,sales.getPipeline,viewer,{pipelineId:pipelineSeed.pipelineId,version:3n})).status,404);
+assert.equal((await fixtureRpcError(dispatch,sales.getPipeline,tenantB,{pipelineId:pipelineSeed.pipelineId,version:1n})).status,404);
+assert.equal((await fixtureRpcError(dispatch,sales.getPipeline,viewer,{pipelineId:"pipeline.other",version:2n})).status,404);
+assert.equal((await fixtureRpcError(dispatch,sales.getPipeline,viewer,{pipelineId:pipelineSeed.pipelineId,version:1n,receiptIdempotencyKey:pipelineSeed.precondition.idempotencyKey})).status,400);
+assert.deepEqual((await fixtureRpc(dispatch,sales.getPipeline,viewer,{pipelineId:pipelineSeed.pipelineId})).body.pipeline,pipelineUpdated.body.pipeline);
+assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeHistoryAudit);
+console.log(JSON.stringify({event:"crm.wave10.pipeline-publication-history",result:"PASS",exact_original_revisions:true,current_unchanged:true,selector_validation:true,tenant_isolation:true,no_read_audit:true}));
 assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE request_id='"+
   pipelineUpdateProof.body.confirmedMutation?.requestId+"'"))[0]?.n,0,
   "Receipt lookup is read-only and must not append audit");

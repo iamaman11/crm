@@ -5156,6 +5156,21 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
          base,tenantA,partyId,sql,navigate,reloadDocument,assertMutation,checkpoint});
        // Run the mutable W10 workspace scenario after the frozen communication scenarios.
        await navigate("admin-studio","Администрирование");
+       const pipelineHistoryAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA);
+       await page.getByRole("button",{name:"Просмотреть воронки",exact:true}).click();
+       await page.getByLabel("Опубликованная воронка",{exact:true}).selectOption(clonedPipelineId);
+       const publishedPipeline=page.getByRole("region",{name:"Версия воронки 2",exact:true});
+       await expect(publishedPipeline).toContainText("Independent stage");
+       await page.getByLabel("Номер опубликованной версии",{exact:true}).fill("1");
+       await page.getByRole("button",{name:"Прочитать версию воронки",exact:true}).click();
+       const originalPipeline=page.getByRole("region",{name:"Версия воронки 1",exact:true});
+       await expect(originalPipeline).toContainText("Первичный контакт");
+       await expect(originalPipeline).toContainText("Confirm budget");
+       await expect(originalPipeline).not.toContainText("Independent stage");
+       await expect(publishedPipeline).toContainText("Independent stage");
+       await page.getByRole("button",{name:"Закрыть воронки",exact:true}).click();
+       assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA),pipelineHistoryAudit);
+       checkpoint("W10 Admin Studio exact Sales pipeline editions, original stage rules and no read audit");
        const workspaceForm=page.getByRole("form",{name:"Черновик настроек"});
        await workspaceForm.getByLabel("Название рабочей области").fill("CRM "+runId);
        await workspaceForm.getByLabel("Формат дат").selectOption("pl-PL");
