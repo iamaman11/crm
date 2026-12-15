@@ -138,9 +138,14 @@ impl account_wire::AccountService for AccountV2Service {
                 .map_err(|_| ConnectError::unavailable("ACCOUNT_RECEIPT_DECODE_FAILED"))?
             }
         };
+        let field_editing_restricted =
+            accounts::field_editing_restricted(&db, &self.actor.tenant, &id)
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         RpcResponse::ok(account_wire::GetAccountResponse {
             account: Some(Self::convert(&item)?).into(),
             confirmed_mutation: confirmed_mutation.into(),
+            field_editing_restricted,
             ..Default::default()
         })
     }

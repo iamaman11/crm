@@ -101,6 +101,28 @@ pub(super) async fn privacy_minimized(db: &D1Database, tenant: &str, id: &str) -
     .is_some())
 }
 
+// The original Privacy boundary also protects shared accounts from new field
+// values after any associated Party is minimized. Ordinary status edits remain
+// available without replacing the existing shared business data.
+pub(super) async fn field_editing_restricted(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT 1 AS locked FROM crm_account_records a WHERE a.tenant=? AND a.id=?
+         AND (EXISTS(SELECT 1 FROM crm_privacy_account_minimizations m WHERE m.tenant=a.tenant AND m.account_id=a.id)
+          OR EXISTS(SELECT 1 FROM crm_privacy_case_completions f JOIN json_each(a.state,'$.party_associations') j
+           ON json_extract(f.party_state,'$.party_id')=json_extract(j.value,'$.party_id')
+           WHERE f.tenant=a.tenant AND f.party_state IS NOT NULL))",
+        &[JsValue::from_str(tenant), JsValue::from_str(id)],
+    )?
+    .first::<Value>(None)
+    .await?
+    .is_some())
+}
+
 // Only a subject-exclusive account and exclusive historical snapshots may
 // have their personal label replaced. Preserve every business reference.
 pub(super) async fn prepare_privacy_minimization(
@@ -482,27 +504,18 @@ pub(super) async fn update_typed(
             ErrorCategory::Conflict,
         ));
     }
+    let fields_locked = field_editing_restricted(db, tenant, id)
+        .await
+        .map_err(storage_failure)?;
     let publication = field_publication(
         db,
         tenant,
         input.fields.as_ref(),
         account.fields().is_some(),
-        minimized,
+        fields_locked,
     )
     .await?;
-    if input.fields.is_some() {
-        for association in account.party_associations() {
-            if super::parties::privacy_minimized(db, tenant, association.party().as_str())
-                .await
-                .map_err(storage_failure)?
-            {
-                return Err(rejected(
-                    "CUSTOMER_ACCOUNTS_PRIVACY_MINIMIZED",
-                    ErrorCategory::Conflict,
-                ));
-            }
-        }
-    }
+    let replacing_fields = input.fields.is_some();
     let status = match input.status {
         AccountStatusInput::Active => AccountStatus::Active,
         AccountStatusInput::Inactive => AccountStatus::Inactive,
@@ -546,7 +559,7 @@ pub(super) async fn update_typed(
           JsValue::from_str(&actor.identity),JsValue::from_str(&crm_core_contracts::nfc_text_key(account.name())),JsValue::from_str(tenant),JsValue::from_str(id),
           JsValue::from_f64(input.expected_version as f64),
           JsValue::from_str(tenant),JsValue::from_f64(publication.version as f64),
-          JsValue::from_f64(if account.fields().is_some() {1.0} else {0.0})]).map_err(storage_failure)?.run().await;
+          JsValue::from_f64(if replacing_fields {1.0} else {0.0})]).map_err(storage_failure)?.run().await;
     match d1_write::confirm(
         changed,
         prior(db, tenant, key),

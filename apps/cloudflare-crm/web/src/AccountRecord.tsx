@@ -1,7 +1,7 @@
 import {useCallback,useState} from "react";
 import {Button,FormGrid,SelectField,TextField} from "@ultimate-crm/ui";
-import {AccountFormFieldKind,AccountSectionKind,AccountStatus,TaskStatus} from "@ultimate-crm/client/cloudflare";
-import type {Account,AccountOverview,Deal,Party,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
+import {AccountFieldKind,AccountFormFieldKind,AccountSectionKind,AccountStatus,TaskStatus} from "@ultimate-crm/client/cloudflare";
+import type {Account,AccountFieldValue,AccountOverview,Deal,Party,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
 import {api,field,dateText,newId} from "./api";
 import {enumValue} from "./enumFields";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
@@ -45,6 +45,65 @@ function AccountDeals({deals,choices}:{deals:readonly Deal[];choices:ReadonlyArr
     })}</ul>
   </>;
 }
+// Render the original published definitions; only Rust determines which values
+// are valid. The browser converts form primitives to generated oneof values.
+function accountFieldInputs(data:FormData,workspace:WorkspaceSettings,previous:Account["fields"]) {
+  const definitions=workspace.values?.accountFields??[];
+  if(!definitions.length&&!previous)return {};
+  const values:Array<{key:string;value:AccountFieldValue["value"]}>=[];
+  for(const definition of definitions){
+    const raw=field(data,"attribute:"+definition.key);
+    if(raw==="")continue;
+    switch(definition.kind){
+      case AccountFieldKind.TEXT:values.push({key:definition.key,value:{case:"text",value:raw}});break;
+      case AccountFieldKind.INTEGER:{
+        const number=Number(raw);
+        if(!Number.isInteger(number)||number< -2147483648||number>2147483647)throw Error("Некорректное целое число: "+definition.label);
+        values.push({key:definition.key,value:{case:"integer",value:number}});
+        break;
+      }
+      case AccountFieldKind.BOOLEAN:{
+        if(raw!=="true"&&raw!=="false")throw Error("Некорректное логическое значение: "+definition.label);
+        values.push({key:definition.key,value:{case:"boolean",value:raw==="true"}});
+        break;
+      }
+      default:throw Error("Неизвестный тип атрибута: "+definition.key);
+    }
+  }
+  return {fields:{workspaceVersion:workspace.version,values}};
+}
+function AccountFieldEditor({workspace,previous}:{workspace:WorkspaceSettings;previous:Account["fields"]}) {
+  const definitions=workspace.values?.accountFields??[];
+  return <>
+    {previous&&previous.workspaceVersion!==workspace.version&&
+      <p>Поля сохранены по версии {previous.workspaceVersion.toString()}. При сохранении будет применена текущая версия {workspace.version.toString()}; отсутствующие в ней атрибуты не переносятся.</p>}
+    {definitions.map(definition=>{
+      const stored=previous?.values.find(entry=>entry.key===definition.key)?.value;
+      const name="attribute:"+definition.key;
+      switch(definition.kind){
+        case AccountFieldKind.TEXT:return <TextField key={definition.key} name={name} label={definition.label} required={definition.required} defaultValue={stored?.case==="text"?stored.value:""}/>;
+        case AccountFieldKind.INTEGER:return <TextField key={definition.key} name={name} label={definition.label} type="number" step={1} required={definition.required} defaultValue={stored?.case==="integer"?stored.value:""}/>;
+        case AccountFieldKind.BOOLEAN:return <SelectField key={definition.key} name={name} label={definition.label} required={definition.required} defaultValue={stored?.case==="boolean"?String(stored.value):""}>
+          <option value="">Не задано</option><option value="true">Да</option><option value="false">Нет</option>
+        </SelectField>;
+        default:return <p key={definition.key}>Неподдерживаемый тип: {definition.label}</p>;
+      }
+    })}
+  </>;
+}
+function AccountFieldsRead({fields,workspace}:{fields:Account["fields"];workspace:WorkspaceSettings|undefined}) {
+  if(!fields?.values.length)return null;
+  return <section aria-label="Дополнительные поля клиента" data-account-fields-version={fields.workspaceVersion.toString()}>
+    <h3>Дополнительные поля</h3>
+    <p>Версия схемы: {fields.workspaceVersion.toString()}</p>
+    <dl>{fields.values.map(entry=>{
+      const definition=workspace?.version===fields.workspaceVersion?workspace.values?.accountFields.find(item=>item.key===entry.key):undefined;
+      const value=entry.value.case==="boolean"?(entry.value.value?"Да":"Нет"):entry.value.case==="text"||entry.value.case==="integer"?String(entry.value.value):"Не задано";
+      return <div key={entry.key}><dt>{definition?.label??entry.key}</dt><dd>{value}</dd></div>;
+    })}</dl>
+  </section>;
+}
+
 /** Both inline and full-page views use precisely the same read-only Customer360 projection. */
 export function AccountDetails({accountId,workspace}:{accountId:string;workspace?:WorkspaceSettings|undefined}) {
   const query=useQuery(useCallback((signal:AbortSignal)=>api.overview.getAccountOverview({accountId,includeBusiness:true},{signal}),[accountId]));
@@ -58,6 +117,7 @@ export function AccountDetails({accountId,workspace}:{accountId:string;workspace
     <p>ID: {accountId} · версия {card.account?.version.toString()??"—"}</p>
     <p>Основной участник: {card.primaryParty?<a href={partyHref(card.primaryParty.partyId)}>{card.primaryParty.displayName}</a>:"Не указан"}</p>
     <p><a href={serviceHref({...(card.primaryParty?{partyId:card.primaryParty.partyId}:{}),accountId})}>Обращения клиента</a></p>
+    <AccountFieldsRead fields={card.account?.fields} workspace={workspace}/>
     <AccountSalesAssignment accountId={accountId}/>
     <div data-account-layout-version={workspace?.version.toString()??"0"} data-account-layout="">
       {order.map(section=>{
@@ -113,17 +173,20 @@ export function AccountEditor({accountId,onSaved,onCancel,onDirtyChange,workspac
     refresh:async()=>{onDirtyChange(false);await query.reload();await onSaved();}
   });
   const account:Account|undefined=query.data?.account;
+  const fieldsRestricted=query.data?.fieldEditingRestricted??false;
   return <div><QueryNotice query={query}/>
     {account&&<form data-account-form="edit" data-account-form-version={workspace?.version.toString()??"0"} key={account.accountId+":"+account.version.toString()}
       onChange={()=>{mutation.changed();onDirtyChange(true);}}
       onSubmit={event=>{
         event.preventDefault();
+        if(!workspace)return;
         const data=new FormData(event.currentTarget);
         void mutation.runIntent(()=>prepareMutation(api.accounts.updateAccount,{
           accountId:account.accountId,name:field(data,"name"),
           status:enumValue(field(data,"status"),[
             AccountStatus.ACTIVE,AccountStatus.INACTIVE
           ],"Статус клиента"),
+          ...(!fieldsRestricted?accountFieldInputs(data,workspace,account.fields):{}),
           precondition:{idempotencyKey:mutation.key,expectedVersion:account.version}
         },account.accountId),async()=>{
           // A committed RPC is no longer a dirty draft, even if the readback is slow.
@@ -142,8 +205,11 @@ export function AccountEditor({accountId,onSaved,onCancel,onDirtyChange,workspac
             </SelectField>}
           {f.guidance&&<p>{f.guidance}</p>}
         </div>)}
+        {workspace&&!fieldsRestricted&&<AccountFieldEditor key={workspace.version.toString()} workspace={workspace} previous={account.fields}/>}
+        {fieldsRestricted&&<p>Изменение дополнительных полей запрещено действующим ограничением Privacy.</p>}
       </FormGrid>
-      <Button type="submit" disabled={mutation.busy||mutation.pending}>Сохранить клиента</Button>{" "}
+      {!workspace&&<p>Загрузка опубликованной схемы клиента.</p>}
+      <Button type="submit" disabled={!workspace||mutation.busy||mutation.pending}>Сохранить клиента</Button>{" "}
       <Button type="button" variant="secondary" disabled={mutation.busy||mutation.pending} onClick={onCancel}>Отмена</Button>
     </form>}
     <MutationNotice state={mutation}/>
@@ -172,11 +238,13 @@ export function AccountCreator({initialParty,onSaved,onCancel,onDirtyChange,work
       onDirtyChange?.(true);
     }} onSubmit={event=>{
       event.preventDefault();
+      if(!workspace)return;
       const data=new FormData(event.currentTarget);
       void mutation.runIntent(()=>prepareMutation(api.accounts.createAccount,{
         accountId:draftId,
         name:field(data,"name"),
         primaryPartyId:field(data,"partyId"),
+        ...accountFieldInputs(data,workspace,undefined),
         precondition:{idempotencyKey:mutation.key}
       },draftId),async()=>{
         // The write is committed: navigation must not treat a successful save as a dirty draft.
@@ -191,8 +259,10 @@ export function AccountCreator({initialParty,onSaved,onCancel,onDirtyChange,work
             <PartyPicker label="Основной участник" {...(initialParty?{initialParty}:{})}/>}
           {f.guidance&&<p>{f.guidance}</p>}
         </div>)}
+        {workspace&&<AccountFieldEditor key={workspace.version.toString()} workspace={workspace} previous={undefined}/>}
       </FormGrid>
-      <Button type="submit" disabled={mutation.busy||mutation.pending}>Сохранить клиента</Button>{" "}
+      {!workspace&&<p>Загрузка опубликованной схемы клиента.</p>}
+      <Button type="submit" disabled={!workspace||mutation.busy||mutation.pending}>Сохранить клиента</Button>{" "}
       <Button type="button" variant="secondary" disabled={mutation.busy||mutation.pending} onClick={onCancel}>Отмена</Button>
     </form>
     <MutationNotice state={mutation}/>

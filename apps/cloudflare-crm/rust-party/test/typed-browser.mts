@@ -5280,6 +5280,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
          assert.deepEqual(await createForm.locator("[data-account-form-field]").evaluateAll(items=>items.map(item=>item.getAttribute("data-account-form-field"))),["2","1"]);
          await expect(createForm.getByText("Введите полное название",{exact:true})).toBeVisible();
          await expect(createForm.getByLabel("Название клиента",{exact:true})).toHaveAttribute("required","");
+         await expect(createForm.getByLabel("Оценка клиента",{exact:true})).toBeVisible();
          await createForm.getByRole("button",{name:"Отмена",exact:true}).click();
          await formPage.goto(base+"/#accounts/"+encodeURIComponent(accountId));
          await formPage.getByRole("button",{name:"Редактировать",exact:true}).click();
@@ -5289,6 +5290,23 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
          await expect(editForm.getByText("Введите полное название",{exact:true})).toBeVisible();
          await expect(editForm.getByLabel("Название клиента",{exact:true})).toHaveAttribute("required","");
          await editForm.getByRole("button",{name:"Отмена",exact:true}).click();
+         await formPage.goto(base+"/#accounts/"+encodeURIComponent(linkedAccountId));
+         await formPage.getByRole("button",{name:"Редактировать",exact:true}).click();
+         const score=editForm.getByLabel("Оценка клиента",{exact:true});
+         await expect(score).toBeVisible();
+         const beforeFields=await sql("SELECT version FROM crm_account_records WHERE tenant=? AND id=?",tenantA,linkedAccountId);
+         await score.fill("0");
+         const savedFields=formPage.waitForResponse(response=>matchesRpcPath(response,fixtureRpcPath(AccountService.method.updateAccount))&&response.request().method()==="POST");
+         await editForm.getByRole("button",{name:"Сохранить клиента",exact:true}).click();
+         assert.equal((await savedFields).status(),200);
+         await formPage.reload();
+         const storedFields=formPage.locator("[data-account-fields-version]");
+         await expect(storedFields).toHaveAttribute("data-account-fields-version",layoutVersion);
+         await expect(storedFields).toContainText("Оценка клиента");
+         await expect(storedFields.locator("dd")).toHaveText("0");
+         const afterFields=await sql("SELECT version,json_extract(state,'$.fields.workspace_version') schema_version,json_extract(state,'$.fields.values[0].value.value') score FROM crm_account_records WHERE tenant=? AND id=?",tenantA,linkedAccountId);
+         assert.deepEqual(afterFields,[{version:Number(beforeFields[0]?.version)+1,schema_version:Number(layoutVersion),score:0}]);
+         checkpoint("W10 original Account typed attribute saved with exact publication and field-only version, reload");
        }finally{await formPage.close();}
        checkpoint("W10 published original Account create/edit forms with required fields and revision");
        const savedViewPage=await emailViewer.newPage();

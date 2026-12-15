@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {create,fromJsonString,toJsonString} from "@bufbuild/protobuf";
-import {AccountStatus} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import {AccountService,AccountStatus} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {AutomationMigrationProfileSchema,AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {AccountFieldKind,AccountFormFieldKind,AccountSectionKind,AdministrativeAuditScope,CompiledPermission,MemberService,WorkspaceMigrationProfileSchema} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -166,6 +166,55 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jw
   const v1=await snapshots();assert.equal(v1.length,1);assert.equal(v1[0]?.display_timezone,"Europe/Warsaw");assert.equal(v1[0]?.automation_history_view,"pending");assert.equal(JSON.parse(String(v1[0]?.account_sections))[0]?.kind,"commercial");
   assert.equal((await audit()).length,beforeAudit.length+1);
   assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:0n,values})).status,409);
+  // Original Account owner persists the published schema, not Admin Studio.
+  const account=AccountService.method;
+  const partyId=String((await sql("SELECT id FROM crm_party_records WHERE tenant=? ORDER BY id LIMIT 1","tenant-a"))[0]?.id??"");
+  assert.ok(partyId);
+  const fieldAccountId="workspace-fields-"+suffix;
+  const fieldValues={workspaceVersion:1n,values:[
+    {key:"segment",value:{case:"text" as const,value:"Enterprise"}},
+    {key:"score",value:{case:"integer" as const,value:0}},
+    {key:"priority",value:{case:"boolean" as const,value:false}}
+  ]};
+  const fieldCreate={accountId:fieldAccountId,name:"Workspace fields "+suffix,primaryPartyId:partyId,fields:fieldValues,
+    precondition:{idempotencyKey:"workspace-fields-create-"+suffix}};
+  const fieldSnapshot=()=>sql("SELECT (SELECT state FROM crm_account_records WHERE tenant=? AND id=?) AS state,(SELECT COUNT(*) FROM crm_account_receipts WHERE tenant=? AND json_extract(state,'$.account_id')=?) AS receipts,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action LIKE 'accounts.%') AS audits","tenant-a",fieldAccountId,"tenant-a",fieldAccountId,"tenant-a",fieldAccountId);
+  const absent=await fieldSnapshot();
+  assert.equal((await fixtureRpcError(dispatch,account.createAccount,admin,{accountId:fieldAccountId,name:fieldCreate.name,primaryPartyId:partyId,precondition:fieldCreate.precondition})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,account.createAccount,viewer,fieldCreate)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,account.createAccount,admin,{...fieldCreate,fields:{...fieldValues,workspaceVersion:99n}})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,account.createAccount,admin,{...fieldCreate,fields:{...fieldValues,values:fieldValues.values.slice(1)}})).status,400);
+  assert.deepEqual(await fieldSnapshot(),absent);
+  const fieldCreated=await fixtureRpc(dispatch,account.createAccount,admin,fieldCreate);
+  assert.equal(fieldCreated.status,200,formatRpcFailure(fieldCreated));
+  assert.equal(fieldCreated.body.account?.fields?.workspaceVersion,1n);
+  assert.deepEqual(fieldCreated.body.account?.fields?.values.map(v=>[v.key,v.value.case,v.value.value]),[
+    ["priority","boolean",false],["score","integer",0],["segment","text","Enterprise"]
+  ]);
+  assert.equal(fieldCreated.body.receipt?.resourceVersion,1n);
+  const originalFieldRead=await fixtureRpc(dispatch,account.getAccount,viewer,{accountId:fieldAccountId});
+  assert.deepEqual(originalFieldRead.body.account?.fields,fieldCreated.body.account?.fields);
+  const fieldList=await fixtureRpc(dispatch,account.listAccounts,viewer,{search:fieldAccountId,page:{pageSize:10}});
+  assert.equal(fieldList.body.accounts.length,1);
+  assert.deepEqual(fieldList.body.accounts[0]?.fields,fieldCreated.body.account?.fields);
+  assert.equal((await fixtureRpcError(dispatch,account.getAccount,tenantB,{accountId:fieldAccountId})).status,404);
+  const fieldBefore=await fieldSnapshot();
+  const fieldUpdate={accountId:fieldAccountId,name:fieldCreate.name,status:AccountStatus.ACTIVE,
+    fields:{...fieldValues,values:[...fieldValues.values.filter(v=>v.key!=="score"),{key:"score",value:{case:"integer" as const,value:100}}]},
+    precondition:{idempotencyKey:"workspace-fields-update-"+suffix,expectedVersion:1n}};
+  assert.equal((await fixtureRpcError(dispatch,account.updateAccount,admin,{...fieldUpdate,fields:{...fieldValues,values:[...fieldValues.values.filter(v=>v.key!=="score"),{key:"score",value:{case:"integer" as const,value:101}}]}})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,account.updateAccount,admin,{...fieldUpdate,fields:{...fieldValues,values:[...fieldValues.values.filter(v=>v.key!=="score"),{key:"score",value:{case:"boolean" as const,value:false}}]}})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,account.updateAccount,viewer,fieldUpdate)).status,403);
+  assert.deepEqual(await fieldSnapshot(),fieldBefore);
+  const fieldUpdated=await fixtureRpc(dispatch,account.updateAccount,admin,fieldUpdate);
+  assert.equal(fieldUpdated.status,200,formatRpcFailure(fieldUpdated));
+  assert.equal(fieldUpdated.body.receipt?.resourceVersion,2n);
+  assert.equal(fieldUpdated.body.account?.fields?.values.find(v=>v.key==="score")?.value.value,100);
+  const fieldAfter=await fieldSnapshot();
+  assert.equal(fieldAfter[0]?.receipts,2);
+  assert.equal(fieldAfter[0]?.audits,2);
+  assert.equal((await fixtureRpc(dispatch,account.updateAccount,admin,fieldUpdate)).body.receipt?.replayed,true);
+  assert.deepEqual(await fieldSnapshot(),fieldAfter);
   // Fault before audit must roll back both publication and original receipt.
   const failed={values:defaultValues,precondition:{idempotencyKey:"workspace-fault-"+suffix,expectedVersion:1n}};
   await sql("CREATE TRIGGER fixture_fail_workspace_audit BEFORE INSERT ON crm_audit WHEN NEW.action='access.workspace.publish' BEGIN SELECT RAISE(ABORT,'fixture workspace audit unavailable'); END");
@@ -188,6 +237,10 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jw
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.contentDigest,digest);
   assert.equal(restored.body.settings?.values?.accountListViews.length,0);
   assert.equal(restored.body.settings?.values?.accountFields.length,0);
+  assert.deepEqual((await fixtureRpc(dispatch,account.getAccount,viewer,{accountId:fieldAccountId})).body.account?.fields,fieldUpdated.body.account?.fields);
+  assert.equal((await fixtureRpcError(dispatch,account.updateAccount,admin,{...fieldUpdate,precondition:{idempotencyKey:"workspace-fields-stale-"+suffix,expectedVersion:2n}})).status,409);
+  assert.deepEqual(await fieldSnapshot(),fieldAfter);
+  console.log(JSON.stringify({event:"crm.wave10.account-fields",result:"PASS",original_owner:true,exact_schema:true,typed_values:true,field_only_version:true,receipt_replay:true,stale_schema_denied:true,historical_read:true,tenant_role:true}));
   assert.equal(restored.body.settings?.values?.accountFormFields.length,0);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.accountFormFields[0]?.kind,AccountFormFieldKind.STATUS);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.accountFields.length,3);
