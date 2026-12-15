@@ -610,6 +610,9 @@ message GetSalesViewRequest {
   string view_id = 1;
   // Optional opaque key of the original command; never re-executes it.
   optional string receipt_idempotency_key = 2;
+  // Exact published filter definition. Does not apply it to Deal records.
+  // Omitted selects current; mutually exclusive with receipt recovery.
+  optional int64 version = 3;
 }
 message GetSalesViewResponse {
   SalesDealView view = 1;

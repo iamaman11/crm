@@ -1,10 +1,12 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {exportWorkspaceProfile,parseWorkspaceProfile,AccountCalculationOperation,AccountFieldKind,AccountStatus,AdministrativeAuditScope,CompiledPermission,MemberRole} from "@ultimate-crm/client/cloudflare";
-import type {PreviewWorkspaceSettingsResponse,SalesPipeline,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
+import type {PreviewWorkspaceSettingsResponse,SalesDealView,SalesPipeline,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
 import {api,dateMillisText,workspaceDisplayTimezones} from "./api";
-import {automationRuleHref,salesPipelineHref} from "./routes";
-import {allPipelines} from "./salesPipelineCatalog";
+import {automationRuleHref,salesPipelineHref,salesViewHref} from "./routes";
+import {dealStatusText} from "./DealRecord";
+import {ownerValue} from "./ownerCatalog";
+import {allPipelines,allSalesViews} from "./salesPipelineCatalog";
 import {downloadCsv} from "./downloadCsv";
 import {accountSections,accountSectionLabel,canCollapseSection,describeSections,sameSections,accountFormFields,accountFormLabel,describeForm,sameForm} from "./accountLayout";
 import type {SectionLayout,FormFieldLayout} from "./accountLayout";
@@ -93,7 +95,7 @@ export function AdminStudioScreen({current,reload}:{current:WorkspaceSettings|un
       {!current?<><p>Настройки пока не получены.</p><Button variant="secondary" onClick={()=>void reload().catch(()=>{})}>Обновить настройки</Button></>:
         <WorkspaceEditor current={current} reload={reload} isAdmin={isAdmin}/>}
     </Card>
-    {isAdmin&&<><PipelinePublications/><CompiledPermissions/><AdministrativeAudit version={current?.version??0n}/></>}
+    {isAdmin&&<><PipelinePublications/><SalesViewPublications/><CompiledPermissions/><AdministrativeAudit version={current?.version??0n}/></>}
     <Card title="Встроенные модули">
       <p>Переход к исходным владельцам настроек. Настройки оформления не предоставляют дополнительных прав.</p>
       <ul>
@@ -181,6 +183,61 @@ function PipelinePublications(){
     <p>Текущая конфигурация и точные исторические редакции исходного владельца Sales. Изменения выполняются только в его штатном редакторе.</p>
     <Button variant="secondary" onClick={()=>setOpen(!open)}>{open?"Закрыть воронки":"Просмотреть воронки"}</Button>
     {open&&<PipelinePublicationReader/>}
+  </Card>;
+}
+
+function SalesViewEdition({view}:{view:SalesDealView}){
+  return <section aria-label={"Версия представления "+view.version.toString()}>
+    <h4>{view.name} · версия {view.version.toString()}{view.archived?" (архив)":""}</h4>
+    <dl><dt>Воронка</dt><dd>{view.pipelineId??"Все"}</dd>
+      <dt>Статус</dt><dd>{view.status===undefined?"Все":dealStatusText(view.status)}</dd>
+      <dt>Клиент</dt><dd>{view.accountId??"Все"}</dd>
+      <dt>Ответственный</dt><dd>{ownerValue(view.ownerFilter)||"Все"}</dd>
+    </dl>
+  </section>;
+}
+function SalesViewPublicationReader(){
+  const catalog=useQuery(useCallback((signal:AbortSignal)=>allSalesViews(signal,true),[]));
+  const [viewId,setViewId]=useState("");
+  const [version,setVersion]=useState("");
+  const [selectedVersion,setSelectedVersion]=useState<bigint>();
+  const currentQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!viewId)return undefined;
+    return (await api.deals.getSalesView({viewId},{signal})).view;
+  },[viewId]));
+  const current=!currentQuery.busy&&!currentQuery.error&&!currentQuery.stale?currentQuery.data:undefined;
+  const revision=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!viewId||selectedVersion===undefined)return undefined;
+    return (await api.deals.getSalesView({viewId,version:selectedVersion},{signal})).view;
+  },[viewId,selectedVersion]));
+  const valid=validVersion(version)&&BigInt(version)>0n&&!!current&&BigInt(version)<=current.version;
+  return <>
+    <QueryNotice query={catalog}/>
+    <SelectField label="Опубликованное представление" value={viewId} onChange={event=>{
+      setViewId(event.target.value);setVersion("");setSelectedVersion(undefined);
+    }}><option value="">Выберите представление</option>
+      {catalog.data?.map(view=><option key={view.viewId} value={view.viewId}>{view.name}{view.archived?" (архив)":""}</option>)}
+    </SelectField>
+    <Button variant="secondary" disabled={catalog.busy||currentQuery.busy} onClick={()=>{
+      void catalog.reload().catch(()=>{});void currentQuery.reload().catch(()=>{});
+    }}>Обновить опубликованные представления</Button>
+    <QueryNotice query={currentQuery}/>
+    {current&&<>
+      <SalesViewEdition view={current}/>
+      {!current.archived&&<a href={salesViewHref("",current.viewId)}>Открыть действующее представление</a>}
+      <TextField label="Номер версии представления" value={version} onChange={event=>{setVersion(event.target.value);setSelectedVersion(undefined);}}/>
+      <Button variant="secondary" disabled={!valid||revision.busy} onClick={()=>setSelectedVersion(BigInt(version))}>Прочитать версию представления</Button>
+      <QueryNotice query={revision}/>
+      {!revision.busy&&!revision.error&&!revision.stale&&revision.data&&revision.data.version!==current.version&&<SalesViewEdition view={revision.data}/>}
+    </>}
+  </>;
+}
+function SalesViewPublications(){
+  const [open,setOpen]=useState(false);
+  return <Card title="Опубликованные представления продаж">
+    <p>Исторические определения читаются из исходных квитанций Sales. Они не изменяют действующие фильтры и не открывают архивные представления как активные.</p>
+    <Button variant="secondary" onClick={()=>setOpen(!open)}>{open?"Закрыть представления":"Просмотреть представления"}</Button>
+    {open&&<SalesViewPublicationReader/>}
   </Card>;
 }
 

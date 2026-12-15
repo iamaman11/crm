@@ -81,6 +81,40 @@ pub(super) async fn get(db: &D1Database, tenant: &str, id: &str) -> Result<Optio
     .map(|row| decode(&row.state))
     .transpose()
 }
+/// Historical filter definitions are original committed receipt snapshots.
+pub(super) async fn get_revision(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    version: i64,
+) -> Result<Option<SalesDealView>> {
+    let rows = bind(
+        db,
+        "SELECT state FROM crm_sales_saved_view_receipts WHERE tenant=? \
+         AND json_extract(state,'$.view_id')=? \
+         AND CAST(json_extract(state,'$.version') AS INTEGER)=CAST(? AS INTEGER) LIMIT 2",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(id),
+            JsValue::from_str(&version.to_string()),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<StateRow>()?;
+    let mut rows = rows.into_iter();
+    let Some(row) = rows.next() else {
+        return Ok(None);
+    };
+    let value = decode(&row.state)?;
+    if rows.next().is_some() || value.view_id != id || value.version != version {
+        return Err(worker::Error::RustError(
+            "SALES_VIEW_REVISION_EVIDENCE_INVALID".into(),
+        ));
+    }
+    Ok(Some(value))
+}
+
 async fn check_pipeline(
     db: &D1Database,
     tenant: &str,

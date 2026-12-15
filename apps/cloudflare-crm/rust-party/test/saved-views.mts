@@ -139,6 +139,21 @@ const archivedView=await fixtureRpc(dispatch,sales.updateSalesView,admin,{
 });
 assert.equal(archivedView.status,200,formatRpcFailure(archivedView));
 assert.equal(archivedView.body.view?.archived,true);
+const editionAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'");
+for(const [version,expected] of [[1n,viewCreated.body.view],[2n,updatedView.body.view],[3n,archivedView.body.view]] as const){
+  const read=await fixtureRpc(dispatch,sales.getSalesView,viewer,{viewId:viewAId,version});
+  assert.deepEqual(read.body.view,expected);
+  assert.equal(read.body.confirmedMutation,undefined);
+}
+assert.equal((await fixtureRpcError(dispatch,sales.getSalesView,viewer,{viewId:viewAId,version:4n})).status,404);
+assert.equal((await fixtureRpcError(dispatch,sales.getSalesView,viewer,{viewId:viewBId,version:2n})).status,404);
+assert.equal((await fixtureRpcError(dispatch,sales.getSalesView,tenantB,{viewId:viewAId,version:1n})).status,404);
+for(const version of [0n,-1n]){
+  assert.equal((await fixtureRpcError(dispatch,sales.getSalesView,viewer,{viewId:viewAId,version})).status,400);
+}
+assert.equal((await fixtureRpcError(dispatch,sales.getSalesView,viewer,{viewId:viewAId,version:1n,receiptIdempotencyKey:viewAInput.precondition.idempotencyKey})).status,400);
+assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesView,viewer,{viewId:viewAId})).body.view,archivedView.body.view);
+assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'"),editionAudit);
 assert.deepEqual((await fixtureRpc(dispatch,sales.listSalesViews,viewer,{})).body.views.map(x=>x.viewId),[viewBId]);
 assert.equal((await fixtureRpc(dispatch,sales.listSalesViews,viewer,{includeArchived:true})).body.views.length,2);
 assert.deepEqual((await sql("SELECT action,actor FROM crm_audit WHERE tenant_id='tenant-a' "+

@@ -7,7 +7,7 @@ import {MAX_BULK_SELECTION} from "./ownerBulk";
 import {Fragment,useCallback,useEffect,useRef,useState} from "react";
 import type {ReactNode} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogItem,PriceBook,CatalogConfiguration,ConfigurationValidation,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
+import type {Deal,DealCapabilities,SalesPipeline,PreviewSalesRoutingResponse,Quote,CatalogItem,PriceBook,CatalogConfiguration,ConfigurationValidation,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
 import {DealStatus,DealCloseClassification,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,MemberRole,PipelineStageForwardMode,PipelineStageBackwardMode} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
@@ -19,7 +19,7 @@ import {inputDate,parseDate} from "./calendarInput";
 import {dealHref,salesViewHref,salesPipelineHref,documentsHref,automationRuleHref,quoteReviewHref} from "./routes";
 import {navigateTo} from "./navigation";
 import {minorUnits,decimalUnits,decimalDisplay,moneyText,basisPoints,percent,percentText,weightedMoneyText} from "./money";
-import {allPipelines} from "./salesPipelineCatalog";
+import {allPipelines,allSalesViews} from "./salesPipelineCatalog";
 import styles from "./App.module.css";
 import {allOwners,ownerValue,ownerWire,ownerLabel,type ownerChoices} from "./ownerCatalog";
 import {allTerritories} from "./SalesCoverage";
@@ -108,19 +108,6 @@ function stageDrafts(pipeline?:SalesPipeline):StageDraft[] {
     newStageDraft("Первичный контакт","10"),
     newStageDraft("Квалификация","40")
   ];
-}
-async function allSalesViews(signal:AbortSignal):Promise<SalesDealView[]> {
-  const all:SalesDealView[]=[];
-  let cursor="";
-  const seen=new Set<string>();
-  do {
-    const page=await api.deals.listSalesViews({page:{pageSize:100,pageToken:cursor}},{signal});
-    all.push(...page.views);
-    cursor=page.pageInfo?.nextPageToken??"";
-    if(cursor&&seen.has(cursor))throw Error("Повторный курсор представлений");
-    if(cursor)seen.add(cursor);
-  } while(cursor);
-  return all;
 }
 export function SalesScreen({initialAccountId="",initialSearch="",initialViewId="",initialPipelineId="",focusedDealId="",focusedQuoteId="",initialOwner=""}:{
   initialAccountId?:string;initialSearch?:string;initialViewId?:string;

@@ -3681,17 +3681,26 @@ impl sale_wire::DealService for SalesV2Service {
         let input = req.to_owned_message();
         Self::id(&input.view_id)?;
         let db = self.d1()?;
-        let value = sales_views::get(&db, &self.tenant, &input.view_id)
-            .await
-            .map_err(|_| {
-                diagnostics::read_failure(
-                    &self.request_id,
-                    diagnostics::Phase::SalesViewRead,
-                    diagnostics::ReadFailureReason::InternalReadError,
-                );
-                ConnectError::internal("Sales view D1 read failed")
-            })?
-            .ok_or_else(|| ConnectError::not_found("SALES_VIEW_NOT_FOUND"))?;
+        let value = match input.version {
+            Some(version) => {
+                if version <= 0 || input.receipt_idempotency_key.is_some() {
+                    return Err(ConnectError::invalid_argument(
+                        "SALES_VIEW_REVISION_SELECTOR_INVALID",
+                    ));
+                }
+                sales_views::get_revision(&db, &self.tenant, &input.view_id, version).await
+            }
+            None => sales_views::get(&db, &self.tenant, &input.view_id).await,
+        }
+        .map_err(|_| {
+            diagnostics::read_failure(
+                &self.request_id,
+                diagnostics::Phase::SalesViewRead,
+                diagnostics::ReadFailureReason::InternalReadError,
+            );
+            ConnectError::internal("Sales view D1 read failed")
+        })?
+        .ok_or_else(|| ConnectError::not_found("SALES_VIEW_NOT_FOUND"))?;
         let confirmed_mutation = match receipt_key(input.receipt_idempotency_key.as_deref())? {
             None => None,
             Some(key) => {
