@@ -15,6 +15,35 @@ import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rp
 import { record, records, string } from "../../scripts/json-boundary.mts";
 import { formatRpcFailure } from "../../scripts/rpc-error-response.mts";
 
+/** Signed subject verification, scope capture and original plan approval. */
+export async function approveOwnPrivacyPlan(
+ dispatch:RpcDispatch,admin:string,kind:PrivacyCaseKind,subjectParty:string,subjectContact:string
+){
+ const privacy=PrivacyCaseService.method;
+   const caseId="privacy-terminal-case-"+randomUUID();
+   await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+     caseId,kind,precondition:{idempotencyKey:"create-"+caseId}});
+   await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+     caseId,precondition:{expectedVersion:1n,idempotencyKey:"submit-"+caseId}});
+   await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+     caseId,partyId:subjectParty,contactPointId:subjectContact,
+     precondition:{expectedVersion:2n,idempotencyKey:"verify-"+caseId}});
+   const capture="terminal-capture-"+randomUUID(),snapshot="terminal-snapshot-"+randomUUID();
+   await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+     captureId:capture,caseId,expectedCaseVersion:3n,precondition:{idempotencyKey:"capture-"+capture}});
+   await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+     captureId:snapshot,caseId,expectedCaseVersion:3n,finalizeFromCaptureId:capture,
+     precondition:{idempotencyKey:"finalize-"+snapshot}});
+   const plan=(await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
+     caseId,discoveryCaptureId:snapshot,jurisdictionCode:"EU",policyAuthorityReference:"fixture-policy-authority",
+     precondition:{expectedVersion:3n,idempotencyKey:"plan-"+caseId}})).body;
+   const review=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId})).body;
+   await fixtureRpc(dispatch,privacy.approvePrivacyPlan,admin,{
+     caseId,planId:plan.privacyCase?.actionPlanId??"",planDigest:review.planDigest,
+     precondition:{expectedVersion:6n,idempotencyKey:"approve-"+caseId}});
+   return {caseId,planDigest:review.planDigest,planId:plan.privacyCase?.actionPlanId??""};
+ }
+
 type PrivacySubjectFixture = {
  dispatch: RpcDispatch;
  sql: (statement: string, ...bindings: string[]) => Promise<ReadonlyArray<Record<string, unknown>>>;
@@ -1329,30 +1358,8 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  await fixtureRpc(dispatch,contact.createContactPoint,admin,isolatedContactInput);
  await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{
    contactPointId:isolatedContact,precondition:{expectedVersion:1n,idempotencyKey:"verify-"+isolatedContact}});
- const approveIsolated=async(kind:PrivacyCaseKind,subjectParty=isolatedParty,subjectContact=isolatedContact)=>{
-   const caseId="privacy-terminal-case-"+randomUUID();
-   await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
-     caseId,kind,precondition:{idempotencyKey:"create-"+caseId}});
-   await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
-     caseId,precondition:{expectedVersion:1n,idempotencyKey:"submit-"+caseId}});
-   await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
-     caseId,partyId:subjectParty,contactPointId:subjectContact,
-     precondition:{expectedVersion:2n,idempotencyKey:"verify-"+caseId}});
-   const capture="terminal-capture-"+randomUUID(),snapshot="terminal-snapshot-"+randomUUID();
-   await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
-     captureId:capture,caseId,expectedCaseVersion:3n,precondition:{idempotencyKey:"capture-"+capture}});
-   await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
-     captureId:snapshot,caseId,expectedCaseVersion:3n,finalizeFromCaptureId:capture,
-     precondition:{idempotencyKey:"finalize-"+snapshot}});
-   const plan=(await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
-     caseId,discoveryCaptureId:snapshot,jurisdictionCode:"EU",policyAuthorityReference:"fixture-policy-authority",
-     precondition:{expectedVersion:3n,idempotencyKey:"plan-"+caseId}})).body;
-   const review=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId})).body;
-   await fixtureRpc(dispatch,privacy.approvePrivacyPlan,admin,{
-     caseId,planId:plan.privacyCase?.actionPlanId??"",planDigest:review.planDigest,
-     precondition:{expectedVersion:6n,idempotencyKey:"approve-"+caseId}});
-   return {caseId,planDigest:review.planDigest,planId:plan.privacyCase?.actionPlanId??""};
- };
+ const approveIsolated=(kind:PrivacyCaseKind,subjectParty=isolatedParty,subjectContact=isolatedContact)=>
+   approveOwnPrivacyPlan(dispatch,admin,kind,subjectParty,subjectContact);
  const isolatedAccess=await approveIsolated(PrivacyCaseKind.ACCESS);
  const isolatedFinishAccess={caseId:isolatedAccess.caseId,planDigest:isolatedAccess.planDigest,acceptPartial:true,
    precondition:{expectedVersion:7n,idempotencyKey:"finish-"+isolatedAccess.caseId}};

@@ -5185,6 +5185,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Тип атрибута 1").selectOption("2");
        await workspaceForm.getByLabel("Минимум атрибута 1").fill("0");
        await workspaceForm.getByLabel("Максимум атрибута 1").fill("100");
+       await workspaceForm.getByRole("button",{name:"Добавить атрибут",exact:true}).click();
+       await workspaceForm.getByLabel("Ключ атрибута 2").fill("double_score");
+       await workspaceForm.getByLabel("Название атрибута 2").fill("Удвоенная оценка");
+       await workspaceForm.getByLabel("Тип атрибута 2").selectOption("2");
+       await workspaceForm.getByLabel("Расчёт атрибута 2").selectOption("1");
+       await workspaceForm.getByLabel("Левый операнд 2").selectOption("customer_score");
+       await workspaceForm.getByLabel("Правый операнд 2").selectOption("customer_score");
        await workspaceForm.getByLabel("Название текстового поля процесса").fill("Kod procesu");
        await workspaceForm.getByLabel("Максимальная длина текста (символов)").fill("10");
        await workspaceForm.getByLabel("Название числового поля процесса").fill("Minuty");
@@ -5295,7 +5302,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
          const score=editForm.getByLabel("Оценка клиента",{exact:true});
          await expect(score).toBeVisible();
          const beforeFields=await sql("SELECT version FROM crm_account_records WHERE tenant=? AND id=?",tenantA,linkedAccountId);
-         await score.fill("0");
+         await expect(editForm.getByText("Удвоенная оценка: рассчитывается сервером при сохранении",{exact:true})).toBeVisible();
+         await score.fill("21");
          const savedFields=formPage.waitForResponse(response=>matchesRpcPath(response,fixtureRpcPath(AccountService.method.updateAccount))&&response.request().method()==="POST");
          await editForm.getByRole("button",{name:"Сохранить клиента",exact:true}).click();
          assert.equal((await savedFields).status(),200);
@@ -5303,9 +5311,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
          const storedFields=formPage.locator("[data-account-fields-version]");
          await expect(storedFields).toHaveAttribute("data-account-fields-version",layoutVersion);
          await expect(storedFields).toContainText("Оценка клиента");
-         await expect(storedFields.locator("dd")).toHaveText("0");
-         const afterFields=await sql("SELECT version,json_extract(state,'$.fields.workspace_version') schema_version,json_extract(state,'$.fields.values[0].value.value') score FROM crm_account_records WHERE tenant=? AND id=?",tenantA,linkedAccountId);
-         assert.deepEqual(afterFields,[{version:Number(beforeFields[0]?.version)+1,schema_version:Number(layoutVersion),score:0}]);
+         await expect(storedFields.locator("dd")).toHaveText(["21","42"]);
+         await expect(storedFields).toContainText("Удвоенная оценка");
+         const afterFields=await sql("SELECT version,json_extract(state,'$.fields.workspace_version') schema_version,json_extract(state,'$.fields.values[0].value.value') score,json_extract(state,'$.fields.values[1].value.value') calculated FROM crm_account_records WHERE tenant=? AND id=?",tenantA,linkedAccountId);
+         assert.deepEqual(afterFields,[{version:Number(beforeFields[0]?.version)+1,schema_version:Number(layoutVersion),score:21,calculated:42}]);
          checkpoint("W10 original Account typed attribute saved with exact publication and field-only version, reload");
        }finally{await formPage.close();}
        checkpoint("W10 published original Account create/edit forms with required fields and revision");
@@ -5603,6 +5612,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Представление журнала процессов").selectOption("");
        await workspaceForm.getByRole("button",{name:"Стандартный порядок карточки",exact:true}).click();
        await workspaceForm.getByRole("button",{name:"Стандартные формы клиента",exact:true}).click();
+       await workspaceForm.getByRole("button",{name:"Удалить атрибут 2",exact:true}).click();
        await workspaceForm.getByRole("button",{name:"Удалить атрибут 1",exact:true}).click();
        await workspaceForm.getByLabel("Название текстового поля процесса").fill("");
        await workspaceForm.getByLabel("Название числового поля процесса").fill("");
