@@ -164,8 +164,15 @@ async fn commit(
         Err(_) => Err(Error::Unconfirmed),
     }
 }
+const COMMAND_DIGEST_DOMAIN: &str = "web-chat-command";
+
 fn digest(fields: &[&str]) -> String {
-    telegram_messages::stable_id("web-chat-command", fields)
+    telegram_messages::stable_id(COMMAND_DIGEST_DOMAIN, fields)
+}
+
+// Workflow keeps the original owner receipt, including its domain label.
+pub(super) fn command_digest_hash(value: &str) -> Option<&str> {
+    value.strip_prefix(COMMAND_DIGEST_DOMAIN)?.strip_prefix('-')
 }
 
 #[derive(Deserialize)]

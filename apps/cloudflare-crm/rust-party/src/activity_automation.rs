@@ -474,6 +474,22 @@ pub(super) struct ActionTaskIntent {
     pub owner_team_id: Option<String>,
 }
 
+// Each owner keeps its original digest representation. Web Chat uses the
+// existing domain-prefixed SHA-256 command digest, not a bare hexadecimal hash.
+fn valid_confirmed_digest(kind: ActionKind, digest: &str) -> bool {
+    let hash = if kind == ActionKind::SendWebChat {
+        super::web_chat::command_digest_hash(digest)
+    } else {
+        Some(digest)
+    };
+    hash.is_some_and(|hash| {
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
 impl ActionEvidenceRow {
     fn approval_ready(&self) -> bool {
         matches!(self.approval_status.as_str(), "none" | "ready")
@@ -1063,10 +1079,7 @@ impl RunRow {
                         && match &action.confirmed_input_digest {
                             Some(digest) => {
                                 action.confirmed_request_id.is_some()
-                                    && digest.len() == 64
-                                    && digest.bytes().all(|byte| {
-                                        byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-                                    })
+                                    && valid_confirmed_digest(action.action_kind, digest)
                                     && action.confirmed_at_unix_millis >= 0
                             }
                             None => {
@@ -8222,4 +8235,28 @@ pub(super) async fn confirmed_request(
                 && action.receipt_request_id.as_deref() == Some(request.as_str())
         })
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ActionKind, valid_confirmed_digest};
+
+    #[test]
+    fn confirmed_digest_keeps_the_exact_owner_format() {
+        let hash = "a".repeat(64);
+        let web_chat = format!("web-chat-command-{hash}");
+        assert!(valid_confirmed_digest(ActionKind::SendWebChat, &web_chat));
+        assert!(valid_confirmed_digest(ActionKind::CreateTask, &hash));
+        assert!(valid_confirmed_digest(ActionKind::PublishOutbound, &hash));
+        assert!(!valid_confirmed_digest(ActionKind::SendWebChat, &hash));
+        assert!(!valid_confirmed_digest(ActionKind::CreateTask, &web_chat));
+        for invalid in [
+            format!("other-command-{hash}"),
+            format!("web-chat-command-{}", "a".repeat(63)),
+            format!("web-chat-command-{}", "A".repeat(64)),
+            format!("web-chat-command-{}", "g".repeat(64)),
+        ] {
+            assert!(!valid_confirmed_digest(ActionKind::SendWebChat, &invalid));
+        }
+    }
 }

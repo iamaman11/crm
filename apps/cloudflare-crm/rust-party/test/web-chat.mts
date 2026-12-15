@@ -834,6 +834,12 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
   assert.equal(sentRun?.status,AutomationRunStatus.COMMITTED);
   const effect=sentRun?.actionEvidence.find(node=>node.kind===AutomationActionKind.SEND_WEB_CHAT);
   assert.ok(effect);
+  // The Workflow proof must expose the exact, immutable original Web Chat
+  // command digest, not a new hash or a stripped prefix.
+  const ownerReceipt=await sql("SELECT command_digest,original_request_id FROM crm_web_chat_receipts WHERE tenant=? AND idem_key=? AND operation='queue_reply'","tenant-a",effect.taskId);
+  assert.equal(ownerReceipt.length,1);
+  assert.match(effect.confirmedInputDigest,/^web-chat-command-[0-9a-f]{64}$/);
+  assert.equal(effect.confirmedInputDigest,ownerReceipt[0]?.command_digest);
   const rows=await sql("SELECT reply_id,state,actor_identity FROM crm_web_chat_replies WHERE tenant=? AND thread_id=?","tenant-a",allowed.thread);
   assert.deepEqual(rows,[{reply_id:effect.taskId,state:"queued",actor_identity:"service:crm-automation"}]);
   assert.deepEqual(await sql("SELECT reply_id FROM crm_web_chat_replies WHERE tenant=? AND thread_id=?","tenant-a",withdrawn.thread),[]);
