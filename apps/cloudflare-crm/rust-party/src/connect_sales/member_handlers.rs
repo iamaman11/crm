@@ -806,6 +806,7 @@ fn workspace_input(
                     text_max_length: field.text_max_length,
                     integer_min: field.integer_min,
                     integer_max: field.integer_max,
+                    subject_disclosable: field.subject_disclosable,
                     calculation: field
                         .calculation
                         .as_option()
@@ -942,6 +943,7 @@ fn workspace_values(values: access_workspace::Values) -> member_wire::WorkspaceS
                     text_max_length: field.text_max_length,
                     integer_min: field.integer_min,
                     integer_max: field.integer_max,
+                    subject_disclosable: field.subject_disclosable,
                     calculation: field.calculation.map(|formula| {
                         use crm_customer_accounts::AccountCalculationOperation as Op;
                         use member_wire::AccountCalculationOperation as Wire;

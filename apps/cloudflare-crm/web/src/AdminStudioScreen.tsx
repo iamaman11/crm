@@ -10,7 +10,7 @@ import type {SectionLayout,FormFieldLayout} from "./accountLayout";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 
 type Calculation={operation:AccountCalculationOperation;leftKey:string;rightKey:string};
-type FieldDefinition={key:string;label:string;kind:AccountFieldKind;required:boolean;textMaxLength:number|undefined;integerMin:number|undefined;integerMax:number|undefined;calculation:Calculation|undefined};
+type FieldDefinition={key:string;label:string;kind:AccountFieldKind;required:boolean;textMaxLength:number|undefined;integerMin:number|undefined;integerMax:number|undefined;calculation:Calculation|undefined;subjectDisclosable:boolean};
 const calculationLabels:Record<AccountCalculationOperation,string>={
   [AccountCalculationOperation.UNSPECIFIED]:"Не выбрано",[AccountCalculationOperation.ADD]:"+",
   [AccountCalculationOperation.SUBTRACT]:"−",[AccountCalculationOperation.MULTIPLY]:"×",[AccountCalculationOperation.DIVIDE_EXACT]:"÷ (точное)"
@@ -18,7 +18,7 @@ const calculationLabels:Record<AccountCalculationOperation,string>={
 const fieldKinds:Record<AccountFieldKind,string>={
   [AccountFieldKind.UNSPECIFIED]:"Не выбран",[AccountFieldKind.TEXT]:"Текст",[AccountFieldKind.INTEGER]:"Целое число",[AccountFieldKind.BOOLEAN]:"Да/нет"
 };
-const fieldDescription=(f:FieldDefinition)=>`${f.key}: ${f.label} · ${fieldKinds[f.kind]} · ${f.required?"обязательное":"необязательное"}${f.kind===AccountFieldKind.TEXT?" · до "+(f.textMaxLength??240):f.kind===AccountFieldKind.INTEGER?" · "+(f.integerMin??-2147483648)+"…"+(f.integerMax??2147483647):""}${f.calculation?" · "+f.calculation.leftKey+" "+calculationLabels[f.calculation.operation]+" "+f.calculation.rightKey:""}`;
+const fieldDescription=(f:FieldDefinition)=>`${f.key}: ${f.label} · ${fieldKinds[f.kind]} · ${f.required?"обязательное":"необязательное"}${f.kind===AccountFieldKind.TEXT?" · до "+(f.textMaxLength??240):f.kind===AccountFieldKind.INTEGER?" · "+(f.integerMin??-2147483648)+"…"+(f.integerMax??2147483647):""}${f.calculation?" · "+f.calculation.leftKey+" "+calculationLabels[f.calculation.operation]+" "+f.calculation.rightKey:""}${f.subjectDisclosable?" · данные субъекта":""}`;
 const describeFields=(fields:readonly FieldDefinition[])=>fields.map(fieldDescription).join("; ")||"Нет полей";
 type ListView={key:string;name:string;search:string;status:AccountStatus};
 type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string;automationPaused:boolean;accountSections:SectionLayout[];accountFormFields:FormFieldLayout[];accountListViews:ListView[];accountFields:FieldDefinition[];processTextField:string;processNumberField:string;processNumberMin:number|undefined;processNumberMax:number|undefined;processTextMaxLength:number|undefined};
@@ -35,7 +35,7 @@ const readValues=(settings:Pick<WorkspaceSettings,"values">):Values=>{
     accountSections:v.accountSections.map(s=>({kind:s.kind,collapseWhenEmpty:s.collapseWhenEmpty})),
     accountFormFields:v.accountFormFields.map(f=>({kind:f.kind,guidance:f.guidance})),
     accountListViews:v.accountListViews.map(s=>({key:s.key,name:s.name,search:s.search,status:s.status})),
-    accountFields:v.accountFields.map(f=>({key:f.key,label:f.label,kind:f.kind,required:f.required,textMaxLength:f.textMaxLength,integerMin:f.integerMin,integerMax:f.integerMax,calculation:f.calculation?{operation:f.calculation.operation,leftKey:f.calculation.leftKey,rightKey:f.calculation.rightKey}:undefined})),
+    accountFields:v.accountFields.map(f=>({key:f.key,label:f.label,kind:f.kind,required:f.required,textMaxLength:f.textMaxLength,integerMin:f.integerMin,integerMax:f.integerMax,subjectDisclosable:f.subjectDisclosable,calculation:f.calculation?{operation:f.calculation.operation,leftKey:f.calculation.leftKey,rightKey:f.calculation.rightKey}:undefined})),
     processTextField:v.processTextField??"",processNumberField:v.processNumberField??"",
     processNumberMin:v.processNumberMin,processNumberMax:v.processNumberMax,processTextMaxLength:v.processTextMaxLength};
 };
@@ -49,7 +49,7 @@ const accountViewStatusLabels:Record<AccountStatus,string>={
 };
 const describeViews=(views:readonly ListView[])=>views.map(v=>v.key+": "+v.name+" · "+accountViewStatusLabels[v.status]+" · "+(v.search||"Без поиска")).join("; ")||"Нет списков";
 const sameViews=(a:readonly ListView[],b:readonly ListView[])=>a.length===b.length&&a.every((v,i)=>v.key===b[i]?.key&&v.name===b[i]?.name&&v.search===b[i]?.search&&v.status===b[i]?.status);
-const sameFields=(a:readonly FieldDefinition[],b:readonly FieldDefinition[])=>a.length===b.length&&a.every((f,i)=>f.key===b[i]?.key&&f.label===b[i]?.label&&f.kind===b[i]?.kind&&f.required===b[i]?.required&&f.textMaxLength===b[i]?.textMaxLength&&f.integerMin===b[i]?.integerMin&&f.integerMax===b[i]?.integerMax&&f.calculation?.operation===b[i]?.calculation?.operation&&f.calculation?.leftKey===b[i]?.calculation?.leftKey&&f.calculation?.rightKey===b[i]?.calculation?.rightKey);
+const sameFields=(a:readonly FieldDefinition[],b:readonly FieldDefinition[])=>a.length===b.length&&a.every((f,i)=>f.key===b[i]?.key&&f.label===b[i]?.label&&f.kind===b[i]?.kind&&f.required===b[i]?.required&&f.textMaxLength===b[i]?.textMaxLength&&f.integerMin===b[i]?.integerMin&&f.integerMax===b[i]?.integerMax&&f.subjectDisclosable===b[i]?.subjectDisclosable&&f.calculation?.operation===b[i]?.calculation?.operation&&f.calculation?.leftKey===b[i]?.calculation?.leftKey&&f.calculation?.rightKey===b[i]?.calculation?.rightKey);
 const workspaceFields:ReadonlyArray<{key:Exclude<keyof Values,"accountFields"|"accountListViews"|"accountSections"|"accountFormFields">;label:string;display?:(value:string)=>string}>=[
   {key:"workspaceName",label:"Название"},
   {key:"formatLocale",label:"Локаль"},
@@ -445,6 +445,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
               {Object.entries(fieldKinds).filter(([id])=>id!=="0").map(([id,label])=><option key={id} value={id}>{label}</option>)}
             </SelectField>
             <label><input type="checkbox" checked={f.required} disabled={pending||previewBusy} onChange={event=>patch({required:event.target.checked})}/> Обязательный атрибут</label>
+            <label><input type="checkbox" checked={f.subjectDisclosable} disabled={pending||previewBusy} onChange={event=>patch({subjectDisclosable:event.target.checked})}/> Данные субъекта Privacy (только согласованное раскрытие личной записи)</label>
             {f.kind===AccountFieldKind.TEXT&&<TextField label={"Максимальная длина атрибута "+(i+1)} type="number" value={f.textMaxLength?.toString()??""}
               disabled={pending||previewBusy} onChange={event=>patch({textMaxLength:event.target.value===""?undefined:Number(event.target.value)})}/>}
             {f.kind===AccountFieldKind.INTEGER&&<>
@@ -475,7 +476,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
           </fieldset>;
         })}
         <Button type="button" variant="secondary" disabled={pending||previewBusy||values.accountFields.length>=32}
-          onClick={()=>change({accountFields:[...values.accountFields,{key:"",label:"",kind:AccountFieldKind.TEXT,required:false,textMaxLength:undefined,integerMin:undefined,integerMax:undefined,calculation:undefined}]})}>Добавить атрибут</Button>
+          onClick={()=>change({accountFields:[...values.accountFields,{key:"",label:"",kind:AccountFieldKind.TEXT,required:false,textMaxLength:undefined,integerMin:undefined,integerMax:undefined,calculation:undefined,subjectDisclosable:false}]})}>Добавить атрибут</Button>
       </fieldset>
       <SelectField label="Исполнение автоматизации" value={values.automationPaused?"paused":"enabled"} disabled={pending||previewBusy}
         onChange={event=>change({automationPaused:event.target.value==="paused"})}>

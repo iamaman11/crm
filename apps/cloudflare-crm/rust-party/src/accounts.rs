@@ -222,11 +222,21 @@ pub(super) fn prepare_approved_disclosure(
         .map_err(|error| worker::Error::RustError(error.to_string()))?;
     bind(
         db,
-        "SELECT a.state FROM crm_account_records a
+        "SELECT a.state,w.account_fields AS definitions,
+          CASE WHEN json_array_length(a.state,'$.party_associations')=1
+           AND json_extract(a.state,'$.party_associations[0].party_id')=v.party_id
+           AND NOT EXISTS(SELECT 1 FROM crm_account_receipts r WHERE r.tenant=a.tenant
+            AND json_extract(r.state,'$.account_id')=a.id
+            AND (json_array_length(r.state,'$.party_associations') IS NOT 1
+              OR json_extract(r.state,'$.party_associations[0].party_id') IS NOT v.party_id))
+          THEN 1 ELSE 0 END AS subject_exclusive
+         FROM crm_account_records a
          JOIN crm_privacy_approved_party_export_target v
            ON v.tenant=a.tenant AND (a.primary_party=v.party_id OR EXISTS(SELECT 1 FROM json_each(a.state,'$.party_associations') j WHERE json_extract(j.value,'$.party_id')=v.party_id))
          JOIN json_each(?) i ON a.id=json_extract(i.value,'$[0]')
            AND a.version=json_extract(i.value,'$[1]')
+         LEFT JOIN crm_access_workspace_versions w ON w.tenant=a.tenant
+           AND w.version=json_extract(a.state,'$.fields.workspace_version')
          WHERE a.tenant=? AND v.case_id=? AND v.case_version=?
            AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=a.tenant
             AND u.email=? AND u.active=1 AND u.role='admin')
@@ -241,11 +251,50 @@ pub(super) fn prepare_approved_disclosure(
     )
 }
 
-pub(super) fn decode_approved_disclosure(result: &worker::D1Result) -> Result<Vec<Account>> {
+pub(super) struct ApprovedAccountDisclosure {
+    pub account: Account,
+    pub subject_keys: std::collections::BTreeSet<String>,
+}
+
+pub(super) fn decode_approved_disclosure(
+    result: &worker::D1Result,
+) -> Result<Vec<ApprovedAccountDisclosure>> {
+    #[derive(Deserialize)]
+    struct DisclosureRow {
+        state: String,
+        definitions: Option<String>,
+        subject_exclusive: i64,
+    }
     result
-        .results::<Stored>()?
+        .results::<DisclosureRow>()?
         .into_iter()
-        .map(|row| decoded(&row.state))
+        .map(|row| {
+            let account = decoded(&row.state)?;
+            let subject_keys = if row.subject_exclusive == 1 {
+                if let Some(fields) = account.fields() {
+                    let definitions = row.definitions.ok_or_else(|| {
+                        worker::Error::RustError("CUSTOMER_ACCOUNTS_FIELD_SCHEMA_MISSING".into())
+                    })?;
+                    let definitions: Vec<crm_customer_accounts::AccountField> =
+                        serde_json::from_str(&definitions).map_err(|_| {
+                            worker::Error::RustError(
+                                "CUSTOMER_ACCOUNTS_FIELD_SCHEMA_INVALID".into(),
+                            )
+                        })?;
+                    fields
+                        .subject_disclosure_keys(&definitions)
+                        .map_err(|code| worker::Error::RustError(code.into()))?
+                } else {
+                    Default::default()
+                }
+            } else {
+                Default::default()
+            };
+            Ok(ApprovedAccountDisclosure {
+                account,
+                subject_keys,
+            })
+        })
         .collect()
 }
 

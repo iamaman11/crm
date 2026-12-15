@@ -179,6 +179,8 @@ message AccountFieldDefinition {
   optional int32 integer_min = 6;
   optional int32 integer_max = 7;
   AccountFieldCalculation calculation = 8;
+  // Explicit subject data, eligible only within the approved Privacy boundary.
+  bool subject_disclosable = 9;
 }
 // Ordered shared list configuration; the original Account read owner applies filters.
 message AccountListView {

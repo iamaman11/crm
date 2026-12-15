@@ -23,6 +23,8 @@ pub struct AccountField {
     pub integer_max: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calculation: Option<AccountFieldCalculation>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subject_disclosable: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -103,6 +105,15 @@ fn validated_calculation_order(fields: &[AccountField]) -> Result<Vec<&AccountFi
                     }))
         {
             return Err("ACCESS_ACCOUNT_CALCULATION_SOURCE_INVALID");
+        }
+        // A derived value must not reveal an operand classified as internal.
+        if field.subject_disclosable
+            && let Some(formula) = &field.calculation
+            && [&formula.left_key, &formula.right_key].into_iter().any(|key| {
+                !fields.iter().any(|source| &source.key == key && source.subject_disclosable)
+            })
+        {
+            return Err("ACCESS_ACCOUNT_DISCLOSURE_CLASSIFICATION_INVALID");
         }
     }
     // A maximum of 32 definitions, no arbitrary code or unbounded iteration.
@@ -280,6 +291,28 @@ impl AccountFieldState {
         &self.values
     }
 
+    /// The caller supplies the immutable publication matching workspace_version.
+    /// This does not grant disclosure: Privacy also requires an approved case,
+    /// exact Account version and exclusive current/historical subject topology.
+    pub fn subject_disclosure_keys(
+        &self,
+        fields: &[AccountField],
+    ) -> Result<BTreeSet<String>, &'static str> {
+        validate_account_fields(fields)?;
+        self.values
+            .iter()
+            .try_fold(BTreeSet::new(), |mut keys, entry| {
+                let definition = fields
+                    .iter()
+                    .find(|field| field.key == entry.key)
+                    .ok_or("CUSTOMER_ACCOUNTS_FIELD_SCHEMA_MISSING")?;
+                if definition.subject_disclosable {
+                    keys.insert(entry.key.clone());
+                }
+                Ok(keys)
+            })
+    }
+
     // Historical records must remain readable after a new schema is published.
     // Validate the persisted shape without substituting the current definition.
     fn validate_stored(&self) -> Result<(), SdkError> {
@@ -325,6 +358,7 @@ mod account_field_tests {
             integer_min: None,
             integer_max: None,
             calculation: None,
+            subject_disclosable: false,
         }
     }
 
@@ -395,6 +429,39 @@ mod account_field_tests {
                 Err("CUSTOMER_ACCOUNTS_FIELD_VALUE_INVALID")
             );
         }
+    }
+
+    #[test]
+    fn subject_disclosure_requires_classified_sources_and_exact_definitions() {
+        let mut a = field("a", AccountFieldKind::Integer, true);
+        let b = field("b", AccountFieldKind::Integer, true);
+        a.subject_disclosable = true;
+        let mut sum = field("sum", AccountFieldKind::Integer, false);
+        sum.calculation = Some(AccountFieldCalculation {
+            operation: AccountCalculationOperation::Add,
+            left_key: "a".into(),
+            right_key: "b".into(),
+        });
+        let mut schema = [a, b, sum];
+        let state = AccountFieldState::from_publication(
+            7,
+            &schema,
+            vec![
+                entry("a", AccountFieldValue::Integer(3)),
+                entry("b", AccountFieldValue::Integer(2)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            state.subject_disclosure_keys(&schema).unwrap(),
+            BTreeSet::from(["a".to_owned()])
+        );
+        schema[2].subject_disclosable = true;
+        assert_eq!(
+            validate_account_fields(&schema),
+            Err("ACCESS_ACCOUNT_DISCLOSURE_CLASSIFICATION_INVALID")
+        );
+        assert!(state.subject_disclosure_keys(&schema[..1]).is_err());
     }
 
     #[test]

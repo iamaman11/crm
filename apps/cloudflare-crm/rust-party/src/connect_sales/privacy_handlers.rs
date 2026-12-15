@@ -57,8 +57,14 @@ impl PrivacyV2Service {
         let account_associations = saved
             .accounts
             .iter()
-            .map(|account| {
-                let wire = AccountV2Service::convert(account)?;
+            .map(|disclosure| {
+                let wire = AccountV2Service::convert(&disclosure.account)?;
+                let subject_fields = wire.fields.as_option().cloned().and_then(|mut fields| {
+                    fields
+                        .values
+                        .retain(|entry| disclosure.subject_keys.contains(&entry.key));
+                    (!fields.values.is_empty()).then_some(fields)
+                });
                 let association = wire
                     .parties
                     .into_iter()
@@ -69,6 +75,7 @@ impl PrivacyV2Service {
                     source_version: wire.version,
                     status: wire.status,
                     association: Some(association).into(),
+                    subject_fields: subject_fields.into(),
                     ..Default::default()
                 })
             })

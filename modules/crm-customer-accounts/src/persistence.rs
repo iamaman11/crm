@@ -261,6 +261,7 @@ mod tests {
             integer_min: Some(0),
             integer_max: Some(10),
             calculation: None,
+            subject_disclosable: false,
         }];
         let values = |value| {
             vec![AccountFieldEntry {

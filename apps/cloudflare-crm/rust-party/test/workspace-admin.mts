@@ -18,7 +18,7 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jw
   const service=MemberService.method;
   const suffix=randomUUID();
   const defaultValues={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard"};
-  const values={workspaceName:"Workspace "+suffix,formatLocale:"pl-PL",homeSection:"service",navigationProfile:"service",displayTimezone:"Europe/Warsaw",automationHistoryView:"pending",accountSections:[{kind:AccountSectionKind.COMMERCIAL},{kind:AccountSectionKind.WORK,collapseWhenEmpty:true},{kind:AccountSectionKind.RELATIONS},{kind:AccountSectionKind.TIMELINE}],accountFormFields:[{kind:AccountFormFieldKind.STATUS,guidance:"Check status"},{kind:AccountFormFieldKind.PRIMARY_PARTY,guidance:"Choose party"},{kind:AccountFormFieldKind.NAME,guidance:"Use full name"}],accountListViews:[{key:"active",name:"Active customers",search:"Example",status:AccountStatus.ACTIVE},{key:"inactive",name:"Inactive customers",search:"",status:AccountStatus.INACTIVE}],accountFields:[{key:"segment",label:"Segment",kind:AccountFieldKind.TEXT,required:true,textMaxLength:40},{key:"score",label:"Score",kind:AccountFieldKind.INTEGER,required:false,integerMin:-5,integerMax:100},{key:"priority",label:"Priority",kind:AccountFieldKind.BOOLEAN,required:false},{key:"double_score",label:"Double score",kind:AccountFieldKind.INTEGER,required:false,integerMin:-10,integerMax:200,calculation:{operation:AccountCalculationOperation.ADD,leftKey:"score",rightKey:"score"}}]};
+  const values={workspaceName:"Workspace "+suffix,formatLocale:"pl-PL",homeSection:"service",navigationProfile:"service",displayTimezone:"Europe/Warsaw",automationHistoryView:"pending",accountSections:[{kind:AccountSectionKind.COMMERCIAL},{kind:AccountSectionKind.WORK,collapseWhenEmpty:true},{kind:AccountSectionKind.RELATIONS},{kind:AccountSectionKind.TIMELINE}],accountFormFields:[{kind:AccountFormFieldKind.STATUS,guidance:"Check status"},{kind:AccountFormFieldKind.PRIMARY_PARTY,guidance:"Choose party"},{kind:AccountFormFieldKind.NAME,guidance:"Use full name"}],accountListViews:[{key:"active",name:"Active customers",search:"Example",status:AccountStatus.ACTIVE},{key:"inactive",name:"Inactive customers",search:"",status:AccountStatus.INACTIVE}],accountFields:[{key:"segment",label:"Segment",kind:AccountFieldKind.TEXT,required:true,textMaxLength:40,subjectDisclosable:true},{key:"score",label:"Score",kind:AccountFieldKind.INTEGER,required:false,integerMin:-5,integerMax:100},{key:"priority",label:"Priority",kind:AccountFieldKind.BOOLEAN,required:false},{key:"double_score",label:"Double score",kind:AccountFieldKind.INTEGER,required:false,integerMin:-10,integerMax:200,calculation:{operation:AccountCalculationOperation.ADD,leftKey:"score",rightKey:"score"}}]};
   const snapshots=()=>sql("SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,account_sections,account_list_views,account_fields,account_form_fields,idem_key,request_id FROM crm_access_workspace_versions WHERE tenant=? ORDER BY version","tenant-a");
   const audit=()=>sql("SELECT request_id FROM crm_audit WHERE tenant_id=? AND action='access.workspace.publish' ORDER BY created_at,request_id","tenant-a");
   const original=await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{});
@@ -154,6 +154,8 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jw
   assert.deepEqual(viewerView?.accountFormFields.map(f=>({kind:f.kind,guidance:f.guidance})),values.accountFormFields);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,tenantB,{})).body.settings?.values?.accountFormFields.length,0);
   assert.equal(viewerView?.accountFields[0]?.textMaxLength,40);
+  assert.equal(viewerView?.accountFields[0]?.subjectDisclosable,true);
+  assert.equal(viewerView?.accountFields[1]?.subjectDisclosable,false);
   assert.equal(viewerView?.accountFields[1]?.integerMin,-5);
   assert.equal(viewerView?.accountFields[2]?.kind,AccountFieldKind.BOOLEAN);
   assert.equal(viewerView?.accountFields[3]?.calculation?.operation,AccountCalculationOperation.ADD);
@@ -270,10 +272,38 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jw
   const beforePrivacy=await privateSnapshot(),beforePrivacyReceipts=await privateReceipts();
   assert.equal(beforePrivacyReceipts.length,2);
   assert.ok(beforePrivacyReceipts.every(r=>String(r.state).includes(secret)));
+  const privacy=PrivacyCaseService.method;
+  const accessCase=await approveOwnPrivacyPlan(dispatch,admin,PrivacyCaseKind.ACCESS,privacyParty,privateContact);
+  const selection={caseId:accessCase.caseId,disclosureBundle:{expectedCaseVersion:7n,planDigest:accessCase.planDigest}};
+  const approvedBundle=await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,selection);
+  assert.equal(approvedBundle.status,200,formatRpcFailure(approvedBundle));
+  const privateDisclosure=approvedBundle.body.disclosureBundle?.accountAssociations.find(a=>a.accountId===privateAccount);
+  const sharedDisclosure=approvedBundle.body.disclosureBundle?.accountAssociations.find(a=>a.accountId===sharedAccount);
+  assert.equal(privateDisclosure?.subjectFields?.workspaceVersion,1n);
+  assert.deepEqual(privateDisclosure?.subjectFields?.values.map(v=>[v.key,v.value.case,v.value.value]),[["segment","text",secret]]);
+  assert.ok(sharedDisclosure);
+  assert.equal(sharedDisclosure.subjectFields,undefined);
+  assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,viewer,selection)).status,403);
+  const exported=await fixtureRpc(dispatch,privacy.savePrivacyExport,admin,{
+    caseId:accessCase.caseId,planDigest:accessCase.planDigest,precondition:{expectedVersion:7n,idempotencyKey:"export-"+accessCase.caseId}
+  });
+  assert.equal(exported.status,200,formatRpcFailure(exported));
+  assert.equal((await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,{
+    caseId:accessCase.caseId,planDigest:accessCase.planDigest,acceptPartial:true,
+    precondition:{expectedVersion:7n,idempotencyKey:"finish-"+accessCase.caseId}
+  })).status,200);
   const erase=await approveOwnPrivacyPlan(dispatch,admin,PrivacyCaseKind.ERASURE,privacyParty,privateContact);
+  const eraseReview=await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:erase.caseId});
+  assert.ok(eraseReview.body.exportErasureTargets.some(item=>item.fileId===exported.body.fileId));
+  for(const item of eraseReview.body.exportErasureTargets){
+    assert.equal((await fixtureRpc(dispatch,privacy.eraseApprovedPrivacyExport,admin,{
+      caseId:erase.caseId,fileId:item.fileId,planDigest:erase.planDigest,
+      precondition:{expectedVersion:7n,idempotencyKey:"erase-file-"+item.fileId}
+    })).status,200);
+  }
+  console.log(JSON.stringify({event:"crm.wave10.account-fields-disclosure",result:"PASS",approved_scope:true,exact_original_schema:true,classified_only:true,shared_excluded:true,viewer_denied:true,original_export_erased:true}));
   const finish={caseId:erase.caseId,planDigest:erase.planDigest,acceptPartial:true,
     precondition:{expectedVersion:7n,idempotencyKey:"finish-"+erase.caseId}};
-  const privacy=PrivacyCaseService.method;
   await sql("CREATE TRIGGER fixture_fail_account_field_erasure BEFORE INSERT ON crm_audit WHEN NEW.subject_id='"+erase.caseId+"' AND NEW.action='customer_privacy.case.finish' BEGIN SELECT RAISE(ABORT,'fixture atomic account field erasure'); END");
   try{
     assert.equal((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,finish)).body.code,"unavailable");

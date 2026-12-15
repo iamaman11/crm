@@ -302,6 +302,9 @@ message PrivacyAccountAssociationDisclosure {
   int64 source_version = 2;
   crm.accounts.v2.AccountStatus status = 3;
   crm.accounts.v2.AccountPartyAssociation association = 4;
+  // Only explicitly classified values from a subject-exclusive Account and
+  // the exact original published schema. Shared business records omit this.
+  crm.accounts.v2.AccountFieldValues subject_fields = 5;
 }
 // Only the subject's own endpoint and role are disclosed, not the counterparty.
 message PrivacyRelationshipDisclosure {

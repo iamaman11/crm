@@ -2831,7 +2831,7 @@ pub(super) struct ApprovedDisclosureBundle {
     pub(super) party: crm_parties::Party,
     pub(super) contacts: Vec<crm_contact_points::ContactPoint>,
     pub(super) authorizations: Vec<crm_consents::ConsentAuthorization>,
-    pub(super) accounts: Vec<crm_customer_accounts::Account>,
+    pub(super) accounts: Vec<accounts::ApprovedAccountDisclosure>,
     pub(super) relationships: Vec<crm_party_relationships::PartyRelationship>,
     pub(super) identity_merges: Vec<crm_identity_resolution::MergeOperation>,
     pub(super) quality: Vec<super::data_quality::PrivacyQualityDisclosure>,
@@ -3109,7 +3109,8 @@ pub(super) async fn approved_disclosure_bundle(
     let mut account_versions = account_targets
         .into_iter()
         .collect::<std::collections::BTreeMap<_, _>>();
-    for account in &accounts {
+    for disclosure in &accounts {
+        let account = &disclosure.account;
         if account
             .party_associations()
             .iter()
