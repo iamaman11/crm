@@ -73,7 +73,11 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.equal(resumed.body.receipt?.resourceVersion,3n);
   const replayedResume=await fixtureRpc(dispatch,rpc.changeCadenceEnrollment,admin,resume);
   assert.equal(replayedResume.body.receipt?.replayed,true);
-  assert.equal(replayedResume.body.receipt?.requestId,resumed.body.receipt?.requestId);
+  assert.equal(replayedResume.body.receipt?.originalRequestId,resumed.body.receipt?.requestId);
+  assert.notEqual(replayedResume.body.receipt?.requestId,resumed.body.receipt?.requestId);
+  assert.equal((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{
+    enrollmentId,receiptIdempotencyKey:resume.precondition.idempotencyKey
+  })).body.confirmedMutation?.originalRequestId,resumed.body.receipt?.requestId);
   assert.equal((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId})).body.enrollment?.status,Status.ACTIVE);
   await fixtureRpc(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,{cadenceId,name:"Revised cadence",purpose,steps:[{action:A.MANUAL,subject:"Different",condition:C.ALWAYS}],precondition:{...key(),expectedVersion:1n}});
   // Drive the real scheduler at its native five-minute cadence. Repeated
