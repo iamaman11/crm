@@ -559,9 +559,17 @@ pub(crate) enum Transition {
         receipt_id: String,
     },
 }
+pub(crate) struct Permit {
+    pub reply_id: String,
+    pub source_id: String,
+    pub provider_thread_id: String,
+    pub participant_source_id: String,
+    pub body: Zeroizing<String>,
+}
 pub(crate) struct TransitionResult {
     pub receipt: Receipt,
     pub participant_source_id: Option<String>,
+    pub permit: Option<Permit>,
 }
 
 pub(crate) async fn transition_reply(
@@ -627,12 +635,14 @@ pub(crate) async fn transition_reply(
         return Ok(TransitionResult {
             receipt: saved.check(&hash)?,
             participant_source_id: None,
+            permit: None,
         });
     }
     if row.version()? != expected {
         return Err(Error::Conflict);
     }
     let mut effect = row.effect()?;
+    let mut permit = None;
     let policy = match &transition {
         Transition::Begin => {
             effect
@@ -655,13 +665,38 @@ pub(crate) async fn transition_reply(
             let selected = thread(&db, op.actor, &row.thread_id)
                 .await?
                 .ok_or(Error::Forbidden)?;
-            support_policy(
+            // Decrypt the immutable owner payload before the final policy
+            // evaluation. The adapter receives the exact destination and body
+            // only after the existing version-fenced Begin commits.
+            let body = telegram_messages::decrypt_web_chat_body(
+                env,
+                &op.actor.tenant,
+                &row.source_id,
+                &format!("reply:{}", row.reply_id),
+                row.key_version,
+                &row.nonce,
+                &row.body_ciphertext,
+            )
+            .await
+            .map_err(|_| Error::Storage)?;
+            let policy = support_policy(
                 &db,
                 &op.actor.tenant,
                 &selected,
                 row.participant_source_id.as_deref(),
             )
-            .await?
+            .await?;
+            permit = Some(Permit {
+                reply_id: row.reply_id.clone(),
+                source_id: row.source_id.clone(),
+                provider_thread_id: selected.provider_thread_id,
+                participant_source_id: row
+                    .participant_source_id
+                    .clone()
+                    .unwrap_or(selected.participant_source_id),
+                body,
+            });
+            policy
         }
         Transition::Unknown => {
             if row.state != "started" {
@@ -729,7 +764,10 @@ pub(crate) async fn transition_reply(
         ],
     )?;
     let saved = commit(&db, op, &hash, stmt).await?;
-    let participant_source_id = if saved.fresh_commit && matches!(&transition, Transition::Begin) {
+    if !saved.fresh_commit {
+        permit = None;
+    }
+    let participant_source_id = if permit.is_some() {
         row.participant_source_id
     } else {
         None
@@ -737,6 +775,7 @@ pub(crate) async fn transition_reply(
     Ok(TransitionResult {
         receipt: saved,
         participant_source_id,
+        permit,
     })
 }
 pub(crate) struct Reply {

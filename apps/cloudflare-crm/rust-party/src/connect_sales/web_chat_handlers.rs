@@ -360,7 +360,6 @@ impl wire::WebChatService for WebChatV2Service {
             },
             None => return Err(error(owner::Error::Invalid)),
         };
-        let begin = matches!(&transition, owner::Transition::Begin);
         let participant = match input.transition.as_ref() {
             Some(W::Begin(value)) => value.participant_source_id.as_deref(),
             Some(W::Confirm(value)) => value.participant_source_id.as_deref(),
@@ -376,10 +375,19 @@ impl wire::WebChatService for WebChatV2Service {
         )
         .await
         .map_err(error)?;
+        let permit = saved.permit.map(|value| wire::WebChatReplyPermit {
+            reply_id: value.reply_id,
+            source_id: value.source_id,
+            provider_thread_id: value.provider_thread_id,
+            participant_source_id: value.participant_source_id,
+            body: value.body.to_string(),
+            ..Default::default()
+        });
         RpcResponse::ok(wire::TransitionWebChatReplyResponse {
             receipt: Some(self.receipt(&saved.receipt)?).into(),
-            may_invoke_provider: begin && saved.receipt.fresh_commit,
+            may_invoke_provider: permit.is_some(),
             participant_source_id: saved.participant_source_id,
+            permit: permit.into(),
             ..Default::default()
         })
     }

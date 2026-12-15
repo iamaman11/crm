@@ -257,7 +257,14 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
   const started=await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,start);
   assert.equal(started.body.mayInvokeProvider,true);
   assert.equal(started.body.receipt?.resourceVersion,2n);
-  assert.equal((await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,start)).body.mayInvokeProvider,false);
+  assert.equal(started.body.permit?.replyId,confirmInput.replyId);
+  assert.equal(started.body.permit?.sourceId,sourceId);
+  assert.equal(started.body.permit?.providerThreadId,first.providerThreadId);
+  assert.equal(started.body.permit?.participantSourceId,first.participantSourceId);
+  assert.equal(started.body.permit?.body,confirmInput.body);
+  const repeatedStart=await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,start);
+  assert.equal(repeatedStart.body.mayInvokeProvider,false);
+  assert.equal(repeatedStart.body.permit,undefined);
   const unknown={replyId:confirmInput.replyId,transition:{case:"markUnknown" as const,value:{}},
     precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}};
   await fixtureRpc(dispatch,rpc.transitionWebChatReply,viewer,unknown);
@@ -273,6 +280,7 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
   assert.equal((await fixtureRpcError(dispatch,rpc.transitionWebChatReply,viewer,confirm)).status,403);
   const confirmed=await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,confirm);
   assert.equal(confirmed.body.mayInvokeProvider,false);
+  assert.equal(confirmed.body.permit,undefined);
   assert.equal(confirmed.body.receipt?.resourceVersion,4n);
   assert.equal((await findReply(confirmInput.replyId))?.state,S.CONFIRMED);
   assert.equal((await findReply(confirmInput.replyId))?.employeeIdentity,employeeIdentity);
@@ -344,7 +352,12 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
   const linkedBegin=begin(linkedReply.replyId);
   const linkedStart=await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,linkedBegin);
   assert.equal(linkedStart.body.mayInvokeProvider,true);
-  assert.equal((await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,linkedBegin)).body.mayInvokeProvider,false);
+  assert.equal(linkedStart.body.permit?.replyId,linkedReply.replyId);
+  assert.equal(linkedStart.body.permit?.participantSourceId,first.participantSourceId);
+  assert.equal(linkedStart.body.permit?.body,linkedReply.body);
+  const linkedReplay=await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,linkedBegin);
+  assert.equal(linkedReplay.body.mayInvokeProvider,false);
+  assert.equal(linkedReplay.body.permit,undefined);
   assert.deepEqual(await sql("SELECT party_id FROM crm_contact_attempt_starts WHERE tenant=? AND channel='web_chat' AND operation_id=?","tenant-a",linkedReply.replyId),[{party_id:partyId}]);
   await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,{replyId:linkedReply.replyId,
     transition:{case:"reject",value:{providerReceiptId:"fixture-linked-recipient-rejection"}},
@@ -654,9 +667,15 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
   const permission=await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,nextBegin);
   assert.equal(permission.body.mayInvokeProvider,true);
   assert.equal(permission.body.participantSourceId,"visitor-2");
+  assert.equal(permission.body.permit?.replyId,nextAddressed.replyId);
+  assert.equal(permission.body.permit?.sourceId,groupSource);
+  assert.equal(permission.body.permit?.providerThreadId,groupFirst.providerThreadId);
+  assert.equal(permission.body.permit?.participantSourceId,"visitor-2");
+  assert.equal(permission.body.permit?.body,nextAddressed.body);
   const repeated=await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,nextBegin);
   assert.equal(repeated.body.mayInvokeProvider,false);
   assert.equal(repeated.body.participantSourceId,undefined);
+  assert.equal(repeated.body.permit,undefined);
   const groupConfirm={replyId:nextAddressed.replyId,transition:{case:"confirm" as const,value:{providerReceiptId:"p379-addressed-web-receipt",providerMessageId:"p379-addressed-web-message",participantSourceId:"visitor-2"}},precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}};
   assert.equal((await fixtureRpcError(dispatch,rpc.transitionWebChatReply,knownService,{...groupConfirm,transition:{case:"confirm",value:{...groupConfirm.transition.value,participantSourceId:"visitor-1"}}})).status,403);
   await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,groupConfirm);

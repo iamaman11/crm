@@ -292,6 +292,15 @@ message TransitionWebChatReplyRequest {
   }
   crm.core.v2.MutationPrecondition precondition = 7;
 }
+// Exact transport input from the original Communications owner. It is
+// returned only to the mapped adapter on its fresh, committed Begin.
+message WebChatReplyPermit {
+  string reply_id = 1;
+  string source_id = 2;
+  string provider_thread_id = 3;
+  string participant_source_id = 4;
+  string body = 5;
+}
 message TransitionWebChatReplyResponse {
   crm.core.v2.MutationReceipt receipt = 1;
   // Only a first successful Begin can authorize transport. Replay is not
@@ -299,6 +308,7 @@ message TransitionWebChatReplyResponse {
   bool may_invoke_provider = 2;
   // Only present on a fresh Begin of an addressed group reply.
   optional string participant_source_id = 3;
+  WebChatReplyPermit permit = 4;
 }
 message ListWebChatRepliesRequest {
   string thread_id = 1;
