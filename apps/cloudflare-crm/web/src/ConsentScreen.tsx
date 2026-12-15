@@ -2,7 +2,7 @@ import {useCallback,useState} from "react";
 import {PurposeContactPanel} from "./PurposeContactPanel";
 import {Button,Card,RecordPanel,RecordActions,FeedbackPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,field,newId} from "./api";
-import {CommunicationChannel,ConsentEffect,ConsentStatus,EvaluationReason} from "@ultimate-crm/client/cloudflare";
+import {CommunicationChannel,ConsentEffect,ConsentStatus,EvaluationReason,ContactPointKind} from "@ultimate-crm/client/cloudflare";
 import {enumValue} from "./enumFields";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {PartyPicker,PartyName,ContactPointPicker} from "./Pickers";
@@ -22,6 +22,7 @@ const channelLabels:Partial<Record<CommunicationChannel,string>>={
 const sourceLabels:Record<string,string>={
   "crm.access.operator":"Запрет оператора",
   "cloudflare.access.email":"Подписанное подтверждение email владельцем",
+  "cloudflare.access.messaging":"Личное согласие на подтверждённый мессенджер",
   "crm.dev.agent":"Тестовый сервисный агент"
 };
 function dateOf(nanos:bigint) {
@@ -54,6 +55,8 @@ export function ConsentScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   const [partyId,setPartyId]=useState(initialPartyId);
   const [grantPartyId,setGrantPartyId]=useState(initialPartyId);
   const [grantContactId,setGrantContactId]=useState("");
+  const [grantChannel,setGrantChannel]=useState<"email"|"messaging">("email");
+  const [identityContactId,setIdentityContactId]=useState("");
   const [evaluatedAuthorizationId,setEvaluatedAuthorizationId]=useState("");
   const [evaluationVisible,setEvaluationVisible]=useState(false);
   const [draftId,setDraftId]=useState(newId);
@@ -70,7 +73,7 @@ export function ConsentScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     refresh
   });
   return <>
-    <PageHeader title="Коммуникации" description="Проверка разрешений, отзыв и запрет. Подписанный Access-владелец выдаёт личное согласие; сервисный администратор dev может проводить отдельный тестовый сценарий." actions={<RecordActions><Button disabled={mutation.busy||mutation.pending} onClick={()=>{setGrantPartyId(initialPartyId);setGrantContactId("");setComposer("grant");mutation.changed();}}>Выдать согласие</Button><Button disabled={mutation.busy||mutation.pending} variant="secondary" onClick={()=>{setComposer("suppress");mutation.changed();}}>Запретить коммуникацию</Button></RecordActions>}/>
+    <PageHeader title="Коммуникации" description="Проверка разрешений, отзыв и запрет. Подписанный Access-владелец выдаёт личное согласие; сервисный администратор dev может проводить отдельный тестовый сценарий." actions={<RecordActions><Button disabled={mutation.busy||mutation.pending} onClick={()=>{setGrantPartyId(initialPartyId);setGrantContactId("");setIdentityContactId("");setGrantChannel("email");setComposer("grant");mutation.changed();}}>Выдать согласие</Button><Button disabled={mutation.busy||mutation.pending} variant="secondary" onClick={()=>{setComposer("suppress");mutation.changed();}}>Запретить коммуникацию</Button></RecordActions>}/>
     {initialPartyId&&<p><a href={partyHref(initialPartyId)}>К карточке участника</a></p>}
     <PurposeContactPanel initialPartyId={initialPartyId}/>
     <Card title="Проверить возможность контакта"><form onSubmit={e=>{
@@ -107,25 +110,31 @@ export function ConsentScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         )}>Отозвать согласие</Button>}
     </Card>)}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
-    <RecordPanel open={composer==="grant"} title="Согласие для подтверждённого email" onClose={()=>{if(!mutation.busy&&!mutation.pending)setComposer(null);}}>
+    <RecordPanel open={composer==="grant"} title={grantChannel==="email"?"Согласие для подтверждённого email":"Личное согласие для мессенджера"} onClose={()=>{if(!mutation.busy&&!mutation.pending)setComposer(null);}}>
       <p>Сначала подтвердите email в разделе «Контакты». Сервисный администратор проверяет только тестовые контакты и записывается в аудит как агент, не как человек.</p>
       <form key={"grant-"+draftId} onChange={mutation.changed} onSubmit={e=>{
         e.preventDefault();const data=new FormData(e.currentTarget);
-        void mutation.runIntent(()=>prepareMutation(api.consents.grantVerifiedEmailConsent,{
-          authorizationId:draftId,partyId:field(data,"partyId"),
+        const input={authorizationId:draftId,partyId:field(data,"partyId"),
           contactPointId:field(data,"verifiedContactId"),purpose:field(data,"grantPurpose"),
-          jurisdiction:field(data,"grantJurisdiction"),
-          precondition:{idempotencyKey:mutation.key}
-        },draftId),async()=>{setComposer(null);setGrantPartyId("");setGrantContactId("");setDraftId(newId());await refresh();});
+          jurisdiction:field(data,"grantJurisdiction"),precondition:{idempotencyKey:mutation.key}};
+        void mutation.runIntent(()=>grantChannel==="messaging"
+          ?prepareMutation(api.consents.grantVerifiedMessagingConsent,{...input,identityEmailContactPointId:identityContactId},draftId)
+          :prepareMutation(api.consents.grantVerifiedEmailConsent,input,draftId),
+          async()=>{setComposer(null);setGrantPartyId("");setGrantContactId("");setIdentityContactId("");setDraftId(newId());await refresh();});
       }}>
         <FormGrid>
-          <PartyPicker initialPartyId={initialPartyId} onSelect={id=>{setGrantPartyId(id);setGrantContactId("");}}/>
-          <ContactPointPicker key={grantPartyId} partyId={grantPartyId} name="verifiedContactId"
-            label="Подтверждённый email" onSelect={setGrantContactId} emailOnly verifiedOnly required/>
+          <PartyPicker initialPartyId={initialPartyId} onSelect={id=>{setGrantPartyId(id);setGrantContactId("");setIdentityContactId("");}}/>
+          <SelectField label="Канал личного согласия" value={grantChannel} onChange={event=>{setGrantChannel(event.target.value==="messaging"?"messaging":"email");setGrantContactId("");setIdentityContactId("");}}>
+            <option value="email">Email</option><option value="messaging">Мессенджер</option>
+          </SelectField>
+          {grantChannel==="messaging"&&<><p>Только для физического лица. Укажите собственный подтверждённый email для установления личности и отдельно подтверждённый контакт мессенджера того же участника. Это явное согласие, а не проверка контакта.</p>
+            <ContactPointPicker key={"identity-"+grantPartyId} partyId={grantPartyId} name="identityEmailContactId" label="Ваш подтверждённый email" onSelect={setIdentityContactId} emailOnly verifiedOnly required/></>}
+          <ContactPointPicker key={grantPartyId+"-"+grantChannel} partyId={grantPartyId} name="verifiedContactId"
+            label={grantChannel==="email"?"Подтверждённый email":"Подтверждённый контакт мессенджера"} onSelect={setGrantContactId} kind={grantChannel==="email"?ContactPointKind.EMAIL:ContactPointKind.MESSAGING} verifiedOnly required/>
           <TextField label="Цель согласия" name="grantPurpose" defaultValue="marketing" required/>
           <TextField label="Юрисдикция согласия" name="grantJurisdiction" defaultValue="EU" required/>
         </FormGrid>
-        <Button type="submit" disabled={!grantPartyId||!grantContactId||mutation.busy||mutation.pending}>Выдать согласие на email-коммуникацию</Button>
+        <Button type="submit" disabled={!grantPartyId||!grantContactId||(grantChannel==="messaging"&&!identityContactId)||mutation.busy||mutation.pending}>{grantChannel==="email"?"Выдать согласие на email-коммуникацию":"Подтвердить личное согласие"}</Button>
       </form>
       <MutationNotice state={mutation}/>
     </RecordPanel>

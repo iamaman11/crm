@@ -378,6 +378,49 @@ console.log(JSON.stringify({event:"crm.native-g3-consents-v2",result:"PASS",
    signed_service_admin:true,test_provenance:true,non_impersonation:true,
    grant_withdraw:true,replay:true,cas:true,actor_audit:true}));
 
+ // P220: positive messaging consent is not inferred from inbound support.
+ // Only independent provider verification is seeded in this isolated fixture;
+ // affirmative consent itself must pass the real signed Consent RPC.
+ const messagingParty="p220-person-"+randomUUID();
+ const messagingEmail="p220-email-"+randomUUID();
+ const messagingContact="p220-contact-"+randomUUID();
+ const key=()=>({idempotencyKey:randomUUID()});
+ await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId:messagingParty,kind:1,displayName:"P220 personal consent fixture",precondition:key()});
+ await fixtureRpc(dispatch,contact.createContactPoint,admin,{partyId:messagingParty,contactPointId:messagingEmail,kind:1,value:"native-a@example.test",preferred:false,precondition:key()});
+ await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{contactPointId:messagingEmail,precondition:{...key(),expectedVersion:1n}});
+ await fixtureRpc(dispatch,contact.createContactPoint,admin,{partyId:messagingParty,contactPointId:messagingContact,kind:5,value:"webchat:participant-"+"a".repeat(64),preferred:false,precondition:key()});
+ const personalGrant={authorizationId:"p220-grant-"+randomUUID(),partyId:messagingParty,contactPointId:messagingContact,
+   identityEmailContactPointId:messagingEmail,purpose:"customer_support",jurisdiction:"eu",precondition:key()};
+ const messagingScope={partyId:messagingParty,contactPointId:messagingContact,purpose:personalGrant.purpose,channel:5};
+ assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,messagingScope)).body.allowed,false);
+ assert.equal((await sendFixtureRpc(dispatch,consent.grantVerifiedMessagingConsent,admin,personalGrant,403)).status,403);
+ await sql("UPDATE crm_contact_point_records SET state=json_set(state,'$.verification',json_object('state','verified','evidence_ref','fixture:p220-independent-provider-verification','verified_at_unix_nanos',json_extract(state,'$.updated_at_unix_nanos')),'$.version',2),version=2,idem_key=?,idem_digest=?,request_id=?,last_action='contact_points.verify' WHERE tenant='tenant-a' AND id=?",
+   randomUUID(),randomUUID(),"fixture-p220-verified-messaging",messagingContact);
+ assert.equal((await sendFixtureRpc(dispatch,consent.grantVerifiedMessagingConsent,viewer,personalGrant,403)).status,403);
+ assert.equal((await sendFixtureRpc(dispatch,consent.grantVerifiedMessagingConsent,knownService,personalGrant,403)).status,403);
+ assert.equal((await sendFixtureRpc(dispatch,consent.grantVerifiedMessagingConsent,admin,{...personalGrant,identityEmailContactPointId:r3Contact},403)).status,403);
+ const messagingGrant=await fixtureRpc(dispatch,consent.grantVerifiedMessagingConsent,admin,personalGrant);
+ assert.equal(messagingGrant.body.authorization?.effect,1);
+ assert.equal(messagingGrant.body.authorization?.channel,5);
+ assert.equal(messagingGrant.body.authorization?.sourceCode,"cloudflare.access.messaging");
+ assert.equal(messagingGrant.body.receipt?.replayed,false);
+ const replayMessaging=await fixtureRpc(dispatch,consent.grantVerifiedMessagingConsent,admin,personalGrant);
+ assert.equal(replayMessaging.body.receipt?.replayed,true);
+ assert.equal(replayMessaging.body.receipt?.originalRequestId,messagingGrant.body.receipt?.originalRequestId);
+ assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,messagingScope)).body.allowed,true);
+ assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,{...messagingScope,channel:1})).body.allowed,false);
+ assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,{...messagingScope,purpose:"marketing.newsletter"})).body.allowed,false);
+ const secondMessaging={...personalGrant,authorizationId:"p220-grant-"+randomUUID(),precondition:key()};
+ await fixtureRpc(dispatch,consent.grantVerifiedMessagingConsent,admin,secondMessaging);
+ await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{authorizationId:personalGrant.authorizationId,precondition:{...key(),expectedVersion:1n}});
+ await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{authorizationId:secondMessaging.authorizationId,precondition:{...key(),expectedVersion:1n}});
+ assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,messagingScope)).body.allowed,false);
+ const reverifyGrant={...personalGrant,authorizationId:"p220-grant-"+randomUUID(),precondition:key()};
+ await fixtureRpc(dispatch,consent.grantVerifiedMessagingConsent,admin,reverifyGrant);
+ await sql("UPDATE crm_contact_point_records SET state=json_set(state,'$.verification.evidence_ref','fixture:p220-reverified-endpoint','$.version',3),version=3,idem_key=?,idem_digest=?,request_id=?,last_action='contact_points.verify' WHERE tenant='tenant-a' AND id=?",
+   randomUUID(),randomUUID(),"fixture-p220-reverified-messaging",messagingContact);
+ assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,messagingScope)).body.allowed,false);
+ console.log(JSON.stringify({event:"crm.wave10.p220-positive-messaging-consent",result:"PASS",signed_person:true,independent_endpoint_proof:true,unverified_denied:true,service_denied:true,wrong_identity_denied:true,exact_channel_purpose:true,replay:true,withdrawal:true,endpoint_revision_invalidates:true,provider_verification_fixture_only:true}));
  return {r3Contact};
 }
 

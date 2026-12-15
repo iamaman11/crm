@@ -122,6 +122,44 @@ impl consent_wire::ConsentAuthorizationService for ConsentV2Service {
         })
     }
     #[worker::send]
+    async fn grant_verified_messaging_consent(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, consent_wire::GrantVerifiedMessagingConsentRequest>,
+    ) -> ServiceResult<consent_wire::GrantVerifiedMessagingConsentResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let saved = consents::grant_verified_messaging_typed(
+            consents::GrantInput {
+                id: input.authorization_id,
+                party_id: input.party_id,
+                contact_point_id: input.contact_point_id,
+                purpose: input.purpose,
+                jurisdiction: input.jurisdiction,
+            },
+            &input.identity_email_contact_point_id,
+            &key,
+            &self.d1()?,
+            &self.actor,
+            &self.request_id,
+        )
+        .await
+        .map_err(|_| ConnectError::internal("Original Consent Grant failed"))?
+        .map_err(|failure| failure.connect("GrantVerifiedMessagingConsent", &self.request_id))?;
+        RpcResponse::ok(consent_wire::GrantVerifiedMessagingConsentResponse {
+            authorization: Some(Self::convert(&saved.item)).into(),
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                resource_version: saved.item.version(),
+                replayed: saved.replayed,
+                original_request_id: saved.original_request_id.clone(),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+    #[worker::send]
     async fn withdraw_consent_authorization(
         &self,
         _ctx: RequestContext,

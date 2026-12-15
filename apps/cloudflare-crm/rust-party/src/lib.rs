@@ -2826,6 +2826,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.consents.v2.ConsentAuthorizationService/GrantVerifiedMessagingConsent",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
         "/crm.consents.v2.ConsentAuthorizationService/GrantVerifiedEmailConsent",
         RpcPolicy {
             permission: RpcPermission::SelfWrite,
