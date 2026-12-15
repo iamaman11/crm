@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import {createHash} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
+import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import {AutomationActionKind,AutomationRunStatus,AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {PrivacyCaseKind,PrivacyCaseStatus,PrivacyCaseService,PrivacyRestrictionScope} from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
@@ -128,7 +130,7 @@ async function executeAllRows(dispatch:RpcDispatch,admin:string,job:NonNullable<
   return current;
 }
 
-export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewer,tenantB}:JobFixture&{tenantB:string}){
+export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewer,tenantB,runScheduled}:JobFixture&{tenantB:string;runScheduled:(offsetMs?:number)=>Promise<unknown>}){
   const count=async(query:string,...params:(string|number|null|ArrayBuffer)[])=>{
     const [row]=await sql(query,...params);
     if(!row||typeof row.n!=="number")throw new Error("D1 count must be numeric");
@@ -991,6 +993,66 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(sourceAudit.filter(row=>row.action==="customer_data.import.source_artifact.finalize").length,1);
   assert.ok(sourceAudit.every(row=>row.actor!=="system"&&typeof row.request_id==="string"&&row.request_id.length>0));
 
+  // P225: the original Workflow admits a real publication, not a read
+  // or a consumer acknowledgement. Create a separate exact source/account.
+  const workflowSource=(await fixtureRpc(dispatch,PartyCsvService.method.registerPartyImportSource,admin,{
+    displayName:"P225 Workflow source",precondition:{idempotencyKey:randomUUID()},
+  })).body.source!.sourceId;
+  const workflowBytes=new TextEncoder().encode("party_id,kind,display_name,resource_version\r\np225-workflow-1,organization,P225 Workflow Party,1\r\n");
+  const workflowArtifact=await uploadArtifact(dispatch,admin,workflowBytes,"p225-workflow-artifact");
+  let workflowJob=await createImportJob(dispatch,admin,workflowArtifact,workflowSource,"P225 Workflow source","p225-workflow-job","p225-workflow-import");
+  workflowJob=await validateAllRows(dispatch,admin,workflowJob,"p225-workflow-validate");
+  workflowJob=(await fixtureRpc(dispatch,sync.finalizePartyImportValidation,admin,{
+    importJobId:workflowJob.importJobId,expectedVersion:workflowJob.version,precondition:{idempotencyKey:randomUUID()},
+  })).body.importJob!;
+  workflowJob=await executeAllRows(dispatch,admin,workflowJob,"p225-workflow-execute");
+  assert.equal(workflowJob.status,ImportJobStatus.COMPLETED);
+  const candidate=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId:workflowSource,page:{pageSize:1}})).body.records[0];
+  assert.ok(candidate&&!candidate.blockedReason);
+  const workflowAccount="p225-account-"+randomUUID();
+  await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{
+    accountId:workflowAccount,primaryPartyId:candidate.partyId,name:"P225 Workflow account",precondition:{idempotencyKey:randomUUID()},
+  });
+  const automation=AutomationService.method;
+  const scheduledAt=BigInt(Date.now()+120000);
+  const publicationTarget={
+    accountId:workflowAccount,sourceId:workflowSource,partyId:candidate.partyId,
+    externalIdSha256:candidate.externalIdSha256,partyVersion:candidate.partyVersion,
+    envelopeSha256:candidate.envelopeSha256,contractRevision:0n,
+  };
+  const rule={ruleId:"p225-workflow-"+randomUUID(),trigger:AutomationTrigger.SCHEDULE_DUE,
+    enabled:true,omitPrimaryTask:true,taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",
+    scheduleAccountId:workflowAccount,scheduleStartMillis:scheduledAt,scheduleIntervalSeconds:0n,
+    draftActions:[{kind:AutomationActionKind.PUBLISH_OUTBOUND,key:"publish",subject:"",dependsOn:[],publishOutbound:publicationTarget}]};
+  const ruleSaved=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,precondition:{idempotencyKey:randomUUID()}})).body.rule;
+  assert.ok(ruleSaved);
+  const preview=(await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:rule.ruleId,version:1n,scheduleOccurrenceMillis:scheduledAt})).body;
+  assert.equal(preview.hypotheticalEffects.length,1);
+  assert.equal(preview.hypotheticalEffects[0]?.capabilityMethod,"crm.customer_data_operations.v2.CustomerDataOperationsService/PublishOutboundSyncRecord");
+  const feed={sourceId:workflowSource,publishedOnly:true};
+  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,feed)).body.records,[]);
+  await runScheduled(180001);
+  await runScheduled(180001);
+  const run=(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:rule.ruleId,page:{pageSize:10}})).body.runs[0];
+  assert.equal(run?.status,AutomationRunStatus.COMMITTED);
+  const action=run?.actionEvidence.find(node=>node.kind===AutomationActionKind.PUBLISH_OUTBOUND);
+  assert.ok(action);
+  const publishedEvents=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,feed)).body.records;
+  assert.equal(publishedEvents.length,1);
+  const publishedEvent=publishedEvents[0]!;
+  assert.ok(publishedEvent.publicationEventId);
+  assert.deepEqual(publishedEvent,{...candidate,publicationEventId:publishedEvent.publicationEventId});
+  const producer=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{
+    sourceId:workflowSource,receiptIdempotencyKey:action.taskId,
+  })).body.confirmedMutation;
+  assert.ok(producer?.originalRequestId);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action='customer_data.sync.outbound.publish' AND subject_id=? AND actor='service:crm-automation'",publishedEvent.publicationEventId),1);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_customer_data_sync_outbound WHERE tenant='tenant-a' AND source_id=?",workflowSource),0);
+  await runScheduled(180001);
+  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{...feed,publishedEventId:publishedEvent.publicationEventId})).body.records,publishedEvents);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action='customer_data.sync.outbound.publish' AND subject_id=?",publishedEvent.publicationEventId),1);
+  await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}});
+  console.log(JSON.stringify({event:"crm.wave10.p225-workflow-publication",result:"PASS",typed_workflow:true,original_producer_receipt:true,exact_consumer_event:true,one_publication:true,consumer_ack_separate:true,physical_provider:false}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({
     event:"crm.native-customer-data-operations-jobs",

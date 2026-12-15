@@ -6243,6 +6243,12 @@ pub(super) async fn publish_outbound_sync(
     contract_revision: i64,
 ) -> Result<std::result::Result<SyncSaved<OutboundPublication>, OwnerFailure>> {
     let tenant = actor.tenant.as_str();
+    if key.starts_with("automation-") {
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_PUBLICATION_RESERVED_KEY",
+            ErrorCode::InvalidArgument,
+        )));
+    }
     let member = super::access_members::get(db, tenant, &actor.identity).await?;
     let Some(member) = member.filter(|m| m.active == 1 && m.role == "admin" && actor.role == "admin" && !actor.identity.starts_with("service:")) else {
         return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_PUBLICATION_NOT_AUTHORIZED", ErrorCode::PermissionDenied)));
@@ -6254,11 +6260,22 @@ pub(super) async fn publish_outbound_sync(
         contract_revision,
         actor: actor.identity.clone(),
     };
+    commit_publication(db, tenant, key, trace, item, Some(member.version)).await
+}
+
+async fn commit_publication(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    trace: &str,
+    item: OutboundPublication,
+    human_member_version: Option<i64>,
+) -> Result<std::result::Result<SyncSaved<OutboundPublication>, OwnerFailure>> {
     if let Some(saved) = publication_replay(db, tenant, key, &item).await? {
         return Ok(saved);
     }
     let source = item.coordinate.source_id.as_str();
-    if let Err(failure) = require_contract(db, tenant, source, contract_revision).await? {
+    if let Err(failure) = require_contract(db, tenant, source, item.contract_revision).await? {
         return Ok(Err(failure));
     }
     let (live, _) = list_outbound_sync(db, tenant, source, OutboundSelection::Exact(&item.coordinate)).await?;
@@ -6272,13 +6289,15 @@ pub(super) async fn publish_outbound_sync(
     let result = bind(
         db,
         "INSERT INTO crm_customer_data_sync_receipts(tenant,key,digest,state,original_request_id)
-         SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=?1 AND u.email=?6 AND u.active=1 AND u.role='admin' AND u.version=CAST(?7 AS INTEGER))
+         SELECT ?1,?2,?3,?4,?5 WHERE (
+          (?7 IS NOT NULL AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=?1 AND u.email=?6 AND u.active=1 AND u.role='admin' AND u.version=CAST(?7 AS INTEGER)))
+          OR (?7 IS NULL AND ?6='service:crm-automation' AND EXISTS(SELECT 1 FROM crm_activity_automation_live_owner_admission l WHERE l.tenant=?1 AND l.effect_key=?2 AND l.actor=?6 AND l.request_id=?5 AND l.action_kind='publish_outbound' AND l.source_schedule_millis>0)))
          AND NOT EXISTS(SELECT 1 FROM crm_customer_data_sync_contract_events WHERE tenant=?1 AND idem_key=?2)
          ON CONFLICT DO NOTHING",
         &[
             JsValue::from_str(tenant), JsValue::from_str(key), JsValue::from_str(&hash),
-            JsValue::from_str(&state), JsValue::from_str(trace), JsValue::from_str(&actor.identity),
-            JsValue::from_str(&member.version.to_string()),
+            JsValue::from_str(&state), JsValue::from_str(trace), JsValue::from_str(&item.actor),
+            human_member_version.map_or(JsValue::NULL, |version| JsValue::from_str(&version.to_string())),
         ],
     )?.run().await;
     match super::d1_write::confirm(
@@ -6303,6 +6322,101 @@ pub(super) async fn publish_outbound_sync(
         Ok(Confirmation::Replayed(saved)) => Ok(saved),
         Err(failure) => Ok(Err(OwnerFailure::Write(failure))),
     }
+}
+
+type PublicationTarget = crm_activities::automation::PublishOutboundAction;
+
+fn workflow_coordinate(target: &PublicationTarget) -> OutboundAcknowledgement {
+    OutboundAcknowledgement {
+        source_id: target.source_id.clone(),
+        external_id_sha256: target.external_id_sha256.clone(),
+        party_id: target.party_id.clone(),
+        party_version: target.party_version,
+        envelope_sha256: target.envelope_sha256.clone(),
+    }
+}
+
+pub(super) async fn validate_workflow_publication(
+    db: &D1Database,
+    tenant: &str,
+    target: &PublicationTarget,
+) -> std::result::Result<(), connectrpc::ConnectError> {
+    let unavailable = |_| connectrpc::ConnectError::unavailable("CUSTOMER_DATA_SYNC_PUBLICATION_UNAVAILABLE");
+    target.validate().map_err(|error| connectrpc::ConnectError::invalid_argument(error.code))?;
+    let account = super::accounts::load(db, tenant, &target.account_id)
+        .await
+        .map_err(unavailable)?
+        .ok_or_else(|| connectrpc::ConnectError::not_found("CUSTOMER_DATA_SYNC_PUBLICATION_ACCOUNT_NOT_FOUND"))?;
+    if account.status() != crm_customer_accounts::AccountStatus::Active
+        || !account.party_associations().iter().any(|entry| entry.party().as_str() == target.party_id)
+    {
+        return Err(connectrpc::ConnectError::permission_denied("CUSTOMER_DATA_SYNC_PUBLICATION_ACCOUNT_SCOPE"));
+    }
+    require_contract(db, tenant, &target.source_id, target.contract_revision)
+        .await
+        .map_err(unavailable)?
+        .map_err(|failure| failure.connect("PublishOutboundSyncRecord", "workflow-validation"))?;
+    let coordinate = workflow_coordinate(target);
+    let (records, _) = list_outbound_sync(db, tenant, &target.source_id, OutboundSelection::Exact(&coordinate))
+        .await
+        .map_err(unavailable)?;
+    if records.len() != 1 || records[0].blocked_reason.is_some() {
+        return Err(connectrpc::ConnectError::failed_precondition("CUSTOMER_DATA_SYNC_PUBLICATION_NOT_PENDING"));
+    }
+    Ok(())
+}
+
+/// Execute only a persisted, admitted Workflow command. The source contract
+/// and exact Party envelope are the same ones used by the human owner route.
+/// No Actor is synthesized; the real service actor is recorded in the audit.
+pub(super) async fn publish_workflow(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    trace: &str,
+) -> std::result::Result<SyncSaved<OutboundPublication>, connectrpc::ConnectError> {
+    #[derive(Deserialize)]
+    struct Intent {
+        resource_id: String,
+        expected_resource_version: i64,
+        account_id: String,
+        publish_outbound: PublicationTarget,
+    }
+    let unavailable = |_| connectrpc::ConnectError::unavailable("CUSTOMER_DATA_SYNC_PUBLICATION_UNCONFIRMED");
+    let raw = bind(
+        db,
+        "SELECT i.intent_json FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE i.tenant=? AND i.effect_key=? AND i.action_kind='publish_outbound' AND i.capability_version=2 AND a.source_schedule_millis>0 AND a.manual_initiator_version=0",
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    ).map_err(unavailable)?
+    .first::<String>(Some("intent_json"))
+    .await
+    .map_err(unavailable)?
+    .ok_or_else(|| connectrpc::ConnectError::permission_denied("AUTOMATION_PUBLICATION_ADMISSION_REQUIRED"))?;
+    let intent: Intent = serde_json::from_str(&raw).map_err(|_| connectrpc::ConnectError::unavailable("AUTOMATION_PUBLICATION_INTENT_INVALID"))?;
+    let target = intent.publish_outbound;
+    if !key.starts_with("automation-")
+        || intent.resource_id != key
+        || intent.expected_resource_version != 0
+        || intent.account_id != target.account_id
+    {
+        return Err(connectrpc::ConnectError::permission_denied("AUTOMATION_PUBLICATION_ADMISSION_REQUIRED"));
+    }
+    let coordinate = workflow_coordinate(&target);
+    let item = OutboundPublication {
+        kind: PublicationKind::OutboundPublicationV1,
+        event_id: publication_id(tenant, &coordinate, target.contract_revision),
+        coordinate,
+        contract_revision: target.contract_revision,
+        actor: super::activity_automation::AUTOMATION_ACTOR.to_owned(),
+    };
+    if let Some(saved) = publication_replay(db, tenant, key, &item).await.map_err(unavailable)? {
+        return saved.map_err(|failure| failure.connect("PublishOutboundSyncRecord", trace));
+    }
+    validate_workflow_publication(db, tenant, &target).await?;
+    commit_publication(db, tenant, key, trace, item, None)
+        .await
+        .map_err(unavailable)?
+        .map_err(|failure| failure.connect("PublishOutboundSyncRecord", trace))
 }
 
 /// The existing registered source is the concrete pull consumer. A published

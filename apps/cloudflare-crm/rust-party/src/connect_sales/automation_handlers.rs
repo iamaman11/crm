@@ -492,6 +492,11 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .as_ref()
                                 .map(Self::queue_purpose_contact_wire)
                                 .into(),
+                            publish_outbound: effect
+                                .publish_outbound
+                                .as_ref()
+                                .map(Self::publish_outbound_wire)
+                                .into(),
                             change_document: effect
                                 .change_document
                                 .as_ref()
@@ -554,6 +559,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                     | automation::ActionKind::ChangeCadence
                                     | automation::ActionKind::CreateDocument
                                     | automation::ActionKind::QueuePurposeContact
+                                    | automation::ActionKind::PublishOutbound
                                     | automation::ActionKind::IssueDocument
                                     | automation::ActionKind::CancelDocumentDraft
                                     | automation::ActionKind::VoidDocument
@@ -1260,6 +1266,9 @@ impl AutomationV2Service {
             automation::ActionKind::QueuePurposeContact => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_QUEUE_PURPOSE_CONTACT
             }
+            automation::ActionKind::PublishOutbound => {
+                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_PUBLISH_OUTBOUND
+            }
             automation::ActionKind::IssueDocument => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ISSUE_DOCUMENT
             }
@@ -1342,6 +1351,21 @@ impl AutomationV2Service {
             subject: value.subject.clone(),
             assignee_identity: value.assignee_identity.clone(),
             assignee_version: value.assignee_version,
+            ..Default::default()
+        }
+    }
+
+    fn publish_outbound_wire(
+        value: &crm_activities::automation::PublishOutboundAction,
+    ) -> auto_wire::AutomationPublishOutbound {
+        auto_wire::AutomationPublishOutbound {
+            account_id: value.account_id.clone(),
+            source_id: value.source_id.clone(),
+            party_id: value.party_id.clone(),
+            external_id_sha256: value.external_id_sha256.clone(),
+            party_version: value.party_version,
+            envelope_sha256: value.envelope_sha256.clone(),
+            contract_revision: value.contract_revision,
             ..Default::default()
         }
     }
@@ -1616,6 +1640,9 @@ impl AutomationV2Service {
                         auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_QUEUE_PURPOSE_CONTACT,
                     ) => automation::ActionKind::QueuePurposeContact,
                     Known(
+                        auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_PUBLISH_OUTBOUND,
+                    ) => automation::ActionKind::PublishOutbound,
+                    Known(
                         auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ISSUE_DOCUMENT,
                     ) => automation::ActionKind::IssueDocument,
                     Known(
@@ -1677,6 +1704,15 @@ impl AutomationV2Service {
                         subject: value.subject.clone(),
                         assignee_identity: value.assignee_identity.clone(),
                         assignee_version: value.assignee_version,
+                    }),
+                    publish_outbound: node.publish_outbound.as_option().map(|value| crm_activities::automation::PublishOutboundAction {
+                        account_id: value.account_id.clone(),
+                        source_id: value.source_id.clone(),
+                        party_id: value.party_id.clone(),
+                        external_id_sha256: value.external_id_sha256.clone(),
+                        party_version: value.party_version,
+                        envelope_sha256: value.envelope_sha256.clone(),
+                        contract_revision: value.contract_revision,
                     }),
                     change_document: node.change_document.as_option().map(|value| crm_activities::automation::ChangeDocumentAction {
                         account_id: value.account_id.clone(),
@@ -2545,6 +2581,7 @@ impl AutomationV2Service {
                         change_cadence: node.change_cadence.as_ref().map(Self::change_cadence_wire).into(),
                         create_document: node.create_document.as_ref().map(Self::create_document_wire).into(),
                         queue_purpose_contact: node.queue_purpose_contact.as_ref().map(Self::queue_purpose_contact_wire).into(),
+                        publish_outbound: node.publish_outbound.as_ref().map(Self::publish_outbound_wire).into(),
                         change_document: node.change_document.as_ref().map(Self::change_document_wire).into(),
                         escalate_sla: node.escalate_sla.as_ref().map(Self::sla_definition_wire).into(),
                         approve_quote: node
@@ -3077,6 +3114,11 @@ impl AutomationV2Service {
                             .queue_purpose_contact()?
                             .as_ref()
                             .map(Self::queue_purpose_contact_wire)
+                            .into(),
+                        publish_outbound: action
+                            .publish_outbound()?
+                            .as_ref()
+                            .map(Self::publish_outbound_wire)
                             .into(),
                         change_document: action
                             .change_document()?
