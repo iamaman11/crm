@@ -1566,3 +1566,57 @@ BEGIN
     WHERE t.tenant=i.tenant AND t.id=COALESCE(json_extract(i.intent_json,'$.resource_id'),i.effect_key)))))
  THEN RAISE(ABORT,'AUTOMATION_TASK_RECEIPT_REQUIRED') END;
 END;
+
+-- Reuse an exact published graph as an immutable prefix, with continuation
+-- nodes joining all of its original effects. No runtime subflow lookup.
+DROP TRIGGER crm_activity_automation_action_source_insert;
+DROP TRIGGER crm_activity_automation_action_source_update;
+CREATE TRIGGER crm_activity_automation_action_source_insert
+BEFORE INSERT ON crm_activity_automation_rules
+WHEN NEW.action_source_rule_id<>'' AND (
+ NEW.action_source_rule_id=NEW.id OR NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_rule_versions v
+ WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.action_source_rule_id
+ AND v.version=NEW.action_source_version
+ AND COALESCE(json_extract(v.state,'$.action_source_rule_id'),'')=''
+ AND COALESCE(json_extract(v.state,'$.omit_primary_task'),0)=NEW.omit_primary_task
+ AND json_extract(v.state,'$.task_subject') IS NEW.task_subject
+ AND json_extract(v.state,'$.task_priority') IS NEW.task_priority
+ AND COALESCE(json_extract(v.state,'$.owner_team_id'),'')=NEW.owner_team_id
+ AND json_extract(v.state,'$.assignee_email') IS CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END
+ AND json_extract(v.state,'$.due_after_seconds') IS NEW.due_after_seconds
+ AND COALESCE(json_extract(v.state,'$.reminder_after_seconds'),0)=NEW.reminder_after_seconds
+ AND json_array_length(COALESCE(NULLIF(NEW.draft_actions_json,''),'[]'))>=json_array_length(COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]'))
+ AND NOT EXISTS(SELECT 1 FROM json_each(COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]')) p
+ WHERE json_extract(COALESCE(NULLIF(NEW.draft_actions_json,''),'[]'),'$['||p.key||']') IS NOT p.value)
+ AND NOT EXISTS(SELECT 1 FROM json_each(COALESCE(NULLIF(NEW.draft_actions_json,''),'[]')) n
+ WHERE CAST(n.key AS INTEGER)>=json_array_length(COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]'))
+ AND ((NEW.omit_primary_task=0 AND NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') d WHERE d.value='primary'))
+ OR EXISTS(SELECT 1 FROM json_each(COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]')) p
+ WHERE NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') d WHERE d.value=json_extract(p.value,'$.key')))))))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_SOURCE_INVALID'); END;
+CREATE TRIGGER crm_activity_automation_action_source_update
+BEFORE UPDATE ON crm_activity_automation_rules
+WHEN NEW.action_source_rule_id<>'' AND (
+ NEW.action_source_rule_id=NEW.id OR NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_rule_versions v
+ WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.action_source_rule_id
+ AND v.version=NEW.action_source_version
+ AND COALESCE(json_extract(v.state,'$.action_source_rule_id'),'')=''
+ AND COALESCE(json_extract(v.state,'$.omit_primary_task'),0)=NEW.omit_primary_task
+ AND json_extract(v.state,'$.task_subject') IS NEW.task_subject
+ AND json_extract(v.state,'$.task_priority') IS NEW.task_priority
+ AND COALESCE(json_extract(v.state,'$.owner_team_id'),'')=NEW.owner_team_id
+ AND json_extract(v.state,'$.assignee_email') IS CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END
+ AND json_extract(v.state,'$.due_after_seconds') IS NEW.due_after_seconds
+ AND COALESCE(json_extract(v.state,'$.reminder_after_seconds'),0)=NEW.reminder_after_seconds
+ AND json_array_length(COALESCE(NULLIF(NEW.draft_actions_json,''),'[]'))>=json_array_length(COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]'))
+ AND NOT EXISTS(SELECT 1 FROM json_each(COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]')) p
+ WHERE json_extract(COALESCE(NULLIF(NEW.draft_actions_json,''),'[]'),'$['||p.key||']') IS NOT p.value)
+ AND NOT EXISTS(SELECT 1 FROM json_each(COALESCE(NULLIF(NEW.draft_actions_json,''),'[]')) n
+ WHERE CAST(n.key AS INTEGER)>=json_array_length(COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]'))
+ AND ((NEW.omit_primary_task=0 AND NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') d WHERE d.value='primary'))
+ OR EXISTS(SELECT 1 FROM json_each(COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]')) p
+ WHERE NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') d WHERE d.value=json_extract(p.value,'$.key')))))))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_SOURCE_INVALID'); END;
+

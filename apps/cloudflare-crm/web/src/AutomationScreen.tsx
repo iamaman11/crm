@@ -25,6 +25,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Редакция предложения":["Quote revision","Rewizja oferty"],
   "Версия предложения":["Quote version","Wersja oferty"],
   "Последнее действие однократного Workflow, после подтверждения остальных действий. Communications повторно проверяет согласие и права перед подготовкой задачи сотрудника. Внешнее сообщение не отправляется.":["Final action of a one-off Workflow, after the other actions are confirmed. Communications rechecks consent and permissions before preparing the employee task. No external message is sent.","Ostatnia operacja jednorazowego Workflow po potwierdzeniu pozostałych działań. Communications ponownie sprawdza zgodę i uprawnienia przed przygotowaniem zadania pracownika. Wiadomość zewnętrzna nie jest wysyłana."],
+  "Действия шаблона неизменяемы. Новые действия выполняются после подтверждения всех действий шаблона.":["Template actions are immutable. New actions execute after all template actions are confirmed.","Działania szablonu są niezmienne. Nowe działania wykonują się po potwierdzeniu wszystkich działań szablonu."],
   "Однократное расписание без основной задачи. Укажите точную версию участия; одно изменение на участие в графе.":["One-off schedule without a primary task. Specify the exact enrollment version; one change per enrollment in the graph.","Jednorazowy harmonogram bez zadania głównego. Wskaż dokładną wersję uczestnictwa; jedna zmiana na uczestnictwo w grafie."],
   "Однократное расписание без основной задачи. Укажите точную отправленную редакцию предложения и согласующих действия. Следующие действия ожидают квитанцию Sales.":["One-off schedule without a primary task. Select the exact submitted quote revision and action approvers. Dependent actions wait for the Sales receipt.","Jednorazowy harmonogram bez zadania głównego. Wskaż dokładną przesłaną rewizję oferty i zatwierdzających działanie. Działania zależne czekają na potwierdzenie Sales."],
   "Проверьте сроки, напоминание, лимиты попыток и исполнителя правила.":["Check rule deadlines, reminder, attempt limits and assignee.","Sprawdź terminy, przypomnienie, limity prób i wykonawcę reguły."],
@@ -2090,6 +2091,12 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
   const [processTextValue,setProcessTextValue]=useState("");
   const [processNumber,setProcessNumber]=useState("");
   const [actionSource,setActionSource]=useState<ActionSource>();
+  const pinnedActionQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!actionSource)return undefined;
+    return (await api.automations.getAutomationRule(actionSource,{signal})).rule;
+  },[actionSource]));
+  const pinnedActionRule=pinnedActionQuery.data?.ruleId===actionSource?.ruleId&&pinnedActionQuery.data?.version===actionSource?.version?pinnedActionQuery.data:undefined;
+  const pinnedActionKeys=new Set(pinnedActionRule?.draftActions.map(node=>node.key)??[]);
   const [taskPriority,setTaskPriority]=useState(TaskPriority.HIGH);
   const [assignee,setAssignee]=useState("");
   const [delay,setDelay]=useState("0");
@@ -2301,8 +2308,10 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
     cancelMutation.busy||cancelMutation.pending||approvalMutation.busy||approvalMutation.pending||
     recoveryMutation.busy||recoveryMutation.pending;
   const addDraftAction=()=>{
-    if(pending||actionSource)return;
-    setDraftActions(old=>old.length>=15?old:[...old,emptyActionDraft(omitPrimaryTask)]);
+    if(pending||(actionSource&&!pinnedActionRule))return;
+    const node=emptyActionDraft(omitPrimaryTask);
+    if(pinnedActionRule)node.dependencies=[...(omitPrimaryTask?[]:["primary"]),...pinnedActionKeys].join(", ");
+    setDraftActions(old=>old.length>=15?old:[...old,node]);
     changedRule();
   };
   const changeDraftLink=(key:string,index:number,connect:boolean)=>{
@@ -2664,13 +2673,13 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
           <label><input type="checkbox" checked={!omitPrimaryTask} disabled={pending||!!actionSource} onChange={event=>{const omit=!event.target.checked;setOmitPrimaryTask(omit);if(omit)setDraftActions(old=>old.map(node=>({...node,dependencies:dependencyKeys(node.dependencies).filter(key=>key!=="primary").join(", ")})));changedRule();}}/> {tr("Создавать основную задачу")}</label>
           <TextField label={tr(omitPrimaryTask?"Название процесса":"Название новой задачи")} value={subject} required disabled={!!actionSource}
             onChange={e=>{setSubject(e.target.value);changedRule();}}/>
-          <fieldset disabled={!!actionSource}>
+          <fieldset disabled={!!actionSource&&!pinnedActionRule}>
             <legend>{tr("Граф черновика")}</legend>
-            {actionSource&&<p>{tr("Граф закреплён за версией шаблона. Отвяжите шаблон для редактирования.")}</p>}
+            {actionSource&&<><p>{tr("Действия шаблона неизменяемы. Новые действия выполняются после подтверждения всех действий шаблона.")}</p><QueryNotice query={pinnedActionQuery}/></>}
             <p>{tr("Публикация поддерживает до 16 задач с зависимостями для всех поддерживаемых событий. Для отдельного срока задайте положительный основной срок.")}</p>
             {draftActions.map((node,index)=>{
               const changeApproval=(patch:Partial<NodeApprovalDraft>)=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,approval:{...n.approval,...patch}}:n));changedRule();};
-              return <fieldset key={index} id={"automation-edit-action-"+index} tabIndex={-1}>
+              return <fieldset key={index} id={"automation-edit-action-"+index} tabIndex={-1} disabled={!!actionSource&&pinnedActionKeys.has(node.key)}>
               <legend>{index+1}</legend>
               <SelectField label={tr("Операция владельца")} value={node.kind} disabled={pending}
                 onChange={event=>{const kind=([AutomationActionKind.CREATE_TASK,AutomationActionKind.UPDATE_TASK,AutomationActionKind.SCHEDULE_REMINDER,AutomationActionKind.COMPLETE_TASK,AutomationActionKind.ADVANCE_STAGE,AutomationActionKind.ENROLL_CADENCE,AutomationActionKind.CHANGE_CADENCE,AutomationActionKind.CREATE_DOCUMENT,AutomationActionKind.QUEUE_PURPOSE_CONTACT,AutomationActionKind.ISSUE_DOCUMENT,AutomationActionKind.CANCEL_DOCUMENT_DRAFT,AutomationActionKind.VOID_DOCUMENT,AutomationActionKind.ESCALATE_SLA,AutomationActionKind.APPLY_PROJECT_TEMPLATE,AutomationActionKind.APPROVE_QUOTE] as const).find(value=>String(value)===event.target.value);if(kind===undefined)return;setDraftActions(old=>old.map((n,i)=>i===index?{...n,kind,...(kind!==AutomationActionKind.CREATE_TASK?{dependencies:omitPrimaryTask?"":"primary",subject:"",priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",owner:"",waitForCompletion:false,completionJoinAny:false,descriptionPatch:undefined,clearDue:false,...((kind===AutomationActionKind.ADVANCE_STAGE||kind===AutomationActionKind.ENROLL_CADENCE||kind===AutomationActionKind.CHANGE_CADENCE||kind===AutomationActionKind.CREATE_DOCUMENT||kind===AutomationActionKind.QUEUE_PURPOSE_CONTACT||isDocumentChange(kind)||kind===AutomationActionKind.ESCALATE_SLA||kind===AutomationActionKind.APPLY_PROJECT_TEMPLATE||kind===AutomationActionKind.APPROVE_QUOTE)?{targetActionKey:"",existingTaskId:"",existingTaskVersion:""}:{})}:{targetActionKey:"",existingTaskId:"",existingTaskVersion:"",descriptionPatch:undefined,clearDue:false})}:n));changedRule();}}>
@@ -2865,7 +2874,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
               </>}
               <Button type="button" variant="secondary" disabled={pending} onClick={()=>{setDraftActions(old=>old.filter((_,i)=>i!==index));changedRule();}}>{tr("Удалить пробное действие")}</Button>
             </fieldset>})}
-            <Button type="button" variant="secondary" disabled={pending||draftActions.length>=15} onClick={addDraftAction}>{tr("Добавить действие черновика")}</Button>
+            <Button type="button" variant="secondary" disabled={pending||draftActions.length>=15||!!actionSource&&!pinnedActionRule} onClick={addDraftAction}>{tr("Добавить действие черновика")}</Button>
           </fieldset>
           <SelectField label={tr("Приоритет создаваемой задачи")} value={taskPriority} disabled={!!actionSource}
             onChange={e=>{setTaskPriority(Number(e.target.value) as TaskPriority);changedRule();}}>

@@ -3148,7 +3148,14 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    await (async function verifyReusableGraph(){
      const ruleId="w10-reused-graph-"+suffix;
      const candidate={...serialRule,ruleId,actionSourceRuleId:serialRuleId,actionSourceVersion:1n};
+     const continuation={key:"after-template",subject:"Review reused graph",dependsOn:["primary","follow-up"],dueAfterSeconds:600n};
+     const extended={...candidate,ruleId:ruleId+"-extended",draftActions:[...candidate.draftActions,continuation]};
      const before=await simulationCounts();
+     for(const dependencies of [["primary"],["follow-up"],[]]){
+       const invalid={...extended,draftActions:[...candidate.draftActions,{...continuation,dependsOn:dependencies}]};
+       assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:invalid,baseVersion:0n})).status,400);
+       assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...invalid,precondition:key("invalid-template-continuation")})).status,400);
+     }
      for(const invalid of [{...candidate,draftActions:[]},
        {...candidate,draftActions:[{...candidate.draftActions[0],subject:"tampered"}]},
        {...candidate,retryAttemptLimit:1n},{...candidate,retryDelaySeconds:17n},
@@ -3190,7 +3197,28 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      const restored=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:sourceId});
      assert.equal(restored.status,200,formatRpcFailure(restored));
      assert.deepEqual(restored.body.run?.actionEvidence,ran.body.run?.actionEvidence);
-     console.log(JSON.stringify({event:"crm.native-w10-reusable-graph",result:"PASS",exact_source_revision:true,full_graph:true,tampering_denied:true,original_receipts:true}));
+     const composed=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...extended,precondition:key("reused-graph-extended")});
+     assert.equal(composed.status,200,formatRpcFailure(composed));
+     assert.equal(composed.body.rule?.actionSourceVersion,1n);
+     assert.deepEqual(composed.body.rule?.draftActions.slice(0,-1),saved.body.rule?.draftActions);
+     const composedPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:extended.ruleId,version:1n,interactionId:sourceId});
+     assert.equal(composedPreview.status,200,formatRpcFailure(composedPreview));
+     const effects=composedPreview.body.hypotheticalEffects;
+     assert.equal(effects.length,plan.body.hypotheticalEffects.length+1);
+     assert.deepEqual(templateEffects(effects.slice(0,-1)),templateEffects(plan.body.hypotheticalEffects));
+     const next=effects.at(-1)!;
+     assert.deepEqual([...next.dependsOnTaskIds].sort(),effects.slice(0,-1).map(node=>node.taskId).sort());
+     const runInput={ruleId:extended.ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("reused-graph-extended-run")};
+     const executed=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,runInput);
+     assert.equal(executed.status,200,formatRpcFailure(executed));
+     assert.equal(executed.body.run?.status,2);
+     assert.deepEqual(executed.body.run?.actionEvidence.map(node=>node.taskId),effects.map(node=>node.taskId));
+     assert.ok(executed.body.run?.actionEvidence.every(node=>node.confirmedRequestId));
+     await reloadAutomationWorker();
+     const repeated=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,runInput);
+     assert.deepEqual(repeated.body.run?.actionEvidence,executed.body.run?.actionEvidence);
+     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",next.taskId),[{n:1}]);
+     console.log(JSON.stringify({event:"crm.native-w10-reusable-graph",result:"PASS",exact_source_revision:true,full_graph:true,tampering_denied:true,original_receipts:true,pinned_subflow_continuation:true,missing_dependency_denied:true,one_continuation:true}));
    })();
 
    // Real owner mutation, distinct effect key and primary Task resource.

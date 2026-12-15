@@ -1994,6 +1994,18 @@ async fn validate_dependencies(
         )
         .await?
         .ok_or_else(invalid_source)?;
+        let pinned = draft_actions(&original.draft_actions_json)?;
+        let composed = draft_actions(&input.draft_actions_json)?;
+        // The imported graph is an immutable prefix. Continuations join all
+        // its original effects; no new run or mutable runtime lookup.
+        let extends_source = composed.starts_with(&pinned)
+            && composed[pinned.len()..].iter().all(|node| {
+                (input.omit_primary_task
+                    || node.depends_on.iter().any(|key| key == "primary"))
+                    && pinned
+                        .iter()
+                        .all(|original| node.depends_on.contains(&original.key))
+            });
         if !original.action_source_rule_id.is_empty()
             || original.omit_primary_task != i64::from(input.omit_primary_task)
             || original.task_subject != input.task_subject
@@ -2004,8 +2016,7 @@ async fn validate_dependencies(
             || original.reminder_after_seconds != input.reminder_after_seconds
             || original.retry_attempt_limit != input.retry_attempt_limit
             || original.retry_delay_seconds != input.retry_delay_seconds
-            || draft_actions(&original.draft_actions_json)?
-                != draft_actions(&input.draft_actions_json)?
+            || !extends_source
         {
             return Err(invalid_source());
         }
