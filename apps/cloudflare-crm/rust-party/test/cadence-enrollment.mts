@@ -7,6 +7,7 @@ import {MemberService} from "../../../../packages/client/gen/crm/access/v2/membe
 import {CasePriority,CaseService,CaseStatus} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {WebChatService,WebChatMessageOrigin} from "../../../../packages/client/gen/crm/communications/v2/web_chat_pb.js";
 import {SalesCadenceService,CadenceActionKind as A,CadenceConditionKind as C} from "../../../../packages/client/gen/crm/sales/v2/cadence_pb.js";
+import type {GetCadenceEnrollmentResponse} from "../../../../packages/client/gen/crm/sales/v2/cadence_enrollment_pb.js";
 import {CadenceEnrollmentService,CadenceEnrollmentCommand as Command,CadenceEnrollmentStatus as Status} from "../../../../packages/client/gen/crm/sales/v2/cadence_enrollment_pb.js";
 import {MessageCompositionService,CompositionChannel} from "../../../../packages/client/gen/crm/communications/v2/message_composition_pb.js";
 import {MarketingSegmentService} from "../../../../packages/client/gen/crm/sales/v2/marketing_segment_pb.js";
@@ -663,7 +664,7 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
     assert.equal(action.resourceId,effect.resourceId);
     assert.notEqual(action.taskId,action.resourceId);
     assert.equal(action.changeCadence?.command,command);
-    const confirmed=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{
+    const confirmed:GetCadenceEnrollmentResponse=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{
       enrollmentId:effect.resourceId,receiptIdempotencyKey:action.taskId
     })).body;
     assert.equal(confirmed.enrollment?.status,expectedStatus);

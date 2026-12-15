@@ -284,17 +284,17 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jw
   assert.ok(sharedDisclosure);
   assert.equal(sharedDisclosure.subjectFields,undefined);
   assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,viewer,selection)).status,403);
-  const exported=await fixtureRpc(dispatch,privacy.savePrivacyExport,admin,{
+  const privacyExport=await fixtureRpc(dispatch,privacy.savePrivacyExport,admin,{
     caseId:accessCase.caseId,planDigest:accessCase.planDigest,precondition:{expectedVersion:7n,idempotencyKey:"export-"+accessCase.caseId}
   });
-  assert.equal(exported.status,200,formatRpcFailure(exported));
+  assert.equal(privacyExport.status,200,formatRpcFailure(privacyExport));
   assert.equal((await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,{
     caseId:accessCase.caseId,planDigest:accessCase.planDigest,acceptPartial:true,
     precondition:{expectedVersion:7n,idempotencyKey:"finish-"+accessCase.caseId}
   })).status,200);
   const erase=await approveOwnPrivacyPlan(dispatch,admin,PrivacyCaseKind.ERASURE,privacyParty,privateContact);
   const eraseReview=await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:erase.caseId});
-  assert.ok(eraseReview.body.exportErasureTargets.some(item=>item.fileId===exported.body.fileId));
+  assert.ok(eraseReview.body.exportErasureTargets.some(item=>item.fileId===privacyExport.body.fileId));
   for(const item of eraseReview.body.exportErasureTargets){
     assert.equal((await fixtureRpc(dispatch,privacy.eraseApprovedPrivacyExport,admin,{
       caseId:erase.caseId,fileId:item.fileId,planDigest:erase.planDigest,
