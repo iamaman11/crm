@@ -961,7 +961,9 @@ impl TaskActionKind {
             Self::QueuePurposeContact => {
                 "crm.communications.v2.PurposeContactService/QueuePurposeContact"
             }
-            Self::PublishOutbound => "crm.customer_data_operations.v2.CustomerDataOperationsService/PublishOutboundSyncRecord",
+            Self::PublishOutbound => {
+                "crm.customer_data_operations.v2.CustomerDataOperationsService/PublishOutboundSyncRecord"
+            }
             Self::SendWebChat => "crm.communications.v2.WebChatService/QueueWebChatReply",
             Self::IssueDocument => "crm.documents.v2.DocumentService/IssueDocument",
             Self::CancelDocumentDraft => "crm.documents.v2.DocumentService/CancelDocumentDraft",
@@ -1188,7 +1190,9 @@ impl PublishOutboundAction {
                 .into_iter()
                 .any(|value| {
                     value.len() != 64
-                        || !value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                        || !value
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                 })
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_PUBLICATION_INVALID"));
@@ -1216,10 +1220,24 @@ pub struct SendWebChatAction {
 }
 impl SendWebChatAction {
     pub fn validate(&self) -> Result<(), SdkError> {
-        if [self.thread_version, self.source_version, self.grant_version,
-            self.membership_version, self.template_version].into_iter().any(|v| v < 1)
-            || [&self.account_id, &self.party_id, &self.contact_point_id, &self.thread_id, &self.template_id]
-                .into_iter().any(|v| RecordId::try_new(v.as_str()).is_err())
+        if [
+            self.thread_version,
+            self.source_version,
+            self.grant_version,
+            self.membership_version,
+            self.template_version,
+        ]
+        .into_iter()
+        .any(|v| v < 1)
+            || [
+                &self.account_id,
+                &self.party_id,
+                &self.contact_point_id,
+                &self.thread_id,
+                &self.template_id,
+            ]
+            .into_iter()
+            .any(|v| RecordId::try_new(v.as_str()).is_err())
             || ActorId::try_new(self.employee_identity.as_str()).is_err()
             || self.employee_identity.starts_with("service:")
         {
@@ -1759,7 +1777,9 @@ pub fn ordered_task_nodes(
                 .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_PUBLICATION_INVALID"))?
                 .validate()?;
             if include_primary {
-                return Err(invalid("ACTIVITIES_AUTOMATION_PUBLICATION_ONE_OFF_REQUIRED"));
+                return Err(invalid(
+                    "ACTIVITIES_AUTOMATION_PUBLICATION_ONE_OFF_REQUIRED",
+                ));
             }
         } else if node.publish_outbound.is_some() {
             return Err(invalid("ACTIVITIES_AUTOMATION_PUBLICATION_INVALID"));
@@ -1770,8 +1790,11 @@ pub fn ordered_task_nodes(
                 .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_WEB_CHAT_INVALID"))?
                 .validate()?;
             // Transport can only begin after the original run commits.
-            if include_primary || node.depends_on.len() != additional.len() - 1
-                || additional.iter().any(|other| other.key != node.key && !node.depends_on.contains(&other.key))
+            if include_primary
+                || node.depends_on.len() != additional.len() - 1
+                || additional
+                    .iter()
+                    .any(|other| other.key != node.key && !node.depends_on.contains(&other.key))
             {
                 return Err(invalid("ACTIVITIES_AUTOMATION_WEB_CHAT_MUST_BE_LAST"));
             }
