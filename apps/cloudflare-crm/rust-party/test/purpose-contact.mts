@@ -195,7 +195,16 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
     enabled:true,omitPrimaryTask:true,taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",
     scheduleAccountId:customer.accountId,scheduleStartMillis:scheduledAt,scheduleIntervalSeconds:0n,
     draftActions:[{kind:AutomationActionKind.QUEUE_PURPOSE_CONTACT,key:"contact",subject:"",dependsOn:[],queuePurposeContact:target(customer)}]});
-  const permittedRule=rule(workflowAllowed),revokedRule=rule(workflowDenied);
+  const permittedBase=rule(workflowAllowed),revokedRule=rule(workflowDenied);
+  const permittedRule={...permittedBase,dueAfterSeconds:3600n,draftActions:[
+    {...permittedBase.draftActions[0]!,dependsOn:["prepare-contact"]},
+    {kind:AutomationActionKind.CREATE_TASK,key:"prepare-contact",subject:"Review customer context",dependsOn:[],dueAfterSeconds:3600n},
+  ]};
+  const premature={...permittedRule,draftActions:[
+    {...permittedBase.draftActions[0]!,dependsOn:[]},
+    {...permittedRule.draftActions[1]!,dependsOn:["contact"]},
+  ]};
+  assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...premature,precondition:key()})).status>=400);
   const lateRule=rule(lateRevoked),disabledRule=rule(disabled);
   for(const reserved of [
     {...input(workflowAllowed),intentId:"automation-"+randomUUID()},
@@ -205,20 +214,25 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   }
   const intentCount=(partyId:string)=>sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND party_id=?","tenant-a",partyId);
   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...permittedRule,precondition:key()})).status,403);
-  const invalidTarget={...permittedRule,draftActions:[{...permittedRule.draftActions[0]!,queuePurposeContact:{...target(workflowAllowed),contactPointId:workflowDenied.contactPointId}}]};
+  const invalidTarget={...permittedBase,draftActions:[{...permittedBase.draftActions[0]!,queuePurposeContact:{...target(workflowAllowed),contactPointId:workflowDenied.contactPointId}}]};
   assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...invalidTarget,precondition:key()})).status>=400);
-  const staleAssignee={...permittedRule,draftActions:[{...permittedRule.draftActions[0]!,queuePurposeContact:{...target(workflowAllowed),assigneeVersion:target(workflowAllowed).assigneeVersion+1n}}]};
+  const staleAssignee={...permittedBase,draftActions:[{...permittedBase.draftActions[0]!,queuePurposeContact:{...target(workflowAllowed),assigneeVersion:target(workflowAllowed).assigneeVersion+1n}}]};
   assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...staleAssignee,precondition:key()})).status>=400);
   for(const definition of [permittedRule,revokedRule,lateRule,disabledRule]){
     const published=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...definition,precondition:key()})).body.rule;
-    const pinned=published?.draftActions[0]?.queuePurposeContact;
-    const expected=definition.draftActions[0]!.queuePurposeContact;
-    assert.ok(pinned);
+    const pinned=published?.draftActions.find(node=>node.kind===AutomationActionKind.QUEUE_PURPOSE_CONTACT)?.queuePurposeContact;
+    const expected=definition.draftActions.find(node=>"queuePurposeContact" in node)?.queuePurposeContact;
+    assert.ok(pinned&&expected);
     for(const field of ["accountId","partyId","contactPointId","purpose","subject","assigneeIdentity","assigneeVersion"] as const)assert.equal(pinned[field],expected[field]);
     const preview=(await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:definition.ruleId,version:1n,scheduleOccurrenceMillis:scheduledAt})).body;
-    assert.equal(preview.hypotheticalEffects.length,1);
-    assert.equal(preview.hypotheticalEffects[0]?.capabilityMethod,"crm.communications.v2.PurposeContactService/QueuePurposeContact");
-    assert.deepEqual(await intentCount(definition.draftActions[0]!.queuePurposeContact.partyId),[{n:0}]);
+    assert.equal(preview.hypotheticalEffects.length,definition.ruleId===permittedRule.ruleId?2:1);
+    const contact=preview.hypotheticalEffects.at(-1);
+    assert.equal(contact?.capabilityMethod,"crm.communications.v2.PurposeContactService/QueuePurposeContact");
+    if(definition.ruleId===permittedRule.ruleId){
+      assert.deepEqual(contact?.dependsOnTaskIds,[preview.hypotheticalEffects[0]!.taskId]);
+      assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",preview.hypotheticalEffects[0]!.taskId),[{n:0}]);
+    }
+    assert.deepEqual(await intentCount(expected.partyId),[{n:0}]);
   }
   await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{authorizationId:workflowDenied.authorizationId,precondition:{...key(),expectedVersion:1n}});
   // The existing Cron dispatches PurposeContact before Workflow. The first
@@ -242,6 +256,12 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   try{
     await runScheduled(180001);
     for(const customer of [workflowAllowed,lateRevoked,disabled])await noPreparedTask(customer.partyId);
+    const pendingRun=(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:permittedRule.ruleId,page:{pageSize:10}})).body.runs[0];
+    assert.equal(pendingRun?.status,AutomationRunStatus.PENDING);
+    const prerequisite=pendingRun?.actionEvidence[0];
+    assert.ok(prerequisite?.confirmedRequestId);
+    assert.equal(prerequisite.kind,AutomationActionKind.CREATE_TASK);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=? AND original_request_id=?","tenant-a",prerequisite.taskId,prerequisite.confirmedRequestId),[{n:1}]);
     const pending=await pendingContact();
     assert.equal(pending.length,1);
     assert.equal(pending[0]?.run_status,"pending");
@@ -264,7 +284,7 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   await runScheduled(180001);
   const confirmedRun:AutomationRun|undefined=(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:permittedRule.ruleId,page:{pageSize:10}})).body.runs[0];
   assert.equal(confirmedRun?.status,AutomationRunStatus.COMMITTED);
-  const action=confirmedRun?.actionEvidence[0];
+  const action=confirmedRun?.actionEvidence.find(node=>node.kind===AutomationActionKind.QUEUE_PURPOSE_CONTACT);
   assert.ok(action?.confirmedRequestId);
   assert.equal(action.kind,AutomationActionKind.QUEUE_PURPOSE_CONTACT);
   assert.equal(action.resourceId,action.taskId);

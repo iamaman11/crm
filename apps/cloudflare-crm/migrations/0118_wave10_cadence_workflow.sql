@@ -1065,7 +1065,11 @@ BEGIN
  SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
  (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'queue_purpose_contact' AND json_type(n.value,'$.queue_purpose_contact') IS NOT NULL)
  OR (json_extract(n.value,'$.kind')='queue_purpose_contact' AND (
- NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0 OR NEW.omit_primary_task<>1 OR json_array_length(NEW.draft_actions_json)<>1
+ NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0 OR NEW.omit_primary_task<>1
+ OR CAST(n.key AS INTEGER)<>json_array_length(NEW.draft_actions_json)-1
+ OR json_array_length(n.value,'$.depends_on')<>json_array_length(NEW.draft_actions_json)-1
+ OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) d WHERE d.key<>n.key
+ AND NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') p WHERE p.value=json_extract(d.value,'$.key')))
  OR NEW.schedule_interval_seconds<>0 OR NEW.schedule_calendar_frequency<>0
  OR json_type(n.value,'$.queue_purpose_contact') IS NOT 'object'
  OR json_extract(n.value,'$.queue_purpose_contact.account_id') IS NOT NEW.schedule_account_id
@@ -1107,7 +1111,11 @@ BEGIN
  SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
  (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'queue_purpose_contact' AND json_type(n.value,'$.queue_purpose_contact') IS NOT NULL)
  OR (json_extract(n.value,'$.kind')='queue_purpose_contact' AND (
- NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0 OR NEW.omit_primary_task<>1 OR json_array_length(NEW.draft_actions_json)<>1
+ NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0 OR NEW.omit_primary_task<>1
+ OR CAST(n.key AS INTEGER)<>json_array_length(NEW.draft_actions_json)-1
+ OR json_array_length(n.value,'$.depends_on')<>json_array_length(NEW.draft_actions_json)-1
+ OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) d WHERE d.key<>n.key
+ AND NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') p WHERE p.value=json_extract(d.value,'$.key')))
  OR NEW.schedule_interval_seconds<>0 OR NEW.schedule_calendar_frequency<>0
  OR json_type(n.value,'$.queue_purpose_contact') IS NOT 'object'
  OR json_extract(n.value,'$.queue_purpose_contact.account_id') IS NOT NEW.schedule_account_id
@@ -1153,7 +1161,6 @@ BEGIN
  AND json_extract(n.value,'$.kind')='queue_purpose_contact' AND (
  NEW.source_schedule_millis<=0 OR NEW.manual_initiator_version<>0 OR NEW.omit_primary_task<>1
  OR json_extract(v.state,'$.trigger') IS NOT 'schedule_due'
- OR json_array_length(NEW.graph_task_intents_json)<>1
  OR json_type(i.value,'$.id') IS NOT 'text'
  OR json_extract(i.value,'$.id') IN ('',NEW.task_id)
  OR json_extract(i.value,'$.queue_purpose_contact') IS NOT json_extract(n.value,'$.queue_purpose_contact')

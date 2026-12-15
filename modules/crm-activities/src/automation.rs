@@ -1656,8 +1656,18 @@ pub fn ordered_task_nodes(
                 .as_ref()
                 .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_PURPOSE_CONTACT_INVALID"))?
                 .validate()?;
-            if include_primary || additional.len() != 1 {
+            if include_primary {
                 return Err(invalid("ACTIVITIES_AUTOMATION_CONTACT_ONE_OFF_REQUIRED"));
+            }
+            // Deferred Communications preparation requires a committed run.
+            // Queue only after every other effect is confirmed; do not make
+            // an uncommitted contact intent a prerequisite of another effect.
+            if node.depends_on.len() != additional.len() - 1
+                || additional
+                    .iter()
+                    .any(|other| other.key != node.key && !node.depends_on.contains(&other.key))
+            {
+                return Err(invalid("ACTIVITIES_AUTOMATION_CONTACT_MUST_BE_LAST"));
             }
         } else if node.queue_purpose_contact.is_some() {
             return Err(invalid("ACTIVITIES_AUTOMATION_PURPOSE_CONTACT_INVALID"));
@@ -3394,6 +3404,33 @@ mod tests {
         assert!(lifecycle_effects[2].ready(&confirmed));
         cancel.change_document.as_mut().unwrap().document_id = "document-1".into();
         assert!(scheduled.plan_effects(false, &[issue, cancel]).is_err());
+
+        let mut contact = node("contact", &["prepare-contact"]);
+        contact.kind = TaskActionKind::QueuePurposeContact;
+        contact.subject.clear();
+        contact.queue_purpose_contact = Some(QueuePurposeContactAction {
+            account_id: "account-1".into(),
+            party_id: "party-1".into(),
+            contact_point_id: "contact-1".into(),
+            purpose: "customer.followup".into(),
+            subject: "Prepare authorized contact".into(),
+            assignee_identity: "owner@example.test".into(),
+            assignee_version: 1,
+        });
+        let prepare_contact = node("prepare-contact", &[]);
+        let contact_effects = scheduled
+            .plan_effects(false, &[contact.clone(), prepare_contact.clone()])
+            .unwrap();
+        assert_eq!(contact_effects[1].kind, TaskActionKind::QueuePurposeContact);
+        assert_eq!(contact_effects[1].resource_id, contact_effects[1].task_id);
+        assert!(!contact_effects[1].ready(&[]));
+        assert!(contact_effects[1].ready(std::slice::from_ref(&contact_effects[0].task_id)));
+        let after_contact = node("after-contact", &["contact"]);
+        assert!(
+            scheduled
+                .plan_effects(false, &[contact, prepare_contact, after_contact])
+                .is_err()
+        );
 
         let mut left = node("left", &["primary"]);
         left.reminder_after_seconds = Some(0);
