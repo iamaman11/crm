@@ -92,18 +92,17 @@ fn validated_calculation_order(fields: &[AccountField]) -> Result<Vec<&AccountFi
         if !valid {
             return Err("ACCESS_ACCOUNT_FIELD_CONSTRAINT_INVALID");
         }
-        if let Some(calculation) = &field.calculation {
-            if field.kind != AccountFieldKind::Integer
+        if let Some(calculation) = &field.calculation
+            && (field.kind != AccountFieldKind::Integer
                 || [&calculation.left_key, &calculation.right_key]
                     .into_iter()
                     .any(|key| {
                         !fields.iter().any(|source| {
                             &source.key == key && source.kind == AccountFieldKind::Integer
                         })
-                    })
-            {
-                return Err("ACCESS_ACCOUNT_CALCULATION_SOURCE_INVALID");
-            }
+                    }))
+        {
+            return Err("ACCESS_ACCOUNT_CALCULATION_SOURCE_INVALID");
         }
     }
     // A maximum of 32 definitions, no arbitrary code or unbounded iteration.
@@ -195,10 +194,10 @@ pub fn validate_account_field_values(
             .ok_or("ACCESS_ACCOUNT_CALCULATION_SOURCE_INVALID")?;
         let integer = |key: &str| {
             values.iter().find_map(|entry| {
-                if entry.key == key {
-                    if let AccountFieldValue::Integer(value) = &entry.value {
-                        return Some(*value);
-                    }
+                if entry.key == key
+                    && let AccountFieldValue::Integer(value) = &entry.value
+                {
+                    return Some(*value);
                 }
                 None
             })

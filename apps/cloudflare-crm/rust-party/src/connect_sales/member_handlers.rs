@@ -813,11 +813,23 @@ fn workspace_input(
                             use crm_customer_accounts::AccountCalculationOperation as Op;
                             use member_wire::AccountCalculationOperation as Wire;
                             let operation = match formula.operation {
-                                buffa::EnumValue::Known(Wire::ACCOUNT_CALCULATION_OPERATION_ADD) => Op::Add,
-                                buffa::EnumValue::Known(Wire::ACCOUNT_CALCULATION_OPERATION_SUBTRACT) => Op::Subtract,
-                                buffa::EnumValue::Known(Wire::ACCOUNT_CALCULATION_OPERATION_MULTIPLY) => Op::Multiply,
-                                buffa::EnumValue::Known(Wire::ACCOUNT_CALCULATION_OPERATION_DIVIDE_EXACT) => Op::DivideExact,
-                                _ => return Err(ConnectError::invalid_argument("ACCESS_ACCOUNT_CALCULATION_OPERATION_INVALID")),
+                                buffa::EnumValue::Known(Wire::ACCOUNT_CALCULATION_OPERATION_ADD) => {
+                                    Op::Add
+                                }
+                                buffa::EnumValue::Known(
+                                    Wire::ACCOUNT_CALCULATION_OPERATION_SUBTRACT,
+                                ) => Op::Subtract,
+                                buffa::EnumValue::Known(
+                                    Wire::ACCOUNT_CALCULATION_OPERATION_MULTIPLY,
+                                ) => Op::Multiply,
+                                buffa::EnumValue::Known(
+                                    Wire::ACCOUNT_CALCULATION_OPERATION_DIVIDE_EXACT,
+                                ) => Op::DivideExact,
+                                _ => {
+                                    return Err(ConnectError::invalid_argument(
+                                        "ACCESS_ACCOUNT_CALCULATION_OPERATION_INVALID",
+                                    ));
+                                }
                             };
                             Ok(crm_customer_accounts::AccountFieldCalculation {
                                 operation,

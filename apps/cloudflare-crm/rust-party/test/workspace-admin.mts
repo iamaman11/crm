@@ -253,6 +253,20 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jw
   assert.equal(privateUpdated.status,200,formatRpcFailure(privateUpdated));
   const privateSnapshot=()=>sql("SELECT state,version FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",privateAccount);
   const privateReceipts=()=>sql("SELECT key,state,original_request_id FROM crm_account_receipts WHERE tenant=? AND json_extract(state,'$.account_id')=? ORDER BY key","tenant-a",privateAccount);
+  // The original public Account create command has one primary Party.
+  // Seed the shared topology only in this test fixture; all subsequent
+  // Privacy decisions, receipts and denied writes use the signed owner RPC.
+  const sharedAccount="workspace-fields-shared-"+suffix;
+  const sharedInput={...fieldCreate,accountId:sharedAccount,name:"Shared attribute account",
+    precondition:{idempotencyKey:"create-"+sharedAccount}};
+  const sharedCreated=await fixtureRpc(dispatch,account.createAccount,admin,sharedInput);
+  assert.equal(sharedCreated.status,200,formatRpcFailure(sharedCreated));
+  await sql("UPDATE crm_account_records SET state=json_set(json_insert(state,'$.party_associations[#]',json_object('party_id',?,'role','member')),'$.version',version+1),version=version+1,idem_key=?,idem_digest=?,request_id=? WHERE tenant=? AND id=? AND version=1",
+    privacyParty,"shared-topology-"+suffix,"fixture-shared-"+suffix,"fixture-shared-"+suffix,"tenant-a",sharedAccount);
+  const sharedSnapshot=()=>sql("SELECT state,version FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",sharedAccount);
+  const beforeShared=await sharedSnapshot();
+  assert.equal(beforeShared[0]?.version,2);
+  assert.equal((await fixtureRpc(dispatch,account.getAccount,viewer,{accountId:sharedAccount})).body.account?.parties.length,2);
   const beforePrivacy=await privateSnapshot(),beforePrivacyReceipts=await privateReceipts();
   assert.equal(beforePrivacyReceipts.length,2);
   assert.ok(beforePrivacyReceipts.every(r=>String(r.state).includes(secret)));
@@ -268,7 +282,18 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jw
   }finally{await sql("DROP TRIGGER fixture_fail_account_field_erasure");}
   const erased=await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,finish);
   assert.equal(erased.status,200,formatRpcFailure(erased));
-  assert.ok(!erased.body.completion?.unresolved.some(item=>item.resourceId===privateAccount));
+  assert.ok(erased.body.completion);
+  assert.equal(erased.body.completion.partyMinimized,true);
+  assert.ok(!erased.body.completion.unresolved.some(item=>item.resourceId===privateAccount));
+  assert.deepEqual(await sharedSnapshot(),beforeShared);
+  const sharedRead=await fixtureRpc(dispatch,account.getAccount,viewer,{accountId:sharedAccount});
+  assert.equal(sharedRead.body.fieldEditingRestricted,true);
+  assert.deepEqual(sharedRead.body.account?.fields,sharedCreated.body.account?.fields);
+  assert.equal((await fixtureRpcError(dispatch,account.updateAccount,admin,{
+    accountId:sharedAccount,name:sharedInput.name,status:AccountStatus.ACTIVE,
+    fields:fieldUpdate.fields,precondition:{expectedVersion:2n,idempotencyKey:"shared-denied-"+suffix}
+  })).status,409);
+  assert.deepEqual(await sharedSnapshot(),beforeShared);
   const privateRead=await fixtureRpc(dispatch,account.getAccount,viewer,{
     accountId:privateAccount,receiptIdempotencyKey:privateInput.precondition.idempotencyKey});
   assert.equal(privateRead.body.account?.version,3n);
@@ -295,7 +320,7 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jw
   })).status,409);
   assert.deepEqual(await privateSnapshot(),minimized);
   assert.deepEqual(await privateReceipts(),minimizedReceipts);
-  console.log(JSON.stringify({event:"crm.wave10.account-fields-privacy",result:"PASS",signed_approved_erasure:true,atomic_rollback:true,current_fields_removed:true,historical_receipts_removed:true,original_provenance:true,replay_redacted:true,field_replacement_denied:true}));
+  console.log(JSON.stringify({event:"crm.wave10.account-fields-privacy",result:"PASS",signed_approved_erasure:true,atomic_rollback:true,current_fields_removed:true,historical_receipts_removed:true,original_provenance:true,replay_redacted:true,field_replacement_denied:true,shared_fixture_preserved:true,shared_field_replacement_denied:true}));
   // Fault before audit must roll back both publication and original receipt.
   const failed={values:defaultValues,precondition:{idempotencyKey:"workspace-fault-"+suffix,expectedVersion:1n}};
   await sql("CREATE TRIGGER fixture_fail_workspace_audit BEFORE INSERT ON crm_audit WHEN NEW.action='access.workspace.publish' BEGIN SELECT RAISE(ABORT,'fixture workspace audit unavailable'); END");
@@ -321,7 +346,14 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jw
   assert.deepEqual((await fixtureRpc(dispatch,account.getAccount,viewer,{accountId:fieldAccountId})).body.account?.fields,fieldUpdated.body.account?.fields);
   assert.equal((await fixtureRpcError(dispatch,account.updateAccount,admin,{...fieldUpdate,precondition:{idempotencyKey:"workspace-fields-stale-"+suffix,expectedVersion:2n}})).status,409);
   assert.deepEqual(await fieldSnapshot(),fieldAfter);
-  console.log(JSON.stringify({event:"crm.wave10.account-fields",result:"PASS",original_owner:true,exact_schema:true,typed_values:true,field_only_version:true,receipt_replay:true,stale_schema_denied:true,historical_read:true,tenant_role:true,calculation_recomputed:true,calculation_spoof_denied:true}));
+  const retiredEdit=await fixtureRpc(dispatch,account.updateAccount,admin,{
+    accountId:fieldAccountId,name:fieldCreate.name,status:AccountStatus.INACTIVE,
+    precondition:{expectedVersion:2n,idempotencyKey:"workspace-fields-retired-edit-"+suffix}
+  });
+  assert.equal(retiredEdit.status,200,formatRpcFailure(retiredEdit));
+  assert.equal(retiredEdit.body.account?.version,3n);
+  assert.deepEqual(retiredEdit.body.account?.fields,fieldUpdated.body.account?.fields);
+  console.log(JSON.stringify({event:"crm.wave10.account-fields",result:"PASS",original_owner:true,exact_schema:true,typed_values:true,field_only_version:true,receipt_replay:true,stale_schema_denied:true,historical_read:true,retired_schema_edit_preserves_fields:true,tenant_role:true,calculation_recomputed:true,calculation_spoof_denied:true}));
   assert.equal(restored.body.settings?.values?.accountFormFields.length,0);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.accountFormFields[0]?.kind,AccountFormFieldKind.STATUS);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.accountFields.length,4);

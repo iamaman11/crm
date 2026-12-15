@@ -345,7 +345,6 @@ async fn field_publication(
     db: &D1Database,
     tenant: &str,
     input: Option<&FieldInput>,
-    existing_fields: bool,
     minimized: bool,
 ) -> WriteResult<access_workspace::Publication> {
     let publication = access_workspace::read(db, tenant, None)
@@ -366,7 +365,7 @@ async fn field_publication(
                 ErrorCategory::Conflict,
             ));
         }
-    } else if existing_fields || !publication.values.account_fields.is_empty() {
+    } else if !publication.values.account_fields.is_empty() {
         return Err(rejected(
             "CUSTOMER_ACCOUNTS_FIELD_SCHEMA_REQUIRED",
             ErrorCategory::InvalidArgument,
@@ -410,7 +409,7 @@ pub(super) async fn create_typed(
             ErrorCategory::InvalidArgument,
         ));
     }
-    let publication = field_publication(db, tenant, input.fields.as_ref(), false, false).await?;
+    let publication = field_publication(db, tenant, input.fields.as_ref(), false).await?;
     if input.fields.is_some()
         && super::parties::privacy_minimized(db, tenant, party.as_str())
             .await
@@ -507,14 +506,7 @@ pub(super) async fn update_typed(
     let fields_locked = field_editing_restricted(db, tenant, id)
         .await
         .map_err(storage_failure)?;
-    let publication = field_publication(
-        db,
-        tenant,
-        input.fields.as_ref(),
-        account.fields().is_some(),
-        fields_locked,
-    )
-    .await?;
+    let publication = field_publication(db, tenant, input.fields.as_ref(), fields_locked).await?;
     let replacing_fields = input.fields.is_some();
     let status = match input.status {
         AccountStatusInput::Active => AccountStatus::Active,

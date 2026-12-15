@@ -47,9 +47,10 @@ function AccountDeals({deals,choices}:{deals:readonly Deal[];choices:ReadonlyArr
 }
 // Render the original published definitions; only Rust determines which values
 // are valid. The browser converts form primitives to generated oneof values.
-function accountFieldInputs(data:FormData,workspace:WorkspaceSettings,previous:Account["fields"]) {
+function accountFieldInputs(data:FormData,workspace:WorkspaceSettings) {
   const definitions=workspace.values?.accountFields??[];
-  if(!definitions.length&&!previous)return {};
+  // A retired schema does not erase historical attributes on an ordinary edit.
+  if(!definitions.length)return {};
   const values:Array<{key:string;value:AccountFieldValue["value"]}>=[];
   for(const definition of definitions){
     if(definition.calculation)continue;
@@ -77,7 +78,7 @@ function AccountFieldEditor({workspace,previous}:{workspace:WorkspaceSettings;pr
   const definitions=workspace.values?.accountFields??[];
   return <>
     {previous&&previous.workspaceVersion!==workspace.version&&
-      <p>Поля сохранены по версии {previous.workspaceVersion.toString()}. При сохранении будет применена текущая версия {workspace.version.toString()}; отсутствующие в ней атрибуты не переносятся.</p>}
+      <p>Поля сохранены по версии {previous.workspaceVersion.toString()}. {definitions.length?"При сохранении будет применена текущая версия "+workspace.version.toString()+"; отсутствующие в ней атрибуты не переносятся.":"Опубликованная схема не содержит дополнительных полей; исторические значения сохраняются без изменений."}</p>}
     {definitions.map(definition=>{
       const stored=previous?.values.find(entry=>entry.key===definition.key)?.value;
       const name="attribute:"+definition.key;
@@ -188,7 +189,7 @@ export function AccountEditor({accountId,onSaved,onCancel,onDirtyChange,workspac
           status:enumValue(field(data,"status"),[
             AccountStatus.ACTIVE,AccountStatus.INACTIVE
           ],"Статус клиента"),
-          ...(!fieldsRestricted?accountFieldInputs(data,workspace,account.fields):{}),
+          ...(!fieldsRestricted?accountFieldInputs(data,workspace):{}),
           precondition:{idempotencyKey:mutation.key,expectedVersion:account.version}
         },account.accountId),async()=>{
           // A committed RPC is no longer a dirty draft, even if the readback is slow.
@@ -246,7 +247,7 @@ export function AccountCreator({initialParty,onSaved,onCancel,onDirtyChange,work
         accountId:draftId,
         name:field(data,"name"),
         primaryPartyId:field(data,"partyId"),
-        ...accountFieldInputs(data,workspace,undefined),
+        ...accountFieldInputs(data,workspace),
         precondition:{idempotencyKey:mutation.key}
       },draftId),async()=>{
         // The write is committed: navigation must not treat a successful save as a dirty draft.
