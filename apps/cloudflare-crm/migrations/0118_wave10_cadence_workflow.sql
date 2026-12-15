@@ -1616,6 +1616,8 @@ END;
 
 DROP VIEW crm_activity_automation_owner_receipts;
 DROP VIEW IF EXISTS crm_activity_automation_document_contact_receipts;
+-- Existing secondary receipt projection also contains outbound publication and Web Chat.
+-- Keep each compound SELECT within D1's five-term limit; all owner predicates are retained.
 CREATE VIEW crm_activity_automation_document_contact_receipts AS
 SELECT i.tenant,i.effect_key AS key,r.digest,r.state,r.original_request_id,
  r.resource_id,r.resource_version
@@ -1675,7 +1677,39 @@ SELECT i.tenant,i.effect_key AS key,r.digest,r.state,r.original_request_id,
  AND p.assignee_version=json_extract(i.intent_json,'$.queue_purpose_contact.assignee_version')
  AND p.due_at=a.source_schedule_millis*1000000
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions d WHERE d.tenant=i.tenant
- AND d.run_seq=i.run_seq AND d.action_number=i.action_number AND d.request_id=e.request_id AND d.actor=e.actor_identity);
+ AND d.run_seq=i.run_seq AND d.action_number=i.action_number AND d.request_id=e.request_id AND d.actor=e.actor_identity)
+ UNION ALL
+ SELECT i.tenant,i.effect_key,r.digest,r.state,r.original_request_id,i.effect_key,1
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_customer_data_sync_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key
+ WHERE i.capability_version=2 AND i.action_kind='publish_outbound'
+ AND json_extract(r.state,'$.kind')='outbound_publication_v1'
+ AND json_extract(r.state,'$.actor')='service:crm-automation'
+ AND json_extract(i.intent_json,'$.resource_id')=i.effect_key
+ AND json_extract(i.intent_json,'$.expected_resource_version')=0
+ AND json_extract(i.intent_json,'$.publish_outbound.source_id')=json_extract(r.state,'$.coordinate.source_id')
+ AND json_extract(i.intent_json,'$.publish_outbound.party_id')=json_extract(r.state,'$.coordinate.party_id')
+ AND json_extract(i.intent_json,'$.publish_outbound.party_version')=json_extract(r.state,'$.coordinate.party_version')
+ AND json_extract(i.intent_json,'$.publish_outbound.external_id_sha256')=json_extract(r.state,'$.coordinate.external_id_sha256')
+ AND json_extract(i.intent_json,'$.publish_outbound.envelope_sha256')=json_extract(r.state,'$.coordinate.envelope_sha256')
+ AND json_extract(i.intent_json,'$.publish_outbound.contract_revision')=json_extract(r.state,'$.contract_revision')
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions d WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number AND d.request_id=r.original_request_id AND d.actor='service:crm-automation')
+ AND EXISTS(SELECT 1 FROM crm_audit a WHERE a.tenant_id=r.tenant AND a.action='customer_data.sync.outbound.publish' AND a.subject_id=json_extract(r.state,'$.event_id') AND a.request_id=r.original_request_id AND a.actor='service:crm-automation')
+ UNION ALL
+ SELECT i.tenant,i.effect_key,r.command_digest,json_object('reply_id',r.resource_id,'version',1,'state','queued'),r.original_request_id,r.resource_id,1
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_web_chat_receipts r ON r.tenant=i.tenant AND r.idem_key=i.effect_key AND r.resource_id=i.effect_key AND r.operation='queue_reply' AND r.resource_version=1 AND r.actor_identity='service:crm-automation'
+ JOIN crm_web_chat_replies q ON q.tenant=r.tenant AND q.reply_id=r.resource_id AND q.source_id=r.source_id
+ WHERE i.capability_version=2 AND i.action_kind='send_web_chat' AND q.participant_source_id IS NULL
+ AND json_extract(i.intent_json,'$.resource_id')=i.effect_key AND json_extract(i.intent_json,'$.expected_resource_version')=0
+ AND q.thread_id=json_extract(i.intent_json,'$.send_web_chat.thread_id')
+ AND q.thread_version=json_extract(i.intent_json,'$.send_web_chat.thread_version')
+ AND q.employee_identity=json_extract(i.intent_json,'$.send_web_chat.employee_identity')
+ AND q.source_version=json_extract(i.intent_json,'$.send_web_chat.source_version')
+ AND q.grant_version=json_extract(i.intent_json,'$.send_web_chat.grant_version')
+ AND q.membership_version=json_extract(i.intent_json,'$.send_web_chat.membership_version')
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions a WHERE a.tenant=i.tenant AND a.run_seq=i.run_seq AND a.action_number=i.action_number AND a.request_id=r.original_request_id AND a.actor=r.actor_identity)
+ AND EXISTS(SELECT 1 FROM crm_audit a WHERE a.tenant_id=r.tenant AND a.action='communications.web_chat.reply.queued' AND a.subject_id=r.resource_id AND a.request_id=r.original_request_id AND a.actor=r.actor_identity);
 CREATE VIEW crm_activity_automation_owner_receipts AS
  SELECT i.tenant,i.effect_key AS key,r.digest,r.state,r.original_request_id,
  json_extract(r.state,'$.task_id') AS resource_id,
@@ -1726,39 +1760,7 @@ CREATE VIEW crm_activity_automation_owner_receipts AS
  AND json_extract(a.value,'$.application_id')=json_extract(i.intent_json,'$.apply_project_template.application_id'))
  UNION ALL
  SELECT tenant,key,digest,state,original_request_id,resource_id,resource_version
- FROM crm_activity_automation_document_contact_receipts
- UNION ALL
- SELECT i.tenant,i.effect_key,r.digest,r.state,r.original_request_id,i.effect_key,1
- FROM crm_activity_automation_action_intents i
- JOIN crm_customer_data_sync_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key
- WHERE i.capability_version=2 AND i.action_kind='publish_outbound'
- AND json_extract(r.state,'$.kind')='outbound_publication_v1'
- AND json_extract(r.state,'$.actor')='service:crm-automation'
- AND json_extract(i.intent_json,'$.resource_id')=i.effect_key
- AND json_extract(i.intent_json,'$.expected_resource_version')=0
- AND json_extract(i.intent_json,'$.publish_outbound.source_id')=json_extract(r.state,'$.coordinate.source_id')
- AND json_extract(i.intent_json,'$.publish_outbound.party_id')=json_extract(r.state,'$.coordinate.party_id')
- AND json_extract(i.intent_json,'$.publish_outbound.party_version')=json_extract(r.state,'$.coordinate.party_version')
- AND json_extract(i.intent_json,'$.publish_outbound.external_id_sha256')=json_extract(r.state,'$.coordinate.external_id_sha256')
- AND json_extract(i.intent_json,'$.publish_outbound.envelope_sha256')=json_extract(r.state,'$.coordinate.envelope_sha256')
- AND json_extract(i.intent_json,'$.publish_outbound.contract_revision')=json_extract(r.state,'$.contract_revision')
- AND EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions d WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number AND d.request_id=r.original_request_id AND d.actor='service:crm-automation')
- AND EXISTS(SELECT 1 FROM crm_audit a WHERE a.tenant_id=r.tenant AND a.action='customer_data.sync.outbound.publish' AND a.subject_id=json_extract(r.state,'$.event_id') AND a.request_id=r.original_request_id AND a.actor='service:crm-automation')
- UNION ALL
- SELECT i.tenant,i.effect_key,r.command_digest,json_object('reply_id',r.resource_id,'version',1,'state','queued'),r.original_request_id,r.resource_id,1
- FROM crm_activity_automation_action_intents i
- JOIN crm_web_chat_receipts r ON r.tenant=i.tenant AND r.idem_key=i.effect_key AND r.resource_id=i.effect_key AND r.operation='queue_reply' AND r.resource_version=1 AND r.actor_identity='service:crm-automation'
- JOIN crm_web_chat_replies q ON q.tenant=r.tenant AND q.reply_id=r.resource_id AND q.source_id=r.source_id
- WHERE i.capability_version=2 AND i.action_kind='send_web_chat' AND q.participant_source_id IS NULL
- AND json_extract(i.intent_json,'$.resource_id')=i.effect_key AND json_extract(i.intent_json,'$.expected_resource_version')=0
- AND q.thread_id=json_extract(i.intent_json,'$.send_web_chat.thread_id')
- AND q.thread_version=json_extract(i.intent_json,'$.send_web_chat.thread_version')
- AND q.employee_identity=json_extract(i.intent_json,'$.send_web_chat.employee_identity')
- AND q.source_version=json_extract(i.intent_json,'$.send_web_chat.source_version')
- AND q.grant_version=json_extract(i.intent_json,'$.send_web_chat.grant_version')
- AND q.membership_version=json_extract(i.intent_json,'$.send_web_chat.membership_version')
- AND EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions a WHERE a.tenant=i.tenant AND a.run_seq=i.run_seq AND a.action_number=i.action_number AND a.request_id=r.original_request_id AND a.actor=r.actor_identity)
- AND EXISTS(SELECT 1 FROM crm_audit a WHERE a.tenant_id=r.tenant AND a.action='communications.web_chat.reply.queued' AND a.subject_id=r.resource_id AND a.request_id=r.original_request_id AND a.actor=r.actor_identity);
+ FROM crm_activity_automation_document_contact_receipts;
 
 DROP TRIGGER crm_activity_automation_run_commit_guard;
 CREATE TRIGGER crm_activity_automation_run_commit_guard
