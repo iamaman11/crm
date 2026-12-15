@@ -455,9 +455,13 @@ test("scheduled typed owner claims compare exact object fields independent of JS
       // serde_json::Value (without preserve_order) sorts map keys, whereas
       // serde derives serialize the rule target in Rust declaration order.
       const sorted = Object.fromEntries(Object.entries(target).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
-      assert.notEqual(JSON.stringify(sorted), JSON.stringify(target), kind);
+      // Some typed declarations already happen to be alphabetical. Exercise
+      // an alternate ordering for those too, without changing any field.
+      const reordered = JSON.stringify(sorted) === JSON.stringify(target)
+        ? Object.fromEntries(Object.entries(target).reverse()) : sorted;
+      assert.notEqual(JSON.stringify(reordered), JSON.stringify(target), kind);
       const intent = {...task, id: "effect", resource_id: resource,
-        expected_resource_version: expected, subject, [field]: sorted};
+        expected_resource_version: expected, subject, [field]: reordered};
       const submit = graph => claim.run("tenant", kind, 1, 100, 0, 1, "primary", JSON.stringify(task), graph);
       submit(JSON.stringify([intent]));
       const { [versionField]: omitted, ...missing } = target;
