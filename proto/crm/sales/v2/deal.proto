@@ -485,6 +485,22 @@ message UpdatePipelineResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+// Optional bounded expansion of the current original Sales publication.
+message PipelinePublicationPageRequest {
+  uint32 page_size = 1;
+  // Exclusive cursor from the preceding page. Omitted starts at current.
+  optional int64 before_version = 2;
+}
+message PipelinePublication {
+  int64 version = 1;
+  string name = 2;
+  bool archived = 3;
+}
+message PipelinePublicationPage {
+  repeated PipelinePublication publications = 1;
+  optional int64 next_before_version = 2;
+}
+
 message GetPipelineRequest {
   string pipeline_id = 1;
   // Optional opaque key of the original command; never re-executes it.
@@ -492,12 +508,15 @@ message GetPipelineRequest {
   // Exact published edition from original Sales receipts, not current state.
   // Omitted selects current. Mutually exclusive with receipt recovery.
   optional int64 version = 3;
+  // Current pipeline only; not combined with receipt or exact-version selectors.
+  PipelinePublicationPageRequest history = 4;
 }
 
 message GetPipelineResponse {
   SalesPipeline pipeline = 1;
   // Positive proof for this tenant, pipeline and key only.
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+  PipelinePublicationPage history = 3;
 }
 
 message ListPipelinesRequest {

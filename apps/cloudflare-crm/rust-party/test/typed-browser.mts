@@ -5161,8 +5161,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await page.getByLabel("Опубликованная воронка",{exact:true}).selectOption(clonedPipelineId);
        const publishedPipeline=page.getByRole("region",{name:"Версия воронки 2",exact:true});
        await expect(publishedPipeline).toContainText("Independent stage");
-       await page.getByLabel("Номер опубликованной версии",{exact:true}).fill("1");
-       await page.getByRole("button",{name:"Прочитать версию воронки",exact:true}).click();
+       const publicationList=page.getByRole("region",{name:"История публикаций воронки"});
+       await expect(publicationList.getByRole("button",{name:"Версия 2 · Browser Cloned Pipeline "+runId,exact:true})).toBeVisible();
+       await publicationList.getByRole("button",{name:"Версия 1 · Browser Cloned Pipeline "+runId,exact:true}).click();
        const originalPipeline=page.getByRole("region",{name:"Версия воронки 1",exact:true});
        await expect(originalPipeline).toContainText("Первичный контакт");
        await expect(originalPipeline).toContainText("Confirm budget");

@@ -131,7 +131,13 @@ function PipelinePublicationReader(){
   const [pipelineId,setPipelineId]=useState("");
   const [version,setVersion]=useState("");
   const [selectedVersion,setSelectedVersion]=useState<bigint>();
-  const current=!catalog.busy&&!catalog.stale&&!catalog.error?catalog.data?.pipelines.find(p=>p.pipelineId===pipelineId):undefined;
+  const [beforeVersion,setBeforeVersion]=useState<bigint>();
+  const history=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!pipelineId)return undefined;
+    return api.deals.getPipeline({pipelineId,history:{pageSize:10,...(beforeVersion===undefined?{}:{beforeVersion})}},{signal});
+  },[pipelineId,beforeVersion]));
+  const current=!history.busy&&!history.stale&&!history.error?history.data?.pipeline:undefined;
+  const publications=current?history.data?.history:undefined;
   const revision=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!pipelineId||selectedVersion===undefined)return undefined;
     return (await api.deals.getPipeline({pipelineId,version:selectedVersion},{signal})).pipeline;
@@ -140,18 +146,32 @@ function PipelinePublicationReader(){
   return <>
     <QueryNotice query={catalog}/>
     <SelectField label="Опубликованная воронка" value={pipelineId} onChange={event=>{
-      setPipelineId(event.target.value);setVersion("");setSelectedVersion(undefined);
+      setPipelineId(event.target.value);setVersion("");setSelectedVersion(undefined);setBeforeVersion(undefined);
     }}><option value="">Выберите воронку</option>
       {catalog.data?.pipelines.map(p=><option key={p.pipelineId} value={p.pipelineId}>{p.name}{p.archived?" (архив)":""}</option>)}
     </SelectField>
-    <Button variant="secondary" disabled={catalog.busy} onClick={()=>void catalog.reload().catch(()=>{})}>Обновить опубликованные воронки</Button>
+    <Button variant="secondary" disabled={catalog.busy||history.busy} onClick={()=>{
+      void catalog.reload().catch(()=>{});
+      if(beforeVersion!==undefined)setBeforeVersion(undefined);else void history.reload().catch(()=>{});
+    }}>Обновить опубликованные воронки</Button>
+    <QueryNotice query={history}/>
     {current&&<>
       <PipelineEdition pipeline={current}/>
       <a href={salesPipelineHref("",current.pipelineId)}>Открыть настройки исходной воронки</a>
+      {publications&&<section aria-label="История публикаций воронки">
+        <h4>История публикаций</h4>
+        <ul>{publications.publications.map(item=><li key={item.version.toString()}>
+          <Button variant="secondary" onClick={()=>{setVersion(item.version.toString());setSelectedVersion(item.version);}}>
+            Версия {item.version.toString()} · {item.name}{item.archived?" (архив)":""}
+          </Button>
+        </li>)}</ul>
+        {beforeVersion!==undefined&&<Button variant="secondary" onClick={()=>setBeforeVersion(undefined)}>К последним версиям воронки</Button>}
+        {publications.nextBeforeVersion!==undefined&&<Button variant="secondary" onClick={()=>setBeforeVersion(publications.nextBeforeVersion)}>Следующие версии воронки</Button>}
+      </section>}
       <TextField label="Номер опубликованной версии" value={version} onChange={event=>{setVersion(event.target.value);setSelectedVersion(undefined);}}/>
       <Button variant="secondary" disabled={!valid||revision.busy} onClick={()=>setSelectedVersion(BigInt(version))}>Прочитать версию воронки</Button>
       <QueryNotice query={revision}/>
-      {!revision.busy&&!revision.error&&!revision.stale&&revision.data&&<PipelineEdition pipeline={revision.data}/>}
+      {!revision.busy&&!revision.error&&!revision.stale&&revision.data&&revision.data.version!==current.version&&<PipelineEdition pipeline={revision.data}/>}
     </>}
   </>;
 }

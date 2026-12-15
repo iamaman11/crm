@@ -124,6 +124,69 @@ pub(super) async fn get_revision(
     Ok(Some(value))
 }
 
+#[derive(Deserialize)]
+struct PublicationRow {
+    state: String,
+    version: i64,
+    copies: i64,
+}
+
+/// Read only original committed editions, bounded by the current version
+/// already observed by the caller. Group before paging so duplicate evidence
+/// cannot be silently skipped at a version cursor boundary.
+pub(super) async fn publication_page(
+    db: &D1Database,
+    tenant: &str,
+    current: &SalesPipeline,
+    before: Option<i64>,
+    size: usize,
+) -> Result<(Vec<SalesPipeline>, Option<i64>)> {
+    let upper = before
+        .map(|version| version.saturating_sub(1).min(current.version))
+        .unwrap_or(current.version);
+    let rows = bind(
+        db,
+        "SELECT MIN(state) AS state,CAST(json_extract(state,'$.version') AS INTEGER) AS version,COUNT(*) AS copies \
+         FROM crm_sales_pipeline_receipts WHERE tenant=?1 AND json_extract(state,'$.pipeline_id')=?2 \
+         AND CAST(json_extract(state,'$.version') AS INTEGER)<=CAST(?3 AS INTEGER) \
+         GROUP BY CAST(json_extract(state,'$.version') AS INTEGER) ORDER BY version DESC LIMIT ?4",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(&current.pipeline_id),
+            JsValue::from_str(&upper.to_string()),
+            JsValue::from_f64((size + 1) as f64),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<PublicationRow>()?;
+    let invalid = || worker::Error::RustError("SALES_PIPELINE_REVISION_EVIDENCE_INVALID".into());
+    let mut expected = upper;
+    let mut publications = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.copies != 1 || row.version != expected || row.version <= 0 {
+            return Err(invalid());
+        }
+        let value = SalesPipeline::decode(row.state.as_bytes())
+            .map_err(|error| worker::Error::RustError(error.code))?;
+        if value.pipeline_id != current.pipeline_id || value.version != row.version {
+            return Err(invalid());
+        }
+        publications.push(value);
+        expected -= 1;
+    }
+    let next = if publications.len() > size {
+        publications.truncate(size);
+        publications.last().map(|value| value.version)
+    } else {
+        if expected != 0 {
+            return Err(invalid());
+        }
+        None
+    };
+    Ok((publications, next))
+}
+
 /// The original Rust sales catalog alone assigns the current stage rank.
 pub(super) async fn active_stage(
     db: &D1Database,

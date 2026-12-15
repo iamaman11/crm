@@ -3849,6 +3849,17 @@ impl sale_wire::DealService for SalesV2Service {
         let input = req.to_owned_message();
         Self::pipeline_id(&input.pipeline_id)?;
         let db = self.d1()?;
+        let history = input.history.as_option();
+        if let Some(page) = history
+            && (input.version.is_some()
+                || input.receipt_idempotency_key.is_some()
+                || page.page_size > 25
+                || page.before_version.is_some_and(|version| version <= 0))
+        {
+            return Err(ConnectError::invalid_argument(
+                "SALES_PIPELINE_HISTORY_SELECTOR_INVALID",
+            ));
+        }
         let pipeline = match input.version {
             Some(version) => {
                 if version <= 0 || input.receipt_idempotency_key.is_some() {
@@ -3897,9 +3908,48 @@ impl sale_wire::DealService for SalesV2Service {
                 })?
             }
         };
+        let history = if let Some(page) = history {
+            let size = if page.page_size == 0 {
+                10
+            } else {
+                page.page_size
+            };
+            let (publications, next) = sales_pipelines::publication_page(
+                &db,
+                &self.tenant,
+                &pipeline,
+                page.before_version,
+                size as usize,
+            )
+            .await
+            .map_err(|_| {
+                diagnostics::read_failure(
+                    &self.request_id,
+                    diagnostics::Phase::SalesPipelineRead,
+                    diagnostics::ReadFailureReason::InternalReadError,
+                );
+                ConnectError::unavailable("SALES_PIPELINE_HISTORY_READ_FAILED")
+            })?;
+            Some(sale_wire::PipelinePublicationPage {
+                publications: publications
+                    .into_iter()
+                    .map(|value| sale_wire::PipelinePublication {
+                        version: value.version,
+                        name: value.name,
+                        archived: value.archived,
+                        ..Default::default()
+                    })
+                    .collect(),
+                next_before_version: next,
+                ..Default::default()
+            })
+        } else {
+            None
+        };
         RpcResponse::ok(sale_wire::GetPipelineResponse {
             pipeline: Some(Self::pipeline(&pipeline)).into(),
             confirmed_mutation: confirmed_mutation.into(),
+            history: history.into(),
             ..Default::default()
         })
     }

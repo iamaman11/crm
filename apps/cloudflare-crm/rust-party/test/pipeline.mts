@@ -110,6 +110,21 @@ assert.equal((await fixtureRpcError(dispatch,sales.getPipeline,tenantB,{pipeline
 assert.equal((await fixtureRpcError(dispatch,sales.getPipeline,viewer,{pipelineId:"pipeline.other",version:2n})).status,404);
 assert.equal((await fixtureRpcError(dispatch,sales.getPipeline,viewer,{pipelineId:pipelineSeed.pipelineId,version:1n,receiptIdempotencyKey:pipelineSeed.precondition.idempotencyKey})).status,400);
 assert.deepEqual((await fixtureRpc(dispatch,sales.getPipeline,viewer,{pipelineId:pipelineSeed.pipelineId})).body.pipeline,pipelineUpdated.body.pipeline);
+const historyRequest={pipelineId:pipelineSeed.pipelineId,history:{pageSize:1}};
+const historyFirst=(await fixtureRpc(dispatch,sales.getPipeline,viewer,historyRequest)).body;
+assert.deepEqual(historyFirst.pipeline,pipelineUpdated.body.pipeline);
+assert.deepEqual(historyFirst.history?.publications.map(p=>[p.version,p.name,p.archived]),[[2n,"Enterprise managed",false]]);
+assert.equal(historyFirst.history?.nextBeforeVersion,2n);
+const historyNext=(await fixtureRpc(dispatch,sales.getPipeline,viewer,{...historyRequest,history:{pageSize:1,beforeVersion:2n}})).body;
+assert.deepEqual(historyNext.history?.publications.map(p=>[p.version,p.name,p.archived]),[[1n,"Enterprise",false]]);
+assert.equal(historyNext.history?.nextBeforeVersion,undefined);
+assert.deepEqual((await fixtureRpc(dispatch,sales.getPipeline,viewer,{...historyRequest,history:{pageSize:1,beforeVersion:1n}})).body.history?.publications,[]);
+for(const history of [{pageSize:26},{beforeVersion:0n}]){
+  assert.equal((await fixtureRpcError(dispatch,sales.getPipeline,viewer,{pipelineId:pipelineSeed.pipelineId,history})).status,400);
+}
+assert.equal((await fixtureRpcError(dispatch,sales.getPipeline,viewer,{...historyRequest,version:1n})).status,400);
+assert.equal((await fixtureRpcError(dispatch,sales.getPipeline,viewer,{...historyRequest,receiptIdempotencyKey:pipelineSeed.precondition.idempotencyKey})).status,400);
+assert.equal((await fixtureRpcError(dispatch,sales.getPipeline,tenantB,historyRequest)).status,404);
 assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeHistoryAudit);
 console.log(JSON.stringify({event:"crm.wave10.pipeline-publication-history",result:"PASS",exact_original_revisions:true,current_unchanged:true,selector_validation:true,tenant_isolation:true,no_read_audit:true}));
 assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE request_id='"+
