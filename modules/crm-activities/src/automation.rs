@@ -1575,6 +1575,7 @@ pub fn ordered_task_nodes(
         return Err(invalid("ACTIVITIES_AUTOMATION_ADVANCE_STAGE_DUPLICATE"));
     }
     let mut pending = BTreeMap::new();
+    let mut cadence_targets = BTreeSet::new();
     for node in additional {
         if node.key == PRIMARY
             || node.key == SOURCE_TASK_TARGET
@@ -1668,14 +1669,18 @@ pub fn ordered_task_nodes(
             return Err(invalid("ACTIVITIES_AUTOMATION_DOCUMENT_TARGET_INVALID"));
         }
         if node.kind == TaskActionKind::ChangeCadence {
-            node.change_cadence
+            let target = node
+                .change_cadence
                 .as_ref()
-                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_INVALID"))?
-                .validate()?;
-            if include_primary || additional.len() != 1 {
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_INVALID"))?;
+            target.validate()?;
+            if include_primary {
                 return Err(invalid(
                     "ACTIVITIES_AUTOMATION_CHANGE_CADENCE_ONE_OFF_REQUIRED",
                 ));
+            }
+            if !cadence_targets.insert(target.enrollment_id.as_str()) {
+                return Err(invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_DUPLICATE"));
             }
         } else if node.change_cadence.is_some() {
             return Err(invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_INVALID"));
@@ -3324,6 +3329,30 @@ mod tests {
                 .plan_effects(true, &[prepare, document, review])
                 .is_err()
         );
+
+        let mut pause = node("pause", &[]);
+        pause.kind = TaskActionKind::ChangeCadence;
+        pause.subject.clear();
+        pause.change_cadence = Some(ChangeCadenceAction {
+            account_id: "account-1".into(),
+            enrollment_id: "enrollment-1".into(),
+            enrollment_version: 3,
+            command: CadenceChangeCommand::Pause,
+        });
+        let follow_up = node("follow-up", &["pause"]);
+        let cadence_effects = scheduled
+            .plan_effects(false, &[follow_up.clone(), pause.clone()])
+            .unwrap();
+        assert_eq!(cadence_effects[0].kind, TaskActionKind::ChangeCadence);
+        assert_eq!(cadence_effects[0].resource_id.as_str(), "enrollment-1");
+        assert_eq!(cadence_effects[0].expected_resource_version, 3);
+        assert!(!cadence_effects[1].ready(&[]));
+        assert!(cadence_effects[1].ready(&[cadence_effects[0].task_id.clone()]));
+        let mut duplicate = pause.clone();
+        duplicate.key = "resume".into();
+        duplicate.depends_on = vec!["pause".into()];
+        duplicate.change_cadence.as_mut().unwrap().command = CadenceChangeCommand::Resume;
+        assert!(scheduled.plan_effects(false, &[pause, duplicate]).is_err());
 
         let mut left = node("left", &["primary"]);
         left.reminder_after_seconds = Some(0);

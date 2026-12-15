@@ -737,12 +737,15 @@ BEGIN
  SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
  (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'change_cadence' AND json_type(n.value,'$.change_cadence') IS NOT NULL)
  OR (json_extract(n.value,'$.kind')='change_cadence' AND (
- NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0 OR NEW.omit_primary_task<>1 OR json_array_length(NEW.draft_actions_json)<>1
+ NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0 OR NEW.omit_primary_task<>1
  OR NEW.schedule_interval_seconds<>0 OR NEW.schedule_calendar_frequency<>0
  OR json_type(n.value,'$.change_cadence') IS NOT 'object'
  OR json_extract(n.value,'$.change_cadence.account_id') IS NOT NEW.schedule_account_id
  OR json_type(n.value,'$.change_cadence.enrollment_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.change_cadence.enrollment_id')))=0
+ OR (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) d
+ WHERE json_extract(d.value,'$.kind')='change_cadence'
+ AND json_extract(d.value,'$.change_cadence.enrollment_id')=json_extract(n.value,'$.change_cadence.enrollment_id'))<>1
  OR COALESCE(json_extract(n.value,'$.subject'),'')<>''
  OR COALESCE(json_extract(n.value,'$.target_action_key'),'')<>''
  OR json_type(n.value,'$.existing_task') IS NOT NULL
@@ -770,12 +773,15 @@ BEGIN
  SELECT 1 FROM json_each(NEW.draft_actions_json) n WHERE
  (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'change_cadence' AND json_type(n.value,'$.change_cadence') IS NOT NULL)
  OR (json_extract(n.value,'$.kind')='change_cadence' AND (
- NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0 OR NEW.omit_primary_task<>1 OR json_array_length(NEW.draft_actions_json)<>1
+ NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0 OR NEW.omit_primary_task<>1
  OR NEW.schedule_interval_seconds<>0 OR NEW.schedule_calendar_frequency<>0
  OR json_type(n.value,'$.change_cadence') IS NOT 'object'
  OR json_extract(n.value,'$.change_cadence.account_id') IS NOT NEW.schedule_account_id
  OR json_type(n.value,'$.change_cadence.enrollment_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.change_cadence.enrollment_id')))=0
+ OR (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) d
+ WHERE json_extract(d.value,'$.kind')='change_cadence'
+ AND json_extract(d.value,'$.change_cadence.enrollment_id')=json_extract(n.value,'$.change_cadence.enrollment_id'))<>1
  OR COALESCE(json_extract(n.value,'$.subject'),'')<>''
  OR COALESCE(json_extract(n.value,'$.target_action_key'),'')<>''
  OR json_type(n.value,'$.existing_task') IS NOT NULL
@@ -807,7 +813,6 @@ BEGIN
  AND json_extract(n.value,'$.kind')='change_cadence' AND (
  NEW.source_schedule_millis<=0 OR NEW.manual_initiator_version<>0 OR NEW.omit_primary_task<>1
  OR json_extract(v.state,'$.trigger') IS NOT 'schedule_due'
- OR json_array_length(NEW.graph_task_intents_json)<>1
  OR json_type(i.value,'$.id') IS NOT 'text'
  OR json_extract(i.value,'$.id') IN ('',NEW.task_id,json_extract(i.value,'$.resource_id'))
  OR json_extract(i.value,'$.change_cadence') IS NOT json_extract(n.value,'$.change_cadence')

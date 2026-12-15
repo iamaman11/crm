@@ -24,6 +24,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "ID предложения":["Quote ID","ID oferty"],
   "Редакция предложения":["Quote revision","Rewizja oferty"],
   "Версия предложения":["Quote version","Wersja oferty"],
+  "Однократное расписание без основной задачи. Укажите точную версию участия; одно изменение на участие в графе.":["One-off schedule without a primary task. Specify the exact enrollment version; one change per enrollment in the graph.","Jednorazowy harmonogram bez zadania głównego. Wskaż dokładną wersję uczestnictwa; jedna zmiana na uczestnictwo w grafie."],
   "Однократное расписание, одна операция без основной задачи. Укажите точную отправленную редакцию предложения и согласующих действия.":["One-off schedule, one action without a primary task. Select the exact submitted quote revision and action approvers.","Jednorazowy harmonogram, jedna operacja bez zadania głównego. Wskaż dokładną przesłaną rewizję oferty i zatwierdzających działanie."],
   "Проверьте сроки, напоминание, лимиты попыток и исполнителя правила.":["Check rule deadlines, reminder, attempt limits and assignee.","Sprawdź terminy, przypomnienie, limity prób i wykonawcę reguły."],
   "Содержимое определения не совпадает с проверенной контрольной суммой.":["Definition content does not match the verified digest.","Treść definicji nie odpowiada zweryfikowanej sumie kontrolnej."],
@@ -2732,7 +2733,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
                 <TextField label={tr("Версия коммерческого источника")} value={node.documentSourceVersion} required disabled={pending} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,documentSourceVersion:event.target.value}:n));changedRule();}}/>
               </>}
               {node.kind===AutomationActionKind.CHANGE_CADENCE&&<>
-                <p>{tr("Однократное расписание, одна операция без основной задачи. Укажите точную версию участия.")}</p>
+                <p>{tr("Однократное расписание без основной задачи. Укажите точную версию участия; одно изменение на участие в графе.")}</p>
                 <TextField label={tr("ID участия Cadence")} value={node.changeCadenceId} required disabled={pending} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,changeCadenceId:event.target.value}:n));changedRule();}}/>
                 <TextField label={tr("Версия участия Cadence")} value={node.changeCadenceVersion} required disabled={pending} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,changeCadenceVersion:event.target.value}:n));changedRule();}}/>
                 <SelectField label={tr("Операция Cadence")} value={String(node.changeCadenceCommand)} disabled={pending} onChange={event=>{const command=[AutomationCadenceChangeCommand.PAUSE,AutomationCadenceChangeCommand.RESUME,AutomationCadenceChangeCommand.CANCEL].find(value=>String(value)===event.target.value);if(command===undefined)return;setDraftActions(old=>old.map((n,i)=>i===index?{...n,changeCadenceCommand:command}:n));changedRule();}}>

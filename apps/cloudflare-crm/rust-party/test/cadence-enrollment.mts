@@ -632,6 +632,15 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   const lifecycleHistory=()=>sql("SELECT version,status,request_id,idem_key,actor_identity FROM crm_sales_cadence_enrollment_events WHERE tenant=? AND enrollment_id=? ORDER BY version","tenant-a",effect.resourceId);
   const lifecycleContactEffects=()=>sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",effect.resourceId);
   const pauseRule=lifecycleRule(AutomationCadenceChangeCommand.PAUSE,1n);
+  const pauseGraph={...pauseRule,draftActions:[
+    {kind:AutomationActionKind.CREATE_TASK,key:"follow-up",subject:"Review paused cadence",dependsOn:["change"],dueAfterSeconds:3600n},
+    ...pauseRule.draftActions,
+  ]};
+  const duplicateCadence={...pauseRule,draftActions:[
+    ...pauseRule.draftActions,
+    {...pauseRule.draftActions[0]!,key:"duplicate",dependsOn:["change"]},
+  ]};
+  assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...duplicateCadence,precondition:key()})).status>=400);
   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...pauseRule,precondition:key()})).status,403);
   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...pauseRule,scheduleAccountId:wfRevoked.input.accountId,precondition:key()})).status,400);
   assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...pauseRule,scheduleIntervalSeconds:300n,precondition:key()})).status>=400);
@@ -642,7 +651,7 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
     [2,AutomationCadenceChangeCommand.CANCEL,Status.STOPPED]
   ] as const){
     const version=BigInt(index+1);
-    const rule=index===0?pauseRule:lifecycleRule(command,version);
+    const rule=index===0?pauseGraph:lifecycleRule(command,version);
     const before=await lifecycleHistory();
     const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,precondition:key()});
     assert.equal(published.status,200);
@@ -650,11 +659,29 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
     const preview=(await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
       ruleId:rule.ruleId,version:1n,scheduleOccurrenceMillis:rule.scheduleStartMillis
     })).body;
-    assert.equal(preview.hypotheticalEffects.length,1);
+    assert.equal(preview.hypotheticalEffects.length,index===0?2:1);
     assert.equal(preview.hypotheticalEffects[0]?.capabilityMethod,"crm.sales.v2.CadenceEnrollmentService/ChangeCadenceEnrollment");
     assert.equal(preview.hypotheticalEffects[0]?.resourceId,effect.resourceId);
     assert.equal(preview.hypotheticalEffects[0]?.expectedResourceVersion,version);
     assert.deepEqual(await lifecycleHistory(),before);
+    const followUp=preview.hypotheticalEffects[1];
+    const taskCount=(id:string)=>sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",id);
+    if(index===0){
+      assert.ok(followUp);
+      assert.deepEqual(followUp.dependsOnTaskIds,[preview.hypotheticalEffects[0]!.taskId]);
+      assert.deepEqual(await taskCount(followUp.taskId),[{n:0}]);
+      await sql("CREATE TRIGGER fixture_fail_cadence_graph_confirmation BEFORE INSERT ON crm_activity_automation_action_confirmations WHEN NEW.action_number=1 AND EXISTS(SELECT 1 FROM crm_activity_automation_runs r WHERE r.tenant=NEW.tenant AND r.seq=NEW.run_seq AND r.rule_id='"+rule.ruleId+"') BEGIN SELECT RAISE(ABORT,'fixture cadence graph confirmation unavailable'); END");
+      try{
+        await runScheduled(180001);
+        const pending=await readRun(rule.ruleId);
+        assert.equal(pending?.status,AutomationRunStatus.PENDING);
+        assert.equal(pending?.actionEvidence[0]?.receiptObserved,true);
+        assert.equal(pending?.actionEvidence[0]?.confirmedRequestId,"");
+        assert.equal(pending?.actionEvidence[1]?.attemptCount,0n);
+        assert.equal((await lifecycleHistory()).length,before.length+1);
+        assert.deepEqual(await taskCount(followUp.taskId),[{n:0}]);
+      }finally{await sql("DROP TRIGGER fixture_fail_cadence_graph_confirmation");}
+    }
     await runScheduled(180001);await runScheduled(180001);
     const completed=await readRun(rule.ruleId);
     assert.equal(completed?.status,AutomationRunStatus.COMMITTED,JSON.stringify(completed,(_key,value)=>typeof value==="bigint"?value.toString():value));
@@ -680,13 +707,18 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
     assert.deepEqual(await lifecycleContactEffects(),[{n:0}]);
     await runScheduled(180001);
     assert.deepEqual(await lifecycleHistory(),after);
+    if(followUp){
+      assert.equal(completed?.actionEvidence[1]?.taskId,followUp.taskId);
+      assert.ok(completed?.actionEvidence[1]?.confirmedRequestId);
+      assert.deepEqual(await taskCount(followUp.taskId),[{n:1}]);
+    }
     await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:{...key(),expectedVersion:1n}});
   }
   assert.equal((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:effect.resourceId})).body.enrollment?.status,Status.STOPPED);
   assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...lifecycleRule(AutomationCadenceChangeCommand.RESUME,4n),precondition:key()})).status>=400);
   await runScheduled(180001);
   assert.deepEqual(await lifecycleContactEffects(),[{n:0}]);
-  console.log(JSON.stringify({event:"crm.wave10.p221-cadence-workflow",result:"PASS",source_sha:sourceSha,exact_original_owner:true,workflow_pause:true,workflow_resume:true,workflow_cancel:true,no_task_proxy:true,original_receipts:true,scope_stale_denied:true,repeat_scheduler_no_duplicate:true}));
+  console.log(JSON.stringify({event:"crm.wave10.p221-cadence-workflow",result:"PASS",source_sha:sourceSha,exact_original_owner:true,workflow_pause:true,workflow_resume:true,workflow_cancel:true,no_task_proxy:true,original_receipts:true,scope_stale_denied:true,repeat_scheduler_no_duplicate:true,mixed_graph:true,unconfirmed_owner_blocks_successor:true,duplicate_enrollment_denied:true}));
   // P348: an actual original Case assignment event, not an invented source.
   const wfService=await create("Workflow Service source");
   const wfCaseId=randomUUID(),wfCaseQueue=randomUUID();
