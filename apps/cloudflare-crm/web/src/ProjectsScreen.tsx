@@ -205,7 +205,7 @@ function RecurringRuns({project,ruleId,version,tasks,editable,busy,onLink}:{proj
     <p>Запуски версии {version.toString()}. История разделена на страницы; прежние версии не смешиваются с текущей.</p>
     {confirmed&&rows.length===0&&<p>{cursor||next?"На этой странице нет запусков текущей версии.":"Запусков текущей версии пока нет."}</p>}
     {confirmed&&<ul>{rows.map(run=>{
-      const committed=run.status===AutomationRunStatus.COMMITTED&&!!run.taskId&&!!run.taskRequestId;
+      const committed=!run.omitPrimaryTask&&run.status===AutomationRunStatus.COMMITTED&&!!run.taskId&&!!run.taskRequestId;
       const task=committed?tasks?.find(t=>t.taskId===run.taskId&&t.accountId===project.accountId):undefined;
       const linked=project.tasks.find(t=>t.taskId===run.taskId);
       return <li key={run.sourceEventId+"/"+run.ruleVersion.toString()}>
@@ -235,7 +235,7 @@ function RecurringTasks({project,admin,tasks,editable,busy,onLink}:{project:Proj
       const r=await api.automations.listAutomationRules({page:{pageSize:100,pageToken}},{signal});
       return {rows:r.rules,next:r.pageInfo?.nextPageToken??""};
     });
-    return rows.filter(r=>r.trigger===AutomationTrigger.SCHEDULE_DUE&&r.scheduleAccountId===accountId);
+    return rows.filter(r=>r.trigger===AutomationTrigger.SCHEDULE_DUE&&r.scheduleAccountId===accountId&&!r.omitPrimaryTask);
   },[accountId]));
   const confirmed=!rules.busy&&!rules.error&&!rules.stale?rules.data:undefined;
   const selected=confirmed?.find(r=>r.ruleId===ruleId);

@@ -6,7 +6,7 @@ import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse,Workspa
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,newId,dateMillisText} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
-import {taskHref,dealHref} from "./routes";
+import {taskHref,dealHref,projectHref,serviceHref} from "./routes";
 import type {AutomationRunSelection,QuoteReviewSelection} from "./routes";
 import {allMembers,humanMember} from "./memberCatalog";
 import {allTeams} from "./teamCatalog";
@@ -301,6 +301,10 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Требуется сверка":["Reconciliation required","Wymagane uzgodnienie"],
   "Действие подтверждено":["Action confirmed","Działanie potwierdzone"],
   "Исполнение остановлено":["Execution stopped","Wykonanie zatrzymane"],
+  "Открыть проект":["Open project","Otwórz projekt"],
+  "Открыть сделку":["Open deal","Otwórz transakcję"],
+  "Открыть обращение":["Open case","Otwórz zgłoszenie"],
+  "Квитанция первого действия":["First action receipt","Potwierdzenie pierwszego działania"],
   "Открыть задачу действия":["Open action task","Otwórz zadanie działania"],
   "История допусков действия":["Action admission history","Historia dopuszczeń działania"],
   "Номер попытки запуска":["Run attempt number","Numer próby uruchomienia"],
@@ -1427,6 +1431,25 @@ function PinnedRuleInspector({ruleId,version,locale}:{ruleId:string;version:bigi
 // interpreter, callback that mutates Tasks, tenant field, or stored second state.
 type FlowStep="source"|"conditions"|"wait"|"approval"|"task"|"retry";
 const taskOperationLabel=(kind:AutomationActionKind)=>kind===AutomationActionKind.CREATE_TASK||kind===AutomationActionKind.UNSPECIFIED?"Создать задачу":kind===AutomationActionKind.UPDATE_TASK?"Изменить задачу":kind===AutomationActionKind.SCHEDULE_REMINDER?"Запланировать напоминание":kind===AutomationActionKind.COMPLETE_TASK?"Завершить задачу":kind===AutomationActionKind.ADVANCE_STAGE?"Изменить этап сделки":kind===AutomationActionKind.ENROLL_CADENCE?"Включить в Cadence":kind===AutomationActionKind.ESCALATE_SLA?"Эскалировать SLA":kind===AutomationActionKind.APPLY_PROJECT_TEMPLATE?"Применить шаблон проекта":kind===AutomationActionKind.APPROVE_QUOTE?"Согласовать коммерческое предложение":"Неизвестный тип действия";
+function actionResourceLink(action:AutomationRun["actionEvidence"][number],tr:(value:string)=>string){
+  if(action.phase!==AutomationActionPhase.CONFIRMED||!action.resourceId)return null;
+  switch(action.kind){
+    case AutomationActionKind.CREATE_TASK:
+    case AutomationActionKind.UPDATE_TASK:
+    case AutomationActionKind.SCHEDULE_REMINDER:
+    case AutomationActionKind.COMPLETE_TASK:
+      return <a href={taskHref(action.resourceId,"")}>{tr("Открыть задачу действия")}</a>;
+    case AutomationActionKind.ADVANCE_STAGE:
+      return <a href={dealHref(action.resourceId)}>{tr("Открыть сделку")}</a>;
+    case AutomationActionKind.ESCALATE_SLA:
+      return <a href={serviceHref({caseId:action.resourceId})}>{tr("Открыть обращение")}</a>;
+    case AutomationActionKind.APPLY_PROJECT_TEMPLATE:
+      return <a href={projectHref({projectId:action.resourceId})}>{tr("Открыть проект")}</a>;
+    default:
+      // A quote without its deal and a cadence enrollment have no direct route.
+      return null;
+  }
+}
 type FlowAction={kind:AutomationActionKind;key:string;dependencies:string;subject:string;reminder:string;owner:string;waitForCompletion:boolean;completionJoinAny:boolean;startAfter:string};
 const dependencyKeys=(value:string)=>value.split(",").map(key=>key.trim()).filter(Boolean);
 // Protobuf int64 representation only; never encode a domain range here.
@@ -3345,7 +3368,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
                 <Button variant="secondary" disabled={pending||!(recoveryReasons[action.taskId]??"").trim()}
                   onClick={()=>recoverAction(run,action.taskId)}>{tr("Разрешить одну дополнительную попытку")}</Button>
               </div>}
-              {action.phase===AutomationActionPhase.CONFIRMED&&<p><a href={taskHref(action.resourceId,"")}>{tr("Открыть задачу действия")}</a></p>}
+              {actionResourceLink(action,tr)}
               <p>{action.confirmedRequestId?tr("Квитанция подтверждена")+": "+action.confirmedRequestId:
                 action.receiptObserved?tr("Квитанция обнаружена, требуется сверка"):tr("Квитанция ещё не получена")}</p>
               {action.confirmedInputDigest&&<details><summary>{tr("Контрольная сумма исходного запроса владельца")}</summary>
@@ -3391,8 +3414,8 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
         {run.status===AutomationRunStatus.CANCELLED&&
           <p>{tr("Отмена")}: {run.cancelledBy} · {tr("Запрос")}: {run.cancelRequestId}</p>}
         {run.status===AutomationRunStatus.COMMITTED?
-          <p>{run.omitPrimaryTask?run.actionEvidence.map(action=><span key={action.taskId}><a href={taskHref(action.resourceId,"")}>{action.taskSubject||action.resourceId}</a> · </span>):<><a href={taskHref(run.taskId,"")}>{tr("Открыть созданную задачу")}</a> · </>}
-            {tr("Task receipt")}: {run.taskRequestId}</p>:
+          <p>{!run.omitPrimaryTask&&<><a href={taskHref(run.taskId,"")}>{tr("Открыть созданную задачу")}</a> · </>}
+            {run.omitPrimaryTask?tr("Квитанция первого действия"):tr("Task receipt")}: {run.taskRequestId}</p>:
           <><p>{tr(state.detail)}</p>
             {run.quotaSnapshot&&<section aria-label={tr("Текущие лимиты исполнения")}>
               <h3>{tr("Текущие лимиты исполнения")}</h3>

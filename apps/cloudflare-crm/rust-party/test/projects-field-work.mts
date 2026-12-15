@@ -485,6 +485,16 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  try {
    const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},viewport:{width:390,height:844},isMobile:true});
    const page=await context.newPage();
+   const originalRun=automaticRuns[0];assert.ok(originalRun?.omitPrimaryTask);
+   const runParams=new URLSearchParams({ruleId:automaticRule,ruleVersion:originalRun.ruleVersion.toString(),
+     sourceId:originalRun.sourceId,sourceType:String(originalRun.sourceType)});
+   await page.goto(base+"/#automation?"+runParams.toString());
+   const confirmedActions=page.getByRole("region",{name:"Действия запуска",exact:true});
+   const projectResult=confirmedActions.getByRole("link",{name:"Открыть проект",exact:true});
+   await expect(projectResult).toHaveAttribute("href","#projects?projectId="+automaticProject);
+   await expect(page.locator('a[href^="#tasks?"][href*="taskId="]')).toHaveCount(0);
+   await projectResult.click();
+   await expect(page.getByRole("heading",{name:"Automatic recurring project",exact:true})).toBeVisible();
    // Customer360 contains immutable Project owner coordinates, not synthetic UI events.
    const beforeTimeline=await sql("SELECT count(*) AS n FROM crm_audit");
    await page.goto(base+"/#accounts/"+accountId);
@@ -560,6 +570,7 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    console.log(JSON.stringify({event:"crm.browser-w10c-applied-template",result:"PASS",source_sha:sourceSha,original_version:true,replay:true,duplicate_period_denied:true,read_fault_recovery:true,reload:true,no_read_audit:true}));
    const recurringSection=page.getByRole("region",{name:"Расписание задач клиента"});
    await expect(recurringSection.getByText(recurringSubject,{exact:false})).toBeVisible();
+   await expect(recurringSection.getByText("Unused primary",{exact:false})).toHaveCount(0);
    await recurringSection.getByRole("button",{name:"Показать запуски",exact:true}).click();
    await expect(recurringSection.getByRole("link",{name:"Открыть созданную задачу",exact:true})).toHaveCount(2);
    await expect(recurringSection.getByRole("button",{name:"Связать периодическую задачу",exact:true})).toHaveCount(0);
@@ -680,6 +691,8 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    await expect(grantIssue).toBeEnabled();await expect(historyRow).toBeVisible();
    assert.deepEqual(await sql("SELECT count(*) AS n FROM crm_audit"),accessReadAudit);
    const adminRecurrence=ap.getByRole("region",{name:"Расписание задач клиента",exact:true});
+   await expect(adminRecurrence.getByText(recurringSubject,{exact:false})).toBeVisible();
+   await expect(adminRecurrence.getByText("Unused primary",{exact:false})).toHaveCount(0);
    await adminRecurrence.getByRole("button",{name:"Показать запуски",exact:true}).click();
    await expect(adminRecurrence.getByRole("link",{name:"Открыть созданную задачу",exact:true})).toHaveCount(2);
    const secondRecurring=recurringRuns.find(run=>run.taskId!==firstRecurring.taskId);
