@@ -1614,6 +1614,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/PublishOutboundSyncRecord",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.customer_data_operations.v2.CustomerDataOperationsService/AcknowledgeOutboundSyncRecord",
         RpcPolicy {
             permission: RpcPermission::Write,

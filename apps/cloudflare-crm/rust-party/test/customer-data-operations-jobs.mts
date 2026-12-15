@@ -706,6 +706,37 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal((await fixtureRpcError(dispatch,sync.getSyncMutationReceipt,viewer,eventProof)).body.code,"permission_denied");
   const nextOutbound=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:1,pageToken:outboundPage.pageInfo.nextPageToken}})).body;
   assert.notEqual(nextOutbound.records[0]?.externalIdSha256,outgoing.externalIdSha256);
+  // P225: real producer publication is distinct from the original consumer
+  // acknowledgement. The existing source pulls the exact published event.
+  const publish={sourceId,coordinate:exact,precondition:{idempotencyKey:"sync-publish-native-1"}};
+  const publishedFeed={sourceId,publishedOnly:true,page:{pageSize:1}};
+  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,publishedFeed)).body.records,[]);
+  assert.equal((await fixtureRpcError(dispatch,sync.publishOutboundSyncRecord,viewer,publish)).body.code,"permission_denied");
+  assert.equal((await fixtureRpcError(dispatch,sync.publishOutboundSyncRecord,tenantB,publish)).body.code,"not_found");
+  await sql("CREATE TRIGGER fixture_fail_sync_publication_audit BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.sync.outbound.publish' BEGIN SELECT RAISE(ABORT,'publication audit unavailable'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,sync.publishOutboundSyncRecord,admin,publish)).body.code,"unavailable");
+    assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,publishedFeed)).body.records,[]);
+    assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{sourceId,receiptIdempotencyKey:publish.precondition.idempotencyKey})).body.confirmedMutation,undefined);
+  }finally{await sql("DROP TRIGGER fixture_fail_sync_publication_audit");}
+  const published=(await fixtureRpc(dispatch,sync.publishOutboundSyncRecord,admin,publish)).body;
+  assert.ok(published.event?.eventId&&published.receipt?.originalRequestId);
+  assert.equal(published.receipt.replayed,false);
+  assert.deepEqual(published.event.coordinate,exact);
+  const eventId=published.event.eventId;
+  const publishedExact={sourceId,publishedOnly:true,publishedEventId:eventId};
+  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,publishedFeed)).body.records,[{...outgoing,publicationEventId:eventId}]);
+  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,publishedExact)).body.records,[{...outgoing,publicationEventId:eventId}]);
+  const publicationReplay=(await fixtureRpc(dispatch,sync.publishOutboundSyncRecord,admin,publish)).body;
+  assert.deepEqual(publicationReplay.event,published.event);
+  assert.equal(publicationReplay.receipt?.replayed,true);
+  assert.equal(publicationReplay.receipt?.originalRequestId,published.receipt.originalRequestId);
+  assert.equal((await fixtureRpcError(dispatch,sync.publishOutboundSyncRecord,admin,{...publish,precondition:{idempotencyKey:"sync-publish-duplicate-event"}})).body.code,"aborted");
+  const publicationProof=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{sourceId,receiptIdempotencyKey:publish.precondition.idempotencyKey})).body.confirmedMutation;
+  assert.equal(publicationProof?.originalRequestId,published.receipt.originalRequestId);
+  assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,eventProof)).body.confirmedMutation,undefined,"Publication is not consumer confirmation");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_customer_data_sync_outbound WHERE tenant='tenant-a' AND external_id_sha256=?",outgoing.externalIdSha256),0);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action='customer_data.sync.outbound.publish' AND subject_id=?",eventId),1);
   const ack={sourceId,externalIdSha256:outgoing.externalIdSha256,partyId:outgoing.partyId,partyVersion:outgoing.partyVersion,
     envelopeSha256:outgoing.envelopeSha256,precondition:{idempotencyKey:"sync-outbound-native-1"}};
   assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,viewer,ack)).body.code,"permission_denied");
@@ -720,6 +751,9 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   const acknowledged=await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack);
   assert.equal(acknowledged.body.acknowledgement?.partyVersion,outgoing.partyVersion);
   assert.deepEqual((await retryExact()).body.records,[]);
+  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,publishedExact)).body.records,[]);
+  assert.deepEqual((await fixtureRpc(dispatch,sync.publishOutboundSyncRecord,admin,publish)).body.event,published.event);
+  console.log(JSON.stringify({event:"crm.wave10.p225-source-publication",result:"PASS",original_source:true,stable_event_id:true,producer_audit_rollback:true,consumer_exact_read:true,one_publication:true,separate_consumer_ack:true,physical_provider:false}));
   const eventReceipt=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,eventProof)).body.confirmedMutation;
   assert.equal(eventReceipt?.originalRequestId,acknowledged.body.receipt?.originalRequestId);
   assert.equal(eventReceipt?.resourceVersion,outgoing.partyVersion);

@@ -527,6 +527,8 @@ message OutboundSyncEnvelope {
   string envelope_sha256 = 7;
   // No export payload when an original owner redirect is unavailable.
   string blocked_reason = 8;
+  // Only for the explicit producer publication feed. Not a delivery receipt.
+  optional string publication_event_id = 9;
 }
 // Stable coordinate of one previously offered outbound event. A retry must
 // not silently substitute a newer Party or a different source binding.
@@ -546,10 +548,34 @@ message ListOutboundSyncRecordsRequest {
   // A restricted matching revision returns only the existing blocked projection.
   // Use GetSyncMutationReceipt to prove the original committed acknowledgement.
   OutboundSyncCoordinate exact = 5;
+  // Read only explicitly published events of the pinned source contract.
+  // Cursor is a publication event ID; stale/restricted/acknowledged events
+  // are not returned, so a filtered page may be empty with a continuation.
+  bool published_only = 6;
+  // Exact retry of one published event, mutually exclusive with page cursor
+  // and exact coordinate. Absence is not a consumer acknowledgement.
+  optional string published_event_id = 7;
 }
 message ListOutboundSyncRecordsResponse {
   repeated OutboundSyncEnvelope records = 1;
   crm.core.v2.PageInfo page_info = 2;
+}
+message PublishOutboundSyncRecordRequest {
+  string source_id = 1;
+  OutboundSyncCoordinate coordinate = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+  optional uint32 contract_schema_version = 4;
+  optional int64 contract_revision = 5;
+}
+message PublishedOutboundSyncEvent {
+  string event_id = 1;
+  string source_id = 2;
+  OutboundSyncCoordinate coordinate = 3;
+  int64 contract_revision = 4;
+}
+message PublishOutboundSyncRecordResponse {
+  PublishedOutboundSyncEvent event = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
 }
 message AcknowledgeOutboundSyncRecordRequest {
   string source_id = 1;
@@ -587,6 +613,9 @@ service CustomerDataOperationsService {
   }
   rpc ListOutboundSyncRecords(ListOutboundSyncRecordsRequest) returns (ListOutboundSyncRecordsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc PublishOutboundSyncRecord(PublishOutboundSyncRecordRequest) returns (PublishOutboundSyncRecordResponse) {
+    option idempotency_level = IDEMPOTENT;
   }
   rpc AcknowledgeOutboundSyncRecord(AcknowledgeOutboundSyncRecordRequest) returns (AcknowledgeOutboundSyncRecordResponse) {
     option idempotency_level = IDEMPOTENT;

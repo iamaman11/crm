@@ -1070,17 +1070,35 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
                 })
             }
         };
-        let selection = match exact.as_ref() {
-            Some(value) => owner::OutboundSelection::Exact(value),
-            None => owner::OutboundSelection::Page {
-                after: req.page.page_token,
-                size: size as usize,
-            },
-        };
-        let (items, next) =
-            owner::list_outbound_sync(&db, &self.actor.tenant, source.as_str(), selection)
-                .await
-                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        if pin.published_event_id.is_some() && (!pin.published_only || exact.is_some() || !req.page.page_token.is_empty() || req.page.page_size > 1)
+            || pin.published_only && exact.is_some()
+        {
+            return Err(ConnectError::invalid_argument("CUSTOMER_DATA_SYNC_PUBLICATION_SELECTOR_INVALID"));
+        }
+        if let Some(event) = pin.published_event_id.as_deref() {
+            ExternalPartyIdentifierDigest::try_from_sha256(event)
+                .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        }
+        let (items, next) = if pin.published_only {
+            owner::list_published_outbound_sync(
+                &db,
+                &self.actor.tenant,
+                source.as_str(),
+                revision,
+                req.page.page_token,
+                if pin.published_event_id.is_some() { 1 } else { size as usize },
+                pin.published_event_id.as_deref(),
+            ).await
+        } else {
+            let selection = match exact.as_ref() {
+                Some(value) => owner::OutboundSelection::Exact(value),
+                None => owner::OutboundSelection::Page {
+                    after: req.page.page_token,
+                    size: size as usize,
+                },
+            };
+            owner::list_outbound_sync(&db, &self.actor.tenant, source.as_str(), selection).await
+        }.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         // Never disclose a prepared response after observing a concurrent
         // change to the original source's live contract.
         owner::require_contract(&db, &self.actor.tenant, source.as_str(), revision)
@@ -1109,6 +1127,7 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
                 display_name: item.display_name,
                 envelope_sha256: item.identity.envelope_sha256,
                 blocked_reason: item.blocked_reason.unwrap_or_default().to_owned(),
+                publication_event_id: item.publication_event_id,
                 ..Default::default()
             })
             .collect();
@@ -1119,6 +1138,59 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
                 ..Default::default()
             })
             .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn publish_outbound_sync_record(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::PublishOutboundSyncRecordRequest>,
+    ) -> ServiceResult<csv_wire::PublishOutboundSyncRecordResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let revision = Self::contract_pin(input.contract_schema_version, input.contract_revision)?;
+        let coordinate = input.coordinate.as_option().ok_or_else(|| ConnectError::invalid_argument("CUSTOMER_DATA_SYNC_COORDINATE_REQUIRED"))?;
+        SourceSystemId::try_new(&input.source_id).map_err(|error| ConnectError::invalid_argument(error.code))?;
+        TargetPartyId::try_new(&coordinate.party_id).map_err(|error| ConnectError::invalid_argument(error.code))?;
+        ExternalPartyIdentifierDigest::try_from_sha256(&coordinate.external_id_sha256).map_err(|error| ConnectError::invalid_argument(error.code))?;
+        ExternalPartyIdentifierDigest::try_from_sha256(&coordinate.envelope_sha256).map_err(|error| ConnectError::invalid_argument(error.code))?;
+        if coordinate.party_version <= 0 {
+            return Err(ConnectError::invalid_argument("CUSTOMER_DATA_SYNC_VERSION_INVALID"));
+        }
+        let saved = owner::publish_outbound_sync(
+            &self.d1()?,
+            &self.actor,
+            owner::OutboundAcknowledgement {
+                source_id: input.source_id.clone(),
+                external_id_sha256: coordinate.external_id_sha256.clone(),
+                party_id: coordinate.party_id.clone(),
+                party_version: coordinate.party_version,
+                envelope_sha256: coordinate.envelope_sha256.clone(),
+            },
+            &key,
+            &self.request_id,
+            revision,
+        ).await
+            .map_err(|_| ConnectError::unavailable("CUSTOMER_DATA_SYNC_PUBLICATION_UNCONFIRMED"))?
+            .map_err(|error| error.connect("PublishOutboundSyncRecord", &self.request_id))?;
+        let item = saved.evidence;
+        RpcResponse::ok(csv_wire::PublishOutboundSyncRecordResponse {
+            receipt: Some(Self::receipt(&self.request_id, item.coordinate.party_version, saved.replayed, saved.original_request_id)).into(),
+            event: Some(csv_wire::PublishedOutboundSyncEvent {
+                event_id: item.event_id,
+                source_id: item.coordinate.source_id,
+                contract_revision: item.contract_revision,
+                coordinate: Some(csv_wire::OutboundSyncCoordinate {
+                    external_id_sha256: item.coordinate.external_id_sha256,
+                    party_id: item.coordinate.party_id,
+                    party_version: item.coordinate.party_version,
+                    envelope_sha256: item.coordinate.envelope_sha256,
+                    ..Default::default()
+                }).into(),
+                ..Default::default()
+            }).into(),
             ..Default::default()
         })
     }

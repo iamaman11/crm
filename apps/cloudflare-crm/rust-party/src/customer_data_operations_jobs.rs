@@ -4179,6 +4179,7 @@ struct PrivacyDataCensus {
     inbound: u64,
     outbound: u64,
     sync_receipts: u64,
+    publications: u64,
     privacy_exports: u64,
     privacy_export_erasures: u64,
 }
@@ -4211,6 +4212,7 @@ async fn privacy_data_census(db: &D1Database, tenant: &str) -> Result<PrivacyDat
          (SELECT COUNT(*) FROM crm_customer_data_sync_inbound WHERE tenant=?1) AS inbound,
          (SELECT COUNT(*) FROM crm_customer_data_sync_outbound WHERE tenant=?1) AS outbound,
          (SELECT COUNT(*) FROM crm_customer_data_sync_receipts WHERE tenant=?1) AS sync_receipts,
+         (SELECT COUNT(*) FROM crm_customer_data_sync_receipts WHERE tenant=?1 AND json_extract(state,'$.kind')='outbound_publication_v1') AS publications,
          (SELECT COUNT(*) FROM crm_customer_data_privacy_exports WHERE tenant=?1) AS privacy_exports,
          (SELECT COUNT(*) FROM crm_customer_data_privacy_exports WHERE tenant=?1 AND payload IS NULL) AS privacy_export_erasures",
         &[JsValue::from_str(tenant)],
@@ -5386,6 +5388,45 @@ pub(super) async fn privacy_scope_inventory(
             break;
         }
     }
+    // Producer publication is immutable source evidence, not an outbound
+    // acknowledgement. Include it separately in the original Privacy scope.
+    let mut after_publication = String::new();
+    loop {
+        let sql = format!(
+            "{PUBLICATION_SELECT} WHERE r.tenant=?1 AND json_extract(r.state,'$.kind')='outbound_publication_v1' AND json_extract(r.state,'$.coordinate.party_id')=?2 AND json_extract(r.state,'$.event_id')>?3 ORDER BY json_extract(r.state,'$.event_id') LIMIT 100"
+        );
+        let rows = bind(
+            db,
+            &sql,
+            &[JsValue::from_str(tenant), JsValue::from_str(party_id), JsValue::from_str(&after_publication)],
+        )?
+        .all()
+        .await?
+        .results::<PublicationRow>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let item = validate_publication(tenant, &row)?;
+            if item.coordinate.party_id != party_id || item.event_id <= after_publication {
+                return Err(invalid());
+            }
+            resources.push(
+                ScopeResource::new(
+                    "crm.customer-data-operations.sync-outbound-publication",
+                    RecordId::try_new(format!("sync-publication-{}", item.event_id)).map_err(|_| invalid())?,
+                    u64::try_from(item.coordinate.party_version).map_err(|_| invalid())?,
+                    DataClass::Personal,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    sync_retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after_publication = item.event_id;
+        }
+        if terminal {
+            break;
+        }
+    }
     #[derive(Deserialize)]
     struct SavedFile {
         id: String,
@@ -5453,6 +5494,7 @@ pub(super) async fn privacy_scope_inventory(
     let census_after = privacy_data_census(db, tenant).await?;
     if census_before != census_after
         || census_after.inbound.checked_add(census_after.outbound)
+            .and_then(|count| count.checked_add(census_after.publications))
             != Some(census_after.sync_receipts)
     {
         return Err(worker::Error::RustError(
@@ -5607,6 +5649,7 @@ pub(super) struct OutboundSyncRecord {
     pub(super) kind: DomainPartyKind,
     pub(super) display_name: String,
     pub(super) blocked_reason: Option<&'static str>,
+    pub(super) publication_event_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -5715,6 +5758,13 @@ pub(super) async fn sync_receipt_proof(
     source: &str,
     key: &str,
 ) -> Result<Option<SyncReceiptProof>> {
+    if let Some(row) = publication_by_key(db, tenant, key).await? {
+        let item = validate_publication(tenant, &row)?;
+        return Ok((item.coordinate.source_id == source).then_some(SyncReceiptProof {
+            resource_version: item.coordinate.party_version,
+            original_request_id: row.original_request_id,
+        }));
+    }
     let sql = format!(
         "SELECT 'plain' AS proof_kind,i.sequence AS resource_version,r.original_request_id,
            NULL AS source_id,NULL AS contract_revision,NULL AS external_id_sha256,NULL AS party_id,
@@ -6010,6 +6060,7 @@ async fn outbound_envelope(
             party.display_name().to_owned()
         },
         blocked_reason,
+        publication_event_id: None,
     })
 }
 
@@ -6083,6 +6134,224 @@ pub(super) async fn list_outbound_sync(
             continue;
         }
         records.push(record);
+    }
+    Ok((records, next))
+}
+
+// Concrete producer event for the existing source-bound Party sync protocol.
+// Store only immutable coordinates in the original sync receipt journal; the
+// consumer payload is reconstructed by Parties and checked against its hash.
+// This is deliberately separate from a consumer acknowledgement.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PublicationKind {
+    OutboundPublicationV1,
+}
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OutboundPublication {
+    kind: PublicationKind,
+    pub(super) event_id: String,
+    pub(super) coordinate: OutboundAcknowledgement,
+    pub(super) contract_revision: i64,
+    actor: String,
+}
+#[derive(Deserialize)]
+struct PublicationRow {
+    key: String,
+    digest: String,
+    state: String,
+    original_request_id: String,
+    audit_count: i64,
+}
+const PUBLICATION_SELECT: &str = "SELECT r.key,r.digest,r.state,r.original_request_id,
+    (SELECT COUNT(*) FROM crm_audit a WHERE a.tenant_id=r.tenant AND a.action='customer_data.sync.outbound.publish' AND a.subject_id=json_extract(r.state,'$.event_id') AND a.request_id=r.original_request_id AND a.actor=json_extract(r.state,'$.actor')) AS audit_count
+    FROM crm_customer_data_sync_receipts r";
+
+fn publication_id(tenant: &str, coordinate: &OutboundAcknowledgement, revision: i64) -> String {
+    digest(&json!(["sync-publication-v1", tenant, coordinate, revision]).to_string())
+}
+fn publication_digest(item: &OutboundPublication) -> String {
+    digest(&json!(["sync-publication-command-v1", item]).to_string())
+}
+fn validate_publication(tenant: &str, row: &PublicationRow) -> Result<OutboundPublication> {
+    let item: OutboundPublication = serde_json::from_str(&row.state).map_err(|_| sync_invalid())?;
+    if item.kind != PublicationKind::OutboundPublicationV1
+        || item.coordinate.party_version <= 0
+        || item.contract_revision < 0
+        || item.event_id != publication_id(tenant, &item.coordinate, item.contract_revision)
+        || row.digest != publication_digest(&item)
+        || row.audit_count != 1
+        || row.original_request_id.trim().is_empty()
+        || !(8..=120).contains(&row.key.len())
+        || SourceSystemId::try_new(&item.coordinate.source_id).is_err()
+        || TargetPartyId::try_new(&item.coordinate.party_id).is_err()
+        || ExternalPartyIdentifierDigest::try_from_sha256(&item.coordinate.external_id_sha256).is_err()
+        || ExternalPartyIdentifierDigest::try_from_sha256(&item.coordinate.envelope_sha256).is_err()
+        || item.actor.is_empty()
+    {
+        return Err(sync_invalid());
+    }
+    Ok(item)
+}
+async fn publication_by_key(db: &D1Database, tenant: &str, key: &str) -> Result<Option<PublicationRow>> {
+    bind(
+        db,
+        &format!("{PUBLICATION_SELECT} WHERE r.tenant=? AND r.key=? AND json_extract(r.state,'$.kind')='outbound_publication_v1'"),
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?
+    .first::<PublicationRow>(None)
+    .await
+}
+async fn publication_replay(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    expected: &OutboundPublication,
+) -> Result<Option<std::result::Result<SyncSaved<OutboundPublication>, OwnerFailure>>> {
+    if let Some(row) = publication_by_key(db, tenant, key).await? {
+        let item = validate_publication(tenant, &row)?;
+        return Ok(Some(if item == *expected {
+            Ok(SyncSaved {
+                evidence: item,
+                replayed: true,
+                original_request_id: row.original_request_id,
+            })
+        } else {
+            Err(OwnerFailure::domain("IDEMPOTENCY_CONFLICT", ErrorCode::Aborted))
+        }));
+    }
+    let collision = bind(
+        db,
+        "SELECT EXISTS(SELECT 1 FROM crm_customer_data_sync_receipts WHERE tenant=?1 AND key=?2) OR EXISTS(SELECT 1 FROM crm_customer_data_sync_contract_events WHERE tenant=?1 AND idem_key=?2) AS present",
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?
+    .first::<i64>(Some("present"))
+    .await?;
+    Ok(if collision == Some(1) {
+        Some(Err(OwnerFailure::domain("IDEMPOTENCY_CONFLICT", ErrorCode::Aborted)))
+    } else {
+        None
+    })
+}
+pub(super) async fn publish_outbound_sync(
+    db: &D1Database,
+    actor: &access::Actor,
+    coordinate: OutboundAcknowledgement,
+    key: &str,
+    trace: &str,
+    contract_revision: i64,
+) -> Result<std::result::Result<SyncSaved<OutboundPublication>, OwnerFailure>> {
+    let tenant = actor.tenant.as_str();
+    let member = super::access_members::get(db, tenant, &actor.identity).await?;
+    let Some(member) = member.filter(|m| m.active == 1 && m.role == "admin" && actor.role == "admin" && !actor.identity.starts_with("service:")) else {
+        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_PUBLICATION_NOT_AUTHORIZED", ErrorCode::PermissionDenied)));
+    };
+    let item = OutboundPublication {
+        kind: PublicationKind::OutboundPublicationV1,
+        event_id: publication_id(tenant, &coordinate, contract_revision),
+        coordinate,
+        contract_revision,
+        actor: actor.identity.clone(),
+    };
+    if let Some(saved) = publication_replay(db, tenant, key, &item).await? {
+        return Ok(saved);
+    }
+    let source = item.coordinate.source_id.as_str();
+    if let Err(failure) = require_contract(db, tenant, source, contract_revision).await? {
+        return Ok(Err(failure));
+    }
+    let (live, _) = list_outbound_sync(db, tenant, source, OutboundSelection::Exact(&item.coordinate)).await?;
+    if live.len() != 1 || live[0].blocked_reason.is_some() {
+        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_PUBLICATION_NOT_PENDING", ErrorCode::FailedPrecondition)));
+    }
+    let state = serde_json::to_string(&item).map_err(|_| sync_invalid())?;
+    let hash = publication_digest(&item);
+    // The trigger rechecks the exact source, Party version, current contract,
+    // recipient-independent privacy and lineage, and writes the paired audit.
+    let result = bind(
+        db,
+        "INSERT INTO crm_customer_data_sync_receipts(tenant,key,digest,state,original_request_id)
+         SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=?1 AND u.email=?6 AND u.active=1 AND u.role='admin' AND u.version=CAST(?7 AS INTEGER))
+         AND NOT EXISTS(SELECT 1 FROM crm_customer_data_sync_contract_events WHERE tenant=?1 AND idem_key=?2)
+         ON CONFLICT DO NOTHING",
+        &[
+            JsValue::from_str(tenant), JsValue::from_str(key), JsValue::from_str(&hash),
+            JsValue::from_str(&state), JsValue::from_str(trace), JsValue::from_str(&actor.identity),
+            JsValue::from_str(&member.version.to_string()),
+        ],
+    )?.run().await;
+    match super::d1_write::confirm(
+        result,
+        publication_replay(db, tenant, key, &item),
+        "CUSTOMER_DATA_SYNC_PUBLICATION_CONFLICT",
+        "CUSTOMER_DATA_SYNC_PUBLICATION_UNCONFIRMED",
+    ).await {
+        Ok(Confirmation::Applied) => Ok(super::d1_write::require_receipt(
+            async {
+                match publication_replay(db, tenant, key, &item).await? {
+                    Some(Ok(mut saved)) if saved.original_request_id == trace => {
+                        saved.replayed = false;
+                        Ok(Some(saved))
+                    }
+                    None => Ok(None),
+                    _ => Err(sync_invalid()),
+                }
+            },
+            "CUSTOMER_DATA_SYNC_PUBLICATION_UNCONFIRMED",
+        ).await),
+        Ok(Confirmation::Replayed(saved)) => Ok(saved),
+        Err(failure) => Ok(Err(OwnerFailure::Write(failure))),
+    }
+}
+
+/// The existing registered source is the concrete pull consumer. A published
+/// coordinate is never replaced with a newer Party revision. Only a live,
+/// unacknowledged, permitted exact envelope can be returned.
+pub(super) async fn list_published_outbound_sync(
+    db: &D1Database,
+    tenant: &str,
+    source: &str,
+    revision: i64,
+    after: &str,
+    size: usize,
+    exact_event: Option<&str>,
+) -> Result<(Vec<OutboundSyncRecord>, String)> {
+    let sql = format!(
+        "{PUBLICATION_SELECT} WHERE r.tenant=?1 AND json_extract(r.state,'$.kind')='outbound_publication_v1'
+         AND json_extract(r.state,'$.coordinate.source_id')=?2 AND json_extract(r.state,'$.contract_revision')=CAST(?3 AS INTEGER)
+         AND ((?4 IS NULL AND json_extract(r.state,'$.event_id')>?5) OR json_extract(r.state,'$.event_id')=?4)
+         ORDER BY json_extract(r.state,'$.event_id') LIMIT ?6"
+    );
+    let mut rows = bind(
+        db,
+        &sql,
+        &[
+            JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(&revision.to_string()),
+            exact_event.map_or(JsValue::NULL, JsValue::from_str), JsValue::from_str(after),
+            JsValue::from_f64((size + 1) as f64),
+        ],
+    )?.all().await?.results::<PublicationRow>()?;
+    let more = rows.len() > size;
+    rows.truncate(size);
+    let mut next = String::new();
+    let mut records = Vec::with_capacity(rows.len());
+    for row in rows {
+        let item = validate_publication(tenant, &row)?;
+        if item.coordinate.source_id != source || item.contract_revision != revision {
+            return Err(sync_invalid());
+        }
+        next = item.event_id.clone();
+        let (mut pending, _) = list_outbound_sync(db, tenant, source, OutboundSelection::Exact(&item.coordinate)).await?;
+        if let Some(mut record) = pending.pop()
+            && record.blocked_reason.is_none()
+        {
+            record.publication_event_id = Some(item.event_id);
+            records.push(record);
+        }
+    }
+    if !more {
+        next.clear();
     }
     Ok((records, next))
 }

@@ -1783,3 +1783,42 @@ CREATE TRIGGER crm_purpose_contact_update_event AFTER UPDATE ON crm_purpose_cont
  VALUES(lower(hex(randomblob(16))),NEW.tenant,CASE WHEN OLD.state='completed' THEN 'communications.purpose_contact.notification_acknowledged' ELSE 'communications.purpose_contact.'||NEW.state END,NEW.id,datetime('now'),NEW.request_id,NEW.actor_identity);
 END;
 
+
+-- P225: concrete producer publication in the original sync receipt journal.
+-- The event contains only exact source coordinates, never a copied Party
+-- payload or an invented acknowledgement by a consumer.
+CREATE UNIQUE INDEX crm_sync_publication_event_identity
+ ON crm_customer_data_sync_receipts(tenant,json_extract(state,'$.event_id'))
+ WHERE json_extract(state,'$.kind')='outbound_publication_v1';
+CREATE INDEX crm_sync_publication_source_page
+ ON crm_customer_data_sync_receipts(tenant,json_extract(state,'$.coordinate.source_id'),json_extract(state,'$.contract_revision'),json_extract(state,'$.event_id'))
+ WHERE json_extract(state,'$.kind')='outbound_publication_v1';
+CREATE INDEX crm_sync_publication_subject_page
+ ON crm_customer_data_sync_receipts(tenant,json_extract(state,'$.coordinate.party_id'),json_extract(state,'$.event_id'))
+ WHERE json_extract(state,'$.kind')='outbound_publication_v1';
+CREATE TRIGGER crm_sync_publication_guard BEFORE INSERT ON crm_customer_data_sync_receipts
+WHEN json_extract(NEW.state,'$.kind')='outbound_publication_v1' BEGIN
+ SELECT CASE WHEN length(json_extract(NEW.state,'$.event_id'))<>64 OR length(NEW.digest)<>64
+ OR json_type(NEW.state,'$.coordinate') IS NOT 'object'
+ OR json_type(NEW.state,'$.coordinate.party_version') IS NOT 'integer'
+ OR json_extract(NEW.state,'$.coordinate.party_version')<=0
+ OR json_type(NEW.state,'$.contract_revision') IS NOT 'integer'
+ OR json_extract(NEW.state,'$.contract_revision')<0
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=json_extract(NEW.state,'$.actor') AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR NOT EXISTS(SELECT 1 FROM crm_party_source_identities b JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
+ WHERE b.tenant=NEW.tenant AND b.source_id=json_extract(NEW.state,'$.coordinate.source_id')
+ AND b.external_id_sha256=json_extract(NEW.state,'$.coordinate.external_id_sha256')
+ AND b.party_id=json_extract(NEW.state,'$.coordinate.party_id') AND p.version=json_extract(NEW.state,'$.coordinate.party_version')
+ AND NOT EXISTS(SELECT 1 FROM crm_customer_data_sync_outbound a WHERE a.tenant=b.tenant AND a.source_id=b.source_id AND a.external_id_sha256=b.external_id_sha256 AND a.party_version=p.version)
+ AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=b.tenant AND m.status='active' AND (m.source_party=b.party_id OR m.survivor_party=b.party_id))
+ AND NOT EXISTS(SELECT 1 FROM crm_privacy_communication_restrictions r WHERE r.tenant=b.tenant AND r.party_id=b.party_id AND r.status='active' AND json_extract(r.state,'$.scope')='processing_and_communication'))
+ OR json_extract(NEW.state,'$.contract_revision')<>COALESCE((SELECT MAX(revision) FROM crm_customer_data_sync_contract_events WHERE tenant=NEW.tenant AND source_id=json_extract(NEW.state,'$.coordinate.source_id')),0)
+ OR COALESCE((SELECT state FROM crm_customer_data_sync_contract_events WHERE tenant=NEW.tenant AND source_id=json_extract(NEW.state,'$.coordinate.source_id') ORDER BY revision DESC LIMIT 1),'active')<>'active'
+ OR EXISTS(SELECT 1 FROM crm_customer_data_sync_contract_events WHERE tenant=NEW.tenant AND idem_key=NEW.key)
+ THEN RAISE(ABORT,'CUSTOMER_DATA_SYNC_PUBLICATION_FENCE') END;
+END;
+CREATE TRIGGER crm_sync_publication_audit AFTER INSERT ON crm_customer_data_sync_receipts
+WHEN json_extract(NEW.state,'$.kind')='outbound_publication_v1' BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_data.sync.outbound.publish',json_extract(NEW.state,'$.event_id'),datetime('now'),NEW.original_request_id,json_extract(NEW.state,'$.actor'));
+END;

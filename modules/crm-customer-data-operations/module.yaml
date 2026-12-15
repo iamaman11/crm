@@ -101,6 +101,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_data_operations.v2.CustomerDataOperationsService.ListOutboundSyncRecords
+    - id: customer_data.sync.outbound.publish
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v2.CustomerDataOperationsService.PublishOutboundSyncRecord
     - id: customer_data.sync.outbound.acknowledge
       version: 2.0.0
       binding:
