@@ -565,7 +565,9 @@ impl ActionEvidenceRow {
             queue_purpose_contact: Option<crm_activities::automation::QueuePurposeContactAction>,
         }
         let intent: Intent = serde_json::from_str(&self.intent_json).map_err(|_| storage())?;
-        if intent.queue_purpose_contact.is_some() != (self.action_kind == ActionKind::QueuePurposeContact) {
+        if intent.queue_purpose_contact.is_some()
+            != (self.action_kind == ActionKind::QueuePurposeContact)
+        {
             return Err(storage());
         }
         Ok(intent.queue_purpose_contact)
@@ -5612,7 +5614,8 @@ fn graph_intents(
                 value["expected_resource_version"] = json!(0);
                 value["description"] = json!(null);
             } else if let Some(target) = &effect.queue_purpose_contact {
-                value["queue_purpose_contact"] = serde_json::to_value(target).map_err(|_| storage())?;
+                value["queue_purpose_contact"] =
+                    serde_json::to_value(target).map_err(|_| storage())?;
                 value["resource_id"] = json!(effect.resource_id.as_str());
                 value["expected_resource_version"] = json!(0);
                 value["description"] = json!(null);
