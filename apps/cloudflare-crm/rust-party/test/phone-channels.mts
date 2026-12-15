@@ -217,7 +217,8 @@ export async function verifyPhoneChannels({dispatch,sql,runScheduled,admin,viewe
   const makeContact=async(number:string)=>{
     const contactPointId="w9-phone-contact-"+randomUUID();
     await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{contactPointId,partyId,
-      kind:ContactPointKind.PHONE,value:number,preferred:false,precondition:pre()});
+      kind:ContactPointKind.PHONE,value:number,preferred:false,
+      validFrom:{seconds:1577836800n,nanos:0},validUntil:{seconds:4070908800n,nanos:0},precondition:pre()});
     return contactPointId;
   };
   const contactPointId=await makeContact(participant);
@@ -430,9 +431,17 @@ export async function verifyPhoneChannels({dispatch,sql,runScheduled,admin,viewe
   await configure(PM.NO_PREFERENCE,false);
   const deniedReply=await createReply("w9-sms-consent-denied");
   await fixtureRpc(dispatch,rpc.queueSmsReply,viewer,deniedReply);
+  const directPolicy=()=>sql("SELECT revision,json_extract(revision,'$[1][0]') valid_from,json_extract(revision,'$[1][1]') expired FROM crm_sms_recipient_policy WHERE tenant=? AND thread_id=? AND participant_source_id IS NULL","tenant-a",replyThreadId);
+  const beforePolicy=(await directPolicy())[0];
+  assert.ok(beforePolicy);
+  assert.equal(beforePolicy.valid_from,1);assert.equal(beforePolicy.expired,0);
+  assert.deepEqual(await sql("SELECT policy_revision FROM crm_sms_replies WHERE tenant=? AND reply_id=?","tenant-a",deniedReply.replyId),[{policy_revision:beforePolicy.revision}]);
   const scope={partyId,contactPointId,purpose:"customer_support",channel:CommunicationChannel.SMS};
+  const denialId="w9-sms-deny-"+randomUUID();
   await fixtureRpc(dispatch,ConsentAuthorizationService.method.suppressCommunication,admin,{...scope,
-    authorizationId:"w9-sms-deny-"+randomUUID(),jurisdiction:"eu",precondition:pre()});
+    authorizationId:denialId,jurisdiction:"eu",precondition:pre()});
+  assert.notEqual((await directPolicy())[0]?.revision,beforePolicy.revision);
+  assert.deepEqual(await sql("SELECT json_extract(e.value,'$[2]') effective,json_extract(e.value,'$[3]') expired,json_extract(e.value,'$[4]') withdrawn FROM crm_sms_recipient_policy p,json_each(p.revision,'$[2]') e WHERE p.tenant=? AND p.thread_id=? AND p.participant_source_id IS NULL AND json_extract(e.value,'$[0]')=?","tenant-a",replyThreadId,denialId),[{effective:1,expired:null,withdrawn:null}]);
   assert.equal((await fixtureRpc(dispatch,ConsentAuthorizationService.method.evaluateConsent,viewer,scope)).body.reason,EvaluationReason.ACTIVE_DENY);
   assert.equal((await fixtureRpcError(dispatch,rpc.transitionSmsReply,knownService,begin(deniedReply.replyId))).status,403);
   assert.equal((await replyState(deniedReply.replyId))?.state,R.QUEUED);
@@ -647,6 +656,9 @@ export async function verifyPhoneChannels({dispatch,sql,runScheduled,admin,viewe
       assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,admin,addressed)).status,403);
       assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,tenantB,addressed)).status,404);
       await fixtureRpc(dispatch,rpc.queueSmsReply,viewer,addressed);
+      const addressedPolicy=(await sql("SELECT revision,json_extract(revision,'$[1][0]') valid_from,json_extract(revision,'$[1][1]') expired FROM crm_sms_recipient_policy WHERE tenant=? AND thread_id=? AND participant_source_id=?","tenant-a",groupId,groupSecond.participantSourceId))[0];
+      assert.ok(addressedPolicy);assert.equal(addressedPolicy.valid_from,1);assert.equal(addressedPolicy.expired,0);
+      assert.deepEqual(await sql("SELECT policy_revision FROM crm_sms_replies WHERE tenant=? AND reply_id=?","tenant-a",addressed.replyId),[{policy_revision:addressedPolicy.revision}]);
       assert.equal((await fixtureRpc(dispatch,rpc.queueSmsReply,viewer,addressed)).body.receipt?.replayed,true);
       assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,viewer,{...addressed,participantSourceId:groupFirst.participantSourceId})).status,409);
       const startGroup=begin(addressed.replyId);

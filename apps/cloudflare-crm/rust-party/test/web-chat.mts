@@ -306,7 +306,8 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
   const endpoint="webchat:participant-"+hash.digest("hex");
   const contactPointId="w9-webchat-contact-"+randomUUID();
   await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{contactPointId,partyId,
-    kind:ContactPointKind.MESSAGING,value:endpoint,preferred:false,precondition:{idempotencyKey:randomUUID()}});
+    kind:ContactPointKind.MESSAGING,value:endpoint,preferred:false,
+    validFrom:{seconds:1577836800n,nanos:0},validUntil:{seconds:4070908800n,nanos:0},precondition:{idempotencyKey:randomUUID()}});
   const link={threadId,partyId,contactPointId,precondition:{idempotencyKey:randomUUID(),expectedVersion:await version()}};
   assert.equal((await fixtureRpcError(dispatch,rpc.linkWebChatParticipant,viewer,link)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.linkWebChatParticipant,admin,link)).status,403);
@@ -406,10 +407,17 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
   });
   const policyInput=createReply("w9-reply-consent-denied",await version(),"W9D consent race support reply");
   await fixtureRpc(dispatch,rpc.queueWebChatReply,viewer,policyInput);
+  const directPolicy=()=>sql("SELECT revision,json_extract(revision,'$[1][0]') valid_from,json_extract(revision,'$[1][1]') expired FROM crm_web_chat_recipient_policy WHERE tenant=? AND thread_id=? AND participant_source_id IS NULL","tenant-a",threadId);
+  const beforePolicy=(await directPolicy())[0];
+  assert.ok(beforePolicy);assert.equal(beforePolicy.valid_from,1);assert.equal(beforePolicy.expired,0);
+  assert.deepEqual(await sql("SELECT policy_revision FROM crm_web_chat_replies WHERE tenant=? AND reply_id=?","tenant-a",policyInput.replyId),[{policy_revision:beforePolicy.revision}]);
   const scope={partyId,contactPointId,purpose:"customer_support",channel:CommunicationChannel.MESSAGING};
+  const denialId="w9-webchat-deny-"+randomUUID();
   await fixtureRpc(dispatch,ConsentAuthorizationService.method.suppressCommunication,admin,{
-    ...scope,authorizationId:"w9-webchat-deny-"+randomUUID(),jurisdiction:"eu",precondition:{idempotencyKey:randomUUID()},
+    ...scope,authorizationId:denialId,jurisdiction:"eu",precondition:{idempotencyKey:randomUUID()},
   });
+  assert.notEqual((await directPolicy())[0]?.revision,beforePolicy.revision);
+  assert.deepEqual(await sql("SELECT json_extract(e.value,'$[2]') effective,json_extract(e.value,'$[3]') expired,json_extract(e.value,'$[4]') withdrawn FROM crm_web_chat_recipient_policy p,json_each(p.revision,'$[2]') e WHERE p.tenant=? AND p.thread_id=? AND p.participant_source_id IS NULL AND json_extract(e.value,'$[0]')=?","tenant-a",threadId,denialId),[{effective:1,expired:null,withdrawn:null}]);
   const decision=await fixtureRpc(dispatch,ConsentAuthorizationService.method.evaluateConsent,viewer,scope);
   assert.equal(decision.body.reason,EvaluationReason.ACTIVE_DENY);
   assert.equal((await currentThread())?.canQueueReply,false);
@@ -539,7 +547,8 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
     size.writeBigUInt64BE(BigInt(value.length));groupHash.update(size);groupHash.update(value);
   }
   await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{contactPointId:groupContact,partyId,
-    kind:ContactPointKind.MESSAGING,value:"webchat:participant-"+groupHash.digest("hex"),preferred:false,precondition:{idempotencyKey:randomUUID()}});
+    kind:ContactPointKind.MESSAGING,value:"webchat:participant-"+groupHash.digest("hex"),preferred:false,
+    validFrom:{seconds:1577836800n,nanos:0},validUntil:{seconds:4070908800n,nanos:0},precondition:{idempotencyKey:randomUUID()}});
   const groupLink={threadId:groupId,partyId,contactPointId:groupContact,participantSourceId:"visitor-2",
     precondition:{idempotencyKey:randomUUID(),expectedVersion:4n}};
   assert.equal((await fixtureRpcError(dispatch,rpc.linkWebChatParticipant,admin,groupLink)).status,403);
@@ -595,6 +604,9 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
   assert.equal((await fixtureRpcError(dispatch,rpc.queueWebChatReply,tenantB,addressed)).status,404);
   assert.equal((await fixtureRpcError(dispatch,rpc.queueWebChatReply,admin,addressed)).status,403);
   await fixtureRpc(dispatch,rpc.queueWebChatReply,viewer,addressed);
+  const addressedPolicy=(await sql("SELECT revision,json_extract(revision,'$[1][0]') valid_from,json_extract(revision,'$[1][1]') expired FROM crm_web_chat_recipient_policy WHERE tenant=? AND thread_id=? AND participant_source_id=?","tenant-a",groupId,"visitor-2"))[0];
+  assert.ok(addressedPolicy);assert.equal(addressedPolicy.valid_from,1);assert.equal(addressedPolicy.expired,0);
+  assert.deepEqual(await sql("SELECT policy_revision FROM crm_web_chat_replies WHERE tenant=? AND reply_id=?","tenant-a",addressed.replyId),[{policy_revision:addressedPolicy.revision}]);
   assert.equal((await fixtureRpc(dispatch,rpc.queueWebChatReply,viewer,addressed)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,rpc.queueWebChatReply,viewer,{...addressed,participantSourceId:"visitor-1"})).status,409);
   const groupBegin=begin(addressed.replyId);

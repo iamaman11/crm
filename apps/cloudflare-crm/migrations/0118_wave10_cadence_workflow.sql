@@ -1652,3 +1652,72 @@ CREATE VIEW crm_telegram_support_policy_revision AS
     AND id IN (SELECT party_id FROM crm_telegram_conversations
        WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id AND party_id IS NOT NULL) ORDER BY id))
  ) AS revision FROM crm_telegram_conversations c;
+
+-- Time-sensitive outgoing reply admission: preserve the existing direct and
+-- addressed policy checks, then bind their contact and consent time windows.
+-- The separate call-media policy and previously issued media grants are unchanged.
+DROP VIEW crm_sms_recipient_policy;
+CREATE VIEW crm_sms_recipient_policy AS
+ SELECT p.tenant,p.thread_id,p.participant_source_id,p.party_id,p.contact_point_id,
+ json_array(json(p.revision),
+  (SELECT json_array(
+   json_extract(cp.state,'$.valid_from_unix_nanos')<=(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000),
+   json_extract(cp.state,'$.valid_until_unix_nanos')<=(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000))
+   FROM crm_contact_point_records cp WHERE cp.tenant=p.tenant AND cp.id=p.contact_point_id AND cp.party_id=p.party_id),
+  (SELECT json_group_array(json_array(id,CAST(version AS TEXT),
+    json_extract(state,'$.effective_from_unix_nanos')<=(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000),
+    json_extract(state,'$.expires_at_unix_nanos')<=(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000),
+    json_extract(state,'$.withdrawn_at_unix_nanos')<=(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000)))
+   FROM (SELECT id,version,state FROM crm_consent_records WHERE tenant=p.tenant AND party_id=p.party_id ORDER BY id))
+ ) AS revision FROM (
+ SELECT p.tenant,p.thread_id,NULL AS participant_source_id,p.party_id,p.contact_point_id,p.revision
+ FROM crm_sms_reply_policy p JOIN crm_phone_threads t ON t.tenant=p.tenant AND t.thread_id=p.thread_id
+ WHERE t.group_conversation=0
+ UNION ALL
+ SELECT t.tenant,t.thread_id,l.participant_source_id,l.party_id,l.contact_point_id,json_array(
+  l.party_id,l.contact_point_id,
+  (SELECT CAST(cp.version AS TEXT) FROM crm_contact_point_records cp WHERE cp.tenant=t.tenant AND cp.id=l.contact_point_id),
+  (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM
+    (SELECT id,version FROM crm_consent_records WHERE tenant=t.tenant AND party_id=l.party_id ORDER BY id)),
+  (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM
+    (SELECT id,version FROM crm_privacy_communication_restrictions WHERE tenant=t.tenant AND party_id=l.party_id ORDER BY id)),
+  (SELECT revision FROM crm_contact_support_revision p WHERE p.tenant=t.tenant AND p.party_id=l.party_id AND p.channel='sms')
+ ) AS revision
+ FROM crm_phone_threads t JOIN crm_phone_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id
+ WHERE t.group_conversation=1 AND EXISTS(SELECT 1 FROM crm_phone_records r WHERE r.tenant=t.tenant
+   AND r.source_id=t.source_id AND r.thread_id=t.thread_id AND r.participant_source_id=l.participant_source_id
+   AND r.channel='sms' AND r.direction='inbound')
+ ) p;
+
+DROP VIEW crm_web_chat_recipient_policy;
+CREATE VIEW crm_web_chat_recipient_policy AS
+ SELECT p.tenant,p.thread_id,p.participant_source_id,p.party_id,p.contact_point_id,
+ json_array(json(p.revision),
+  (SELECT json_array(
+   json_extract(cp.state,'$.valid_from_unix_nanos')<=(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000),
+   json_extract(cp.state,'$.valid_until_unix_nanos')<=(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000))
+   FROM crm_contact_point_records cp WHERE cp.tenant=p.tenant AND cp.id=p.contact_point_id AND cp.party_id=p.party_id),
+  (SELECT json_group_array(json_array(id,CAST(version AS TEXT),
+    json_extract(state,'$.effective_from_unix_nanos')<=(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000),
+    json_extract(state,'$.expires_at_unix_nanos')<=(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000),
+    json_extract(state,'$.withdrawn_at_unix_nanos')<=(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000)))
+   FROM (SELECT id,version,state FROM crm_consent_records WHERE tenant=p.tenant AND party_id=p.party_id ORDER BY id))
+ ) AS revision FROM (
+ SELECT p.tenant,p.thread_id,NULL AS participant_source_id,p.party_id,p.contact_point_id,p.revision
+ FROM crm_web_chat_reply_policy p JOIN crm_web_chat_threads t ON t.tenant=p.tenant AND t.thread_id=p.thread_id
+ WHERE t.group_conversation=0
+ UNION ALL
+ SELECT t.tenant,t.thread_id,l.participant_source_id,l.party_id,l.contact_point_id,json_array(
+  l.party_id,l.contact_point_id,
+  (SELECT CAST(cp.version AS TEXT) FROM crm_contact_point_records cp WHERE cp.tenant=t.tenant AND cp.id=l.contact_point_id),
+  (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM
+    (SELECT id,version FROM crm_consent_records WHERE tenant=t.tenant AND party_id=l.party_id ORDER BY id)),
+  (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM
+    (SELECT id,version FROM crm_privacy_communication_restrictions WHERE tenant=t.tenant AND party_id=l.party_id ORDER BY id)),
+  (SELECT revision FROM crm_contact_support_revision p WHERE p.tenant=t.tenant AND p.party_id=l.party_id AND p.channel='web_chat')
+ ) AS revision
+ FROM crm_web_chat_threads t JOIN crm_web_chat_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id
+ WHERE t.group_conversation=1 AND EXISTS(SELECT 1 FROM crm_web_chat_events e WHERE e.tenant=t.tenant
+   AND e.source_id=t.source_id AND e.thread_id=t.thread_id AND e.participant_source_id=l.participant_source_id
+   AND e.kind='visitor')
+ ) p;
