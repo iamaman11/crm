@@ -5314,20 +5314,6 @@ pub(super) async fn privacy_scope_inventory(
     let mut after_source = String::new();
     let mut after_external = String::new();
     let mut after_version = 0i64;
-    #[derive(Deserialize)]
-    struct InventoryOutbound {
-        source_id: String,
-        contract_revision: i64,
-        external_id_sha256: String,
-        party_id: String,
-        party_version: i64,
-        envelope_sha256: String,
-        idem_digest: String,
-        request_id: String,
-        receipt_state: Option<String>,
-        receipt_digest: Option<String>,
-        receipt_trace: Option<String>,
-    }
     loop {
         let rows = bind(
             db,
@@ -5349,29 +5335,12 @@ pub(super) async fn privacy_scope_inventory(
         )?
         .all()
         .await?
-        .results::<InventoryOutbound>()?;
+        .results::<OutboundEvidenceRow>()?;
         pages = pages.checked_add(1).ok_or_else(invalid)?;
         let terminal = rows.len() < 100;
         for row in rows {
-            let evidence: OutboundAcknowledgement =
-                serde_json::from_str(row.receipt_state.as_deref().ok_or_else(invalid)?)
-                    .map_err(|_| invalid())?;
-            let legacy_digest = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
-            let expected_digest =
-                sync_contract::operation_digest(&legacy_digest, row.contract_revision);
-            if row.contract_revision < 0
-                || row.idem_digest != expected_digest
-                || row.receipt_digest.as_deref() != Some(row.idem_digest.as_str())
-                || row.receipt_trace.as_deref() != Some(row.request_id.as_str())
-                || evidence.source_id != row.source_id
-                || evidence.external_id_sha256 != row.external_id_sha256
-                || evidence.party_id != row.party_id
-                || evidence.party_version != row.party_version
-                || evidence.envelope_sha256 != row.envelope_sha256
-                || row.party_id != party_id
-                || row.party_version <= 0
-                || ExternalPartyIdentifierDigest::try_from_sha256(&row.external_id_sha256).is_err()
-                || ExternalPartyIdentifierDigest::try_from_sha256(&row.envelope_sha256).is_err()
+            validate_outbound_evidence(&row).map_err(|_| invalid())?;
+            if row.party_id != party_id
                 || (
                     row.source_id.as_str(),
                     row.external_id_sha256.as_str(),
@@ -5574,6 +5543,47 @@ pub(super) struct OutboundAcknowledgement {
     pub(super) envelope_sha256: String,
 }
 
+#[derive(Deserialize)]
+struct OutboundEvidenceRow {
+    source_id: String,
+    contract_revision: i64,
+    external_id_sha256: String,
+    party_id: String,
+    party_version: i64,
+    envelope_sha256: String,
+    idem_digest: String,
+    request_id: String,
+    receipt_state: Option<String>,
+    receipt_digest: Option<String>,
+    receipt_trace: Option<String>,
+}
+
+// The same immutable proof is used for Privacy inventory and consumer recovery.
+fn validate_outbound_evidence(row: &OutboundEvidenceRow) -> Result<()> {
+    let evidence: OutboundAcknowledgement =
+        serde_json::from_str(row.receipt_state.as_deref().ok_or_else(sync_invalid)?)
+            .map_err(|_| sync_invalid())?;
+    let legacy_digest = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
+    let expected_digest = sync_contract::operation_digest(&legacy_digest, row.contract_revision);
+    if row.contract_revision < 0
+        || row.idem_digest != expected_digest
+        || row.receipt_digest.as_deref() != Some(row.idem_digest.as_str())
+        || row.receipt_trace.as_deref() != Some(row.request_id.as_str())
+        || evidence.source_id != row.source_id
+        || evidence.external_id_sha256 != row.external_id_sha256
+        || evidence.party_id != row.party_id
+        || evidence.party_version != row.party_version
+        || evidence.envelope_sha256 != row.envelope_sha256
+        || row.party_version <= 0
+        || row.request_id.trim().is_empty()
+        || ExternalPartyIdentifierDigest::try_from_sha256(&row.external_id_sha256).is_err()
+        || ExternalPartyIdentifierDigest::try_from_sha256(&row.envelope_sha256).is_err()
+    {
+        return Err(sync_invalid());
+    }
+    Ok(())
+}
+
 pub(super) struct SyncSaved<T> {
     pub(super) evidence: T,
     pub(super) replayed: bool,
@@ -5647,17 +5657,69 @@ pub(super) struct SyncReceiptProof {
     pub(super) original_request_id: String,
 }
 
+// Both selectors read the same original outbound journal and receipt.
+// LEFT JOIN deliberately distinguishes missing/corrupt evidence from no event.
+const OUTBOUND_PROOF_SELECT: &str =
+    "SELECT 'outbound' AS proof_kind,o.party_version AS resource_version,
+       o.request_id AS original_request_id,o.source_id,o.contract_revision,
+       o.external_id_sha256,o.party_id,o.party_version,o.envelope_sha256,
+       o.idem_digest,o.request_id,r.state AS receipt_state,r.digest AS receipt_digest,
+       r.original_request_id AS receipt_trace
+     FROM crm_customer_data_sync_outbound o
+     LEFT JOIN crm_customer_data_sync_receipts r ON r.tenant=o.tenant AND r.key=o.idem_key";
+
+#[derive(Deserialize)]
+#[serde(tag = "proof_kind", rename_all = "snake_case")]
+enum SyncReceiptCandidate {
+    Plain {
+        resource_version: i64,
+        original_request_id: String,
+    },
+    Outbound(Box<OutboundEvidenceRow>),
+}
+
+fn confirm_sync_receipt_candidates(
+    rows: Vec<SyncReceiptCandidate>,
+) -> Result<Option<SyncReceiptProof>> {
+    let mut rows = rows.into_iter();
+    let proof = match rows.next() {
+        None => return Ok(None),
+        Some(SyncReceiptCandidate::Plain {
+            resource_version,
+            original_request_id,
+        }) => SyncReceiptProof {
+            resource_version,
+            original_request_id,
+        },
+        Some(SyncReceiptCandidate::Outbound(row)) => {
+            validate_outbound_evidence(&row)?;
+            SyncReceiptProof {
+                resource_version: row.party_version,
+                original_request_id: row.request_id,
+            }
+        }
+    };
+    if rows.next().is_some()
+        || proof.resource_version <= 0
+        || proof.original_request_id.trim().is_empty()
+    {
+        return Err(sync_invalid());
+    }
+    Ok(Some(proof))
+}
+
 // Recover the original committed coordinate, not the latest source cursor.
-// Both journal rows and receipts are immutable and committed together.
 pub(super) async fn sync_receipt_proof(
     db: &D1Database,
     tenant: &str,
     source: &str,
     key: &str,
 ) -> Result<Option<SyncReceiptProof>> {
-    let rows = bind(
-        db,
-        "SELECT i.sequence AS resource_version,r.original_request_id
+    let sql = format!(
+        "SELECT 'plain' AS proof_kind,i.sequence AS resource_version,r.original_request_id,
+           NULL AS source_id,NULL AS contract_revision,NULL AS external_id_sha256,NULL AS party_id,
+           NULL AS party_version,NULL AS envelope_sha256,NULL AS idem_digest,NULL AS request_id,
+           NULL AS receipt_state,NULL AS receipt_digest,NULL AS receipt_trace
          FROM crm_customer_data_sync_receipts r JOIN crm_customer_data_sync_inbound i
            ON i.tenant=r.tenant AND i.source_id=json_extract(r.state,'$.source_id')
            AND i.sequence=json_extract(r.state,'$.sequence')
@@ -5665,17 +5727,15 @@ pub(super) async fn sync_receipt_proof(
            AND i.request_id=r.original_request_id
          WHERE r.tenant=? AND r.key=? AND i.source_id=?
          UNION ALL
-         SELECT o.party_version AS resource_version,r.original_request_id
-         FROM crm_customer_data_sync_receipts r JOIN crm_customer_data_sync_outbound o
-           ON o.tenant=r.tenant AND o.source_id=json_extract(r.state,'$.source_id')
-           AND o.external_id_sha256=json_extract(r.state,'$.external_id_sha256')
-           AND o.party_version=json_extract(r.state,'$.party_version')
-           AND o.idem_key=r.key AND o.idem_digest=r.digest
-           AND o.request_id=r.original_request_id
-         WHERE r.tenant=? AND r.key=? AND o.source_id=?
+         {OUTBOUND_PROOF_SELECT} WHERE o.tenant=? AND o.idem_key=? AND o.source_id=?
          UNION ALL
-         SELECT revision AS resource_version,request_id AS original_request_id
-         FROM crm_customer_data_sync_contract_events WHERE tenant=? AND idem_key=? AND source_id=?",
+         SELECT 'plain',revision,request_id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+         FROM crm_customer_data_sync_contract_events WHERE tenant=? AND idem_key=? AND source_id=?
+         LIMIT 2"
+    );
+    let rows = bind(
+        db,
+        &sql,
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(key),
@@ -5690,17 +5750,8 @@ pub(super) async fn sync_receipt_proof(
     )?
     .all()
     .await?
-    .results::<SyncReceiptProof>()?;
-    let mut rows = rows.into_iter();
-    let proof = rows.next();
-    if rows.next().is_some()
-        || proof.as_ref().is_some_and(|item| {
-            item.resource_version <= 0 || item.original_request_id.trim().is_empty()
-        })
-    {
-        return Err(sync_invalid());
-    }
-    Ok(proof)
+    .results::<SyncReceiptCandidate>()?;
+    confirm_sync_receipt_candidates(rows)
 }
 
 /// Recover a consumer's exact original acknowledgement without requiring the
@@ -5711,18 +5762,12 @@ pub(super) async fn outbound_receipt_proof(
     source: &str,
     envelope: &ExternalPartyIdentifierDigest,
 ) -> Result<Option<SyncReceiptProof>> {
+    let sql = format!(
+        "{OUTBOUND_PROOF_SELECT} WHERE o.tenant=? AND o.source_id=? AND o.envelope_sha256=? LIMIT 2"
+    );
     let rows = bind(
         db,
-        "SELECT o.party_version AS resource_version,r.original_request_id
-         FROM crm_customer_data_sync_outbound o JOIN crm_customer_data_sync_receipts r
-           ON r.tenant=o.tenant AND r.key=o.idem_key AND r.digest=o.idem_digest
-           AND r.original_request_id=o.request_id
-           AND json_extract(r.state,'$.source_id')=o.source_id
-           AND json_extract(r.state,'$.external_id_sha256')=o.external_id_sha256
-           AND json_extract(r.state,'$.party_id')=o.party_id
-           AND json_extract(r.state,'$.party_version')=o.party_version
-           AND json_extract(r.state,'$.envelope_sha256')=o.envelope_sha256
-         WHERE o.tenant=? AND o.source_id=? AND o.envelope_sha256=? LIMIT 2",
+        &sql,
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(source),
@@ -5731,17 +5776,8 @@ pub(super) async fn outbound_receipt_proof(
     )?
     .all()
     .await?
-    .results::<SyncReceiptProof>()?;
-    let mut rows = rows.into_iter();
-    let proof = rows.next();
-    if rows.next().is_some()
-        || proof.as_ref().is_some_and(|item| {
-            item.resource_version <= 0 || item.original_request_id.trim().is_empty()
-        })
-    {
-        return Err(sync_invalid());
-    }
-    Ok(proof)
+    .results::<SyncReceiptCandidate>()?;
+    confirm_sync_receipt_candidates(rows)
 }
 
 pub(super) async fn inbound_checkpoint(

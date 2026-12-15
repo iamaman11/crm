@@ -708,6 +708,17 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   const eventReceipt=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,eventProof)).body.confirmedMutation;
   assert.equal(eventReceipt?.originalRequestId,acknowledged.body.receipt?.originalRequestId);
   assert.equal(eventReceipt?.resourceVersion,outgoing.partyVersion);
+  const eventKeyProof={sourceId,receiptIdempotencyKey:ack.precondition.idempotencyKey};
+  const keyReceipt=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,eventKeyProof)).body.confirmedMutation;
+  assert.equal(keyReceipt?.originalRequestId,eventReceipt?.originalRequestId);
+  assert.equal(keyReceipt?.resourceVersion,eventReceipt?.resourceVersion);
+  const recoveredWithoutKey=await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,
+    {...ack,precondition:{idempotencyKey:"sync-outbound-restarted-consumer"}});
+  assert.equal(recoveredWithoutKey.body.code,"aborted");
+  const retriedEventReceipt=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,eventProof)).body.confirmedMutation;
+  assert.equal(retriedEventReceipt?.originalRequestId,eventReceipt?.originalRequestId);
+  assert.equal(retriedEventReceipt?.resourceVersion,eventReceipt?.resourceVersion);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_customer_data_sync_receipts WHERE tenant='tenant-a' AND key=?","sync-outbound-restarted-consumer"),0);
   assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{...eventProof,sourceId:"missing-source"})).body.confirmedMutation,undefined);
   assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,tenantB,eventProof)).body.confirmedMutation,undefined);
   assert.equal((await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack)).body.receipt?.replayed,true);
@@ -768,6 +779,7 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   const managedEventRecovery=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{sourceId,outboundEnvelopeSha256:managed.envelopeSha256})).body.confirmedMutation;
   assert.equal(managedEventRecovery?.originalRequestId,managedReceipt?.originalRequestId);
   assert.equal(managedEventRecovery?.resourceVersion,managed.partyVersion);
+  assert.equal(managedEventRecovery?.resourceVersion,recovery?.resourceVersion);
   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeIdentityRecovery);
   assert.deepEqual((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId,contractRevision:1n})).body.contract,pinnedContract.body.contract);
   assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,admin,{...suspend,precondition:{expectedVersion:1n,idempotencyKey:"sync-contract-stale-native"}})).body.code,"aborted");
