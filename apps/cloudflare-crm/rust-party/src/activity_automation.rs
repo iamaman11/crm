@@ -1693,7 +1693,9 @@ pub(super) fn normalize_task_nodes(
                 || input.schedule_calendar_frequency != 0
                 || !input.omit_primary_task)
         {
-            return Err(invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_ONE_OFF_REQUIRED"));
+            return Err(invalid(
+                "ACTIVITIES_AUTOMATION_CHANGE_CADENCE_ONE_OFF_REQUIRED",
+            ));
         }
         if node.kind == ActionKind::ApproveQuote
             && (input.trigger != "schedule_due"
@@ -3342,7 +3344,9 @@ async fn validate_existing_targets(
         }
         if let Some(target) = &node.change_cadence {
             if input.trigger != "schedule_due" || input.schedule_account_id != target.account_id {
-                return Err(invalid("ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED"));
+                return Err(invalid(
+                    "ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED",
+                ));
             }
             if input.enabled {
                 super::cadence_enrollments::validate_lifecycle_target(db, tenant, target).await?;

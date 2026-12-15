@@ -1286,8 +1286,8 @@ impl AutomationV2Service {
     fn change_cadence_wire(
         value: &crm_activities::automation::ChangeCadenceAction,
     ) -> auto_wire::AutomationChangeCadence {
-        use crm_activities::automation::CadenceChangeCommand as C;
         use auto_wire::AutomationCadenceChangeCommand as W;
+        use crm_activities::automation::CadenceChangeCommand as C;
         auto_wire::AutomationChangeCadence {
             account_id: value.account_id.clone(),
             enrollment_id: value.enrollment_id.clone(),
@@ -1305,8 +1305,8 @@ impl AutomationV2Service {
     fn parse_change_cadence(
         value: &auto_wire::AutomationChangeCadence,
     ) -> std::result::Result<crm_activities::automation::ChangeCadenceAction, ConnectError> {
-        use crm_activities::automation::CadenceChangeCommand as C;
         use auto_wire::AutomationCadenceChangeCommand as W;
+        use crm_activities::automation::CadenceChangeCommand as C;
         let command = match value.command {
             x if x == W::AUTOMATION_CADENCE_CHANGE_COMMAND_PAUSE => C::Pause,
             x if x == W::AUTOMATION_CADENCE_CHANGE_COMMAND_RESUME => C::Resume,

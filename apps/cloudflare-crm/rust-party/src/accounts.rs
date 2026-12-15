@@ -4,8 +4,9 @@
 use super::d1_write::{self, Confirmation, Receipt, WriteResult, rejected};
 use super::diagnostics::{MutationFailure, ReceiptUncertainty};
 use crm_customer_accounts::{
-    Account, AccountFieldEntry, AccountId, AccountPartyAssociation, AccountPartyRole, AccountStatus,
-    CreateAccount, PartyReference, UpdateAccount, decode_account_state, encode_account_state,
+    Account, AccountFieldEntry, AccountId, AccountPartyAssociation, AccountPartyRole,
+    AccountStatus, CreateAccount, PartyReference, UpdateAccount, decode_account_state,
+    encode_account_state,
 };
 use crm_module_sdk::ErrorCategory;
 use serde::{Deserialize, Serialize};
@@ -399,7 +400,12 @@ async fn field_publication(
     let publication = access_workspace::read(db, tenant, None)
         .await
         .map_err(storage_failure)?
-        .ok_or_else(|| rejected("CUSTOMER_ACCOUNTS_FIELD_SCHEMA_INVALID", ErrorCategory::Conflict))?;
+        .ok_or_else(|| {
+            rejected(
+                "CUSTOMER_ACCOUNTS_FIELD_SCHEMA_INVALID",
+                ErrorCategory::Conflict,
+            )
+        })?;
     if minimized {
         if input.is_some() {
             return Err(rejected(

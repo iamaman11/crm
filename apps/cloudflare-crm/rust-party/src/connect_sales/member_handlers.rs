@@ -814,9 +814,9 @@ fn workspace_input(
                             use crm_customer_accounts::AccountCalculationOperation as Op;
                             use member_wire::AccountCalculationOperation as Wire;
                             let operation = match formula.operation {
-                                buffa::EnumValue::Known(Wire::ACCOUNT_CALCULATION_OPERATION_ADD) => {
-                                    Op::Add
-                                }
+                                buffa::EnumValue::Known(
+                                    Wire::ACCOUNT_CALCULATION_OPERATION_ADD,
+                                ) => Op::Add,
                                 buffa::EnumValue::Known(
                                     Wire::ACCOUNT_CALCULATION_OPERATION_SUBTRACT,
                                 ) => Op::Subtract,
@@ -944,21 +944,27 @@ fn workspace_values(values: access_workspace::Values) -> member_wire::WorkspaceS
                     integer_min: field.integer_min,
                     integer_max: field.integer_max,
                     subject_disclosable: field.subject_disclosable,
-                    calculation: field.calculation.map(|formula| {
-                        use crm_customer_accounts::AccountCalculationOperation as Op;
-                        use member_wire::AccountCalculationOperation as Wire;
-                        member_wire::AccountFieldCalculation {
-                            operation: match formula.operation {
-                                Op::Add => Wire::ACCOUNT_CALCULATION_OPERATION_ADD,
-                                Op::Subtract => Wire::ACCOUNT_CALCULATION_OPERATION_SUBTRACT,
-                                Op::Multiply => Wire::ACCOUNT_CALCULATION_OPERATION_MULTIPLY,
-                                Op::DivideExact => Wire::ACCOUNT_CALCULATION_OPERATION_DIVIDE_EXACT,
-                            }.into(),
-                            left_key: formula.left_key,
-                            right_key: formula.right_key,
-                            ..Default::default()
-                        }
-                    }).into(),
+                    calculation: field
+                        .calculation
+                        .map(|formula| {
+                            use crm_customer_accounts::AccountCalculationOperation as Op;
+                            use member_wire::AccountCalculationOperation as Wire;
+                            member_wire::AccountFieldCalculation {
+                                operation: match formula.operation {
+                                    Op::Add => Wire::ACCOUNT_CALCULATION_OPERATION_ADD,
+                                    Op::Subtract => Wire::ACCOUNT_CALCULATION_OPERATION_SUBTRACT,
+                                    Op::Multiply => Wire::ACCOUNT_CALCULATION_OPERATION_MULTIPLY,
+                                    Op::DivideExact => {
+                                        Wire::ACCOUNT_CALCULATION_OPERATION_DIVIDE_EXACT
+                                    }
+                                }
+                                .into(),
+                                left_key: formula.left_key,
+                                right_key: formula.right_key,
+                                ..Default::default()
+                            }
+                        })
+                        .into(),
                     ..Default::default()
                 }
             })
