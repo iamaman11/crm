@@ -598,7 +598,15 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    assert.equal(selectedSource.details.deadline.seconds,details.deadline.seconds);
    assert.equal(selectedSource.details.deadline.nanos,details.deadline.nanos);
    await page.goto(base+"/#projects?"+filters.toString());
-   const deadlineText=await page.evaluate(ms=>new Date(ms).toLocaleString(),Number(selectedSource.details.deadline.seconds)*1000);
+   const settings=(await fixtureRpc(dispatch,MemberService.method.getWorkspaceSettings,viewer,{})).body.settings;
+   assert.ok(settings?.values);
+   await expect(page.locator("[data-workspace-date-version]")).toHaveAttribute("data-workspace-date-version",settings.version.toString());
+   const deadlineText=await page.evaluate(({ms,locale,zone})=>
+     new Date(ms).toLocaleString(locale,zone?{timeZone:zone}:undefined),{
+       ms:Number(selectedSource.details.deadline.seconds)*1000+Math.floor(selectedSource.details.deadline.nanos/1_000_000),
+       locale:settings.version>0n?settings.values.formatLocale:undefined,
+       zone:settings.values.displayTimezone
+     });
    const fromList=page.getByRole("link",{name:"Открыть проект",exact:true});
    await expect(fromList).toBeVisible();
    await fromList.click();
