@@ -372,6 +372,34 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const automationFixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId:dealId,admin,viewer,tenantB,knownService,jwt,serviceJwt,runScheduled,reloadAutomationWorker};
  await verifyAutomation(automationFixture);
  await verifyAutomationApprovals({...automationFixture,jwt});
+ // Exercise the populated D1 upgrade on genuine signed graph rows, not an
+ // empty migration database. Narrow only the old kind CHECK in this isolated
+ // fixture, then apply the exact 0118 DDL with preserved child FKs/rowids.
+ const intentUpgrade=readFileSync(new URL("../../migrations/0118_wave10_cadence_workflow.sql",import.meta.url),"utf8");
+ const intentTables=["crm_activity_automation_action_intents","crm_activity_automation_action_execution",
+   "crm_activity_automation_action_admissions","crm_activity_automation_action_confirmations",
+   "crm_activity_automation_action_failures","crm_activity_automation_approval_gates"];
+ const intentSnapshot=async()=>Object.fromEntries(await Promise.all(intentTables.map(async table=>[
+   table,await sql("SELECT rowid AS original_rowid,* FROM "+table+" ORDER BY rowid")
+ ] as const)));
+ const beforeIntentUpgrade=await intentSnapshot();
+ for(const table of intentTables.slice(0,4))assert.ok(beforeIntentUpgrade[table]?.length,table);
+ const migrationStatements=(source:string)=>source.split("\n").filter(line=>!line.trimStart().startsWith("--"))
+   .join("\n").split(/\n(?=CREATE |DROP |INSERT |PRAGMA )/).map(chunk=>chunk.trim()).filter(Boolean);
+ const boundary=intentUpgrade.indexOf("DROP TRIGGER crm_activity_automation_serial_rule_insert;");
+ assert.ok(boundary>0);
+ const oldCheck=intentUpgrade.slice(0,boundary).replace("'enroll_cadence','change_cadence','escalate_sla'","'enroll_cadence','escalate_sla'");
+ await batch(migrationStatements(oldCheck).map(query=>statement(query)));
+ assert.deepEqual(await intentSnapshot(),beforeIntentUpgrade);
+ assert.ok(!String((await sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='crm_activity_automation_action_intents'"))[0]?.sql).includes("'change_cadence'"));
+ const removeNewGuards=["crm_activity_automation_change_cadence_rule_insert","crm_activity_automation_change_cadence_rule_update",
+   "crm_activity_automation_change_cadence_claim_guard","crm_sales_automation_cadence_change_guard"].map(name=>"DROP TRIGGER "+name+";");
+ await batch([...removeNewGuards,...migrationStatements(intentUpgrade)].map(query=>statement(query)));
+ assert.deepEqual(await intentSnapshot(),beforeIntentUpgrade,"populated action upgrade must retain original immutable history");
+ assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+ assert.ok(String((await sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='crm_activity_automation_action_intents'"))[0]?.sql).includes("'change_cadence'"));
+ console.log(JSON.stringify({event:"crm.wave10.automation-populated-0118-upgrade",result:"PASS",rows_preserved:true,child_foreign_keys:true,original_rowids:true,old_kind_check:true,new_kind_check:true}));
+
  await verifySalesLeads({dispatch:rpcFetch,sql,admin,viewer,tenantB});
  // A separate human reviewer, enrolled only in the isolated native fixture.
  const reviewerEmail="native-quote-reviewer@example.test";

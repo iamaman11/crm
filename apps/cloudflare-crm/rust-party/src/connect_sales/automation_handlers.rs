@@ -477,6 +477,11 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .as_ref()
                                 .map(Self::advance_stage_wire)
                                 .into(),
+                            change_cadence: effect
+                                .change_cadence
+                                .as_ref()
+                                .map(Self::change_cadence_wire)
+                                .into(),
                             enroll_cadence: effect
                                 .enroll_cadence
                                 .as_ref()
@@ -531,6 +536,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                     | automation::ActionKind::CompleteTask
                                     | automation::ActionKind::AdvanceStage
                                     | automation::ActionKind::EnrollCadence
+                                    | automation::ActionKind::ChangeCadence
                                     | automation::ActionKind::EscalateSla
                                     | automation::ActionKind::ApplyProjectTemplate
                                     | automation::ActionKind::ApproveQuote
@@ -1225,6 +1231,9 @@ impl AutomationV2Service {
             automation::ActionKind::EnrollCadence => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ENROLL_CADENCE
             }
+            automation::ActionKind::ChangeCadence => {
+                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CHANGE_CADENCE
+            }
             automation::ActionKind::ApproveQuote => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_APPROVE_QUOTE
             }
@@ -1272,6 +1281,48 @@ impl AutomationV2Service {
                 .into(),
             ..Default::default()
         }
+    }
+
+    fn change_cadence_wire(
+        value: &crm_activities::automation::ChangeCadenceAction,
+    ) -> auto_wire::AutomationChangeCadence {
+        use crm_activities::automation::CadenceChangeCommand as C;
+        use auto_wire::AutomationCadenceChangeCommand as W;
+        auto_wire::AutomationChangeCadence {
+            account_id: value.account_id.clone(),
+            enrollment_id: value.enrollment_id.clone(),
+            enrollment_version: value.enrollment_version,
+            command: match value.command {
+                C::Pause => W::AUTOMATION_CADENCE_CHANGE_COMMAND_PAUSE,
+                C::Resume => W::AUTOMATION_CADENCE_CHANGE_COMMAND_RESUME,
+                C::Cancel => W::AUTOMATION_CADENCE_CHANGE_COMMAND_CANCEL,
+            }
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    fn parse_change_cadence(
+        value: &auto_wire::AutomationChangeCadence,
+    ) -> std::result::Result<crm_activities::automation::ChangeCadenceAction, ConnectError> {
+        use crm_activities::automation::CadenceChangeCommand as C;
+        use auto_wire::AutomationCadenceChangeCommand as W;
+        let command = match value.command {
+            x if x == W::AUTOMATION_CADENCE_CHANGE_COMMAND_PAUSE => C::Pause,
+            x if x == W::AUTOMATION_CADENCE_CHANGE_COMMAND_RESUME => C::Resume,
+            x if x == W::AUTOMATION_CADENCE_CHANGE_COMMAND_CANCEL => C::Cancel,
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "ACTIVITIES_AUTOMATION_CHANGE_CADENCE_INVALID",
+                ));
+            }
+        };
+        Ok(crm_activities::automation::ChangeCadenceAction {
+            account_id: value.account_id.clone(),
+            enrollment_id: value.enrollment_id.clone(),
+            enrollment_version: value.enrollment_version,
+            command,
+        })
     }
 
     fn approve_quote_wire(
@@ -1479,6 +1530,9 @@ impl AutomationV2Service {
                     Known(
                         auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_ENROLL_CADENCE,
                     ) => automation::ActionKind::EnrollCadence,
+                    Known(
+                        auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CHANGE_CADENCE,
+                    ) => automation::ActionKind::ChangeCadence,
                     Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_APPROVE_QUOTE) => {
                         automation::ActionKind::ApproveQuote
                     }
@@ -1516,6 +1570,7 @@ impl AutomationV2Service {
                             completed_exit_item_ids: value.completed_exit_item_ids.clone(),
                         }
                     }),
+                    change_cadence: node.change_cadence.as_option().map(Self::parse_change_cadence).transpose()?,
                     enroll_cadence: node.enroll_cadence.as_option().map(|value| {
                         crm_activities::automation::EnrollCadenceAction {
                             cadence_id: value.cadence_id.clone(),
@@ -2373,6 +2428,7 @@ impl AutomationV2Service {
                             .into(),
                         advance_stage: node.advance_stage.as_ref().map(Self::advance_stage_wire).into(),
                         enroll_cadence: node.enroll_cadence.as_ref().map(Self::enroll_cadence_wire).into(),
+                        change_cadence: node.change_cadence.as_ref().map(Self::change_cadence_wire).into(),
                         escalate_sla: node.escalate_sla.as_ref().map(Self::sla_definition_wire).into(),
                         approve_quote: node
                             .approve_quote
@@ -2889,6 +2945,11 @@ impl AutomationV2Service {
                             .advance_stage()?
                             .as_ref()
                             .map(Self::advance_stage_wire)
+                            .into(),
+                        change_cadence: action
+                            .change_cadence()?
+                            .as_ref()
+                            .map(Self::change_cadence_wire)
                             .into(),
                         enroll_cadence: action
                             .enroll_cadence()?

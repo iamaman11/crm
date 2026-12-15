@@ -899,6 +899,7 @@ pub enum TaskActionKind {
     CompleteTask,
     AdvanceStage,
     EnrollCadence,
+    ChangeCadence,
     EscalateSla,
     ApplyProjectTemplate,
     ApproveQuote,
@@ -932,6 +933,9 @@ impl TaskActionKind {
             Self::CompleteTask => "crm.activities.v2.TaskService/CompleteTask",
             Self::AdvanceStage => "crm.sales.v2.DealService/AdvanceStage",
             Self::EnrollCadence => "crm.sales.v2.CadenceEnrollmentService/EnrollCadence",
+            Self::ChangeCadence => {
+                "crm.sales.v2.CadenceEnrollmentService/ChangeCadenceEnrollment"
+            }
             Self::EscalateSla => "crm.support.v2.SlaService/EscalateCase",
             Self::ApplyProjectTemplate => "crm.projects.v2.ProjectService/ChangeProject",
             Self::ApproveQuote => "crm.sales.v2.QuoteService/ApproveQuote",
@@ -1029,6 +1033,38 @@ impl EnrollCadenceAction {
             || self.timezone.chars().any(char::is_control)
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_ENROLL_CADENCE_INVALID"));
+        }
+        Ok(())
+    }
+}
+
+/// Exact original Sales enrollment revision; no automatic rebasing.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CadenceChangeCommand {
+    Pause,
+    Resume,
+    Cancel,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeCadenceAction {
+    pub account_id: String,
+    pub enrollment_id: String,
+    pub enrollment_version: i64,
+    pub command: CadenceChangeCommand,
+}
+
+impl ChangeCadenceAction {
+    pub fn validate(&self) -> Result<(), SdkError> {
+        if self.enrollment_version < 1
+            || self.enrollment_version == i64::MAX
+            || [&self.account_id, &self.enrollment_id]
+                .into_iter()
+                .any(|value| RecordId::try_new(value.as_str()).is_err())
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_INVALID"));
         }
         Ok(())
     }
@@ -1268,6 +1304,8 @@ pub struct TaskActionNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enroll_cadence: Option<EnrollCadenceAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_cadence: Option<ChangeCadenceAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub escalate_sla: Option<SlaEscalationDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apply_project_template: Option<ApplyProjectTemplateAction>,
@@ -1327,6 +1365,7 @@ pub struct PlannedTaskEffect {
     pub source_task: Option<Task>,
     pub advance_stage: Option<AdvanceStageAction>,
     pub enroll_cadence: Option<EnrollCadenceAction>,
+    pub change_cadence: Option<ChangeCadenceAction>,
     pub escalate_sla: Option<EscalateSlaAction>,
     pub apply_project_template: Option<PlannedProjectTemplate>,
     pub approve_quote: Option<ApproveQuoteAction>,
@@ -1461,6 +1500,17 @@ pub fn ordered_task_nodes(
         } else if node.escalate_sla.is_some() {
             return Err(invalid("ACTIVITIES_AUTOMATION_ESCALATE_SLA_INVALID"));
         }
+        if node.kind == TaskActionKind::ChangeCadence {
+            node.change_cadence
+                .as_ref()
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_INVALID"))?
+                .validate()?;
+            if include_primary || additional.len() != 1 {
+                return Err(invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_ONE_OFF_REQUIRED"));
+            }
+        } else if node.change_cadence.is_some() {
+            return Err(invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_INVALID"));
+        }
         if node.kind == TaskActionKind::EnrollCadence {
             node.enroll_cadence
                 .as_ref()
@@ -1481,6 +1531,7 @@ pub fn ordered_task_nodes(
             node.kind,
             TaskActionKind::AdvanceStage
                 | TaskActionKind::EnrollCadence
+                | TaskActionKind::ChangeCadence
                 | TaskActionKind::EscalateSla
                 | TaskActionKind::ApplyProjectTemplate
                 | TaskActionKind::ApproveQuote
@@ -1617,6 +1668,7 @@ pub fn ordered_task_nodes(
             node.kind,
             TaskActionKind::AdvanceStage
                 | TaskActionKind::EnrollCadence
+                | TaskActionKind::ChangeCadence
                 | TaskActionKind::EscalateSla
                 | TaskActionKind::ApplyProjectTemplate
                 | TaskActionKind::ApproveQuote
@@ -1704,6 +1756,7 @@ impl PlannedAutomationTask {
             source_task: None,
             advance_stage: None,
             enroll_cadence: None,
+            change_cadence: None,
             escalate_sla: None,
             apply_project_template: None,
             approve_quote: None,
@@ -1770,6 +1823,7 @@ impl PlannedAutomationTask {
                     source_task: None,
                     advance_stage: Some(advance_stage.clone()),
                     enroll_cadence: None,
+                    change_cadence: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -1782,6 +1836,46 @@ impl PlannedAutomationTask {
                     account_id: self.account_id.clone(),
                     deal_id: self.deal_id.clone(),
                     subject: "AdvanceStage".to_owned(),
+                    description_patch: None,
+                    clear_due: false,
+                    target: self.target.clone(),
+                    priority: self.priority,
+                    due_after_seconds: None,
+                    retry_delay_seconds: node.retry_delay_seconds,
+                    retry_attempt_limit: node.retry_attempt_limit,
+                    approval_policy: node.approval_policy.clone(),
+                    reminder_after_seconds: None,
+                    wait_for_completion: false,
+                    completion_join_any: false,
+                    start_after_seconds: node.start_after_seconds,
+                });
+                continue;
+            }
+            if let Some(target) = &node.change_cadence {
+                if self.source_trigger != AutomationTrigger::ScheduleDue
+                    || target.account_id != self.account_id
+                {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_SOURCE_REQUIRED"));
+                }
+                let resource_id = RecordId::try_new(target.enrollment_id.as_str())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_INVALID"))?;
+                effects.push(PlannedTaskEffect {
+                    source_task: None,
+                    advance_stage: None,
+                    enroll_cadence: None,
+                    change_cadence: Some(target.clone()),
+                    escalate_sla: None,
+                    apply_project_template: None,
+                    approve_quote: None,
+                    kind: node.kind,
+                    key: node.key.clone(),
+                    task_id,
+                    resource_id,
+                    expected_resource_version: target.enrollment_version,
+                    depends_on,
+                    account_id: self.account_id.clone(),
+                    deal_id: None,
+                    subject: "ChangeCadenceEnrollment".to_owned(),
                     description_patch: None,
                     clear_due: false,
                     target: self.target.clone(),
@@ -1811,6 +1905,7 @@ impl PlannedAutomationTask {
                     source_task: None,
                     advance_stage: None,
                     enroll_cadence: Some(enroll_cadence.clone()),
+                    change_cadence: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
@@ -1855,6 +1950,7 @@ impl PlannedAutomationTask {
                     source_task: None,
                     advance_stage: None,
                     enroll_cadence: None,
+                    change_cadence: None,
                     escalate_sla: Some(escalate_sla.clone()),
                     apply_project_template: None,
                     approve_quote: None,
@@ -1894,6 +1990,7 @@ impl PlannedAutomationTask {
                     source_task: None,
                     advance_stage: None,
                     enroll_cadence: None,
+                    change_cadence: None,
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: Some(target.clone()),
@@ -1945,6 +2042,7 @@ impl PlannedAutomationTask {
                     source_task: None,
                     advance_stage: None,
                     enroll_cadence: None,
+                    change_cadence: None,
                     escalate_sla: None,
                     apply_project_template: Some(project_template),
                     approve_quote: None,
@@ -2052,6 +2150,7 @@ impl PlannedAutomationTask {
                 source_task: source_task.cloned(),
                 advance_stage: None,
                 enroll_cadence: None,
+                change_cadence: None,
                 escalate_sla: None,
                 apply_project_template: None,
                 approve_quote: None,
@@ -2797,6 +2896,7 @@ mod tests {
             existing_task: None,
             advance_stage: None,
             enroll_cadence: None,
+            change_cadence: None,
             escalate_sla: None,
             apply_project_template: None,
             approve_quote: None,
@@ -2934,6 +3034,7 @@ mod tests {
             existing_task: None,
             advance_stage: None,
             enroll_cadence: None,
+            change_cadence: None,
             escalate_sla: None,
             apply_project_template: None,
             approve_quote: None,

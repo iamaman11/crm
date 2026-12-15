@@ -56,7 +56,9 @@ pub fn validate_account_fields(fields: &[AccountField]) -> Result<(), &'static s
     validated_calculation_order(fields).map(|_| ())
 }
 
-fn validated_calculation_order(fields: &[AccountField]) -> Result<Vec<&AccountField>, &'static str> {
+fn validated_calculation_order(
+    fields: &[AccountField],
+) -> Result<Vec<&AccountField>, &'static str> {
     if fields.len() > 32 {
         return Err("ACCESS_ACCOUNT_FIELD_LIMIT");
     }
@@ -109,9 +111,13 @@ fn validated_calculation_order(fields: &[AccountField]) -> Result<Vec<&AccountFi
         // A derived value must not reveal an operand classified as internal.
         if field.subject_disclosable
             && let Some(formula) = &field.calculation
-            && [&formula.left_key, &formula.right_key].into_iter().any(|key| {
-                !fields.iter().any(|source| &source.key == key && source.subject_disclosable)
-            })
+            && [&formula.left_key, &formula.right_key]
+                .into_iter()
+                .any(|key| {
+                    !fields
+                        .iter()
+                        .any(|source| &source.key == key && source.subject_disclosable)
+                })
         {
             return Err("ACCESS_ACCOUNT_DISCLOSURE_CLASSIFICATION_INVALID");
         }
@@ -213,10 +219,8 @@ pub fn validate_account_field_values(
                 None
             })
         };
-        let (Some(left), Some(right)) = (
-            integer(&formula.left_key),
-            integer(&formula.right_key),
-        ) else {
+        let (Some(left), Some(right)) = (integer(&formula.left_key), integer(&formula.right_key))
+        else {
             // Missing optional input is not a fabricated zero.
             if field.required {
                 return Err("CUSTOMER_ACCOUNTS_CALCULATION_INPUT_REQUIRED");
@@ -274,9 +278,8 @@ impl AccountFieldState {
                 "Account fields require a published workspace version.",
             ));
         }
-        let values = validate_account_field_values(fields, values).map_err(|code| {
-            invalid(code, "account.fields", "Account field validation failed.")
-        })?;
+        let values = validate_account_field_values(fields, values)
+            .map_err(|code| invalid(code, "account.fields", "Account field validation failed."))?;
         Ok(Self {
             workspace_version,
             values,
@@ -318,10 +321,7 @@ impl AccountFieldState {
     fn validate_stored(&self) -> Result<(), SdkError> {
         let valid = self.workspace_version > 0
             && self.values.len() <= 32
-            && self
-                .values
-                .windows(2)
-                .all(|pair| pair[0].key < pair[1].key)
+            && self.values.windows(2).all(|pair| pair[0].key < pair[1].key)
             && self.values.iter().all(|entry| {
                 valid_account_metadata_key(&entry.key)
                     && match &entry.value {
@@ -528,7 +528,11 @@ mod account_field_tests {
             validate_account_field_values(&schema, values(i32::MAX, 1)),
             Err("CUSTOMER_ACCOUNTS_CALCULATION_ARITHMETIC_INVALID")
         );
-        assert!(validate_account_field_values(&schema, vec![]).unwrap().is_empty());
+        assert!(
+            validate_account_field_values(&schema, vec![])
+                .unwrap()
+                .is_empty()
+        );
         schema[0].required = true;
         assert_eq!(
             validate_account_field_values(&schema, vec![]),

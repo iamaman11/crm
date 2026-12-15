@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID,createHash} from "node:crypto";
 import {dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
-import {AutomationActionKind,AutomationConditionField,AutomationConditionOperator,AutomationRunStatus,AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import {AutomationActionKind,AutomationCadenceChangeCommand,AutomationConditionField,AutomationConditionOperator,AutomationRunStatus,AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {CasePriority,CaseService,CaseStatus} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
@@ -619,6 +619,73 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id IN (?,?,?)","tenant-a",wfDone.taskId,effect.taskId,wfDenied.taskId),[]);
   assert.equal((await fixtureRpcError(dispatch,rpc.getCadenceEnrollment,tenantB,{enrollmentId:effect.resourceId})).status,404);
   for(const rule of [allowedRule,revokedRule])await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:{...key(),expectedVersion:1n}});
+  // P221: each published one-off rule pins the exact original enrollment
+  // revision and calls the existing Sales lifecycle owner via the real graph.
+  const lifecycleRule=(command:AutomationCadenceChangeCommand,version:bigint)=>({
+    ruleId:"workflow-cadence-change-"+randomUUID(),trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,
+    omitPrimaryTask:true,taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",
+    scheduleAccountId:wfAllowed.input.accountId,scheduleStartMillis:BigInt(Date.now()+120000),scheduleIntervalSeconds:0n,
+    draftActions:[{kind:AutomationActionKind.CHANGE_CADENCE,key:"change",subject:"",dependsOn:[],
+      changeCadence:{accountId:wfAllowed.input.accountId,enrollmentId:effect.resourceId,enrollmentVersion:version,command}}]
+  });
+  const lifecycleHistory=()=>sql("SELECT version,status,request_id,idem_key,actor_identity FROM crm_sales_cadence_enrollment_events WHERE tenant=? AND enrollment_id=? ORDER BY version","tenant-a",effect.resourceId);
+  const lifecycleContactEffects=()=>sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",effect.resourceId);
+  const pauseRule=lifecycleRule(AutomationCadenceChangeCommand.PAUSE,1n);
+  assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...pauseRule,precondition:key()})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...pauseRule,scheduleAccountId:wfRevoked.input.accountId,precondition:key()})).status,400);
+  assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...pauseRule,scheduleIntervalSeconds:300n,precondition:key()})).status>=400);
+  assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...lifecycleRule(AutomationCadenceChangeCommand.PAUSE,2n),precondition:key()})).status>=400);
+  for(const [index,command,expectedStatus] of [
+    [0,AutomationCadenceChangeCommand.PAUSE,Status.PAUSED],
+    [1,AutomationCadenceChangeCommand.RESUME,Status.ACTIVE],
+    [2,AutomationCadenceChangeCommand.CANCEL,Status.STOPPED]
+  ] as const){
+    const version=BigInt(index+1);
+    const rule=index===0?pauseRule:lifecycleRule(command,version);
+    const before=await lifecycleHistory();
+    const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,precondition:key()});
+    assert.equal(published.status,200);
+    assert.equal(published.body.rule?.draftActions[0]?.changeCadence?.enrollmentVersion,version);
+    const preview=(await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+      ruleId:rule.ruleId,version:1n,scheduleOccurrenceMillis:rule.scheduleStartMillis
+    })).body;
+    assert.equal(preview.hypotheticalEffects.length,1);
+    assert.equal(preview.hypotheticalEffects[0]?.capabilityMethod,"crm.sales.v2.CadenceEnrollmentService/ChangeCadenceEnrollment");
+    assert.equal(preview.hypotheticalEffects[0]?.resourceId,effect.resourceId);
+    assert.equal(preview.hypotheticalEffects[0]?.expectedResourceVersion,version);
+    assert.deepEqual(await lifecycleHistory(),before);
+    await runScheduled(180001);await runScheduled(180001);
+    const completed=await readRun(rule.ruleId);
+    assert.equal(completed?.status,AutomationRunStatus.COMMITTED,JSON.stringify(completed,(_key,value)=>typeof value==="bigint"?value.toString():value));
+    const action=completed?.actionEvidence[0];
+    assert.ok(action?.confirmedRequestId);
+    assert.equal(action.kind,AutomationActionKind.CHANGE_CADENCE);
+    assert.equal(action.resourceId,effect.resourceId);
+    assert.notEqual(action.taskId,action.resourceId);
+    assert.equal(action.changeCadence?.command,command);
+    const confirmed=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{
+      enrollmentId:effect.resourceId,receiptIdempotencyKey:action.taskId
+    })).body;
+    assert.equal(confirmed.enrollment?.status,expectedStatus);
+    assert.equal(confirmed.enrollment?.version,version+1n);
+    assert.equal(confirmed.confirmedMutation?.originalRequestId,action.confirmedRequestId);
+    assert.equal(confirmed.confirmedMutation?.resourceVersion,version+1n);
+    const after=await lifecycleHistory();
+    assert.equal(after.length,before.length+1);
+    assert.equal(after.at(-1)?.actor_identity,"service:crm-automation");
+    assert.equal(after.at(-1)?.idem_key,action.taskId);
+    assert.equal(after.at(-1)?.request_id,action.confirmedRequestId);
+    assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",action.taskId),[]);
+    assert.deepEqual(await lifecycleContactEffects(),[{n:0}]);
+    await runScheduled(180001);
+    assert.deepEqual(await lifecycleHistory(),after);
+    await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:{...key(),expectedVersion:1n}});
+  }
+  assert.equal((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:effect.resourceId})).body.enrollment?.status,Status.STOPPED);
+  assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...lifecycleRule(AutomationCadenceChangeCommand.RESUME,4n),precondition:key()})).status>=400);
+  await runScheduled(180001);
+  assert.deepEqual(await lifecycleContactEffects(),[{n:0}]);
+  console.log(JSON.stringify({event:"crm.wave10.p221-cadence-workflow",result:"PASS",source_sha:sourceSha,exact_original_owner:true,workflow_pause:true,workflow_resume:true,workflow_cancel:true,no_task_proxy:true,original_receipts:true,scope_stale_denied:true,repeat_scheduler_no_duplicate:true}));
   // P348: an actual original Case assignment event, not an invented source.
   const wfService=await create("Workflow Service source");
   const wfCaseId=randomUUID(),wfCaseQueue=randomUUID();

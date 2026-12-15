@@ -538,6 +538,7 @@ enum AutomationActionKind {
   AUTOMATION_ACTION_KIND_ESCALATE_SLA = 7;
   AUTOMATION_ACTION_KIND_APPLY_PROJECT_TEMPLATE = 8;
   AUTOMATION_ACTION_KIND_APPROVE_QUOTE = 9;
+  AUTOMATION_ACTION_KIND_CHANGE_CADENCE = 10;
 }
 // Current action-level readback; not a separate scheduler or lease.
 // Why an unconfirmed action is stopped in the current authoritative state.
@@ -666,6 +667,7 @@ message AutomationActionEvidence {
   AutomationEscalateSla escalate_sla = 39;
   AutomationPlannedProjectTemplate apply_project_template = 40;
   AutomationApproveQuote approve_quote = 41;
+  AutomationChangeCadence change_cadence = 42;
 }
 // Current admission counters from the same authorized run projection as
 // its disposition. These are not immutable execution evidence or billing.
@@ -968,6 +970,18 @@ message AutomationEnrollCadence {
   string timezone = 7;
   AutomationCadenceRiskPlaybook risk_playbook = 8;
 }
+enum AutomationCadenceChangeCommand {
+  AUTOMATION_CADENCE_CHANGE_COMMAND_UNSPECIFIED = 0;
+  AUTOMATION_CADENCE_CHANGE_COMMAND_PAUSE = 1;
+  AUTOMATION_CADENCE_CHANGE_COMMAND_RESUME = 2;
+  AUTOMATION_CADENCE_CHANGE_COMMAND_CANCEL = 3;
+}
+message AutomationChangeCadence {
+  string account_id = 1;
+  string enrollment_id = 2;
+  int64 enrollment_version = 3;
+  AutomationCadenceChangeCommand command = 4;
+}
 enum AutomationSlaClock {
   AUTOMATION_SLA_CLOCK_UNSPECIFIED = 0;
   AUTOMATION_SLA_CLOCK_FIRST_RESPONSE = 1;
@@ -1050,6 +1064,7 @@ message AutomationSimulationTaskNode {
   AutomationEscalateSla escalate_sla = 22;
   AutomationApplyProjectTemplate apply_project_template = 23;
   AutomationApproveQuote approve_quote = 24;
+  AutomationChangeCadence change_cadence = 25;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -1083,6 +1098,7 @@ message AutomationSimulationTaskEffect {
   AutomationEscalateSla escalate_sla = 26;
   AutomationPlannedProjectTemplate apply_project_template = 27;
   AutomationApproveQuote approve_quote = 28;
+  AutomationChangeCadence change_cadence = 29;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

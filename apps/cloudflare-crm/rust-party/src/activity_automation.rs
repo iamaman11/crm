@@ -529,6 +529,20 @@ impl ActionEvidenceRow {
         Ok(intent.enroll_cadence)
     }
 
+    pub(super) fn change_cadence(
+        &self,
+    ) -> Result<Option<crm_activities::automation::ChangeCadenceAction>, ConnectError> {
+        #[derive(Deserialize)]
+        struct Intent {
+            change_cadence: Option<crm_activities::automation::ChangeCadenceAction>,
+        }
+        let intent: Intent = serde_json::from_str(&self.intent_json).map_err(|_| storage())?;
+        if intent.change_cadence.is_some() != (self.action_kind == ActionKind::ChangeCadence) {
+            return Err(storage());
+        }
+        Ok(intent.change_cadence)
+    }
+
     pub(super) fn escalate_sla(
         &self,
     ) -> Result<Option<crm_activities::automation::EscalateSlaAction>, ConnectError> {
@@ -648,6 +662,22 @@ impl RunRow {
                                     && action.reminder_after_seconds == 0
                                     && action.enroll_cadence().is_ok_and(|value| {
                                         value.is_some_and(|value| value.validate().is_ok())
+                                    })
+                            }
+                            ActionKind::ChangeCadence => {
+                                action.action_number > 1
+                                    && self.source_type == "schedule_due"
+                                    && self.manual_initiator_version == 0
+                                    && action.effect_key != action.resource_id
+                                    && action.due_delay_seconds == 0
+                                    && action.reminder_after_seconds == 0
+                                    && action.change_cadence().is_ok_and(|value| {
+                                        value.is_some_and(|target| {
+                                            target.validate().is_ok()
+                                                && target.enrollment_id == action.resource_id
+                                                && target.enrollment_version
+                                                    == action.expected_resource_version
+                                        })
                                     })
                             }
                             ActionKind::ApproveQuote => {
@@ -1656,6 +1686,14 @@ pub(super) fn normalize_task_nodes(
             return Err(invalid(
                 "ACTIVITIES_AUTOMATION_ADVANCE_STAGE_SOURCE_REQUIRED",
             ));
+        }
+        if node.kind == ActionKind::ChangeCadence
+            && (input.trigger != "schedule_due"
+                || input.schedule_interval_seconds != 0
+                || input.schedule_calendar_frequency != 0
+                || !input.omit_primary_task)
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_CHANGE_CADENCE_ONE_OFF_REQUIRED"));
         }
         if node.kind == ActionKind::ApproveQuote
             && (input.trigger != "schedule_due"
@@ -2732,7 +2770,7 @@ const RUN_SELECT: &str = concat!(
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].due_after_seconds')",
     " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant",
     " AND v.rule_id=a.rule_id AND v.version=a.rule_version),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END) END,",
-    "'reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','escalate_sla','apply_project_template','approve_quote') THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
+    "'reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','change_cadence','escalate_sla','apply_project_template','approve_quote') THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].reminder_after_seconds') END,",
     " json_extract(v.state,'$.reminder_after_seconds')) FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) END,",
@@ -2775,7 +2813,7 @@ const RUN_SELECT: &str = concat!(
     "'pinned_due_after_seconds',COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].due_after_seconds'),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END),",
     "'pinned_task_priority',json_extract(e.intent_json,'$.priority'),",
-    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','escalate_sla','apply_project_template','approve_quote') THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
+    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','change_cadence','escalate_sla','apply_project_template','approve_quote') THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0) END)",
     " FROM crm_activity_automation_approval_state g JOIN crm_activity_automation_rule_versions v",
     " ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version",
@@ -3300,6 +3338,14 @@ async fn validate_existing_targets(
                         super::support_sla::validate_automation_policy(db, tenant, policy).await?;
                     }
                 }
+            }
+        }
+        if let Some(target) = &node.change_cadence {
+            if input.trigger != "schedule_due" || input.schedule_account_id != target.account_id {
+                return Err(invalid("ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED"));
+            }
+            if input.enabled {
+                super::cadence_enrollments::validate_lifecycle_target(db, tenant, target).await?;
             }
         }
         if let Some(enroll) = &node.enroll_cadence {
@@ -4729,6 +4775,28 @@ async fn execute_graph_action(
                 .map(|(case, saved)| (case.id, Some(saved.original_request_id)))
                 .map_err(activity_tasks::MutationFailure::Write)
         })
+    } else if action.action_kind == ActionKind::ChangeCadence {
+        if !context.system_actor {
+            return Err(ConnectError::permission_denied(
+                "AUTOMATION_CHANGE_CADENCE_SYSTEM_ADMISSION_REQUIRED",
+            ));
+        }
+        Ok(super::cadence_enrollments::change_automation(
+            db,
+            context.tenant,
+            &action.effect_key,
+            context.request_id,
+        )
+        .await
+        .map(|saved| (saved.enrollment_id, Some(saved.request_id)))
+        .map_err(|error| {
+            activity_tasks::MutationFailure::domain(
+                error
+                    .message
+                    .unwrap_or_else(|| "AUTOMATION_CADENCE_OWNER_FAILED".into()),
+                error.code,
+            )
+        }))
     } else if action.action_kind == ActionKind::EnrollCadence {
         if !context.system_actor {
             return Err(ConnectError::permission_denied(
@@ -4883,6 +4951,7 @@ async fn execute_graph_action(
                     match action.action_kind {
                         ActionKind::AdvanceStage
                         | ActionKind::EnrollCadence
+                        | ActionKind::ChangeCadence
                         | ActionKind::ApproveQuote => "AUTOMATION_SALES_OWNER_UNAVAILABLE",
                         ActionKind::EscalateSla => "AUTOMATION_SUPPORT_OWNER_UNAVAILABLE",
                         ActionKind::ApplyProjectTemplate => "AUTOMATION_PROJECT_OWNER_UNAVAILABLE",
@@ -5334,6 +5403,11 @@ fn graph_intents(
             } else if let Some(escalate_sla) = &effect.escalate_sla {
                 value["escalate_sla"] =
                     serde_json::to_value(escalate_sla).map_err(|_| storage())?;
+                value["resource_id"] = json!(effect.resource_id.as_str());
+                value["expected_resource_version"] = json!(effect.expected_resource_version);
+                value["description"] = json!(null);
+            } else if let Some(target) = &effect.change_cadence {
+                value["change_cadence"] = serde_json::to_value(target).map_err(|_| storage())?;
                 value["resource_id"] = json!(effect.resource_id.as_str());
                 value["expected_resource_version"] = json!(effect.expected_resource_version);
                 value["description"] = json!(null);

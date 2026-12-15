@@ -1027,6 +1027,119 @@ pub(super) async fn change(
     )
     .await
 }
+fn lifecycle_command(
+    command: crm_activities::automation::CadenceChangeCommand,
+) -> CadenceLifecycleCommand {
+    use crm_activities::automation::CadenceChangeCommand as C;
+    match command {
+        C::Pause => CadenceLifecycleCommand::Pause,
+        C::Resume => CadenceLifecycleCommand::Resume,
+        C::Cancel => CadenceLifecycleCommand::Cancel,
+    }
+}
+
+pub(super) async fn validate_lifecycle_target(
+    db: &D1Database,
+    tenant: &str,
+    target: &crm_activities::automation::ChangeCadenceAction,
+) -> Result<()> {
+    target
+        .validate()
+        .map_err(|error| ConnectError::invalid_argument(error.code))?;
+    let row = get(db, tenant, &target.enrollment_id, None).await?;
+    if row.account_id != target.account_id {
+        return Err(forbidden());
+    }
+    row.value()?
+        .change_lifecycle(target.enrollment_version, lifecycle_command(target.command))
+        .map_err(|_| conflict())?;
+    Ok(())
+}
+
+/// Only the existing Workflow executor may invoke an immutable intent.
+pub(super) async fn change_automation(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    trace: &str,
+) -> Result<Saved> {
+    #[derive(Deserialize)]
+    struct Intent {
+        resource_id: String,
+        expected_resource_version: i64,
+        account_id: String,
+        change_cadence: crm_activities::automation::ChangeCadenceAction,
+    }
+    #[derive(Deserialize)]
+    struct Pinned {
+        intent_json: String,
+    }
+    let pinned = bind(
+        db,
+        "SELECT intent_json FROM crm_activity_automation_action_intents WHERE tenant=? AND effect_key=? AND action_kind='change_cadence' AND capability_version=2",
+        &[j(tenant), j(key)],
+    ).map_err(|_| storage())?.first::<Pinned>(None).await.map_err(|_| storage())?.ok_or_else(forbidden)?;
+    let intent: Intent = serde_json::from_str(&pinned.intent_json).map_err(|_| storage())?;
+    let target = intent.change_cadence;
+    target
+        .validate()
+        .map_err(|error| ConnectError::invalid_argument(error.code))?;
+    if intent.resource_id != target.enrollment_id
+        || intent.expected_resource_version != target.enrollment_version
+        || intent.account_id != target.account_id
+    {
+        return Err(forbidden());
+    }
+    let d = digest(&("workflow_change", &target))?;
+    if let Some(saved) = receipt(db, tenant, key).await? {
+        return saved.check(&d);
+    }
+    // The D1 BEFORE UPDATE fence repeats admission against the same key,
+    // publisher, exact transition and original revision at commit.
+    let admitted = bind(
+        db,
+        "SELECT effect_key FROM crm_activity_automation_live_owner_admission WHERE tenant=? AND effect_key=? AND action_kind='change_cadence' AND actor=? AND request_id=? AND source_schedule_millis>0",
+        &[j(tenant), j(key), j(SYSTEM), j(trace)],
+    ).map_err(|_| storage())?.first::<serde_json::Value>(None).await.map_err(|_| storage())?.is_some();
+    if !admitted {
+        return Err(forbidden());
+    }
+    let row = get(db, tenant, &target.enrollment_id, None).await?;
+    if row.account_id != target.account_id {
+        return Err(forbidden());
+    }
+    let command = lifecycle_command(target.command);
+    let value = row
+        .value()?
+        .change_lifecycle(target.enrollment_version, command)
+        .map_err(|_| conflict())?;
+    let code = if command == CadenceLifecycleCommand::Cancel {
+        "CANCELLED"
+    } else {
+        ""
+    };
+    let next_check_at = check_time(&value, now_nanos())?;
+    save(
+        db,
+        &row,
+        Change {
+            value,
+            assignee: &row.assignee_identity,
+            assignee_version: row.assignee_version()?,
+            last_task_id: row.last_task_id.as_deref(),
+            last_task_request_id: row.last_task_request_id.as_deref(),
+            code,
+            next_check_at,
+            actor: SYSTEM,
+            actor_member_version: None,
+            trace,
+            key,
+            digest: &d,
+        },
+    )
+    .await
+}
+
 #[derive(Deserialize)]
 struct Safety {
     replied: i64,
