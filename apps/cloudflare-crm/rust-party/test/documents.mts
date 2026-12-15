@@ -656,8 +656,9 @@ export async function verifyDocuments(f:Fixture&{jwt:(email:string)=>string;appl
     const {body}=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{accountId,kind:DocumentKind.PAYMENT_REQUEST,page:{pageSize:1,pageToken}});
     return {items:body.documents,nextPageToken:body.pageInfo?.nextPageToken};
   });
-  assert.equal(list.filter(d=>d.source?.sourceId===order.orderId).length,4);
-  assert.equal(list.filter(d=>d.status===DocumentStatus.CANCELLED).length,2);
+  assert.equal(list.filter(d=>d.source?.sourceId===order.orderId).length,5);
+  assert.equal(list.filter(d=>d.status===DocumentStatus.CANCELLED).length,3);
+  assert.ok(list.some(d=>d.documentId===authorDocument.documentId&&d.version===2n&&d.status===DocumentStatus.CANCELLED));
   const sorted=await collectFixturePages(async pageToken=>{
     const {body}=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{accountId,newestFirst:true,page:{pageSize:1,pageToken}});
     return {items:body.documents,nextPageToken:body.pageInfo?.nextPageToken};
