@@ -573,6 +573,53 @@ pub(super) async fn get(db: &D1Database, tenant: &str, intent_id: &str) -> Resul
     .map_err(|_| storage())?
     .ok_or_else(missing)
 }
+/// Resolve the original prepared Task, never a queued intent or a guessed
+/// task ID. Its immutable effect and Task receipt must agree.
+pub(super) async fn prepared_by_task(
+    db: &D1Database,
+    tenant: &str,
+    task_id: &str,
+) -> Result<Option<(Row, bool)>> {
+    id(task_id)?;
+    let row = stmt(
+        db,
+        &format!("SELECT {ROW} FROM crm_purpose_contact_intents WHERE tenant=? AND task_id=? AND state='completed'"),
+        &[j(tenant), j(task_id)],
+    )?
+    .first::<Row>(None)
+    .await
+    .map_err(|_| storage())?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let original = effect(db, &row).await?;
+    if original.is_none() || original != row.task_request_id {
+        return Err(storage());
+    }
+    let input = row.input()?;
+    let before = grant_revision(
+        db,
+        tenant,
+        &input.account_id,
+        &input.party_id,
+        &input.contact_point_id,
+    )
+    .await?;
+    let granted = grant(db, tenant, &input).await?;
+    let after = grant_revision(
+        db,
+        tenant,
+        &input.account_id,
+        &input.party_id,
+        &input.contact_point_id,
+    )
+    .await?;
+    if before != after {
+        return Err(conflict());
+    }
+    Ok(Some((row, granted)))
+}
+
 pub(super) async fn list(
     db: &D1Database,
     tenant: &str,
@@ -664,8 +711,8 @@ async fn policy(db: &D1Database, row: &Row) -> Result<Policy> {
     .ok_or_else(storage)
 }
 async fn effect(db: &D1Database, row: &Row) -> Result<Option<String>> {
-    stmt(db,"SELECT e.task_request_id FROM crm_purpose_contact_effects e JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.key=e.task_id AND r.original_request_id=e.task_request_id WHERE e.tenant=? AND e.intent_id=?",
-        &[j(&row.tenant),j(&row.id)])?.first::<String>(Some("task_request_id")).await.map_err(|_|storage())
+    stmt(db,"SELECT e.task_request_id FROM crm_purpose_contact_effects e JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.key=e.task_id AND r.original_request_id=e.task_request_id WHERE e.tenant=? AND e.intent_id=? AND e.task_id=? AND e.party_id=?",
+        &[j(&row.tenant),j(&row.id),j(&row.task_id),j(&row.party_id)])?.first::<String>(Some("task_request_id")).await.map_err(|_|storage())
 }
 const SYSTEM: &str = super::activity_automation::AUTOMATION_ACTOR;
 async fn system_transition(

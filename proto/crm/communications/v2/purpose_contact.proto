@@ -57,10 +57,17 @@ message CancelPurposeContactResponse {
 message GetPurposeContactRequest {
   string intent_id = 1;
   optional string receipt_idempotency_key = 2;
+  // Alternative selector for the original confirmed Task preparation.
+  // Empty intent on an ordinary Task or missing preparation; no mutation.
+  optional string task_id = 3;
 }
 message GetPurposeContactResponse {
   PurposeContact intent = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+  // Present only for a proven Task association. Current account/contact and
+  // Consent/Privacy decision for this purpose, not permission to send,
+  // channel delivery confirmation, or a reservation of communication quota.
+  optional bool current_contact_granted = 3;
 }
 
 message ListPurposeContactsRequest {

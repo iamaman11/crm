@@ -9,12 +9,38 @@ import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} 
 import {AccountPicker,AccountName} from "./Pickers";
 import {TimeFields} from "./TimeFields";
 import {timePatch} from "./timePatch";
-import {accountHref,scopeHref,taskHref,dealHref,taskSearchHref} from "./routes";
+import {accountHref,scopeHref,taskHref,dealHref,taskSearchHref,contactHref,partyHref} from "./routes";
 import {SearchField} from "./SearchField";
 import {navigateTo} from "./navigation";
 import {allMembers,humanMember} from "./memberCatalog";
 import {allTeams} from "./teamCatalog";
 import {ownerValue,ownerWire,taskOwnerFields} from "./ownerCatalog";
+
+function PreparedContactContext({taskId,accountId}:{taskId:string;accountId:string}){
+  const query=useQuery(useCallback(async(signal:AbortSignal)=>{
+    const response=await api.purposeContacts.getPurposeContact({taskId},{signal});
+    if(response.intent&&(response.intent.taskId!==taskId||response.intent.accountId!==accountId||
+      response.currentContactGranted===undefined))throw Error("Связь задачи с исходным контактом не подтверждена");
+    return response;
+  },[taskId,accountId]));
+  const data=!query.busy&&!query.stale&&!query.error?query.data:undefined;
+  const intent=data?.intent;
+  return <>
+    <QueryNotice query={query}/>
+    {intent&&<section aria-label="Основание запланированного контакта">
+      <h3>Основание запланированного контакта</h3>
+      <p>Цель: {intent.purpose} · исходный ответственный: {intent.assigneeIdentity}</p>
+      <p><a href={partyHref(intent.partyId)}>Участник контакта</a>{" · "}
+        <a href={contactHref(intent.contactPointId,intent.partyId)}>Исходная контактная точка</a></p>
+      <p>Создание задачи подтверждено. Письмо не отправлено автоматически.</p>
+      <p role="status">{data?.currentContactGranted===true
+        ?"На момент проверки согласие для исходной цели действует."
+        :"Контакт по исходной цели сейчас не разрешён."}</p>
+      <p>Это проверка согласия и связи с клиентом, а не разрешение на отправку или подтверждение доставки.</p>
+      <Button variant="secondary" disabled={query.busy} onClick={()=>void query.reload().catch(()=>{})}>Перепроверить согласие</Button>
+    </section>}
+  </>;
+}
 
 export function TaskScreen({initialAccountId="",focusedTaskId="",initialDealId="",initialSearch="",initialOverdue=false,
   initialAssigneeEmail="",initialMine=false,initialTeamId=""}:{
@@ -136,6 +162,8 @@ export function TaskScreen({initialAccountId="",focusedTaskId="",initialDealId="
     <QueryNotice query={focusedTaskId?focused:query}/>
     {visibleTasks.map(t=><Card title={t.subject} key={t.taskId}>
       {focusedTaskId&&<p>ID: {t.taskId} · версия {t.version.toString()}</p>}
+      {focusedTaskId===t.taskId&&!focused.busy&&!focused.stale&&!focused.error&&
+        <PreparedContactContext key={t.taskId+":"+t.version.toString()} taskId={t.taskId} accountId={t.accountId}/>}
       <p>{t.description}</p><p>Клиент: {focusedTaskId?<AccountName accountId={t.accountId}/>:<a href={accountHref(t.accountId)}>{query.data?.accountNames[t.accountId]}</a>}</p>
       <p>Срок: {dateText(t.dueAt)} · {t.status===TaskStatus.COMPLETED?"Выполнена":t.status===TaskStatus.OPEN?"Открыта":"Неизвестный статус"}
         {t.status===TaskStatus.OPEN&&t.dueAt&&

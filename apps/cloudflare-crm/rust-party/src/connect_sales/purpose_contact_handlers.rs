@@ -125,6 +125,23 @@ impl wire::PurposeContactService for PurposeContactV2Service {
     ) -> ServiceResult<wire::GetPurposeContactResponse> {
         let input = req.to_owned_message();
         let db = self.db()?;
+        if let Some(task_id) = input.task_id.as_deref() {
+            if !input.intent_id.is_empty() || input.receipt_idempotency_key.is_some() {
+                return Err(ConnectError::invalid_argument(
+                    "PURPOSE_CONTACT_TASK_SELECTOR_INVALID",
+                ));
+            }
+            let prepared = owner::prepared_by_task(&db, &self.actor.tenant, task_id).await?;
+            let (intent, granted) = match prepared {
+                Some((row, granted)) => (Some(projection(row)?), Some(granted)),
+                None => (None, None),
+            };
+            return RpcResponse::ok(wire::GetPurposeContactResponse {
+                intent: intent.into(),
+                current_contact_granted: granted,
+                ..Default::default()
+            });
+        }
         let row = owner::get(&db, &self.actor.tenant, &input.intent_id).await?;
         let mut confirmed = None;
         if let Some(key) = input.receipt_idempotency_key

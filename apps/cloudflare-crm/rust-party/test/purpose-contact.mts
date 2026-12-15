@@ -301,6 +301,9 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   assert.deepEqual(await intentCount(workflowDenied.partyId),[{n:0}]);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_events WHERE tenant=? AND intent_id=? AND version=1 AND request_id=? AND actor_identity='service:crm-automation'","tenant-a",action.resourceId,action.confirmedRequestId),[{n:1}]);
   await noPreparedTask(workflowAllowed.partyId);
+  const notPrepared=(await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,{taskId:queuedTaskId})).body;
+  assert.equal(notPrepared.intent,undefined);
+  assert.equal(notPrepared.currentContactGranted,undefined);
   await runScheduled(180001);
   const prepared=(await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,{intentId:action.resourceId})).body.intent;
   assert.equal(prepared?.status,PurposeContactStatus.COMPLETED);
@@ -322,6 +325,32 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(deniedRow.task_id)),[{n:0}]);
   }
   for(const definition of [permittedRule,revokedRule,lateRule])await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...definition,enabled:false,precondition:{...key(),expectedVersion:1n}});
+  const byTask={taskId:queuedTaskId};
+  const readAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  const taskContext=(await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,byTask)).body;
+  assert.deepEqual(taskContext.intent,prepared);
+  assert.equal(taskContext.currentContactGranted,true);
+  assert.equal(taskContext.confirmedMutation,undefined);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getPurposeContact,admin,byTask)).body,taskContext);
+  for(const response of [
+    (await fixtureRpc(dispatch,rpc.getPurposeContact,tenantB,byTask)).body,
+    (await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,{taskId:"unrelated-task"})).body
+  ]){
+    assert.equal(response.intent,undefined);
+    assert.equal(response.currentContactGranted,undefined);
+  }
+  for(const invalid of [{...byTask,intentId:action.resourceId},{...byTask,receiptIdempotencyKey:queuedIntentId},{taskId:""}]){
+    assert.equal((await fixtureRpcError(dispatch,rpc.getPurposeContact,viewer,invalid)).status,400);
+  }
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),readAudit);
+  await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{
+    authorizationId:workflowAllowed.authorizationId,precondition:{...key(),expectedVersion:1n}
+  });
+  const revokedContext=(await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,byTask)).body;
+  assert.deepEqual(revokedContext.intent,prepared);
+  assert.equal(revokedContext.currentContactGranted,false);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",queuedTaskId),[{n:1}]);
+  console.log(JSON.stringify({event:"crm.wave10.prepared-contact-task-context",result:"PASS",original_task_receipt:true,current_consent:true,withdrawal_visible:true,tenant_isolation:true,read_only:true,external_delivery:false}));
   console.log(JSON.stringify({event:"crm.wave10.workflow-purpose-contact",result:"PASS",source_sha:sourceSha,original_communications_receipt:true,exact_recipient:true,revoked_zero_intents:true,simulation_no_write:true,prepared_original_task:true,post_queue_revocation_zero_effects:true,disabled_workflow_zero_effects:true,reserved_keys_denied:true,pending_confirmation_zero_effects:true,exact_deferred_task_id:true,external_delivery:false}));
   console.log(JSON.stringify({event:"crm.native.p204-purpose-contact",result:"PASS",source_sha:sourceSha,grant_queue_withdraw:true,scheduled:true,zero_prohibited_tasks:true,late_claim_withdrawal:true,zero_task_receipts:true,original_grant_withdrawal_receipts:true,independent_party:true,replay:true,original_task_receipt:true,role_tenant:true}));
 }
