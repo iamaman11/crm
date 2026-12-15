@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {chromium} from "playwright";
+import {expect} from "playwright/test";
+import {fromBinary} from "@bufbuild/protobuf";
 import {AutomationActionKind,AutomationRunStatus,AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import type {AutomationRun} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {PurposeContactService,PurposeContactStatus} from "../../../../packages/client/gen/crm/communications/v2/purpose_contact_pb.js";
@@ -8,15 +11,15 @@ import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {ConsentAuthorizationService} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
-import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {fixtureRpc,fixtureRpcError,fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Fixture={
   dispatch:RpcDispatch;sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;runScheduled:(offsetMs?:number)=>Promise<unknown>;sourceSha:string;
+  admin:string;viewer:string;tenantB:string;runScheduled:(offsetMs?:number)=>Promise<unknown>;sourceSha:string;base:string;
 };
 
-export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,runScheduled,sourceSha}:Fixture){
+export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,runScheduled,sourceSha,base}:Fixture){
   const rpc=PurposeContactService.method;
   const consent=ConsentAuthorizationService.method;
   const key=()=>({idempotencyKey:randomUUID()});
@@ -342,14 +345,72 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   for(const invalid of [{...byTask,intentId:action.resourceId},{...byTask,receiptIdempotencyKey:queuedIntentId},{taskId:""}]){
     assert.equal((await fixtureRpcError(dispatch,rpc.getPurposeContact,viewer,invalid)).status,400);
   }
-  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),readAudit);
-  await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{
-    authorizationId:workflowAllowed.authorizationId,precondition:{...key(),expectedVersion:1n}
-  });
+  const personal={personalPreparedOnly:true,page:{pageSize:1}};
+  const personalIds=async(token:string)=>{
+    const ids:string[]=[];const seen=new Set<string>();let cursor="";
+    do{
+      const response=(await fixtureRpc(dispatch,rpc.listPurposeContacts,token,{
+        ...personal,page:{pageSize:1,pageToken:cursor},
+      })).body;
+      assert.ok(response.intents.length<=1);
+      ids.push(...response.intents.map(intent=>intent.intentId));
+      cursor=response.pageInfo?.nextPageToken??"";
+      if(cursor){assert.ok(!seen.has(cursor));seen.add(cursor);}
+    }while(cursor);
+    assert.equal(new Set(ids).size,ids.length);
+    return ids;
+  };
+  assert.ok((await personalIds(admin)).includes(queuedIntentId));
+  assert.ok(!(await personalIds(viewer)).includes(queuedIntentId));
+  assert.ok(!(await personalIds(tenantB)).includes(queuedIntentId));
+  assert.equal((await fixtureRpcError(dispatch,rpc.listPurposeContacts,admin,{...personal,partyId:workflowAllowed.partyId})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listPurposeContacts,admin,{...personal,page:{pageSize:26}})).status,400);
+  const browser=await chromium.launch({headless:true});
+  try{
+    const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":admin},timezoneId:"UTC"});
+    try{
+      const page=await context.newPage();
+      await page.goto(base+"/#workday");
+      const notifications=page.getByRole("region",{name:"Личные уведомления",exact:true});
+      const pending=page.waitForResponse(response=>{
+        if(!response.url().endsWith(fixtureRpcPath(rpc.listPurposeContacts))||response.request().method()!=="POST")return false;
+        const bytes=response.request().postDataBuffer();
+        return bytes!==null&&fromBinary(rpc.listPurposeContacts.input,bytes).personalPreparedOnly;
+      });
+      await notifications.getByRole("button",{name:"Открыть уведомления",exact:true}).click();
+      const response=await pending;
+      assert.equal(response.status(),200);
+      assert.equal(response.headers()["x-crm-source-sha"],sourceSha);
+      const region=notifications.getByRole("region",{name:"Подготовленные контакты",exact:true});
+      const taskLink=region.locator('a[href="#tasks?'+new URLSearchParams({accountId:workflowAllowed.accountId,taskId:queuedTaskId}).toString()+'"]');
+      // Bounded server pages may contain a filtered-out item. Follow the
+      // actual cursor rather than relying on a fixture's random ID order.
+      for(let pageNumber=0;pageNumber<100;pageNumber++){
+        await expect(region.getByRole("button",{name:"Обновить подготовленные контакты",exact:true})).toBeEnabled();
+        if(await taskLink.count())break;
+        const next=region.getByRole("button",{name:"Следующие подготовленные контакты",exact:true});
+        assert.equal(await next.count(),1,"Missing intended notification in all server pages");
+        await next.click();
+      }
+      await expect(taskLink).toBeVisible();
+      await expect(taskLink).toHaveText(prepared.subject);
+      assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),readAudit);
+      await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{
+        authorizationId:workflowAllowed.authorizationId,precondition:{...key(),expectedVersion:1n}
+      });
+      const revokedAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+      await notifications.getByRole("button",{name:"Обновить все уведомления",exact:true}).click();
+      await expect(region.getByRole("button",{name:"Обновить подготовленные контакты",exact:true})).toBeEnabled();
+      await expect(taskLink).toHaveCount(0);
+      assert.ok(!(await personalIds(admin)).includes(queuedIntentId));
+      assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),revokedAudit);
+    }finally{await context.close();}
+  }finally{await browser.close();}
   const revokedContext=(await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,byTask)).body;
   assert.deepEqual(revokedContext.intent,prepared);
   assert.equal(revokedContext.currentContactGranted,false);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",queuedTaskId),[{n:1}]);
+  console.log(JSON.stringify({event:"crm.wave10.p219-native-in-app-notification",result:"PASS",source_sha:sourceSha,actual_signed_recipient:true,browser_rendered:true,original_task_receipt:true,other_recipient_excluded:true,withdrawal_removes_notification:true,no_read_write:true,external_delivery:false}));
   console.log(JSON.stringify({event:"crm.wave10.prepared-contact-task-context",result:"PASS",original_task_receipt:true,current_consent:true,withdrawal_visible:true,tenant_isolation:true,read_only:true,external_delivery:false}));
   console.log(JSON.stringify({event:"crm.wave10.workflow-purpose-contact",result:"PASS",source_sha:sourceSha,original_communications_receipt:true,exact_recipient:true,revoked_zero_intents:true,simulation_no_write:true,prepared_original_task:true,post_queue_revocation_zero_effects:true,disabled_workflow_zero_effects:true,reserved_keys_denied:true,pending_confirmation_zero_effects:true,exact_deferred_task_id:true,external_delivery:false}));
   console.log(JSON.stringify({event:"crm.native.p204-purpose-contact",result:"PASS",source_sha:sourceSha,grant_queue_withdraw:true,scheduled:true,zero_prohibited_tasks:true,late_claim_withdrawal:true,zero_task_receipts:true,original_grant_withdrawal_receipts:true,independent_party:true,replay:true,original_task_receipt:true,role_tenant:true}));

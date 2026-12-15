@@ -168,20 +168,35 @@ impl wire::PurposeContactService for PurposeContactV2Service {
         req: ServiceRequest<'_, wire::ListPurposeContactsRequest>,
     ) -> ServiceResult<wire::ListPurposeContactsResponse> {
         let input = req.to_owned_message();
-        let (cursor, size) = input.page.as_option().map_or(("", 50), |p| {
+        let default_size = if input.personal_prepared_only { 12 } else { 50 };
+        let (cursor, size) = input.page.as_option().map_or(("", default_size), |p| {
             (
                 p.page_token.as_str(),
-                if p.page_size == 0 { 50 } else { p.page_size },
+                if p.page_size == 0 {
+                    default_size
+                } else {
+                    p.page_size
+                },
             )
         });
-        let (rows, next) = owner::list(
-            &self.db()?,
-            &self.actor.tenant,
-            input.party_id.as_deref(),
-            cursor,
-            size,
-        )
-        .await?;
+        let db = self.db()?;
+        let (rows, next) = if input.personal_prepared_only {
+            if input.party_id.is_some() {
+                return Err(ConnectError::invalid_argument(
+                    "PURPOSE_CONTACT_PERSONAL_SELECTOR_INVALID",
+                ));
+            }
+            owner::personal_prepared(&db, &self.actor, cursor, size).await?
+        } else {
+            owner::list(
+                &db,
+                &self.actor.tenant,
+                input.party_id.as_deref(),
+                cursor,
+                size,
+            )
+            .await?
+        };
         let intents = rows
             .into_iter()
             .map(projection)

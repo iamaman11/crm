@@ -580,7 +580,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Date.now()+offsetMs)});
    assert.equal(result.outcome,"ok");
  }});
- await verifyPurposeContact({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha,runScheduled:async(offsetMs=0)=>{
+ await verifyPurposeContact({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha,base,runScheduled:async(offsetMs=0)=>{
    const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Date.now()+offsetMs)});
    assert.equal(result.outcome,"ok");
  }});

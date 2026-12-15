@@ -592,7 +592,13 @@ pub(super) async fn prepared_by_task(
     let Some(row) = row else {
         return Ok(None);
     };
-    let original = effect(db, &row).await?;
+    let granted = prepared_grant(db, &row).await?;
+    Ok(Some((row, granted)))
+}
+
+async fn prepared_grant(db: &D1Database, row: &Row) -> Result<bool> {
+    let tenant = row.tenant.as_str();
+    let original = effect(db, row).await?;
     if original.is_none() || original != row.task_request_id {
         return Err(storage());
     }
@@ -617,7 +623,81 @@ pub(super) async fn prepared_by_task(
     if before != after {
         return Err(conflict());
     }
-    Ok(Some((row, granted)))
+    Ok(granted)
+}
+
+/// The recipient is the signed human, not a caller-selected identity.
+/// Candidate selection uses the original Task and Communications owners.
+/// The current grant is re-evaluated before any notification is returned.
+pub(super) async fn personal_prepared(
+    db: &D1Database,
+    actor: &Actor,
+    cursor: &str,
+    size: u32,
+) -> Result<(Vec<Row>, String)> {
+    if !(1..=25).contains(&size) || cursor.len() > 180 {
+        return Err(invalid());
+    }
+    let member = access_members::get(db, &actor.tenant, &actor.identity)
+        .await
+        .map_err(|_| storage())?
+        .filter(|m| {
+            m.active == 1
+                && m.role == actor.role
+                && matches!(m.role.as_str(), "admin" | "viewer")
+                && !actor.identity.starts_with("service:")
+        })
+        .ok_or_else(forbidden)?;
+    let task_condition = "EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=crm_purpose_contact_intents.tenant AND t.id=crm_purpose_contact_intents.task_id AND t.account_id=crm_purpose_contact_intents.account_id AND json_extract(t.state,'$.status')='open' AND json_extract(t.state,'$.owner.actor_id')=crm_purpose_contact_intents.assignee_identity)";
+    let sql = format!(
+        "SELECT {ROW} FROM crm_purpose_contact_intents WHERE tenant=? AND id>? AND assignee_identity=? AND state='completed' AND {task_condition} ORDER BY id LIMIT ?"
+    );
+    let mut rows = stmt(
+        db,
+        &sql,
+        &[
+            j(&actor.tenant),
+            j(cursor),
+            j(&actor.identity),
+            JsValue::from_f64(f64::from(size + 1)),
+        ],
+    )?
+    .all()
+    .await
+    .map_err(|_| storage())?
+    .results::<Row>()
+    .map_err(|_| storage())?;
+    let more = rows.len() > size as usize;
+    rows.truncate(size as usize);
+    let next = if more {
+        rows.last().map(|row| row.id.clone()).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let mut visible = Vec::with_capacity(rows.len());
+    for row in rows {
+        if prepared_grant(db, &row).await? {
+            let still_open = stmt(
+                db,
+                &format!("SELECT COUNT(*) AS n FROM crm_purpose_contact_intents WHERE tenant=? AND id=? AND {task_condition}"),
+                &[j(&actor.tenant), j(&row.id)],
+            )?
+            .first::<i64>(Some("n"))
+            .await
+            .map_err(|_| storage())?;
+            if still_open == Some(1) {
+                visible.push(row);
+            }
+        }
+    }
+    let current = access_members::get(db, &actor.tenant, &actor.identity)
+        .await
+        .map_err(|_| storage())?
+        .filter(|m| m.active == 1 && m.version == member.version && m.role == member.role);
+    if current.is_none() {
+        return Err(forbidden());
+    }
+    Ok((visible, next))
 }
 
 pub(super) async fn list(

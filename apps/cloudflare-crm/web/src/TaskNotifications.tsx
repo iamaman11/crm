@@ -72,6 +72,27 @@ function MentionNotifications(){
   </section>;
 }
 
+function PreparedContactNotifications(){
+  const [cursor,setCursor]=useState("");
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.purposeContacts.listPurposeContacts({
+    personalPreparedOnly:true,page:{pageSize:12,pageToken:cursor},
+  },{signal}),[cursor]));
+  const data=!query.busy&&!query.stale&&!query.error?query.data:undefined;
+  const next=data?.pageInfo?.nextPageToken??"";
+  return <section aria-label="Подготовленные контакты"><h3>Подготовленные контакты</h3>
+    <p>Подтверждённые задачи для вас с действующим согласием на исходную цель. Это уведомления внутри CRM, не отправленные клиенту сообщения.</p>
+    <QueryNotice query={{...query,stale:false}}/>
+    {data?.intents.length===0&&<p>{next?"На этой странице нет разрешённых контактов.":"Нет подготовленных контактов."}</p>}
+    <ul>{data?.intents.map(intent=><li key={intent.intentId}>
+      {intent.taskId&&<a href={taskHref(intent.taskId,intent.accountId)}>{intent.subject}</a>}
+      {" · "}{intent.purpose}
+    </li>)}</ul>
+    <Button variant="secondary" disabled={query.busy} onClick={()=>{if(cursor)setCursor("");else void query.reload().catch(()=>{});}}>Обновить подготовленные контакты</Button>
+    {next&&<Button variant="secondary" onClick={()=>setCursor(next)}>Следующие подготовленные контакты</Button>}
+    {cursor&&<Button variant="secondary" disabled={query.busy} onClick={()=>setCursor("")}>К началу подготовленных контактов</Button>}
+  </section>;
+}
+
 function NotificationPreferences({storageKey}:{storageKey:string}){
   const [revision,setRevision]=useState(0);
   const refresh=useCallback(()=>setRevision(value=>value+1),[]);
@@ -97,7 +118,7 @@ function NotificationPreferences({storageKey}:{storageKey:string}){
   const prefs=state.preferences;
   return <>
     <p>Личные напоминания, просроченные задачи и упоминания в заметках, адресованные вам. Состояние проверяется сервером при чтении.
-      Настройки показа действуют только на этом устройстве; внешние сообщения и фоновая отправка не выполняются.</p>
+      Подготовленные контакты включаются вместе с напоминаниями задач. Настройки показа действуют только на этом устройстве; внешние сообщения и фоновая отправка не выполняются.</p>
     {state.error&&<p role="alert">{state.error}</p>}
     {!prefs?<Button variant="secondary" onClick={()=>save({reminders:false,overdue:false,mentions:false})}>Восстановить настройки с отключёнными уведомлениями</Button>:<>
       <label><input type="checkbox" checked={prefs.reminders} onChange={event=>save({...prefs,reminders:event.target.checked})}/> Показывать напоминания задач</label>
@@ -107,6 +128,7 @@ function NotificationPreferences({storageKey}:{storageKey:string}){
       {(prefs.reminders||prefs.overdue||prefs.mentions)&&
         <Button variant="secondary" onClick={refresh}>Обновить все уведомления</Button>}
       {prefs.reminders&&<NotificationList key={"reminders/"+revision} kind="reminders"/>}
+      {prefs.reminders&&<PreparedContactNotifications key={"contacts/"+revision}/>}
       {prefs.overdue&&<NotificationList key={"overdue/"+revision} kind="overdue"/>}
       {prefs.mentions&&<MentionNotifications key={"mentions/"+revision}/>}
     </>}

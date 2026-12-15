@@ -73,6 +73,11 @@ message GetPurposeContactResponse {
 message ListPurposeContactsRequest {
   optional string party_id = 1;
   crm.core.v2.PageRequest page = 2;
+  // Personal in-app channel: only completed preparations for the signed
+  // human recipient whose original Task remains open and whose contact
+  // grant is current. No external send or delivery receipt. Max page 25.
+  // A filtered page can be empty while next_page_token is present.
+  bool personal_prepared_only = 3;
 }
 message ListPurposeContactsResponse {
   repeated PurposeContact intents = 1;

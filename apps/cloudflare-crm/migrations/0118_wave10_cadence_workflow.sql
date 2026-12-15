@@ -1731,3 +1731,6 @@ CREATE INDEX idx_crm_sales_pipeline_receipt_revision ON crm_sales_pipeline_recei
 -- Published saved-view filter definitions remain in original Sales receipts.
 CREATE INDEX idx_crm_sales_view_receipt_revision ON crm_sales_saved_view_receipts(
  tenant,json_extract(state,'$.view_id'),CAST(json_extract(state,'$.version') AS INTEGER));
+
+-- Existing in-app contact preparation channel, scoped to the signed recipient.
+CREATE INDEX idx_crm_purpose_contact_personal ON crm_purpose_contact_intents(tenant,assignee_identity,state,id);
