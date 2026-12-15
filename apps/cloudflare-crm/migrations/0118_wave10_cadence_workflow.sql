@@ -802,6 +802,9 @@ BEGIN
  WHERE c.tenant=NEW.tenant AND c.id=json_extract(n.value,'$.change_cadence.enrollment_id')
  AND c.account_id=NEW.schedule_account_id AND c.version=json_extract(n.value,'$.change_cadence.enrollment_version'))))));
 END;
+-- Typed action objects have identical fields but may have different JSON key order
+-- after Rust struct and Value serialization. Compare exact ordered key/type/value
+-- tuples, including multiplicity, instead of object text. The admitted fields are flat.
 CREATE TRIGGER crm_activity_automation_change_cadence_claim_guard
 BEFORE INSERT ON crm_activity_automation_runs WHEN json_array_length(NEW.graph_task_intents_json)>0
 BEGIN
@@ -815,7 +818,12 @@ BEGIN
  OR json_extract(v.state,'$.trigger') IS NOT 'schedule_due'
  OR json_type(i.value,'$.id') IS NOT 'text'
  OR json_extract(i.value,'$.id') IN ('',NEW.task_id,json_extract(i.value,'$.resource_id'))
- OR json_extract(i.value,'$.change_cadence') IS NOT json_extract(n.value,'$.change_cadence')
+ OR json_type(i.value,'$.change_cadence') IS NOT 'object'
+ OR json_type(n.value,'$.change_cadence') IS NOT 'object'
+ OR (SELECT json_group_array(json_array(key,type,value)) FROM (
+ SELECT key,type,value FROM json_each(i.value,'$.change_cadence') ORDER BY key,type,value))
+ IS NOT (SELECT json_group_array(json_array(key,type,value)) FROM (
+ SELECT key,type,value FROM json_each(n.value,'$.change_cadence') ORDER BY key,type,value))
  OR json_extract(i.value,'$.resource_id') IS NOT json_extract(n.value,'$.change_cadence.enrollment_id')
  OR json_extract(i.value,'$.expected_resource_version') IS NOT json_extract(n.value,'$.change_cadence.enrollment_version')
  OR json_extract(i.value,'$.account_id') IS NOT json_extract(n.value,'$.change_cadence.account_id')
@@ -927,7 +935,12 @@ BEGIN
  OR json_extract(v.state,'$.trigger') IS NOT 'schedule_due'
  OR json_type(i.value,'$.id') IS NOT 'text'
  OR json_extract(i.value,'$.id') IN ('',NEW.task_id)
- OR json_extract(i.value,'$.create_document') IS NOT json_extract(n.value,'$.create_document')
+ OR json_type(i.value,'$.create_document') IS NOT 'object'
+ OR json_type(n.value,'$.create_document') IS NOT 'object'
+ OR (SELECT json_group_array(json_array(key,type,value)) FROM (
+ SELECT key,type,value FROM json_each(i.value,'$.create_document') ORDER BY key,type,value))
+ IS NOT (SELECT json_group_array(json_array(key,type,value)) FROM (
+ SELECT key,type,value FROM json_each(n.value,'$.create_document') ORDER BY key,type,value))
  OR json_extract(i.value,'$.resource_id') IS NOT json_extract(i.value,'$.id')
  OR json_extract(i.value,'$.expected_resource_version') IS NOT 0
  OR json_extract(i.value,'$.account_id') IS NOT json_extract(n.value,'$.create_document.account_id')
@@ -1045,7 +1058,12 @@ BEGIN
  OR json_extract(v.state,'$.trigger') IS NOT 'schedule_due'
  OR json_type(i.value,'$.id') IS NOT 'text'
  OR json_extract(i.value,'$.id') IN ('',NEW.task_id,json_extract(i.value,'$.resource_id'))
- OR json_extract(i.value,'$.change_document') IS NOT json_extract(n.value,'$.change_document')
+ OR json_type(i.value,'$.change_document') IS NOT 'object'
+ OR json_type(n.value,'$.change_document') IS NOT 'object'
+ OR (SELECT json_group_array(json_array(key,type,value)) FROM (
+ SELECT key,type,value FROM json_each(i.value,'$.change_document') ORDER BY key,type,value))
+ IS NOT (SELECT json_group_array(json_array(key,type,value)) FROM (
+ SELECT key,type,value FROM json_each(n.value,'$.change_document') ORDER BY key,type,value))
  OR json_extract(i.value,'$.resource_id') IS NOT json_extract(n.value,'$.change_document.document_id')
  OR json_extract(i.value,'$.expected_resource_version') IS NOT json_extract(n.value,'$.change_document.document_version')
  OR json_extract(i.value,'$.account_id') IS NOT json_extract(n.value,'$.change_document.account_id')
@@ -1163,7 +1181,12 @@ BEGIN
  OR json_extract(v.state,'$.trigger') IS NOT 'schedule_due'
  OR json_type(i.value,'$.id') IS NOT 'text'
  OR json_extract(i.value,'$.id') IN ('',NEW.task_id)
- OR json_extract(i.value,'$.queue_purpose_contact') IS NOT json_extract(n.value,'$.queue_purpose_contact')
+ OR json_type(i.value,'$.queue_purpose_contact') IS NOT 'object'
+ OR json_type(n.value,'$.queue_purpose_contact') IS NOT 'object'
+ OR (SELECT json_group_array(json_array(key,type,value)) FROM (
+ SELECT key,type,value FROM json_each(i.value,'$.queue_purpose_contact') ORDER BY key,type,value))
+ IS NOT (SELECT json_group_array(json_array(key,type,value)) FROM (
+ SELECT key,type,value FROM json_each(n.value,'$.queue_purpose_contact') ORDER BY key,type,value))
  OR json_extract(i.value,'$.resource_id') IS NOT json_extract(i.value,'$.id')
  OR json_extract(i.value,'$.expected_resource_version') IS NOT 0
  OR json_extract(i.value,'$.account_id') IS NOT json_extract(n.value,'$.queue_purpose_contact.account_id')
@@ -1255,7 +1278,12 @@ BEGIN
  OR json_extract(v.state,'$.trigger') IS NOT 'schedule_due'
  OR json_type(i.value,'$.id') IS NOT 'text'
  OR json_extract(i.value,'$.id') IN ('',NEW.task_id)
- OR json_extract(i.value,'$.publish_outbound') IS NOT json_extract(n.value,'$.publish_outbound')
+ OR json_type(i.value,'$.publish_outbound') IS NOT 'object'
+ OR json_type(n.value,'$.publish_outbound') IS NOT 'object'
+ OR (SELECT json_group_array(json_array(key,type,value)) FROM (
+ SELECT key,type,value FROM json_each(i.value,'$.publish_outbound') ORDER BY key,type,value))
+ IS NOT (SELECT json_group_array(json_array(key,type,value)) FROM (
+ SELECT key,type,value FROM json_each(n.value,'$.publish_outbound') ORDER BY key,type,value))
  OR json_extract(i.value,'$.resource_id') IS NOT json_extract(i.value,'$.id')
  OR json_extract(i.value,'$.expected_resource_version') IS NOT 0
  OR json_extract(i.value,'$.account_id') IS NOT json_extract(n.value,'$.publish_outbound.account_id')
@@ -1385,7 +1413,12 @@ BEGIN
  OR json_extract(v.state,'$.trigger') IS NOT 'schedule_due'
  OR json_type(i.value,'$.id') IS NOT 'text'
  OR json_extract(i.value,'$.id') IN ('',NEW.task_id)
- OR json_extract(i.value,'$.send_web_chat') IS NOT json_extract(n.value,'$.send_web_chat')
+ OR json_type(i.value,'$.send_web_chat') IS NOT 'object'
+ OR json_type(n.value,'$.send_web_chat') IS NOT 'object'
+ OR (SELECT json_group_array(json_array(key,type,value)) FROM (
+ SELECT key,type,value FROM json_each(i.value,'$.send_web_chat') ORDER BY key,type,value))
+ IS NOT (SELECT json_group_array(json_array(key,type,value)) FROM (
+ SELECT key,type,value FROM json_each(n.value,'$.send_web_chat') ORDER BY key,type,value))
  OR json_extract(i.value,'$.resource_id') IS NOT json_extract(i.value,'$.id')
  OR json_extract(i.value,'$.expected_resource_version') IS NOT 0
  OR json_extract(i.value,'$.account_id') IS NOT json_extract(n.value,'$.send_web_chat.account_id')

@@ -404,3 +404,78 @@ test("Web Chat Workflow rule guards retain each validation group on insert and u
     database.close();
   }
 });
+
+test("scheduled typed owner claims compare exact object fields independent of JSON key order", () => {
+  const database = new DatabaseSync(":memory:");
+  try {
+    database.exec(`CREATE TABLE crm_activity_automation_rule_versions(
+      tenant TEXT, rule_id TEXT, version INTEGER, state TEXT);
+      CREATE TABLE crm_activity_automation_runs(
+      tenant TEXT, rule_id TEXT, rule_version INTEGER, source_schedule_millis INTEGER,
+      manual_initiator_version INTEGER, omit_primary_task INTEGER, task_id TEXT,
+      task_intent TEXT, graph_task_intents_json TEXT)`);
+    const migration = readMigration("0118_wave10_cadence_workflow.sql");
+    const cases = [
+      {field: "change_cadence", kind: "change_cadence", subject: "ChangeCadenceEnrollment",
+        target: {account_id: "account", enrollment_id: "enrollment", enrollment_version: 2, command: "pause"},
+        versionField: "enrollment_version", resource: "enrollment", expected: 2},
+      {field: "create_document", kind: "create_document", subject: "CreateDocument",
+        target: {account_id: "account", template_id: "template", template_revision: 1, source_id: "source", source_version: 2},
+        versionField: "template_revision", resource: "effect", expected: 0},
+      ...[["issue_document", "IssueDocument"], ["cancel_document_draft", "CancelDocumentDraft"], ["void_document", "VoidDocument"]].map(([kind, subject]) => ({
+        field: "change_document", kind, subject,
+        target: {account_id: "account", document_id: "document", document_version: 3, original_receipt_key: "receipt-key", reason: "reason"},
+        versionField: "document_version", resource: "document", expected: 3,
+      })),
+      {field: "queue_purpose_contact", kind: "queue_purpose_contact", subject: "QueuePurposeContact",
+        target: {account_id: "account", party_id: "party", contact_point_id: "contact", purpose: "customer_support", subject: "subject", assignee_identity: "owner@example.test", assignee_version: 1},
+        versionField: "assignee_version", resource: "effect", expected: 0},
+      {field: "publish_outbound", kind: "publish_outbound", subject: "PublishOutbound",
+        target: {account_id: "account", source_id: "source", party_id: "party", external_id_sha256: "a".repeat(64), party_version: 2, envelope_sha256: "b".repeat(64), contract_revision: 1},
+        versionField: "party_version", resource: "effect", expected: 0},
+      {field: "send_web_chat", kind: "send_web_chat", subject: "SendWebChat",
+        target: {account_id: "account", party_id: "party", contact_point_id: "contact", thread_id: "thread", thread_version: 1, source_version: 1, grant_version: 1, employee_identity: "owner@example.test", membership_version: 1, template_id: "template", template_version: 1},
+        versionField: "thread_version", resource: "effect", expected: 0},
+    ];
+    for (const field of new Set(cases.map(item => item.field))) {
+      const name = "crm_activity_automation_" + field + "_claim_guard";
+      const start = migration.indexOf("CREATE TRIGGER " + name + "\n");
+      const end = migration.indexOf("\nEND;", start);
+      assert.ok(start >= 0 && end > start, name);
+      database.exec(migration.slice(start, end + 5));
+    }
+    const addRule = database.prepare("INSERT INTO crm_activity_automation_rule_versions VALUES(?,?,?,?)");
+    const claim = database.prepare("INSERT INTO crm_activity_automation_runs VALUES(?,?,?,?,?,?,?,?,?)");
+    for (const item of cases) {
+      const {field, kind, subject, target, versionField, resource, expected} = item;
+      const task = {account_id: "account", priority: 2, assignee_email: "owner@example.test"};
+      addRule.run("tenant", kind, 1, JSON.stringify({
+        trigger: "schedule_due", draft_actions_json: JSON.stringify([{kind, [field]: target}]),
+      }));
+      // serde_json::Value (without preserve_order) sorts map keys, whereas
+      // serde derives serialize the rule target in Rust declaration order.
+      const sorted = Object.fromEntries(Object.entries(target).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+      assert.notEqual(JSON.stringify(sorted), JSON.stringify(target), kind);
+      const intent = {...task, id: "effect", resource_id: resource,
+        expected_resource_version: expected, subject, [field]: sorted};
+      const submit = graph => claim.run("tenant", kind, 1, 100, 0, 1, "primary", JSON.stringify(task), graph);
+      submit(JSON.stringify([intent]));
+      const { [versionField]: omitted, ...missing } = target;
+      for (const bad of [
+        {...target, [versionField]: target[versionField] + 1},
+        {...target, [versionField]: String(target[versionField])},
+        {...target, [versionField]: true},
+        {...target, extra: "unexpected"},
+        missing, null, [], "not an object",
+      ]) {
+        assert.throws(() => submit(JSON.stringify([{...intent, [field]: bad}])), /CLAIM_INVALID/, kind);
+      }
+      const duplicate = JSON.stringify([intent]).replace('"'+field+'":{', '"'+field+'":{"account_id":"account",');
+      assert.notEqual(duplicate, JSON.stringify([intent]));
+      assert.throws(() => submit(duplicate), /CLAIM_INVALID/, kind);
+    }
+    assert.equal(database.prepare("SELECT count(*) AS n FROM crm_activity_automation_runs").get().n, cases.length);
+  } finally {
+    database.close();
+  }
+});
