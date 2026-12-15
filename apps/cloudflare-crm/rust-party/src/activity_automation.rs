@@ -3,6 +3,7 @@
 //! enrolled administrator. The single Task owner writes the actual Task,
 //! original receipt and audit. This module only owns rule/run provenance.
 use super::d1_write::{self, Confirmation};
+use super::diagnostics::{self, AutomationFailureStage};
 use super::{access, activity_interactions, activity_tasks, bind, now_nanos};
 use connectrpc::{ConnectError, ErrorCode};
 use crm_activities::automation::{
@@ -677,10 +678,22 @@ impl ActionEvidenceRow {
 
 impl RunRow {
     pub(super) fn action_evidence(&self) -> Result<Vec<ActionEvidenceRow>, ConnectError> {
-        let actions: Vec<ActionEvidenceRow> =
-            serde_json::from_str(&self.action_evidence_json).map_err(|_| storage())?;
-        let intents: Vec<serde_json::Value> =
-            serde_json::from_str(&self.graph_task_intents_json).map_err(|_| storage())?;
+        let actions: Vec<ActionEvidenceRow> = serde_json::from_str(&self.action_evidence_json)
+            .map_err(|error| {
+                diagnostics::automation_failure(
+                    AutomationFailureStage::ActionEvidenceDecode,
+                    &error.to_string(),
+                );
+                storage()
+            })?;
+        let intents: Vec<serde_json::Value> = serde_json::from_str(&self.graph_task_intents_json)
+            .map_err(|error| {
+                diagnostics::automation_failure(
+                    AutomationFailureStage::GraphIntentsDecode,
+                    &error.to_string(),
+                );
+                storage()
+            })?;
         let graph = !intents.is_empty();
         let primary = self.omit_primary_task == 0;
         let offset = usize::from(!primary);
@@ -1092,6 +1105,10 @@ impl RunRow {
                 })
         };
         if !valid {
+            diagnostics::automation_failure(
+                AutomationFailureStage::ActionEvidenceValidate,
+                "ACTIVITIES_AUTOMATION_ACTION_EVIDENCE_MISMATCH",
+            );
             return Err(ConnectError::unavailable(
                 "ACTIVITIES_AUTOMATION_ACTION_EVIDENCE_MISMATCH",
             ));
@@ -3090,7 +3107,10 @@ async fn read_run(
     .map_err(|_| storage())?
     .first::<RunRow>(None)
     .await
-    .map_err(|_| storage())
+    .map_err(|error| {
+        diagnostics::automation_failure(AutomationFailureStage::RunRead, &error.to_string());
+        storage()
+    })
 }
 // Shared visibility and status mapping for paged history and aggregate reads.
 fn run_filter() -> String {
@@ -3299,12 +3319,21 @@ pub(super) async fn list_runs(
         &format!("{RUN_SELECT} WHERE {filter} AND a.seq>? ORDER BY a.seq LIMIT ?"),
         &bindings,
     )
-    .map_err(|_| storage())?
+    .map_err(|error| {
+        diagnostics::automation_failure(AutomationFailureStage::ListPrepare, &error.to_string());
+        storage()
+    })?
     .all()
     .await
-    .map_err(|_| storage())?
+    .map_err(|error| {
+        diagnostics::automation_failure(AutomationFailureStage::ListQuery, &error.to_string());
+        storage()
+    })?
     .results::<RunRow>()
-    .map_err(|_| storage())
+    .map_err(|error| {
+        diagnostics::automation_failure(AutomationFailureStage::ListDecode, &error.to_string());
+        storage()
+    })
 }
 #[derive(Deserialize)]
 struct RunRequest {
@@ -6002,6 +6031,9 @@ async fn claim_scheduled_run(
     .map_err(|_| storage())?
     .run()
     .await;
+    if let Err(error) = &write {
+        diagnostics::automation_failure(AutomationFailureStage::ClaimWrite, &error.to_string());
+    }
     let row = read_run(db, tenant, &rule.rule_id, &event_id).await?;
     if row.is_none() {
         return match write {
@@ -6082,7 +6114,13 @@ pub(super) async fn dispatch_scheduled(
                 total.import_results += summary.import_results;
                 total.failed += summary.failed;
             }
-            Err(_) => total.failed += 1,
+            Err(error) => {
+                diagnostics::automation_failure(
+                    AutomationFailureStage::ScheduledTenant,
+                    error.message.as_deref().unwrap_or_default(),
+                );
+                total.failed += 1;
+            }
         }
         // A missing row is the start of a traversal, not a fake tenant.
         // On a concurrent cursor move, neither branch can overwrite a newer row.
@@ -6307,7 +6345,13 @@ async fn dispatch_tenant(
         .await
         {
             Ok(_) => summary.recovered += 1,
-            Err(_) => summary.failed += 1,
+            Err(error) => {
+                diagnostics::automation_failure(
+                    AutomationFailureStage::ScheduledEffect,
+                    error.message.as_deref().unwrap_or_default(),
+                );
+                summary.failed += 1;
+            }
         }
     }
 
@@ -6438,7 +6482,13 @@ async fn dispatch_tenant(
             {
                 Ok(saved) if saved.run.status == "committed" => summary.schedule_occurrences += 1,
                 Ok(_) => {}
-                Err(_) => summary.failed += 1,
+                Err(error) => {
+                    diagnostics::automation_failure(
+                        AutomationFailureStage::ScheduledEffect,
+                        error.message.as_deref().unwrap_or_default(),
+                    );
+                    summary.failed += 1;
+                }
             }
         }
     }
@@ -6583,7 +6633,13 @@ async fn dispatch_tenant(
             {
                 Ok(saved) if saved.run.status == "committed" => summary.deals_created += 1,
                 Ok(_) => {}
-                Err(_) => summary.failed += 1,
+                Err(error) => {
+                    diagnostics::automation_failure(
+                        AutomationFailureStage::ScheduledEffect,
+                        error.message.as_deref().unwrap_or_default(),
+                    );
+                    summary.failed += 1;
+                }
             }
         }
     }
@@ -6718,7 +6774,13 @@ async fn dispatch_tenant(
             {
                 Ok(saved) if saved.run.status == "committed" => summary.case_assignments += 1,
                 Ok(_) => {}
-                Err(_) => summary.failed += 1,
+                Err(error) => {
+                    diagnostics::automation_failure(
+                        AutomationFailureStage::ScheduledEffect,
+                        error.message.as_deref().unwrap_or_default(),
+                    );
+                    summary.failed += 1;
+                }
             }
         }
     }
@@ -6871,7 +6933,13 @@ async fn dispatch_tenant(
             {
                 Ok(saved) if saved.run.status == "committed" => summary.task_assignments += 1,
                 Ok(_) => {}
-                Err(_) => summary.failed += 1,
+                Err(error) => {
+                    diagnostics::automation_failure(
+                        AutomationFailureStage::ScheduledEffect,
+                        error.message.as_deref().unwrap_or_default(),
+                    );
+                    summary.failed += 1;
+                }
             }
         }
     }
@@ -7005,7 +7073,13 @@ async fn dispatch_tenant(
                     summary.health_threshold_crossings += 1
                 }
                 Ok(_) => {}
-                Err(_) => summary.failed += 1,
+                Err(error) => {
+                    diagnostics::automation_failure(
+                        AutomationFailureStage::ScheduledEffect,
+                        error.message.as_deref().unwrap_or_default(),
+                    );
+                    summary.failed += 1;
+                }
             }
         }
     }
@@ -7138,7 +7212,13 @@ async fn dispatch_tenant(
             {
                 Ok(saved) if saved.run.status == "committed" => summary.import_results += 1,
                 Ok(_) => {}
-                Err(_) => summary.failed += 1,
+                Err(error) => {
+                    diagnostics::automation_failure(
+                        AutomationFailureStage::ScheduledEffect,
+                        error.message.as_deref().unwrap_or_default(),
+                    );
+                    summary.failed += 1;
+                }
             }
         }
     }
@@ -7289,7 +7369,13 @@ async fn dispatch_tenant(
             {
                 Ok(saved) if saved.run.status == "committed" => summary.tasks_overdue += 1,
                 Ok(_) => {}
-                Err(_) => summary.failed += 1,
+                Err(error) => {
+                    diagnostics::automation_failure(
+                        AutomationFailureStage::ScheduledEffect,
+                        error.message.as_deref().unwrap_or_default(),
+                    );
+                    summary.failed += 1;
+                }
             }
         }
     }

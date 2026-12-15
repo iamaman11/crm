@@ -820,6 +820,16 @@ export async function verifyWebChat({dispatch,sql,runScheduled,admin,viewer,tena
   }
   await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{authorizationId:withdrawn.grantInput.authorizationId,precondition:{...k(),expectedVersion:1n}});
   await runScheduled(180001);await runScheduled(180001);
+  // Observe the actual durable execution phases before the signed history RPC.
+  // Emit only aggregate statuses/counts from the isolated synthetic test tenant.
+  for(const [scenario,item] of [["allowed",allowed],["withdrawn",withdrawn],["late_withdrawn",lateWithdrawn]] as const){
+    const stages=await sql(
+      "SELECT a.status,a.attempt_count,COUNT(DISTINCT i.action_number) AS actions,COUNT(DISTINCT d.request_id) AS admissions,COUNT(DISTINCT c.action_number) AS confirmations FROM crm_activity_automation_runs a LEFT JOIN crm_activity_automation_action_intents i ON i.tenant=a.tenant AND i.run_seq=a.seq LEFT JOIN crm_activity_automation_action_admissions d ON d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number LEFT JOIN crm_activity_automation_action_confirmations c ON c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=i.action_number WHERE a.tenant=? AND a.rule_id=? GROUP BY a.seq,a.status,a.attempt_count",
+      "tenant-a",item.rule.ruleId,
+    );
+    const replies=await sql("SELECT state,COUNT(*) AS n FROM crm_web_chat_replies WHERE tenant=? AND thread_id=? GROUP BY state","tenant-a",item.thread);
+    console.log(JSON.stringify({event:"crm.native-p220-durable-stages",scenario,stages,replies}));
+  }
   const sentRun=(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:allowed.rule.ruleId,page:{pageSize:10}})).body.runs[0];
   assert.equal(sentRun?.status,AutomationRunStatus.COMMITTED);
   const effect=sentRun?.actionEvidence.find(node=>node.kind===AutomationActionKind.SEND_WEB_CHAT);

@@ -116,6 +116,21 @@ pub(super) enum Phase {
     SalesViewReceiptLookup,
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum AutomationFailureStage {
+    ClaimWrite,
+    RunRead,
+    ListPrepare,
+    ListQuery,
+    ListDecode,
+    ActionEvidenceDecode,
+    GraphIntentsDecode,
+    ActionEvidenceValidate,
+    ScheduledTenant,
+    ScheduledEffect,
+}
+
 #[derive(Serialize)]
 #[serde(tag = "event")]
 enum Event<'a> {
@@ -142,6 +157,11 @@ enum Event<'a> {
         fetched_rows: usize,
         d1_rows_read: Option<usize>,
         d1_duration_ms: Option<f64>,
+    },
+    #[serde(rename = "crm.native.automation.failure")]
+    AutomationFailure {
+        stage: AutomationFailureStage,
+        reason: &'static str,
     },
     #[serde(rename = "crm.native.privacy.completion.write_failure")]
     PrivacyCompletionWriteFailure {
@@ -224,6 +244,73 @@ fn privacy_completion_failure_reason(message: &str) -> &'static str {
     } else {
         "D1_WRITE_FAILURE_UNCLASSIFIED"
     }
+}
+
+fn automation_failure_reason(message: &str) -> &'static str {
+    // Match only fixed owner/SQLite codes; never return the input message.
+    const CODES: &[&str] = &[
+        "ACTIVITIES_AUTOMATION_ACTION_EVIDENCE_MISMATCH",
+        "ACTIVITIES_AUTOMATION_D1_UNAVAILABLE",
+        "AUTOMATION_SCHEDULED_CLAIM_UNCONFIRMED",
+        "AUTOMATION_SCHEDULED_SOURCE_IDENTITY_MISMATCH",
+        "AUTOMATION_ACTION_INTENT_MISMATCH",
+        "AUTOMATION_GRAPH_CLAIM_INVALID",
+        "AUTOMATION_CHANGE_CADENCE_CLAIM_INVALID",
+        "AUTOMATION_DOCUMENT_CLAIM_INVALID",
+        "AUTOMATION_DOCUMENT_CHANGE_CLAIM_INVALID",
+        "AUTOMATION_CONTACT_CLAIM_INVALID",
+        "AUTOMATION_PUBLICATION_CLAIM_INVALID",
+        "AUTOMATION_WEB_CHAT_CLAIM_INVALID",
+        "AUTOMATION_ACTION_NOT_ACQUIRED",
+        "AUTOMATION_ATTEMPT_NOT_ACQUIRED",
+        "AUTOMATION_ACTION_CONFIRMATION_UNCONFIRMED",
+        "AUTOMATION_ACTION_FAILURE_UNCONFIRMED",
+        "AUTOMATION_GRAPH_RELEASE_UNCONFIRMED",
+        "AUTOMATION_RUN_WRITE_UNCONFIRMED",
+        "AUTOMATION_RUN_RECEIPT_NOT_CONFIRMED",
+        "AUTOMATION_TASK_RECEIPT_REQUIRED",
+        "AUTOMATION_ACTION_ADMISSION_INVALID",
+        "COMMUNICATIONS_WEB_CHAT_REPLY_QUEUE_FENCE",
+        "AUTOMATION_WEB_CHAT_BEGIN_FENCE",
+    ];
+    for &code in CODES {
+        if message.contains(code) {
+            return code;
+        }
+    }
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("expression tree is too large") {
+        "D1_EXPRESSION_DEPTH"
+    } else if lower.contains("too many terms in compound select") {
+        "D1_COMPOUND_SELECT_LIMIT"
+    } else if lower.contains("too many arguments") {
+        "D1_FUNCTION_ARGUMENT_LIMIT"
+    } else if lower.contains("no such column") {
+        "D1_COLUMN_NOT_FOUND"
+    } else if lower.contains("no such table") {
+        "D1_TABLE_NOT_FOUND"
+    } else if lower.contains("foreign key constraint failed") {
+        "D1_FOREIGN_KEY_CONSTRAINT"
+    } else if lower.contains("check constraint failed") {
+        "D1_CHECK_CONSTRAINT"
+    } else if lower.contains("unique constraint failed") {
+        "D1_UNIQUE_CONSTRAINT"
+    } else if lower.contains("not null constraint failed") {
+        "D1_NOT_NULL_CONSTRAINT"
+    } else if lower.contains("invalid type") || lower.contains("missing field") {
+        "AUTOMATION_ROW_SHAPE_INVALID"
+    } else if lower.contains("too large") || lower.contains("too complex") {
+        "D1_STATEMENT_LIMIT"
+    } else {
+        "AUTOMATION_FAILURE_UNCLASSIFIED"
+    }
+}
+
+pub(super) fn automation_failure(stage: AutomationFailureStage, message: &str) {
+    emit(Event::AutomationFailure {
+        stage,
+        reason: automation_failure_reason(message),
+    });
 }
 
 pub(super) fn privacy_completion_write_failure(request_id: &str, error: &worker::Error) {
@@ -654,6 +741,38 @@ mod tests {
             assert_eq!(error.code, expected);
             assert_eq!(error.message.as_deref(), Some("TYPED_CODE"));
         }
+    }
+
+    #[test]
+    fn automation_failure_diagnostic_never_emits_raw_error() {
+        let reason = automation_failure_reason(
+            "D1_ERROR: AUTOMATION_WEB_CHAT_CLAIM_INVALID: private-fixture",
+        );
+        let value = serde_json::to_value(Event::AutomationFailure {
+            stage: AutomationFailureStage::ClaimWrite,
+            reason,
+        })
+        .unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "event": "crm.native.automation.failure",
+                "stage": "claim_write",
+                "reason": "AUTOMATION_WEB_CHAT_CLAIM_INVALID"
+            })
+        );
+        assert_eq!(
+            automation_failure_reason("Expression tree is too large (maximum depth 100)"),
+            "D1_EXPRESSION_DEPTH"
+        );
+        assert_eq!(
+            automation_failure_reason("invalid type: null, expected i64"),
+            "AUTOMATION_ROW_SHAPE_INVALID"
+        );
+        assert_eq!(
+            automation_failure_reason("private-fixture"),
+            "AUTOMATION_FAILURE_UNCLASSIFIED"
+        );
     }
 
     #[test]
