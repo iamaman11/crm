@@ -1144,13 +1144,29 @@ export async function verifyDocumentWorkflow({dispatch,sql,admin,viewer,tenantB,
     assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...wrong,precondition:key()})).status>=400);
     const staleRevision={...lifecycleRule,draftActions:[{...lifecycleRule.draftActions[0]!,changeDocument:{...changeDocument,documentVersion:changeDocument.documentVersion+1n}}]};
     assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...staleRevision,precondition:key()})).status>=400);
-    const saved=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...lifecycleRule,precondition:key()})).body.rule;
+    // Keep cancellation/void standalone coverage and exercise issuance in
+    // the same typed graph as an ordinary follow-up, after its owner receipt.
+    const composed=kind===AutomationActionKind.ISSUE_DOCUMENT;
+    const publishedRule=composed?{...lifecycleRule,dueAfterSeconds:3600n,draftActions:[
+      {kind:AutomationActionKind.CREATE_TASK,key:"review-issued",subject:"Review issued commercial document",dependsOn:["change-document"],dueAfterSeconds:3600n},
+      ...lifecycleRule.draftActions,
+    ]}:lifecycleRule;
+    const duplicate={...lifecycleRule,draftActions:[
+      ...lifecycleRule.draftActions,{...lifecycleRule.draftActions[0]!,key:"duplicate",dependsOn:["change-document"]},
+    ]};
+    assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...duplicate,precondition:key()})).status>=400);
+    const saved=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...publishedRule,precondition:key()})).body.rule;
     assert.equal(saved?.draftActions[0]?.changeDocument?.originalReceiptKey,changeDocument.originalReceiptKey);
     const plan=(await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:lifecycleRule.ruleId,version:1n,scheduleOccurrenceMillis:lifecycleRule.scheduleStartMillis})).body;
-    assert.equal(plan.hypotheticalEffects.length,1);
+    assert.equal(plan.hypotheticalEffects.length,composed?2:1);
     assert.equal(plan.hypotheticalEffects[0]?.capabilityMethod,"crm.documents.v2.DocumentService/"+method);
     assert.equal(plan.hypotheticalEffects[0]?.expectedResourceVersion,changeDocument.documentVersion);
     assert.deepEqual(await history(),original);
+    const successor=plan.hypotheticalEffects[1];
+    if(successor){
+      assert.deepEqual(successor.dependsOnTaskIds,[plan.hypotheticalEffects[0]!.taskId]);
+      assert.deepEqual(await taskCount(successor.taskId),[{n:0}]);
+    }
     await runScheduled(180001);await runScheduled(180001);
     const completed:AutomationRun|undefined=(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:lifecycleRule.ruleId,page:{pageSize:10}})).body.runs[0];
     assert.equal(completed?.status,AutomationRunStatus.COMMITTED,JSON.stringify(completed,(_key,value)=>typeof value==="bigint"?value.toString():value));
@@ -1173,7 +1189,12 @@ export async function verifyDocumentWorkflow({dispatch,sql,admin,viewer,tenantB,
     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",action.taskId),[{n:0}]);
     await runScheduled(180001);
     assert.deepEqual(await history(),changed);
-    await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...lifecycleRule,enabled:false,precondition:pre(1n)});
+    if(successor){
+      assert.equal(completed?.actionEvidence[1]?.taskId,successor.taskId);
+      assert.ok(completed?.actionEvidence[1]?.confirmedRequestId);
+      assert.deepEqual(await taskCount(successor.taskId),[{n:1}]);
+    }
+    await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...publishedRule,enabled:false,precondition:pre(1n)});
     return action;
   }
   await mutate(AutomationActionKind.CANCEL_DOCUMENT_DRAFT,{accountId:target.accountId,documentId:effect.resourceId,
@@ -1195,6 +1216,6 @@ export async function verifyDocumentWorkflow({dispatch,sql,admin,viewer,tenantB,
     reason:"Compensate exact Workflow issuance"},DocumentStatus.VOID,"VoidDocument");
   const historical=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:issueDraftId,version:2n})).body;
   assert.equal(historical.sha256,issuedFile.sha256);
-  console.log(JSON.stringify({event:"crm.wave10.p229-p248-document-compensation",result:"PASS",source_sha:sourceSha,issue:true,cancel:true,void:true,exact_original_receipt:true,stale_denied:true,immutable_issued_artifact:true,no_task_proxy:true,repeat_scheduler_no_duplicate:true}));
+  console.log(JSON.stringify({event:"crm.wave10.p229-p248-document-compensation",result:"PASS",source_sha:sourceSha,issue:true,cancel:true,void:true,exact_original_receipt:true,stale_denied:true,immutable_issued_artifact:true,no_task_proxy:true,repeat_scheduler_no_duplicate:true,issue_with_dependent_task:true,duplicate_document_mutation_denied:true}));
   console.log(JSON.stringify({event:"crm.wave10.p223-document-workflow",result:"PASS",source_sha:sourceSha,original_document_owner:true,pinned_source_and_template:true,simulation_no_write:true,original_receipt:true,no_task_proxy:true,repeat_scheduler_no_duplicate:true}));
 }

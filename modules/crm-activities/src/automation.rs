@@ -1576,6 +1576,7 @@ pub fn ordered_task_nodes(
     }
     let mut pending = BTreeMap::new();
     let mut cadence_targets = BTreeSet::new();
+    let mut document_targets = BTreeSet::new();
     for node in additional {
         if node.key == PRIMARY
             || node.key == SOURCE_TASK_TARGET
@@ -1636,12 +1637,16 @@ pub fn ordered_task_nodes(
             return Err(invalid("ACTIVITIES_AUTOMATION_ESCALATE_SLA_INVALID"));
         }
         if node.kind.is_document_change() {
-            node.change_document
+            let target = node
+                .change_document
                 .as_ref()
-                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_DOCUMENT_CHANGE_INVALID"))?
-                .validate(node.kind)?;
-            if include_primary || additional.len() != 1 {
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_DOCUMENT_CHANGE_INVALID"))?;
+            target.validate(node.kind)?;
+            if include_primary {
                 return Err(invalid("ACTIVITIES_AUTOMATION_DOCUMENT_ONE_OFF_REQUIRED"));
+            }
+            if !document_targets.insert(target.document_id.as_str()) {
+                return Err(invalid("ACTIVITIES_AUTOMATION_DOCUMENT_CHANGE_DUPLICATE"));
             }
         } else if node.change_document.is_some() {
             return Err(invalid("ACTIVITIES_AUTOMATION_DOCUMENT_CHANGE_INVALID"));
@@ -3353,6 +3358,42 @@ mod tests {
         duplicate.depends_on = vec!["pause".into()];
         duplicate.change_cadence.as_mut().unwrap().command = CadenceChangeCommand::Resume;
         assert!(scheduled.plan_effects(false, &[pause, duplicate]).is_err());
+
+        let mut issue = node("issue", &[]);
+        issue.kind = TaskActionKind::IssueDocument;
+        issue.subject.clear();
+        issue.change_document = Some(ChangeDocumentAction {
+            account_id: "account-1".into(),
+            document_id: "document-1".into(),
+            document_version: 2,
+            original_receipt_key: "receipt-1".into(),
+            reason: String::new(),
+        });
+        let mut cancel = issue.clone();
+        cancel.kind = TaskActionKind::CancelDocumentDraft;
+        cancel.key = "cancel".into();
+        let cancel_target = cancel.change_document.as_mut().unwrap();
+        cancel_target.document_id = "document-2".into();
+        cancel_target.reason = "Withdraw original draft".into();
+        let join_documents = node("join-documents", &["issue", "cancel"]);
+        let lifecycle_effects = scheduled
+            .plan_effects(false, &[join_documents, issue.clone(), cancel.clone()])
+            .unwrap();
+        assert_eq!(
+            lifecycle_effects[0].kind,
+            TaskActionKind::CancelDocumentDraft
+        );
+        assert_eq!(lifecycle_effects[1].kind, TaskActionKind::IssueDocument);
+        assert_eq!(lifecycle_effects[1].resource_id.as_str(), "document-1");
+        assert_eq!(lifecycle_effects[1].expected_resource_version, 2);
+        let confirmed = [
+            lifecycle_effects[1].task_id.clone(),
+            lifecycle_effects[0].task_id.clone(),
+        ];
+        assert!(!lifecycle_effects[2].ready(&confirmed[..1]));
+        assert!(lifecycle_effects[2].ready(&confirmed));
+        cancel.change_document.as_mut().unwrap().document_id = "document-1".into();
+        assert!(scheduled.plan_effects(false, &[issue, cancel]).is_err());
 
         let mut left = node("left", &["primary"]);
         left.reminder_after_seconds = Some(0);
