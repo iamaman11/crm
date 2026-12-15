@@ -1577,6 +1577,7 @@ pub fn ordered_task_nodes(
     let mut pending = BTreeMap::new();
     let mut cadence_targets = BTreeSet::new();
     let mut document_targets = BTreeSet::new();
+    let mut quote_targets = BTreeSet::new();
     for node in additional {
         if node.key == PRIMARY
             || node.key == SOURCE_TASK_TARGET
@@ -1610,12 +1611,16 @@ pub fn ordered_task_nodes(
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"));
         }
         if node.kind == TaskActionKind::ApproveQuote {
-            node.approve_quote
+            let target = node
+                .approve_quote
                 .as_ref()
-                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_QUOTE_TARGET_INVALID"))?
-                .validate()?;
-            if include_primary || additional.len() != 1 || node.approval_policy.is_none() {
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_QUOTE_TARGET_INVALID"))?;
+            target.validate()?;
+            if include_primary || node.approval_policy.is_none() {
                 return Err(invalid("ACTIVITIES_AUTOMATION_QUOTE_APPROVAL_REQUIRED"));
+            }
+            if !quote_targets.insert(target.quote_id.as_str()) {
+                return Err(invalid("ACTIVITIES_AUTOMATION_QUOTE_TARGET_DUPLICATE"));
             }
         } else if node.approve_quote.is_some() {
             return Err(invalid("ACTIVITIES_AUTOMATION_QUOTE_TARGET_INVALID"));

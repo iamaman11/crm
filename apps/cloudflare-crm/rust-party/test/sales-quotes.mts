@@ -309,15 +309,23 @@ export async function verifySalesQuotes(f:Fixture) {
     const start=Date.now()+120_000;
     const ruleId="quote-approval-"+randomUUID();
     const mode=scenario==="parallel"?AutomationApprovalMode.PARALLEL:AutomationApprovalMode.SERIAL;
-    const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+    // The approval belongs to the exact quote action, not the entire run.
+    // Successors must wait for the real Sales mutation receipt, not a vote.
+    const composed=scenario==="parallel"||scenario==="rejected";
+    const quoteAction={key:"approve-quote",kind:AutomationActionKind.APPROVE_QUOTE,subject:"",dependsOn:[],
+      approveQuote:{accountId:f.accountId,quoteId:targetId,quoteRevision:1n,quoteVersion:2n},
+      approvalPolicy:{mode,firstApprover:f.reviewerEmail,secondApprover:secondEmail,delaySeconds:0n,expirySeconds:3600n}};
+    const definition={
       ruleId,trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,omitPrimaryTask:true,
-      taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",dueAfterSeconds:0n,
+      taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",dueAfterSeconds:composed?3600n:0n,
       scheduleAccountId:f.accountId,scheduleStartMillis:BigInt(start),scheduleIntervalSeconds:0n,
-      draftActions:[{key:"approve-quote",kind:AutomationActionKind.APPROVE_QUOTE,subject:"",dependsOn:[],
-        approveQuote:{accountId:f.accountId,quoteId:targetId,quoteRevision:1n,quoteVersion:2n},
-        approvalPolicy:{mode,firstApprover:f.reviewerEmail,secondApprover:secondEmail,delaySeconds:0n,expirySeconds:3600n}}],
-      precondition:key()
-    });
+      draftActions:composed?[{key:"review-approved",kind:AutomationActionKind.CREATE_TASK,subject:"Review approved quote",dependsOn:["approve-quote"],dueAfterSeconds:3600n},quoteAction]:[quoteAction]
+    };
+    if(composed){
+      const duplicate={...definition,draftActions:[quoteAction,{...quoteAction,key:"duplicate"}]};
+      assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...duplicate,precondition:key()})).status>=400);
+    }
+    const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...definition,precondition:key()});
     assert.equal(published.status,200);
     const current=async()=>(await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId:targetId})).body.quote;
     assert.equal((await current())?.automationReviewRuleId,ruleId);
@@ -325,8 +333,18 @@ export async function verifySalesQuotes(f:Fixture) {
     assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,reviewer,{quoteId:targetId,precondition:pre(2n)})).status,409);
     const preview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,scheduleOccurrenceMillis:BigInt(start)});
     assert.equal(preview.status,200);
-    assert.deepEqual(preview.body.hypotheticalEffects.map(node=>node.resourceId),[targetId]);
-    assert.deepEqual(preview.body.hypotheticalEffects.map(node=>node.expectedResourceVersion),[2n]);
+    assert.equal(preview.body.hypotheticalEffects.length,composed?2:1);
+    const quotePlan=preview.body.hypotheticalEffects[0];
+    const successor=preview.body.hypotheticalEffects[1];
+    assert.ok(quotePlan);
+    assert.equal(quotePlan.resourceId,targetId);
+    assert.equal(quotePlan.expectedResourceVersion,2n);
+    const successorCount=()=>sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",successor?.taskId??"unused");
+    if(composed){
+      assert.ok(successor);
+      assert.deepEqual(successor.dependsOnTaskIds,[quotePlan.taskId]);
+      assert.deepEqual(await successorCount(),[{n:0}]);
+    }
     assert.equal((await current())?.version,2n);
     const tick=async()=>assert.equal((await f.runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(start)})).outcome,"ok");
     await tick();await tick();
@@ -334,7 +352,11 @@ export async function verifySalesQuotes(f:Fixture) {
     const read=async()=>(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,lookup)).body.run;
     const pending=await read();
     assert.ok(pending);assert.equal(pending.omitPrimaryTask,true);
-    assert.equal(pending.actionEvidence.length,1);
+    assert.equal(pending.actionEvidence.length,composed?2:1);
+    if(composed){
+      assert.equal(pending.actionEvidence[1]?.attemptCount,0n);
+      assert.deepEqual(await successorCount(),[{n:0}]);
+    }
     const action=pending.actionEvidence[0]!;
     assert.equal(action.taskId,preview.body.hypotheticalEffects[0]?.taskId);
     assert.equal(action.resourceId,targetId);
@@ -357,6 +379,7 @@ export async function verifySalesQuotes(f:Fixture) {
       }
       await tick();
       assert.equal((await current())?.status,QuoteStatus.SUBMITTED);
+      if(composed)assert.deepEqual(await successorCount(),[{n:0}]);
       if(scenario==="stale"){
         const revised=await fixtureRpc(dispatch,rpc.reviseQuote,admin,{quoteId:targetId,draft,precondition:pre(2n)});
         assert.equal(revised.body.quote?.version,3n);
@@ -394,12 +417,18 @@ export async function verifySalesQuotes(f:Fixture) {
       assert.deepEqual(effects,[]);
       assert.equal((await current())?.version,scenario==="stale"?3n:2n);
     }
+    if(composed){
+      assert.equal(result?.actionEvidence[1]?.taskId,successor?.taskId);
+      assert.equal(Boolean(result?.actionEvidence[1]?.confirmedRequestId),scenario==="parallel");
+      assert.deepEqual(await successorCount(),[{n:scenario==="parallel"?1:0}]);
+    }
     assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id IN (?,?)","tenant-a",pending.taskId,action.taskId),[]);
     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",action.taskId))[0]?.n,0);
     await tick();
     assert.deepEqual(await sql("SELECT version,revision,actor,request_id,idem_key FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? AND action='approve'","tenant-a",targetId),effects);
+    if(composed)assert.deepEqual(await successorCount(),[{n:scenario==="parallel"?1:0}]);
   }
-  console.log(JSON.stringify({event:"crm.native-w10-quote-automation",result:"PASS",serial:true,parallel:true,cancelled:true,rejected:true,stale:true,revoked:true,originalReceipt:true,noTask:true}));
+  console.log(JSON.stringify({event:"crm.native-w10-quote-automation",result:"PASS",serial:true,parallel:true,cancelled:true,rejected:true,stale:true,revoked:true,originalReceipt:true,noTaskProxy:true,dependentTaskAfterReceipt:true,rejectedZeroSuccessors:true,duplicateQuoteDenied:true}));
   // Create both accepted Order source Quotes while Catalog configuration v1 is
   // still current. Later Catalog edits must not reprice their immutable snapshots.
   const buyerQuoteId="quote-buyer-"+randomUUID();

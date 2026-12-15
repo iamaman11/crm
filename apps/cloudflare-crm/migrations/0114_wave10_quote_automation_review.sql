@@ -20,11 +20,13 @@ BEGIN
  NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0
  OR NEW.schedule_interval_seconds<>0 OR NEW.schedule_calendar_frequency<>0
  OR NEW.omit_primary_task<>1 OR NEW.approval_mode<>'none'
- OR json_array_length(NEW.draft_actions_json)<>1
  OR json_type(n.value,'$.approve_quote') IS NOT 'object'
  OR json_extract(n.value,'$.approve_quote.account_id') IS NOT NEW.schedule_account_id
  OR json_type(n.value,'$.approve_quote.quote_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.approve_quote.quote_id')))=0
+ OR (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) d
+ WHERE json_extract(d.value,'$.kind')='approve_quote'
+ AND json_extract(d.value,'$.approve_quote.quote_id')=json_extract(n.value,'$.approve_quote.quote_id'))<>1
  OR json_type(n.value,'$.approve_quote.quote_revision') IS NOT 'integer'
  OR json_extract(n.value,'$.approve_quote.quote_revision')<1
  OR json_type(n.value,'$.approve_quote.quote_version') IS NOT 'integer'
@@ -77,11 +79,13 @@ BEGIN
  NEW.trigger_kind<>'deal_created' OR NEW.schedule_start_millis<=0
  OR NEW.schedule_interval_seconds<>0 OR NEW.schedule_calendar_frequency<>0
  OR NEW.omit_primary_task<>1 OR NEW.approval_mode<>'none'
- OR json_array_length(NEW.draft_actions_json)<>1
  OR json_type(n.value,'$.approve_quote') IS NOT 'object'
  OR json_extract(n.value,'$.approve_quote.account_id') IS NOT NEW.schedule_account_id
  OR json_type(n.value,'$.approve_quote.quote_id') IS NOT 'text'
  OR length(trim(json_extract(n.value,'$.approve_quote.quote_id')))=0
+ OR (SELECT COUNT(*) FROM json_each(NEW.draft_actions_json) d
+ WHERE json_extract(d.value,'$.kind')='approve_quote'
+ AND json_extract(d.value,'$.approve_quote.quote_id')=json_extract(n.value,'$.approve_quote.quote_id'))<>1
  OR json_type(n.value,'$.approve_quote.quote_revision') IS NOT 'integer'
  OR json_extract(n.value,'$.approve_quote.quote_revision')<1
  OR json_type(n.value,'$.approve_quote.quote_version') IS NOT 'integer'
@@ -137,7 +141,6 @@ BEGIN
  AND json_extract(n.value,'$.kind')='approve_quote' AND (
  NEW.source_schedule_millis<=0 OR NEW.manual_initiator_version<>0 OR NEW.omit_primary_task<>1
  OR json_extract(v.state,'$.trigger') IS NOT 'schedule_due'
- OR json_array_length(NEW.graph_task_intents_json)<>1
  OR json_type(i.value,'$.id') IS NOT 'text' OR json_extract(i.value,'$.id') IN ('',NEW.task_id)
  OR json_extract(i.value,'$.approve_quote.account_id') IS NOT json_extract(n.value,'$.approve_quote.account_id')
  OR json_extract(i.value,'$.approve_quote.quote_id') IS NOT json_extract(n.value,'$.approve_quote.quote_id')
