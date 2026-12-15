@@ -4561,12 +4561,42 @@ async fn execute_claimed(
             {
                 continue;
             }
-            match execute_graph_action(db, &row, &action, &context).await? {
-                GraphActionOutcome::Confirmed => {
+            match execute_graph_action(db, &row, &action, &context).await {
+                Ok(GraphActionOutcome::Confirmed) => {
                     confirmed.insert(action.effect_key);
                 }
-                GraphActionOutcome::Failed(error) => {
+                Ok(GraphActionOutcome::Failed(error)) => {
                     first_failure.get_or_insert(error);
+                }
+                Err(error) => {
+                    // A durable owner receipt is enough to retire this round,
+                    // not to admit its successors. Reconciliation must still
+                    // confirm the receipt before the graph can advance.
+                    let fresh = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
+                        .await?
+                        .ok_or_else(storage)?;
+                    let evidence = fresh.action_evidence()?;
+                    let in_flight = evidence
+                        .iter()
+                        .flat_map(|saved| &saved.admissions)
+                        .any(|admission| {
+                            admission.run_attempt == row.attempt_count
+                                && admission.request_id == context.request_id
+                                && admission.outcome == ActionAdmissionOutcome::InFlight
+                        });
+                    if fresh.status == "pending"
+                        && fresh.attempt_count == row.attempt_count
+                        && fresh.lease_request_id.as_deref() == Some(context.request_id)
+                        && fresh.lease_active == 1
+                        && evidence.iter().any(|saved| {
+                            saved.action_number == action.action_number
+                                && saved.receipt_request_id.as_deref() == Some(context.request_id)
+                        })
+                        && !in_flight
+                    {
+                        release_graph_attempt(db, &row, &context).await?;
+                    }
+                    return Err(error);
                 }
             }
         }

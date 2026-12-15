@@ -632,7 +632,7 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   const lifecycleHistory=()=>sql("SELECT version,status,request_id,idem_key,actor_identity FROM crm_sales_cadence_enrollment_events WHERE tenant=? AND enrollment_id=? ORDER BY version","tenant-a",effect.resourceId);
   const lifecycleContactEffects=()=>sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",effect.resourceId);
   const pauseRule=lifecycleRule(AutomationCadenceChangeCommand.PAUSE,1n);
-  const pauseGraph={...pauseRule,draftActions:[
+  const pauseGraph={...pauseRule,dueAfterSeconds:3600n,draftActions:[
     {kind:AutomationActionKind.CREATE_TASK,key:"follow-up",subject:"Review paused cadence",dependsOn:["change"],dueAfterSeconds:3600n},
     ...pauseRule.draftActions,
   ]};
@@ -670,7 +670,7 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
       assert.ok(followUp);
       assert.deepEqual(followUp.dependsOnTaskIds,[preview.hypotheticalEffects[0]!.taskId]);
       assert.deepEqual(await taskCount(followUp.taskId),[{n:0}]);
-      await sql("CREATE TRIGGER fixture_fail_cadence_graph_confirmation BEFORE INSERT ON crm_activity_automation_action_confirmations WHEN NEW.action_number=1 AND EXISTS(SELECT 1 FROM crm_activity_automation_runs r WHERE r.tenant=NEW.tenant AND r.seq=NEW.run_seq AND r.rule_id='"+rule.ruleId+"') BEGIN SELECT RAISE(ABORT,'fixture cadence graph confirmation unavailable'); END");
+      await sql("CREATE TRIGGER fixture_fail_cadence_graph_confirmation BEFORE INSERT ON crm_activity_automation_action_confirmations WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs r ON r.tenant=i.tenant AND r.seq=i.run_seq WHERE i.tenant=NEW.tenant AND i.run_seq=NEW.run_seq AND i.action_number=NEW.action_number AND i.action_kind='change_cadence' AND r.rule_id='"+rule.ruleId+"') BEGIN SELECT RAISE(ABORT,'fixture cadence graph confirmation unavailable'); END");
       try{
         await runScheduled(180001);
         const pending=await readRun(rule.ruleId);
@@ -678,6 +678,7 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
         assert.equal(pending?.actionEvidence[0]?.receiptObserved,true);
         assert.equal(pending?.actionEvidence[0]?.confirmedRequestId,"");
         assert.equal(pending?.actionEvidence[1]?.attemptCount,0n);
+        assert.deepEqual(await sql("SELECT lease_until_unix_millis FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?","tenant-a",rule.ruleId),[{lease_until_unix_millis:0}]);
         assert.equal((await lifecycleHistory()).length,before.length+1);
         assert.deepEqual(await taskCount(followUp.taskId),[{n:0}]);
       }finally{await sql("DROP TRIGGER fixture_fail_cadence_graph_confirmation");}

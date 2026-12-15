@@ -1073,7 +1073,7 @@ export async function verifyDocumentWorkflow({dispatch,sql,admin,viewer,tenantB,
   await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:pre(1n)});
   // P223/P227: the same original document operation participates in the
   // existing graph between two ordinary Task owner operations.
-  const mixedRule={...rule,ruleId:"workflow-document-graph-"+randomUUID(),scheduleStartMillis:BigInt(Date.now()+120000),
+  const mixedRule={...rule,ruleId:"workflow-document-graph-"+randomUUID(),scheduleStartMillis:BigInt(Date.now()+120000),dueAfterSeconds:3600n,
     draftActions:[
       {kind:AutomationActionKind.CREATE_TASK,key:"review",subject:"Review generated document",dependsOn:["document"],dueAfterSeconds:3600n},
       {kind:AutomationActionKind.CREATE_DOCUMENT,key:"document",subject:"",dependsOn:["prepare"],createDocument:target},
@@ -1096,7 +1096,7 @@ export async function verifyDocumentWorkflow({dispatch,sql,admin,viewer,tenantB,
   const readMixed=async():Promise<AutomationRun|undefined>=>(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:mixedRule.ruleId,page:{pageSize:10}})).body.runs[0];
   // Lose confirmation after the Documents owner commits: the successor
   // must not be admitted merely because an unconfirmed receipt exists.
-  await sql("CREATE TRIGGER fixture_fail_document_graph_confirmation BEFORE INSERT ON crm_activity_automation_action_confirmations WHEN NEW.action_number=2 AND EXISTS(SELECT 1 FROM crm_activity_automation_runs r WHERE r.tenant=NEW.tenant AND r.seq=NEW.run_seq AND r.rule_id='"+mixedRule.ruleId+"') BEGIN SELECT RAISE(ABORT,'fixture document graph confirmation unavailable'); END");
+  await sql("CREATE TRIGGER fixture_fail_document_graph_confirmation BEFORE INSERT ON crm_activity_automation_action_confirmations WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs r ON r.tenant=i.tenant AND r.seq=i.run_seq WHERE i.tenant=NEW.tenant AND i.run_seq=NEW.run_seq AND i.action_number=NEW.action_number AND i.action_kind='create_document' AND r.rule_id='"+mixedRule.ruleId+"') BEGIN SELECT RAISE(ABORT,'fixture document graph confirmation unavailable'); END");
   let originalDocumentRequest="";
   try{
     await runScheduled(180001);
@@ -1106,6 +1106,7 @@ export async function verifyDocumentWorkflow({dispatch,sql,admin,viewer,tenantB,
     assert.equal(pending?.actionEvidence[1]?.receiptObserved,true);
     assert.equal(pending?.actionEvidence[1]?.confirmedRequestId,"");
     assert.equal(pending?.actionEvidence[2]?.attemptCount,0n);
+    assert.deepEqual(await sql("SELECT lease_until_unix_millis FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?","tenant-a",mixedRule.ruleId),[{lease_until_unix_millis:0}]);
     assert.deepEqual(await taskCount(prepare.taskId),[{n:1}]);
     assert.deepEqual(await taskCount(review.taskId),[{n:0}]);
     const originalRows=await documentEvents();
