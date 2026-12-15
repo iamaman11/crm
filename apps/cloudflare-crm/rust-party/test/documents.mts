@@ -1071,6 +1071,67 @@ export async function verifyDocumentWorkflow({dispatch,sql,admin,viewer,tenantB,
   await runScheduled(180001);
   assert.deepEqual(await count(),after);
   await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...rule,enabled:false,precondition:pre(1n)});
+  // P223/P227: the same original document operation participates in the
+  // existing graph between two ordinary Task owner operations.
+  const mixedRule={...rule,ruleId:"workflow-document-graph-"+randomUUID(),scheduleStartMillis:BigInt(Date.now()+120000),
+    draftActions:[
+      {kind:AutomationActionKind.CREATE_TASK,key:"review",subject:"Review generated document",dependsOn:["document"],dueAfterSeconds:3600n},
+      {kind:AutomationActionKind.CREATE_DOCUMENT,key:"document",subject:"",dependsOn:["prepare"],createDocument:target},
+      {kind:AutomationActionKind.CREATE_TASK,key:"prepare",subject:"Prepare document context",dependsOn:[],dueAfterSeconds:3600n},
+    ]};
+  const mixedBefore=await count();
+  const mixedPublished=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...mixedRule,precondition:key()})).body.rule;
+  assert.deepEqual(mixedPublished?.draftActions.map(node=>node.key),["prepare","document","review"]);
+  const mixedPreview=(await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:mixedRule.ruleId,version:1n,scheduleOccurrenceMillis:mixedRule.scheduleStartMillis})).body;
+  assert.equal(mixedPreview.hypotheticalEffects.length,3);
+  const [prepare,document,review]=mixedPreview.hypotheticalEffects;
+  assert.ok(prepare&&document&&review);
+  assert.equal(document.capabilityMethod,"crm.documents.v2.DocumentService/CreateDocument");
+  assert.deepEqual(await count(),mixedBefore);
+  const taskCount=(id:string)=>sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",id);
+  const documentEvents=()=>sql("SELECT version,request_id,idem_key FROM crm_document_events WHERE tenant=? AND document_id=? ORDER BY version","tenant-a",document.resourceId);
+  assert.deepEqual(await taskCount(prepare.taskId),[{n:0}]);
+  assert.deepEqual(await taskCount(review.taskId),[{n:0}]);
+  assert.deepEqual(await documentEvents(),[]);
+  const readMixed=async():Promise<AutomationRun|undefined>=>(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:mixedRule.ruleId,page:{pageSize:10}})).body.runs[0];
+  // Lose confirmation after the Documents owner commits: the successor
+  // must not be admitted merely because an unconfirmed receipt exists.
+  await sql("CREATE TRIGGER fixture_fail_document_graph_confirmation BEFORE INSERT ON crm_activity_automation_action_confirmations WHEN NEW.action_number=2 AND EXISTS(SELECT 1 FROM crm_activity_automation_runs r WHERE r.tenant=NEW.tenant AND r.seq=NEW.run_seq AND r.rule_id='"+mixedRule.ruleId+"') BEGIN SELECT RAISE(ABORT,'fixture document graph confirmation unavailable'); END");
+  let originalDocumentRequest="";
+  try{
+    await runScheduled(180001);
+    const pending=await readMixed();
+    assert.equal(pending?.status,AutomationRunStatus.PENDING);
+    assert.ok(pending?.actionEvidence[0]?.confirmedRequestId);
+    assert.equal(pending?.actionEvidence[1]?.receiptObserved,true);
+    assert.equal(pending?.actionEvidence[1]?.confirmedRequestId,"");
+    assert.equal(pending?.actionEvidence[2]?.attemptCount,0n);
+    assert.deepEqual(await taskCount(prepare.taskId),[{n:1}]);
+    assert.deepEqual(await taskCount(review.taskId),[{n:0}]);
+    const originalRows=await documentEvents();
+    assert.equal(originalRows.length,1);
+    originalDocumentRequest=String(originalRows[0]!.request_id);
+    assert.equal(originalRows[0]?.idem_key,document.taskId);
+  }finally{await sql("DROP TRIGGER fixture_fail_document_graph_confirmation");}
+  await runScheduled(180001);await runScheduled(180001);
+  const mixedRun=await readMixed();
+  assert.equal(mixedRun?.status,AutomationRunStatus.COMMITTED);
+  assert.deepEqual(mixedRun?.actionEvidence.map(node=>node.taskId),[prepare.taskId,document.taskId,review.taskId]);
+  assert.deepEqual(mixedRun?.actionEvidence.map(node=>node.dependsOnTaskIds),[[],[prepare.taskId],[document.taskId]]);
+  assert.equal(mixedRun?.actionEvidence[1]?.confirmedRequestId,originalDocumentRequest);
+  assert.ok(mixedRun?.actionEvidence[2]?.confirmedRequestId);
+  const mixedDocument=(await fixtureRpc(dispatch,rpc.getDocument,viewer,{documentId:document.resourceId,receiptIdempotencyKey:document.taskId})).body;
+  assert.equal(mixedDocument.confirmedMutation?.originalRequestId,originalDocumentRequest);
+  assert.equal(mixedDocument.document?.status,DocumentStatus.DRAFT);
+  assert.deepEqual(await taskCount(document.taskId),[{n:0}]);
+  assert.deepEqual(await taskCount(review.taskId),[{n:1}]);
+  const mixedHistory=await documentEvents();
+  await runScheduled(180001);
+  assert.deepEqual(await documentEvents(),mixedHistory);
+  assert.deepEqual(await taskCount(prepare.taskId),[{n:1}]);
+  assert.deepEqual(await taskCount(review.taskId),[{n:1}]);
+  await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...mixedRule,enabled:false,precondition:pre(1n)});
+  console.log(JSON.stringify({event:"crm.wave10.p223-p227-document-graph",result:"PASS",source_sha:sourceSha,typed_owner_chain:true,simulation_no_write:true,missing_confirmation_blocks_successor:true,original_document_receipt:true,no_duplicate_effects:true}));
   type Target={accountId:string;documentId:string;documentVersion:bigint;originalReceiptKey:string;reason:string};
   async function mutate(kind:AutomationActionKind,changeDocument:Target,status:DocumentStatus,method:string):Promise<AutomationActionEvidence>{
     const lifecycleRule={...rule,ruleId:"workflow-document-lifecycle-"+randomUUID(),scheduleAccountId:changeDocument.accountId,

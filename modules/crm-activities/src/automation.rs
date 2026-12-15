@@ -1661,7 +1661,7 @@ pub fn ordered_task_nodes(
                 .as_ref()
                 .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_DOCUMENT_TARGET_INVALID"))?
                 .validate()?;
-            if include_primary || additional.len() != 1 {
+            if include_primary {
                 return Err(invalid("ACTIVITIES_AUTOMATION_DOCUMENT_ONE_OFF_REQUIRED"));
             }
         } else if node.create_document.is_some() {
@@ -3240,6 +3240,7 @@ mod tests {
 
     #[test]
     fn task_effect_graph_is_deterministic_and_requires_confirmed_dependencies() {
+        let scheduled_rule = rule(AutomationTrigger::ScheduleDue);
         let source = interaction();
         let rule = rule(AutomationTrigger::InteractionCreated);
         let mut plan = rule
@@ -3276,6 +3277,54 @@ mod tests {
             completion_join_any: false,
             start_after_seconds: None,
         };
+        let scheduled = scheduled_rule
+            .plan(
+                AutomationSource::ScheduleDue {
+                    occurrence_id: "schedule-1",
+                    account_id: "account-1",
+                    occurrence_millis: 1000,
+                    local: None,
+                },
+                2_000_000_000,
+            )
+            .unwrap()
+            .unwrap();
+        let prepare = node("prepare", &[]);
+        let mut document = node("document", &["prepare"]);
+        document.kind = TaskActionKind::CreateDocument;
+        document.subject.clear();
+        document.create_document = Some(CreateDocumentAction {
+            account_id: "account-1".into(),
+            template_id: "template-1".into(),
+            template_revision: 2,
+            source_id: "source-1".into(),
+            source_version: 3,
+        });
+        let review = node("review", &["document"]);
+        let mixed = scheduled
+            .plan_effects(false, &[review.clone(), document.clone(), prepare.clone()])
+            .unwrap();
+        assert_eq!(
+            mixed
+                .iter()
+                .map(|effect| effect.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["prepare", "document", "review"]
+        );
+        assert_eq!(mixed[1].kind, TaskActionKind::CreateDocument);
+        assert_eq!(mixed[1].create_document, document.create_document);
+        assert_eq!(mixed[1].resource_id, mixed[1].task_id);
+        assert_eq!(mixed[1].expected_resource_version, 0);
+        assert!(!mixed[1].ready(&[]));
+        assert!(mixed[1].ready(&[mixed[0].task_id.clone()]));
+        assert!(!mixed[2].ready(&[mixed[0].task_id.clone()]));
+        assert!(mixed[2].ready(&[mixed[0].task_id.clone(), mixed[1].task_id.clone()]));
+        assert!(
+            scheduled
+                .plan_effects(true, &[prepare, document, review])
+                .is_err()
+        );
+
         let mut left = node("left", &["primary"]);
         left.reminder_after_seconds = Some(0);
         let mut right = node("right", &["primary"]);
