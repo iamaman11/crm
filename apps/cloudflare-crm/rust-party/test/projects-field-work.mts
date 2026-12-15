@@ -208,11 +208,17 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    const evidence=(await fixtureRpc(dispatch,p.getProject,admin,{projectId:automaticProject,receiptIdempotencyKey:effect.taskId})).body.confirmedMutation;
    assert.equal(evidence?.originalRequestId,effect.confirmedRequestId);
  }
+ assert.deepEqual(await sql("SELECT version,actor,member_email FROM crm_projects_project_versions WHERE id=? ORDER BY version",automaticProject),[
+   {version:1,actor:identity,member_email:identity},
+   {version:2,actor:"service:crm-automation",member_email:null},
+   {version:3,actor:"service:crm-automation",member_email:null}
+ ]);
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_users WHERE email='service:crm-automation'"),[{n:0}]);
  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_projects_project_versions WHERE id=? AND action='apply_template' AND actor='service:crm-automation'",automaticProject),[{n:2}]);
- assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE subject_id=? AND action='projects.project.apply_template'",automaticProject),[{n:2}]);
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE subject_id=? AND action='projects.project.apply_template' AND actor='service:crm-automation'",automaticProject),[{n:2}]);
  assert.equal((await fixtureRpcError(dispatch,p.getProject,tenantB,{projectId:automaticProject})).status,404);
  await fixtureRpc(dispatch,schedule.putAutomationRule,admin,{...projectRule,enabled:false,precondition:pre(1n)});
- console.log(JSON.stringify({event:"crm.wave10.c207-p434-project-owner",result:"PASS",source_sha:sourceSha,actual_scheduler:true,two_periods:true,original_receipts:true,simulation_no_write:true}));
+ console.log(JSON.stringify({event:"crm.wave10.c207-p434-project-owner",result:"PASS",source_sha:sourceSha,actual_scheduler:true,two_periods:true,system_actor_without_member:true,original_receipts:true,simulation_no_write:true}));
  const firstRecurring=recurringRuns[0];assert.ok(firstRecurring);
  const recurringProject=await change({case:"linkTask",value:{milestoneId:application.applicationId+".m",taskId:firstRecurring.taskId,expectedTaskVersion:1n}});
  assert.equal(recurringProject.tasks.find(t=>t.taskId===firstRecurring.taskId)?.originalTaskRequestId,firstRecurring.taskRequestId);
