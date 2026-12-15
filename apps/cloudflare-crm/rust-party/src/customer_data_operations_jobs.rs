@@ -5398,7 +5398,11 @@ pub(super) async fn privacy_scope_inventory(
         let rows = bind(
             db,
             &sql,
-            &[JsValue::from_str(tenant), JsValue::from_str(party_id), JsValue::from_str(&after_publication)],
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after_publication),
+            ],
         )?
         .all()
         .await?
@@ -5413,7 +5417,8 @@ pub(super) async fn privacy_scope_inventory(
             resources.push(
                 ScopeResource::new(
                     "crm.customer-data-operations.sync-outbound-publication",
-                    RecordId::try_new(format!("sync-publication-{}", item.event_id)).map_err(|_| invalid())?,
+                    RecordId::try_new(format!("sync-publication-{}", item.event_id))
+                        .map_err(|_| invalid())?,
                     u64::try_from(item.coordinate.party_version).map_err(|_| invalid())?,
                     DataClass::Personal,
                     EvidenceClass::ImmutableRequiredEvidence,
@@ -5493,7 +5498,9 @@ pub(super) async fn privacy_scope_inventory(
     let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
     let census_after = privacy_data_census(db, tenant).await?;
     if census_before != census_after
-        || census_after.inbound.checked_add(census_after.outbound)
+        || census_after
+            .inbound
+            .checked_add(census_after.outbound)
             .and_then(|count| count.checked_add(census_after.publications))
             != Some(census_after.sync_receipts)
     {
@@ -5760,10 +5767,12 @@ pub(super) async fn sync_receipt_proof(
 ) -> Result<Option<SyncReceiptProof>> {
     if let Some(row) = publication_by_key(db, tenant, key).await? {
         let item = validate_publication(tenant, &row)?;
-        return Ok((item.coordinate.source_id == source).then_some(SyncReceiptProof {
-            resource_version: item.coordinate.party_version,
-            original_request_id: row.original_request_id,
-        }));
+        return Ok(
+            (item.coordinate.source_id == source).then_some(SyncReceiptProof {
+                resource_version: item.coordinate.party_version,
+                original_request_id: row.original_request_id,
+            }),
+        );
     }
     let sql = format!(
         "SELECT 'plain' AS proof_kind,i.sequence AS resource_version,r.original_request_id,
@@ -6186,7 +6195,8 @@ fn validate_publication(tenant: &str, row: &PublicationRow) -> Result<OutboundPu
         || !(8..=120).contains(&row.key.len())
         || SourceSystemId::try_new(&item.coordinate.source_id).is_err()
         || TargetPartyId::try_new(&item.coordinate.party_id).is_err()
-        || ExternalPartyIdentifierDigest::try_from_sha256(&item.coordinate.external_id_sha256).is_err()
+        || ExternalPartyIdentifierDigest::try_from_sha256(&item.coordinate.external_id_sha256)
+            .is_err()
         || ExternalPartyIdentifierDigest::try_from_sha256(&item.coordinate.envelope_sha256).is_err()
         || item.actor.is_empty()
     {
@@ -6194,7 +6204,11 @@ fn validate_publication(tenant: &str, row: &PublicationRow) -> Result<OutboundPu
     }
     Ok(item)
 }
-async fn publication_by_key(db: &D1Database, tenant: &str, key: &str) -> Result<Option<PublicationRow>> {
+async fn publication_by_key(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<PublicationRow>> {
     bind(
         db,
         &format!("{PUBLICATION_SELECT} WHERE r.tenant=? AND r.key=? AND json_extract(r.state,'$.kind')='outbound_publication_v1'"),
@@ -6218,7 +6232,10 @@ async fn publication_replay(
                 original_request_id: row.original_request_id,
             })
         } else {
-            Err(OwnerFailure::domain("IDEMPOTENCY_CONFLICT", ErrorCode::Aborted))
+            Err(OwnerFailure::domain(
+                "IDEMPOTENCY_CONFLICT",
+                ErrorCode::Aborted,
+            ))
         }));
     }
     let collision = bind(
@@ -6229,7 +6246,10 @@ async fn publication_replay(
     .first::<i64>(Some("present"))
     .await?;
     Ok(if collision == Some(1) {
-        Some(Err(OwnerFailure::domain("IDEMPOTENCY_CONFLICT", ErrorCode::Aborted)))
+        Some(Err(OwnerFailure::domain(
+            "IDEMPOTENCY_CONFLICT",
+            ErrorCode::Aborted,
+        )))
     } else {
         None
     })
@@ -6250,8 +6270,16 @@ pub(super) async fn publish_outbound_sync(
         )));
     }
     let member = super::access_members::get(db, tenant, &actor.identity).await?;
-    let Some(member) = member.filter(|m| m.active == 1 && m.role == "admin" && actor.role == "admin" && !actor.identity.starts_with("service:")) else {
-        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_PUBLICATION_NOT_AUTHORIZED", ErrorCode::PermissionDenied)));
+    let Some(member) = member.filter(|m| {
+        m.active == 1
+            && m.role == "admin"
+            && actor.role == "admin"
+            && !actor.identity.starts_with("service:")
+    }) else {
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_PUBLICATION_NOT_AUTHORIZED",
+            ErrorCode::PermissionDenied,
+        )));
     };
     let item = OutboundPublication {
         kind: PublicationKind::OutboundPublicationV1,
@@ -6278,9 +6306,18 @@ async fn commit_publication(
     if let Err(failure) = require_contract(db, tenant, source, item.contract_revision).await? {
         return Ok(Err(failure));
     }
-    let (live, _) = list_outbound_sync(db, tenant, source, OutboundSelection::Exact(&item.coordinate)).await?;
+    let (live, _) = list_outbound_sync(
+        db,
+        tenant,
+        source,
+        OutboundSelection::Exact(&item.coordinate),
+    )
+    .await?;
     if live.len() != 1 || live[0].blocked_reason.is_some() {
-        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_PUBLICATION_NOT_PENDING", ErrorCode::FailedPrecondition)));
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_PUBLICATION_NOT_PENDING",
+            ErrorCode::FailedPrecondition,
+        )));
     }
     let state = serde_json::to_string(&item).map_err(|_| sync_invalid())?;
     let hash = publication_digest(&item);
@@ -6305,7 +6342,9 @@ async fn commit_publication(
         publication_replay(db, tenant, key, &item),
         "CUSTOMER_DATA_SYNC_PUBLICATION_CONFLICT",
         "CUSTOMER_DATA_SYNC_PUBLICATION_UNCONFIRMED",
-    ).await {
+    )
+    .await
+    {
         Ok(Confirmation::Applied) => Ok(super::d1_write::require_receipt(
             async {
                 match publication_replay(db, tenant, key, &item).await? {
@@ -6318,7 +6357,8 @@ async fn commit_publication(
                 }
             },
             "CUSTOMER_DATA_SYNC_PUBLICATION_UNCONFIRMED",
-        ).await),
+        )
+        .await),
         Ok(Confirmation::Replayed(saved)) => Ok(saved),
         Err(failure) => Ok(Err(OwnerFailure::Write(failure))),
     }
@@ -6341,27 +6381,44 @@ pub(super) async fn validate_workflow_publication(
     tenant: &str,
     target: &PublicationTarget,
 ) -> std::result::Result<(), connectrpc::ConnectError> {
-    let unavailable = |_| connectrpc::ConnectError::unavailable("CUSTOMER_DATA_SYNC_PUBLICATION_UNAVAILABLE");
-    target.validate().map_err(|error| connectrpc::ConnectError::invalid_argument(error.code))?;
+    let unavailable =
+        |_| connectrpc::ConnectError::unavailable("CUSTOMER_DATA_SYNC_PUBLICATION_UNAVAILABLE");
+    target
+        .validate()
+        .map_err(|error| connectrpc::ConnectError::invalid_argument(error.code))?;
     let account = super::accounts::load(db, tenant, &target.account_id)
         .await
         .map_err(unavailable)?
-        .ok_or_else(|| connectrpc::ConnectError::not_found("CUSTOMER_DATA_SYNC_PUBLICATION_ACCOUNT_NOT_FOUND"))?;
+        .ok_or_else(|| {
+            connectrpc::ConnectError::not_found("CUSTOMER_DATA_SYNC_PUBLICATION_ACCOUNT_NOT_FOUND")
+        })?;
     if account.status() != crm_customer_accounts::AccountStatus::Active
-        || !account.party_associations().iter().any(|entry| entry.party().as_str() == target.party_id)
+        || !account
+            .party_associations()
+            .iter()
+            .any(|entry| entry.party().as_str() == target.party_id)
     {
-        return Err(connectrpc::ConnectError::permission_denied("CUSTOMER_DATA_SYNC_PUBLICATION_ACCOUNT_SCOPE"));
+        return Err(connectrpc::ConnectError::permission_denied(
+            "CUSTOMER_DATA_SYNC_PUBLICATION_ACCOUNT_SCOPE",
+        ));
     }
     require_contract(db, tenant, &target.source_id, target.contract_revision)
         .await
         .map_err(unavailable)?
         .map_err(|failure| failure.connect("PublishOutboundSyncRecord", "workflow-validation"))?;
     let coordinate = workflow_coordinate(target);
-    let (records, _) = list_outbound_sync(db, tenant, &target.source_id, OutboundSelection::Exact(&coordinate))
-        .await
-        .map_err(unavailable)?;
+    let (records, _) = list_outbound_sync(
+        db,
+        tenant,
+        &target.source_id,
+        OutboundSelection::Exact(&coordinate),
+    )
+    .await
+    .map_err(unavailable)?;
     if records.len() != 1 || records[0].blocked_reason.is_some() {
-        return Err(connectrpc::ConnectError::failed_precondition("CUSTOMER_DATA_SYNC_PUBLICATION_NOT_PENDING"));
+        return Err(connectrpc::ConnectError::failed_precondition(
+            "CUSTOMER_DATA_SYNC_PUBLICATION_NOT_PENDING",
+        ));
     }
     Ok(())
 }
@@ -6382,7 +6439,8 @@ pub(super) async fn publish_workflow(
         account_id: String,
         publish_outbound: PublicationTarget,
     }
-    let unavailable = |_| connectrpc::ConnectError::unavailable("CUSTOMER_DATA_SYNC_PUBLICATION_UNCONFIRMED");
+    let unavailable =
+        |_| connectrpc::ConnectError::unavailable("CUSTOMER_DATA_SYNC_PUBLICATION_UNCONFIRMED");
     let raw = bind(
         db,
         "SELECT i.intent_json FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE i.tenant=? AND i.effect_key=? AND i.action_kind='publish_outbound' AND i.capability_version=2 AND a.source_schedule_millis>0 AND a.manual_initiator_version=0",
@@ -6392,14 +6450,18 @@ pub(super) async fn publish_workflow(
     .await
     .map_err(unavailable)?
     .ok_or_else(|| connectrpc::ConnectError::permission_denied("AUTOMATION_PUBLICATION_ADMISSION_REQUIRED"))?;
-    let intent: Intent = serde_json::from_str(&raw).map_err(|_| connectrpc::ConnectError::unavailable("AUTOMATION_PUBLICATION_INTENT_INVALID"))?;
+    let intent: Intent = serde_json::from_str(&raw).map_err(|_| {
+        connectrpc::ConnectError::unavailable("AUTOMATION_PUBLICATION_INTENT_INVALID")
+    })?;
     let target = intent.publish_outbound;
     if !key.starts_with("automation-")
         || intent.resource_id != key
         || intent.expected_resource_version != 0
         || intent.account_id != target.account_id
     {
-        return Err(connectrpc::ConnectError::permission_denied("AUTOMATION_PUBLICATION_ADMISSION_REQUIRED"));
+        return Err(connectrpc::ConnectError::permission_denied(
+            "AUTOMATION_PUBLICATION_ADMISSION_REQUIRED",
+        ));
     }
     let coordinate = workflow_coordinate(&target);
     let item = OutboundPublication {
@@ -6409,7 +6471,10 @@ pub(super) async fn publish_workflow(
         contract_revision: target.contract_revision,
         actor: super::activity_automation::AUTOMATION_ACTOR.to_owned(),
     };
-    if let Some(saved) = publication_replay(db, tenant, key, &item).await.map_err(unavailable)? {
+    if let Some(saved) = publication_replay(db, tenant, key, &item)
+        .await
+        .map_err(unavailable)?
+    {
         return saved.map_err(|failure| failure.connect("PublishOutboundSyncRecord", trace));
     }
     validate_workflow_publication(db, tenant, &target).await?;
@@ -6441,11 +6506,17 @@ pub(super) async fn list_published_outbound_sync(
         db,
         &sql,
         &[
-            JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(&revision.to_string()),
-            exact_event.map_or(JsValue::NULL, JsValue::from_str), JsValue::from_str(after),
+            JsValue::from_str(tenant),
+            JsValue::from_str(source),
+            JsValue::from_str(&revision.to_string()),
+            exact_event.map_or(JsValue::NULL, JsValue::from_str),
+            JsValue::from_str(after),
             JsValue::from_f64((size + 1) as f64),
         ],
-    )?.all().await?.results::<PublicationRow>()?;
+    )?
+    .all()
+    .await?
+    .results::<PublicationRow>()?;
     let more = rows.len() > size;
     rows.truncate(size);
     let mut next = String::new();
@@ -6456,7 +6527,13 @@ pub(super) async fn list_published_outbound_sync(
             return Err(sync_invalid());
         }
         next = item.event_id.clone();
-        let (mut pending, _) = list_outbound_sync(db, tenant, source, OutboundSelection::Exact(&item.coordinate)).await?;
+        let (mut pending, _) = list_outbound_sync(
+            db,
+            tenant,
+            source,
+            OutboundSelection::Exact(&item.coordinate),
+        )
+        .await?;
         if let Some(mut record) = pending.pop()
             && record.blocked_reason.is_none()
         {

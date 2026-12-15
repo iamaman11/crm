@@ -521,18 +521,32 @@ async fn workflow_body(
 ) -> Result<Zeroizing<String>> {
     target.validate().map_err(|_| Error::Invalid)?;
     let account = crate::accounts::load(db, tenant, &target.account_id)
-        .await.map_err(|_| Error::Storage)?.ok_or(Error::NotFound)?;
+        .await
+        .map_err(|_| Error::Storage)?
+        .ok_or(Error::NotFound)?;
     if account.status() != crm_customer_accounts::AccountStatus::Active
-        || !account.party_associations().iter().any(|a| a.party().as_str() == target.party_id)
+        || !account
+            .party_associations()
+            .iter()
+            .any(|a| a.party().as_str() == target.party_id)
     {
         return Err(Error::Forbidden);
     }
     let (mut templates, _) = crate::support_cases::reply_templates::list(
-        db, tenant, Some(&target.template_id), false, "", 1,
-    ).await.map_err(|_| Error::Storage)?;
+        db,
+        tenant,
+        Some(&target.template_id),
+        false,
+        "",
+        1,
+    )
+    .await
+    .map_err(|_| Error::Storage)?;
     let template = templates.pop().ok_or(Error::NotFound)?;
-    if template.version != target.template_version || template.active != 1
-        || !template.steps.is_empty() || template.body.trim().is_empty()
+    if template.version != target.template_version
+        || template.active != 1
+        || !template.steps.is_empty()
+        || template.body.trim().is_empty()
         || template.body.chars().count() > 16000
     {
         return Err(Error::Forbidden);
@@ -546,7 +560,8 @@ async fn workflow_coordinates(
     target: &WorkflowTarget,
 ) -> Result<(Thread, Authority, String)> {
     let selected = thread_for_reader(db, tenant, &target.employee_identity, &target.thread_id)
-        .await?.ok_or(Error::NotFound)?;
+        .await?
+        .ok_or(Error::NotFound)?;
     if selected.group_conversation()
         || selected.version()? != target.thread_version
         || selected.party_id.as_deref() != Some(target.party_id.as_str())
@@ -554,7 +569,14 @@ async fn workflow_coordinates(
     {
         return Err(Error::Forbidden);
     }
-    let grant = authority(db, tenant, &target.thread_id, &target.employee_identity, None).await?;
+    let grant = authority(
+        db,
+        tenant,
+        &target.thread_id,
+        &target.employee_identity,
+        None,
+    )
+    .await?;
     if grant.source_version != target.source_version.to_string()
         || grant.grant_version != target.grant_version.to_string()
         || grant.membership_version != target.membership_version.to_string()
@@ -582,28 +604,22 @@ struct WorkflowIntent {
     expected_resource_version: i64,
     send_web_chat: WorkflowTarget,
 }
-async fn workflow_intent(
-    db: &D1Database,
-    tenant: &str,
-    key: &str,
-) -> Result<WorkflowTarget> {
+async fn workflow_intent(db: &D1Database, tenant: &str, key: &str) -> Result<WorkflowTarget> {
     let raw = statement(db,
         "SELECT i.intent_json FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE i.tenant=? AND i.effect_key=? AND i.action_kind='send_web_chat' AND i.capability_version=2 AND a.source_schedule_millis>0 AND a.manual_initiator_version=0",
         &[j(tenant),j(key)])?.first::<String>(Some("intent_json")).await
         .map_err(|_|Error::Storage)?.ok_or(Error::Forbidden)?;
-    let intent: WorkflowIntent = serde_json::from_str(&raw).map_err(|_|Error::Storage)?;
-    if !key.starts_with("automation-") || intent.resource_id != key
-        || intent.expected_resource_version != 0 || intent.account_id != intent.send_web_chat.account_id
+    let intent: WorkflowIntent = serde_json::from_str(&raw).map_err(|_| Error::Storage)?;
+    if !key.starts_with("automation-")
+        || intent.resource_id != key
+        || intent.expected_resource_version != 0
+        || intent.account_id != intent.send_web_chat.account_id
     {
         return Err(Error::Forbidden);
     }
     Ok(intent.send_web_chat)
 }
-async fn workflow_receipt(
-    db: &D1Database,
-    tenant: &str,
-    key: &str,
-) -> Result<Option<Receipt>> {
+async fn workflow_receipt(db: &D1Database, tenant: &str, key: &str) -> Result<Option<Receipt>> {
     statement(db,
         "SELECT resource_id,original_request_id,command_digest,CAST(resource_version AS TEXT) version FROM crm_web_chat_receipts WHERE tenant=?1 AND idem_key=?2 AND resource_id=?2 AND operation='queue_reply' AND actor_identity='service:crm-automation' AND resource_version=1",
         &[j(tenant),j(key)])?.first::<Receipt>(None).await.map_err(|_|Error::Storage)
@@ -620,7 +636,7 @@ pub(crate) async fn queue_workflow_reply(
 ) -> Result<Receipt> {
     let db = db(env)?;
     let target = workflow_intent(&db, tenant, key).await?;
-    let encoded = serde_json::to_string(&target).map_err(|_|Error::Storage)?;
+    let encoded = serde_json::to_string(&target).map_err(|_| Error::Storage)?;
     let hash = digest(&["workflow_reply_v1", tenant, key, &encoded]);
     if let Some(saved) = workflow_receipt(&db, tenant, key).await? {
         return saved.check(&hash);
@@ -628,8 +644,14 @@ pub(crate) async fn queue_workflow_reply(
     let body = workflow_body(&db, tenant, &target).await?;
     let (selected, grant, policy) = workflow_coordinates(&db, tenant, &target).await?;
     let (ciphertext, nonce, key_version) = telegram_messages::encrypt_web_chat_body(
-        env, tenant, &selected.source_id, &format!("reply:{key}"), body.as_str(),
-    ).await.map_err(|_|Error::Storage)?;
+        env,
+        tenant,
+        &selected.source_id,
+        &format!("reply:{key}"),
+        body.as_str(),
+    )
+    .await
+    .map_err(|_| Error::Storage)?;
     let stmt = statement(&db,
         "INSERT INTO crm_web_chat_replies(tenant,source_id,thread_id,reply_id,employee_identity,source_version,grant_version,membership_version,thread_version,policy_revision,body_ciphertext,nonce,key_version,state,version,queued_at,actor_identity,request_id,idem_key,command_digest,participant_source_id)
          SELECT ?1,?2,?3,?4,?5,CAST(?6 AS INTEGER),CAST(?7 AS INTEGER),CAST(?8 AS INTEGER),CAST(?9 AS INTEGER),?10,?11,?12,?13,'queued',1,CAST(?14 AS INTEGER),'service:crm-automation',?15,?4,?16,NULL
@@ -640,7 +662,10 @@ pub(crate) async fn queue_workflow_reply(
           js_sys::Uint8Array::from(nonce.as_slice()).buffer().into(),JsValue::from_f64(f64::from(key_version)),
           number(now_nanos()),j(trace),j(&hash)])?;
     let outcome = stmt.run().await;
-    if let Some(saved) = workflow_receipt(&db, tenant, key).await.map_err(|_|Error::Unconfirmed)? {
+    if let Some(saved) = workflow_receipt(&db, tenant, key)
+        .await
+        .map_err(|_| Error::Unconfirmed)?
+    {
         return saved.check(&hash);
     }
     match outcome {
@@ -840,7 +865,10 @@ pub(crate) async fn transition_reply(
             .map_err(|_| Error::Storage)?;
             let proactive = reply_id.starts_with("automation-");
             if proactive {
-                if workflow_receipt(&db, &op.actor.tenant, reply_id).await?.is_none() {
+                if workflow_receipt(&db, &op.actor.tenant, reply_id)
+                    .await?
+                    .is_none()
+                {
                     return Err(Error::Forbidden);
                 }
                 let target = workflow_intent(&db, &op.actor.tenant, reply_id).await?;
@@ -850,7 +878,8 @@ pub(crate) async fn transition_reply(
                 workflow_body(&db, &op.actor.tenant, &target).await?;
                 if selected.group_conversation()
                     || selected.party_id.as_deref() != Some(target.party_id.as_str())
-                    || selected.contact_point_id.as_deref() != Some(target.contact_point_id.as_str())
+                    || selected.contact_point_id.as_deref()
+                        != Some(target.contact_point_id.as_str())
                     || row.employee_identity != target.employee_identity
                 {
                     return Err(Error::Forbidden);

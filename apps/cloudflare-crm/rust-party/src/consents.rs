@@ -143,7 +143,10 @@ fn messaging_proof(contact: &crm_contact_points::ContactPoint) -> Option<String>
         contact.version(),
         verification.evidence_ref()
     ]);
-    Some(format!("verified-messaging:{:x}", Sha256::digest(payload.to_string().as_bytes())))
+    Some(format!(
+        "verified-messaging:{:x}",
+        Sha256::digest(payload.to_string().as_bytes())
+    ))
 }
 fn decode(value: &str) -> Result<ConsentAuthorization> {
     decode_consent_authorization_state(value.as_bytes())
@@ -480,7 +483,11 @@ async fn grant_verified_typed(
         )));
     }
     let digest = if let Some(email) = identity_email_contact {
-        hash("messaging-grant-v1", &input.id, &json!([&input, &actor.identity, email]))?
+        hash(
+            "messaging-grant-v1",
+            &input.id,
+            &json!([&input, &actor.identity, email]),
+        )?
     } else {
         hash("email-grant", &input.id, &json!([&input, &actor.identity]))?
     };
@@ -567,17 +574,31 @@ async fn grant_verified_typed(
     let now = now_nanos();
     let (channel, source, legal_basis, evidence, identity_version, party_version) =
         if let Some(identity_email_contact) = identity_email_contact {
-            let denied = || OperationFailure::domain(
-                "CONSENTS_VERIFIED_PERSONAL_MESSAGING_REQUIRED", ErrorCode::PermissionDenied);
-            let Some(email) = human_email else { return Ok(Err(denied())); };
-            let Some(person) = super::parties::stored(db, &actor.tenant, party.as_str()).await? else {
+            let denied = || {
+                OperationFailure::domain(
+                    "CONSENTS_VERIFIED_PERSONAL_MESSAGING_REQUIRED",
+                    ErrorCode::PermissionDenied,
+                )
+            };
+            let Some(email) = human_email else {
                 return Ok(Err(denied()));
             };
-            let Some(identity) = contact_points::load(db, &actor.tenant, identity_email_contact).await? else {
+            let Some(person) = super::parties::stored(db, &actor.tenant, party.as_str()).await?
+            else {
+                return Ok(Err(denied()));
+            };
+            let Some(identity) =
+                contact_points::load(db, &actor.tenant, identity_email_contact).await?
+            else {
                 return Ok(Err(denied()));
             };
             if person.kind() != crm_parties::PartyKind::Person
-                || !contact_points::has_signed_human_email_proof(&identity, party.as_str(), email, now)
+                || !contact_points::has_signed_human_email_proof(
+                    &identity,
+                    party.as_str(),
+                    email,
+                    now,
+                )
                 || point.party_ref().as_str() != party.as_str()
                 || point.kind() != ContactPointKind::Messaging
                 || point.status() != ContactPointStatus::Active
@@ -586,9 +607,17 @@ async fn grant_verified_typed(
             {
                 return Ok(Err(denied()));
             }
-            let Some(evidence) = messaging_proof(&point) else { return Ok(Err(denied())); };
-            (CommunicationChannel::Messaging, "cloudflare.access.messaging", "consent.affirmative",
-                evidence, Some(identity.version()), Some(person.version()))
+            let Some(evidence) = messaging_proof(&point) else {
+                return Ok(Err(denied()));
+            };
+            (
+                CommunicationChannel::Messaging,
+                "cloudflare.access.messaging",
+                "consent.affirmative",
+                evidence,
+                Some(identity.version()),
+                Some(person.version()),
+            )
         } else {
             let proof_matches_actor = point.verification().evidence().is_some_and(|e| {
                 e.evidence_ref().starts_with(if test_agent {
@@ -612,10 +641,22 @@ async fn grant_verified_typed(
             }
             let evidence = contact_proof(&point)
                 .ok_or_else(|| worker::Error::RustError("CONTACT_EVIDENCE_MISSING".into()))?;
-            (CommunicationChannel::Email,
-                if test_agent { "crm.dev.agent" } else { "cloudflare.access.email" },
-                if test_agent { "consent.test.agent" } else { "consent.affirmative" },
-                evidence, None, None)
+            (
+                CommunicationChannel::Email,
+                if test_agent {
+                    "crm.dev.agent"
+                } else {
+                    "cloudflare.access.email"
+                },
+                if test_agent {
+                    "consent.test.agent"
+                } else {
+                    "consent.affirmative"
+                },
+                evidence,
+                None,
+                None,
+            )
         };
     let item = match ConsentAuthorization::create(CreateConsentAuthorization {
         authorization_id: id,
@@ -627,8 +668,7 @@ async fn grant_verified_typed(
         legal_basis: LegalBasisCode::try_new(legal_basis)
             .map_err(|e| worker::Error::RustError(e.code))?,
         jurisdiction,
-        source: SourceCode::try_new(source)
-            .map_err(|e| worker::Error::RustError(e.code))?,
+        source: SourceCode::try_new(source).map_err(|e| worker::Error::RustError(e.code))?,
         evidence_ref: EvidenceReference::try_new(evidence)
             .map_err(|e| worker::Error::RustError(e.code))?,
         effective_from_unix_nanos: now,
@@ -859,10 +899,15 @@ pub(super) async fn evaluate_typed(
     // epoch, not only to a reusable contact ID.
     let current_proof = if let Some(contact_id) = scope.contact_point_ref.as_ref() {
         let point = contact_points::load(db, tenant, contact_id.as_str()).await?;
-        point.filter(|p| p.status() == ContactPointStatus::Active && p.is_valid_at(now_nanos()))
+        point
+            .filter(|p| p.status() == ContactPointStatus::Active && p.is_valid_at(now_nanos()))
             .and_then(|p| match scope.channel {
-                CommunicationChannel::Email if p.kind() == ContactPointKind::Email => contact_proof(&p),
-                CommunicationChannel::Messaging if p.kind() == ContactPointKind::Messaging => messaging_proof(&p),
+                CommunicationChannel::Email if p.kind() == ContactPointKind::Email => {
+                    contact_proof(&p)
+                }
+                CommunicationChannel::Messaging if p.kind() == ContactPointKind::Messaging => {
+                    messaging_proof(&p)
+                }
                 _ => None,
             })
     } else {
@@ -876,12 +921,19 @@ pub(super) async fn evaluate_typed(
                 return true;
             }
             let trusted_source = match scope.channel {
-                CommunicationChannel::Email => matches!(item.source().as_str(), "cloudflare.access.email" | "crm.dev.agent"),
-                CommunicationChannel::Messaging => item.source().as_str() == "cloudflare.access.messaging",
+                CommunicationChannel::Email => matches!(
+                    item.source().as_str(),
+                    "cloudflare.access.email" | "crm.dev.agent"
+                ),
+                CommunicationChannel::Messaging => {
+                    item.source().as_str() == "cloudflare.access.messaging"
+                }
                 _ => false,
             };
             trusted_source
-                && item.contact_point_ref().is_some_and(|c| scope.contact_point_ref.as_ref().is_some_and(|r| r == c))
+                && item
+                    .contact_point_ref()
+                    .is_some_and(|c| scope.contact_point_ref.as_ref().is_some_and(|r| r == c))
                 && current_proof.as_deref() == Some(item.evidence_ref().as_str())
         })
         .collect();

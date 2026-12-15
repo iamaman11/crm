@@ -1070,10 +1070,16 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
                 })
             }
         };
-        if pin.published_event_id.is_some() && (!pin.published_only || exact.is_some() || !req.page.page_token.is_empty() || req.page.page_size > 1)
+        if pin.published_event_id.is_some()
+            && (!pin.published_only
+                || exact.is_some()
+                || !req.page.page_token.is_empty()
+                || req.page.page_size > 1)
             || pin.published_only && exact.is_some()
         {
-            return Err(ConnectError::invalid_argument("CUSTOMER_DATA_SYNC_PUBLICATION_SELECTOR_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "CUSTOMER_DATA_SYNC_PUBLICATION_SELECTOR_INVALID",
+            ));
         }
         if let Some(event) = pin.published_event_id.as_deref() {
             ExternalPartyIdentifierDigest::try_from_sha256(event)
@@ -1086,9 +1092,14 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
                 source.as_str(),
                 revision,
                 req.page.page_token,
-                if pin.published_event_id.is_some() { 1 } else { size as usize },
+                if pin.published_event_id.is_some() {
+                    1
+                } else {
+                    size as usize
+                },
                 pin.published_event_id.as_deref(),
-            ).await
+            )
+            .await
         } else {
             let selection = match exact.as_ref() {
                 Some(value) => owner::OutboundSelection::Exact(value),
@@ -1098,7 +1109,8 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
                 },
             };
             owner::list_outbound_sync(&db, &self.actor.tenant, source.as_str(), selection).await
-        }.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        }
+        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         // Never disclose a prepared response after observing a concurrent
         // change to the original source's live contract.
         owner::require_contract(&db, &self.actor.tenant, source.as_str(), revision)
@@ -1151,13 +1163,21 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
         let revision = Self::contract_pin(input.contract_schema_version, input.contract_revision)?;
-        let coordinate = input.coordinate.as_option().ok_or_else(|| ConnectError::invalid_argument("CUSTOMER_DATA_SYNC_COORDINATE_REQUIRED"))?;
-        SourceSystemId::try_new(&input.source_id).map_err(|error| ConnectError::invalid_argument(error.code))?;
-        TargetPartyId::try_new(&coordinate.party_id).map_err(|error| ConnectError::invalid_argument(error.code))?;
-        ExternalPartyIdentifierDigest::try_from_sha256(&coordinate.external_id_sha256).map_err(|error| ConnectError::invalid_argument(error.code))?;
-        ExternalPartyIdentifierDigest::try_from_sha256(&coordinate.envelope_sha256).map_err(|error| ConnectError::invalid_argument(error.code))?;
+        let coordinate = input.coordinate.as_option().ok_or_else(|| {
+            ConnectError::invalid_argument("CUSTOMER_DATA_SYNC_COORDINATE_REQUIRED")
+        })?;
+        SourceSystemId::try_new(&input.source_id)
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        TargetPartyId::try_new(&coordinate.party_id)
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        ExternalPartyIdentifierDigest::try_from_sha256(&coordinate.external_id_sha256)
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        ExternalPartyIdentifierDigest::try_from_sha256(&coordinate.envelope_sha256)
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
         if coordinate.party_version <= 0 {
-            return Err(ConnectError::invalid_argument("CUSTOMER_DATA_SYNC_VERSION_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "CUSTOMER_DATA_SYNC_VERSION_INVALID",
+            ));
         }
         let saved = owner::publish_outbound_sync(
             &self.d1()?,
@@ -1172,12 +1192,19 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
             &key,
             &self.request_id,
             revision,
-        ).await
-            .map_err(|_| ConnectError::unavailable("CUSTOMER_DATA_SYNC_PUBLICATION_UNCONFIRMED"))?
-            .map_err(|error| error.connect("PublishOutboundSyncRecord", &self.request_id))?;
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("CUSTOMER_DATA_SYNC_PUBLICATION_UNCONFIRMED"))?
+        .map_err(|error| error.connect("PublishOutboundSyncRecord", &self.request_id))?;
         let item = saved.evidence;
         RpcResponse::ok(csv_wire::PublishOutboundSyncRecordResponse {
-            receipt: Some(Self::receipt(&self.request_id, item.coordinate.party_version, saved.replayed, saved.original_request_id)).into(),
+            receipt: Some(Self::receipt(
+                &self.request_id,
+                item.coordinate.party_version,
+                saved.replayed,
+                saved.original_request_id,
+            ))
+            .into(),
             event: Some(csv_wire::PublishedOutboundSyncEvent {
                 event_id: item.event_id,
                 source_id: item.coordinate.source_id,
@@ -1188,9 +1215,11 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
                     party_version: item.coordinate.party_version,
                     envelope_sha256: item.coordinate.envelope_sha256,
                     ..Default::default()
-                }).into(),
+                })
+                .into(),
                 ..Default::default()
-            }).into(),
+            })
+            .into(),
             ..Default::default()
         })
     }

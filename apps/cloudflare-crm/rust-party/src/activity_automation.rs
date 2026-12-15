@@ -581,9 +581,7 @@ impl ActionEvidenceRow {
             publish_outbound: Option<crm_activities::automation::PublishOutboundAction>,
         }
         let intent: Intent = serde_json::from_str(&self.intent_json).map_err(|_| storage())?;
-        if intent.publish_outbound.is_some()
-            != (self.action_kind == ActionKind::PublishOutbound)
-        {
+        if intent.publish_outbound.is_some() != (self.action_kind == ActionKind::PublishOutbound) {
             return Err(storage());
         }
         Ok(intent.publish_outbound)
@@ -597,9 +595,7 @@ impl ActionEvidenceRow {
             send_web_chat: Option<crm_activities::automation::SendWebChatAction>,
         }
         let intent: Intent = serde_json::from_str(&self.intent_json).map_err(|_| storage())?;
-        if intent.send_web_chat.is_some()
-            != (self.action_kind == ActionKind::SendWebChat)
-        {
+        if intent.send_web_chat.is_some() != (self.action_kind == ActionKind::SendWebChat) {
             return Err(storage());
         }
         Ok(intent.send_web_chat)
@@ -3538,19 +3534,27 @@ async fn validate_existing_targets(
         }
         if let Some(target) = &node.publish_outbound {
             if input.trigger != "schedule_due" || input.schedule_account_id != target.account_id {
-                return Err(invalid("ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED"));
+                return Err(invalid(
+                    "ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED",
+                ));
             }
             if input.enabled {
-                super::customer_data_operations_jobs::validate_workflow_publication(db, tenant, target).await?;
+                super::customer_data_operations_jobs::validate_workflow_publication(
+                    db, tenant, target,
+                )
+                .await?;
             }
         }
         if let Some(target) = &node.send_web_chat {
             if input.trigger != "schedule_due" || input.schedule_account_id != target.account_id {
-                return Err(invalid("ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED"));
+                return Err(invalid(
+                    "ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED",
+                ));
             }
             if input.enabled {
                 super::web_chat::validate_workflow_target(db, tenant, target)
-                    .await.map_err(super::web_chat::workflow_error)?;
+                    .await
+                    .map_err(super::web_chat::workflow_error)?;
             }
         }
         if let Some(target) = &node.change_document {
@@ -5083,13 +5087,17 @@ async fn execute_graph_action(
         .map(|saved| (action.effect_key.clone(), Some(saved.original_request_id)))
         .map_err(|error| {
             activity_tasks::MutationFailure::domain(
-                error.message.unwrap_or_else(|| "AUTOMATION_PUBLICATION_OWNER_FAILED".into()),
+                error
+                    .message
+                    .unwrap_or_else(|| "AUTOMATION_PUBLICATION_OWNER_FAILED".into()),
                 error.code,
             )
         }))
     } else if action.action_kind == ActionKind::SendWebChat {
         if !context.system_actor {
-            return Err(ConnectError::permission_denied("AUTOMATION_WEB_CHAT_SYSTEM_ADMISSION_REQUIRED"));
+            return Err(ConnectError::permission_denied(
+                "AUTOMATION_WEB_CHAT_SYSTEM_ADMISSION_REQUIRED",
+            ));
         }
         let env = context.env.ok_or_else(storage)?;
         Ok(super::web_chat::queue_workflow_reply(
@@ -5103,7 +5111,9 @@ async fn execute_graph_action(
         .map_err(|error| {
             let error = super::web_chat::workflow_error(error);
             activity_tasks::MutationFailure::domain(
-                error.message.unwrap_or_else(|| "AUTOMATION_WEB_CHAT_OWNER_FAILED".into()),
+                error
+                    .message
+                    .unwrap_or_else(|| "AUTOMATION_WEB_CHAT_OWNER_FAILED".into()),
                 error.code,
             )
         }))

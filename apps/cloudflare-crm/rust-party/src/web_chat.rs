@@ -378,7 +378,12 @@ const THREAD_FROM: &str = "FROM crm_web_chat_threads t JOIN crm_web_chat_sources
 async fn thread(db: &D1Database, actor: &Actor, key: &str) -> Result<Option<Thread>> {
     thread_for_reader(db, &actor.tenant, &actor.identity, key).await
 }
-async fn thread_for_reader(db: &D1Database, tenant: &str, reader: &str, key: &str) -> Result<Option<Thread>> {
+async fn thread_for_reader(
+    db: &D1Database,
+    tenant: &str,
+    reader: &str,
+    key: &str,
+) -> Result<Option<Thread>> {
     id(key)?;
     let sql = format!("SELECT {THREAD_COLUMNS} {THREAD_FROM} WHERE t.tenant=?1 AND t.thread_id=?3");
     statement(db, &sql, &[j(tenant), j(reader), j(key)])?

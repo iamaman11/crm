@@ -497,7 +497,11 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .as_ref()
                                 .map(Self::publish_outbound_wire)
                                 .into(),
-                            send_web_chat: effect.send_web_chat.as_ref().map(Self::send_web_chat_wire).into(),
+                            send_web_chat: effect
+                                .send_web_chat
+                                .as_ref()
+                                .map(Self::send_web_chat_wire)
+                                .into(),
                             change_document: effect
                                 .change_document
                                 .as_ref()
@@ -3161,7 +3165,11 @@ impl AutomationV2Service {
                             .as_ref()
                             .map(Self::publish_outbound_wire)
                             .into(),
-                        send_web_chat: action.send_web_chat()?.as_ref().map(Self::send_web_chat_wire).into(),
+                        send_web_chat: action
+                            .send_web_chat()?
+                            .as_ref()
+                            .map(Self::send_web_chat_wire)
+                            .into(),
                         change_document: action
                             .change_document()?
                             .as_ref()
