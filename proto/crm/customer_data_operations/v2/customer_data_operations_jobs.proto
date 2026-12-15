@@ -528,11 +528,24 @@ message OutboundSyncEnvelope {
   // No export payload when an original owner redirect is unavailable.
   string blocked_reason = 8;
 }
+// Stable coordinate of one previously offered outbound event. A retry must
+// not silently substitute a newer Party or a different source binding.
+message OutboundSyncCoordinate {
+  string external_id_sha256 = 1;
+  string party_id = 2;
+  int64 party_version = 3;
+  string envelope_sha256 = 4;
+}
 message ListOutboundSyncRecordsRequest {
   string source_id = 1;
   crm.core.v2.PageRequest page = 2;
   optional uint32 contract_schema_version = 3;
   optional int64 contract_revision = 4;
+  // Exact retry: at most one record, no page cursor, page size 0 or 1.
+  // Empty means no matching pending envelope, not proof of acknowledgement.
+  // A restricted matching revision returns only the existing blocked projection.
+  // Use GetSyncMutationReceipt to prove the original committed acknowledgement.
+  OutboundSyncCoordinate exact = 5;
 }
 message ListOutboundSyncRecordsResponse {
   repeated OutboundSyncEnvelope records = 1;

@@ -6013,29 +6013,59 @@ async fn outbound_envelope(
     })
 }
 
+pub(super) enum OutboundSelection<'a> {
+    Page { after: &'a str, size: usize },
+    Exact(&'a OutboundAcknowledgement),
+}
+
 pub(super) async fn list_outbound_sync(
     db: &D1Database,
     tenant: &str,
     source: &str,
-    after: &str,
-    size: usize,
+    selection: OutboundSelection<'_>,
 ) -> Result<(Vec<OutboundSyncRecord>, String)> {
-    let mut rows = bind(
-        db,
+    let mut sql = String::from(
         "SELECT b.external_id_sha256,b.party_id,p.version AS party_version
          FROM crm_party_source_identities b
          JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
-         WHERE b.tenant=? AND b.source_id=? AND b.external_id_sha256>?
+         WHERE b.tenant=? AND b.source_id=?
           AND NOT EXISTS(SELECT 1 FROM crm_customer_data_sync_outbound a
             WHERE a.tenant=b.tenant AND a.source_id=b.source_id AND a.external_id_sha256=b.external_id_sha256
-              AND a.party_version=p.version)
-         ORDER BY b.external_id_sha256 LIMIT ?",
-        &[
-            JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(after),
-            JsValue::from_f64((size+1) as f64),
-        ],
-    )?.all().await?.results::<SyncBinding>()?;
+              AND a.party_version=p.version)",
+    );
+    let mut bindings = vec![JsValue::from_str(tenant), JsValue::from_str(source)];
+    let (size, exact) = match selection {
+        OutboundSelection::Page { after, size } => {
+            sql.push_str(" AND b.external_id_sha256>? ORDER BY b.external_id_sha256 LIMIT ?");
+            bindings.extend([
+                JsValue::from_str(after),
+                JsValue::from_f64((size + 1) as f64),
+            ]);
+            (size, None)
+        }
+        OutboundSelection::Exact(expected) => {
+            if expected.source_id != source {
+                return Err(sync_invalid());
+            }
+            sql.push_str(
+                " AND b.external_id_sha256=? AND b.party_id=? AND p.version=CAST(? AS INTEGER) LIMIT 2",
+            );
+            bindings.extend([
+                JsValue::from_str(&expected.external_id_sha256),
+                JsValue::from_str(&expected.party_id),
+                JsValue::from_str(&expected.party_version.to_string()),
+            ]);
+            (1, Some(expected))
+        }
+    };
+    let mut rows = bind(db, &sql, &bindings)?
+        .all()
+        .await?
+        .results::<SyncBinding>()?;
     let next = if rows.len() > size {
+        if exact.is_some() {
+            return Err(sync_invalid());
+        }
         rows.truncate(size);
         rows.last()
             .map(|row| row.external_id_sha256.clone())
@@ -6045,7 +6075,14 @@ pub(super) async fn list_outbound_sync(
     };
     let mut records = Vec::with_capacity(rows.len());
     for row in rows {
-        records.push(outbound_envelope(db, tenant, source, row).await?);
+        let record = outbound_envelope(db, tenant, source, row).await?;
+        if let Some(expected) = exact
+            && record.blocked_reason.is_none()
+            && record.identity.envelope_sha256 != expected.envelope_sha256
+        {
+            continue;
+        }
+        records.push(record);
     }
     Ok((records, next))
 }

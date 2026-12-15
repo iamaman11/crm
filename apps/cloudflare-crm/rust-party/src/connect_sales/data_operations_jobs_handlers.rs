@@ -1042,15 +1042,51 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         if size > 100 {
             return Err(ConnectError::invalid_argument("page_size exceeds 100"));
         }
-        let (items, next) = owner::list_outbound_sync(
-            &db,
-            &self.actor.tenant,
-            source.as_str(),
-            req.page.page_token,
-            size as usize,
-        )
-        .await
-        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        let exact = match pin.exact.as_option() {
+            None => None,
+            Some(value) => {
+                if !req.page.page_token.is_empty() || req.page.page_size > 1 {
+                    return Err(ConnectError::invalid_argument(
+                        "CUSTOMER_DATA_SYNC_EXACT_PAGE_INVALID",
+                    ));
+                }
+                ExternalPartyIdentifierDigest::try_from_sha256(&value.external_id_sha256)
+                    .map_err(|error| ConnectError::invalid_argument(error.code))?;
+                TargetPartyId::try_new(&value.party_id)
+                    .map_err(|error| ConnectError::invalid_argument(error.code))?;
+                ExternalPartyIdentifierDigest::try_from_sha256(&value.envelope_sha256)
+                    .map_err(|error| ConnectError::invalid_argument(error.code))?;
+                if value.party_version <= 0 {
+                    return Err(ConnectError::invalid_argument(
+                        "CUSTOMER_DATA_SYNC_VERSION_INVALID",
+                    ));
+                }
+                Some(owner::OutboundAcknowledgement {
+                    source_id: source.as_str().to_owned(),
+                    external_id_sha256: value.external_id_sha256.clone(),
+                    party_id: value.party_id.clone(),
+                    party_version: value.party_version,
+                    envelope_sha256: value.envelope_sha256.clone(),
+                })
+            }
+        };
+        let selection = match exact.as_ref() {
+            Some(value) => owner::OutboundSelection::Exact(value),
+            None => owner::OutboundSelection::Page {
+                after: req.page.page_token,
+                size: size as usize,
+            },
+        };
+        let (items, next) =
+            owner::list_outbound_sync(&db, &self.actor.tenant, source.as_str(), selection)
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        // Never disclose a prepared response after observing a concurrent
+        // change to the original source's live contract.
+        owner::require_contract(&db, &self.actor.tenant, source.as_str(), revision)
+            .await
+            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("ListOutboundSyncRecords", &self.request_id))?;
         let records = items
             .into_iter()
             .map(|item| csv_wire::OutboundSyncEnvelope {

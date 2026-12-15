@@ -686,6 +686,20 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   const eventProof={sourceId,outboundEnvelopeSha256:outgoing.envelopeSha256};
   const retryPage=()=>fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:1}});
   assert.deepEqual((await retryPage()).body.records[0],outgoing);
+  const exact={externalIdSha256:outgoing.externalIdSha256,partyId:outgoing.partyId,
+    partyVersion:outgoing.partyVersion,envelopeSha256:outgoing.envelopeSha256};
+  const retryExact=()=>fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,exact});
+  const exactBeforeAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+  assert.deepEqual((await retryExact()).body.records,[outgoing]);
+  assert.equal((await retryExact()).body.pageInfo?.nextPageToken,"");
+  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,exact:{...exact,envelopeSha256:"0".repeat(64)}})).body.records,[]);
+  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,exact:{...exact,partyVersion:exact.partyVersion+1n}})).body.records,[]);
+  assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,exact,page:{pageSize:2}})).body.code,"invalid_argument");
+  assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,exact,page:{pageToken:outgoing.externalIdSha256}})).body.code,"invalid_argument");
+  assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,exact:{...exact,partyVersion:0n}})).body.code,"invalid_argument");
+  assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,viewer,{sourceId,exact})).body.code,"permission_denied");
+  assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,tenantB,{sourceId,exact})).body.code,"not_found");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),exactBeforeAudit);
   assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,eventProof)).body.confirmedMutation,undefined);
   assert.equal((await fixtureRpcError(dispatch,sync.getSyncMutationReceipt,admin,{...eventProof,receiptIdempotencyKey:"ambiguous-selector"})).body.code,"invalid_argument");
   assert.equal((await fixtureRpcError(dispatch,sync.getSyncMutationReceipt,admin,{...eventProof,outboundEnvelopeSha256:"invalid"})).body.code,"invalid_argument");
@@ -705,6 +719,7 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   }finally{await sql("DROP TRIGGER fixture_fail_sync_out_audit");}
   const acknowledged=await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack);
   assert.equal(acknowledged.body.acknowledgement?.partyVersion,outgoing.partyVersion);
+  assert.deepEqual((await retryExact()).body.records,[]);
   const eventReceipt=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,eventProof)).body.confirmedMutation;
   assert.equal(eventReceipt?.originalRequestId,acknowledged.body.receipt?.originalRequestId);
   assert.equal(eventReceipt?.resourceVersion,outgoing.partyVersion);
@@ -731,6 +746,12 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(renewed?.externalIdSha256,outgoing.externalIdSha256);
   assert.equal(renewed?.partyVersion,outgoing.partyVersion+1n);
   assert.notEqual(renewed?.envelopeSha256,outgoing.envelopeSha256);
+  assert.deepEqual((await retryExact()).body.records,[]);
+  assert.ok(renewed);
+  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{
+    sourceId,exact:{externalIdSha256:renewed.externalIdSha256,partyId:renewed.partyId,
+      partyVersion:renewed.partyVersion,envelopeSha256:renewed.envelopeSha256},
+  })).body.records,[renewed]);
   const historicalEvent=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,eventProof)).body.confirmedMutation;
   assert.equal(historicalEvent?.originalRequestId,eventReceipt?.originalRequestId);
   assert.equal(historicalEvent?.resourceVersion,eventReceipt?.resourceVersion);
@@ -772,6 +793,8 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   const suspend={...contractRequest,state:2,reason:"Review source",precondition:{expectedVersion:1n,idempotencyKey:"sync-contract-native-suspend"}};
   assert.equal((await fixtureRpc(dispatch,sync.changeSyncContract,admin,suspend)).body.contract?.revision,2n);
   assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,contractSchemaVersion:1,contractRevision:2n})).body.code,"failed_precondition");
+  assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,exact,...pin})).body.code,"aborted");
+  assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,exact,contractSchemaVersion:1,contractRevision:2n})).body.code,"failed_precondition");
   assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{...managedAck,contractRevision:2n,precondition:{idempotencyKey:"sync-managed-new-suspended"}})).body.code,"failed_precondition");
   const recovery=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{sourceId,receiptIdempotencyKey:managedAck.precondition.idempotencyKey})).body.confirmedMutation;
   assert.equal(recovery?.originalRequestId,managedReceipt?.originalRequestId);
@@ -1088,6 +1111,11 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.equal(firstBlocked?.displayName,"");
   assert.equal(firstBlocked?.envelopeSha256,"");
   assert.equal(firstBlocked?.kind,0);
+  const exactBlocked=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{
+    sourceId,...pin,exact:{externalIdSha256:originalEnvelope.externalIdSha256,partyId:originalEnvelope.partyId,
+      partyVersion:originalEnvelope.partyVersion,envelopeSha256:originalEnvelope.envelopeSha256},
+  })).body.records;
+  assert.deepEqual(exactBlocked,[firstBlocked]);
   assert.deepEqual(firstRecords.find(row=>row.partyId===other.party_id),beforeRestriction.find(row=>row.partyId===other.party_id));
   assert.equal(firstDownload.response.body.code,"not_found");
   const outboundObservedMs=firstOutbound.observedAt-restrictionConfirmed;
