@@ -718,19 +718,10 @@ struct SupportScope {
 // Fence only Consent records of Parties linked to this provider peer and
 // the peer's conversation versions. Unrelated customers must not invalidate
 // an ordinary reply. The canonical Consent evaluator remains the authority.
-const SUPPORT_POLICY_REVISION: &str = "SELECT json_array(\
-    (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM (\
-      SELECT id,version FROM crm_consent_records WHERE tenant=c.tenant \
-      AND party_id IN (SELECT party_id FROM crm_telegram_conversations \
-        WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id AND party_id IS NOT NULL) \
-      ORDER BY id)),\
-    (SELECT json_group_array(json_array(conversation_id,CAST(version AS TEXT))) FROM (\
-      SELECT conversation_id,version FROM crm_telegram_conversations \
-      WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id ORDER BY conversation_id)),\
-    (SELECT json_group_array(json(revision)) FROM (SELECT revision FROM crm_contact_support_revision p \
-      WHERE p.tenant=c.tenant AND p.channel='telegram' AND p.party_id IN \
-      (SELECT party_id FROM crm_telegram_conversations WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id AND party_id IS NOT NULL) \
-      ORDER BY p.party_id)))";
+// The same physical revision is compared during read, queue, claim and
+// SENDING. Privacy changes and consent time boundaries must invalidate it.
+const SUPPORT_POLICY_REVISION: &str = "SELECT revision FROM crm_telegram_support_policy_revision \
+    WHERE tenant=c.tenant AND conversation_id=c.conversation_id";
 
 #[derive(Deserialize)]
 struct SupportRevision {

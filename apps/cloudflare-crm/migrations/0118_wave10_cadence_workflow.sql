@@ -1620,3 +1620,35 @@ WHEN NEW.action_source_rule_id<>'' AND (
  WHERE NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') d WHERE d.value=json_extract(p.value,'$.key')))))))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_SOURCE_INVALID'); END;
 
+
+-- Telegram compares the exact original Consent/Privacy and linked peer
+-- policy at each pre-send fence. A time transition requires no row update.
+CREATE VIEW crm_telegram_support_policy_revision AS
+ SELECT c.tenant,c.conversation_id,json_array(
+  (SELECT json_group_array(json_array(id,CAST(version AS TEXT),
+    json_extract(state,'$.effective_from_unix_nanos')<=(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000),
+    json_extract(state,'$.expires_at_unix_nanos')<=(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000),
+    json_extract(state,'$.withdrawn_at_unix_nanos')<=(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000)))
+   FROM (SELECT id,version,state FROM crm_consent_records WHERE tenant=c.tenant
+    AND party_id IN (SELECT party_id FROM crm_telegram_conversations
+       WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id AND party_id IS NOT NULL) ORDER BY id)),
+  (SELECT json_group_array(json_array(conversation_id,CAST(version AS TEXT))) FROM (
+    SELECT conversation_id,version FROM crm_telegram_conversations
+    WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id ORDER BY conversation_id)),
+  (SELECT json_group_array(json(revision)) FROM (
+    SELECT revision FROM crm_contact_support_revision p WHERE p.tenant=c.tenant AND p.channel='telegram'
+    AND p.party_id IN (SELECT party_id FROM crm_telegram_conversations
+       WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id AND party_id IS NOT NULL) ORDER BY p.party_id)),
+  (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM (
+    SELECT id,version FROM crm_privacy_communication_restrictions WHERE tenant=c.tenant
+    AND party_id IN (SELECT party_id FROM crm_telegram_conversations
+       WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id AND party_id IS NOT NULL) ORDER BY id)),
+  (SELECT json_group_array(json_array(id,CAST(version AS TEXT),party_id)) FROM (
+    SELECT id,version,party_id FROM crm_contact_point_records WHERE tenant=c.tenant
+    AND id IN (SELECT contact_point_id FROM crm_telegram_conversations WHERE tenant=c.tenant
+      AND peer_user_id=c.peer_user_id AND contact_point_id IS NOT NULL) ORDER BY id)),
+  (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM (
+    SELECT id,version FROM crm_party_records WHERE tenant=c.tenant
+    AND id IN (SELECT party_id FROM crm_telegram_conversations
+       WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id AND party_id IS NOT NULL) ORDER BY id))
+ ) AS revision FROM crm_telegram_conversations c;

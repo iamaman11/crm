@@ -1392,6 +1392,38 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     partyId,channel:PC.TELEGRAM,mode:PM.NO_PREFERENCE,includeSupportReplies:false,
     precondition:{idempotencyKey:randomUUID(),expectedVersion:preference.resourceVersion},
   });
+  // Use the physical revision used by all three pre-transport writes.
+  // Privacy is independent of Consent and need not change its row versions.
+  const policyRevision=async()=>{
+    const row=(await sql("SELECT revision FROM crm_telegram_support_policy_revision WHERE tenant=? AND conversation_id=?","tenant-a",conversationId))[0];
+    assert.equal(typeof row?.revision,"string");
+    return String(row.revision);
+  };
+  const privacyBefore=await policyRevision();
+  const consentVersions=()=>sql("SELECT id,version FROM crm_consent_records WHERE tenant=? AND party_id=? ORDER BY id","tenant-a",partyId);
+  const originalConsentVersions=await consentVersions();
+  const privacyRestrictionId="telegram-privacy-"+randomUUID();
+  const privacyDeniedKey=randomUUID();
+  const restriction=await fixtureRpc(dispatch,PrivacyCaseService.method.placeCommunicationRestriction,admin,{
+    restrictionId:privacyRestrictionId,partyId,precondition:{idempotencyKey:randomUUID()},
+  });
+  assert.equal(restriction.body.restriction?.status,"active");
+  const privacyBlocked=await policyRevision();
+  assert.notEqual(privacyBlocked,privacyBefore);
+  assert.deepEqual(await consentVersions(),originalConsentVersions);
+  assert.equal((await fixtureRpc(dispatch,inbox.getConversation,viewer,{conversationId})).body.canReply,false);
+  assert.equal((await fixtureRpcError(dispatch,inbox.queueReply,viewer,{
+    conversationId,text:"Must not queue after privacy restriction",precondition:{idempotencyKey:privacyDeniedKey},
+  })).status,403);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_telegram_mutation_receipts WHERE tenant=? AND idempotency_key=?","tenant-a",privacyDeniedKey),[{n:0}]);
+  await fixtureRpc(dispatch,PrivacyCaseService.method.releaseCommunicationRestriction,admin,{
+    restrictionId:privacyRestrictionId,precondition:{idempotencyKey:randomUUID(),expectedVersion:1n},
+  });
+  const privacyReleased=await policyRevision();
+  assert.notEqual(privacyReleased,privacyBlocked);
+  assert.notEqual(privacyReleased,privacyBefore);
+  assert.equal((await fixtureRpc(dispatch,inbox.getConversation,viewer,{conversationId})).body.canReply,true);
+  console.log(JSON.stringify({event:"crm.native-telegram-privacy-revision",result:"PASS",original_privacy_owner:true,stale_policy_invalidated:true,consent_versions_unchanged:true,denied_zero_receipts:true}));
   const outboxBeforeDeny=Number((await sql("SELECT count(*) AS n FROM crm_telegram_outbox WHERE tenant='tenant-a' AND conversation_id=?",conversationId))[0]?.n);
   const deniedKey=randomUUID();
   const suppression=await fixtureRpc(dispatch,consent.suppressCommunication,admin,{
