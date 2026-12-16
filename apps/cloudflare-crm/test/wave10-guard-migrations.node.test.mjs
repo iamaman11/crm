@@ -127,7 +127,9 @@ function purposeFence(predecessor) {
     // sleeps or wall-clock race between two reads.
     const read = () => db.prepare(`SELECT json_extract(revision,'$[7]') fence,
       unixepoch('now') seconds, unixepoch('now')/60 minute,
-      json_extract(revision,'$[3][0][4]') withdrawn,
+      json_extract(json_extract(revision,'$[3]'),'$[0][0]') consent_id,
+      json_extract(json_extract(revision,'$[3]'),'$[0][1]') consent_version,
+      json_extract(json_extract(revision,'$[3]'),'$[0][4]') withdrawn,
       json_extract(revision,'$[6]') recent,authority
       FROM crm_purpose_contact_policy WHERE tenant='t' AND id='intent'`).get();
     const old = read();
@@ -137,10 +139,15 @@ function purposeFence(predecessor) {
     const fixed = read();
     assert.equal(fixed.fence,fixed.minute);
     assert.equal(fixed.authority,1);
+    assert.equal(fixed.consent_id,"consent","revision contains the original consent");
+    assert.equal(fixed.consent_version,"1");
     assert.equal(fixed.withdrawn,null);
     assert.equal(fixed.recent,0);
     db.exec("UPDATE crm_consent_records SET version=2,state=json_set(state,'$.withdrawn_at_unix_nanos',1) WHERE id='consent'");
-    assert.equal(read().withdrawn,1,"withdrawal flag remains immediate");
+    const withdrawn = read();
+    assert.equal(withdrawn.consent_id,"consent");
+    assert.equal(withdrawn.consent_version,"2");
+    assert.equal(withdrawn.withdrawn,1,"withdrawal flag remains immediate");
     db.exec("INSERT INTO crm_purpose_contact_effects VALUES('t','party',unixepoch('now'))");
     assert.equal(read().recent,1,"rolling start count remains in the revision");
     db.exec("UPDATE crm_users SET active=0 WHERE email='assignee'");
