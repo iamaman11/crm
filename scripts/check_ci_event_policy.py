@@ -11,6 +11,9 @@ import sys
 WORKFLOW_SUFFIXES = {".yml", ".yaml"}
 EXPECTED_GROUP = "group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
 EXPECTED_CANCEL = "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
+CRM_FEEDBACK_CANCEL = "cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/feedback/parallel/') }}"
+CRM_FULL_GUARD = "    if: github.event.deleted == false && !startsWith(github.ref, 'refs/heads/feedback/parallel/')"
+CRM_PREFLIGHT_GUARD = "    if: github.event.deleted == false"
 
 
 @dataclass(frozen=True)
@@ -80,6 +83,29 @@ def check_workflow(path: Path) -> WorkflowPolicyResult:
             errors.append("CRM uses one dev pipeline, not duplicate pull_request builds")
         if has_workflow_dispatch:
             errors.append("CRM candidate preflight uses integration push, not workflow_dispatch")
+        # Feedback must never satisfy the full Gate A or reach deployment.
+        def job_header(name: str) -> list[str]:
+            marker = f"  {name}:"
+            if marker not in lines:
+                return []
+            start = lines.index(marker)
+            end = next((index for index in range(start + 1, len(lines))
+                        if lines[index].startswith("  ") and not lines[index].startswith("    ")
+                        and lines[index].rstrip().endswith(":")), len(lines))
+            return lines[start:end]
+
+        if CRM_PREFLIGHT_GUARD not in job_header("preflight"):
+            errors.append("CRM preflight must run for every checked ref")
+        if CRM_FULL_GUARD not in job_header("build-crm"):
+            errors.append("CRM full build must exclude feedback/parallel refs")
+        if "    needs: preflight" not in job_header("build-crm"):
+            errors.append("CRM full build must require preflight")
+        if "    needs: build-crm" not in job_header("native-tests"):
+            errors.append("CRM native tests must require full build")
+        if "    needs: [build-crm, native-tests]" not in job_header("cloudflare-crm-spike"):
+            errors.append("CRM Gate A must require build and native matrix")
+        if "    needs: cloudflare-crm-spike" not in job_header("deploy-crm-dev"):
+            errors.append("CRM deploy must require full Gate A")
         deploy_marker = "  deploy-crm-dev:"
         if deploy_marker not in lines:
             errors.append("CRM must retain the guarded deploy-crm-dev job")
@@ -114,7 +140,7 @@ def check_workflow(path: Path) -> WorkflowPolicyResult:
     push_section = _event_section(lines, event_start, event_end, "push")
     # One CRM workflow serves writer Gate A, integration preflight and dev release.
     # All unrelated workflows retain their main-only policy.
-    expected = ["- dev", "- 'feat/parallel/**'", "- 'integration/parallel/**'"] if crm_dev_workflow else ["- main"]
+    expected = ["- dev", "- 'feat/parallel/**'", "- 'integration/parallel/**'", "- 'feedback/parallel/**'"] if crm_dev_workflow else ["- main"]
     branch_lines = []
     if "    branches:" in push_section:
         for line in push_section[push_section.index("    branches:") + 1:]:
@@ -123,7 +149,7 @@ def check_workflow(path: Path) -> WorkflowPolicyResult:
             elif line.strip():
                 break
     if branch_lines != expected or "    branches-ignore:" in push_section:
-        errors.append("CRM push must be restricted to dev, feat/parallel/** and integration/parallel/**"
+        errors.append("CRM push must be restricted to dev, feat/parallel/**, integration/parallel/** and feedback/parallel/**"
                       if crm_dev_workflow else "push must be restricted to branch main")
 
     # Fail closed on any CI workflow that treats .md documentation as a
@@ -168,7 +194,7 @@ def check_workflow(path: Path) -> WorkflowPolicyResult:
     else:
         concurrency_lines = [line.strip() for line in lines[concurrency[0] + 1 : concurrency[1]]]
         group = "group: ${{ github.workflow }}-${{ github.ref }}" if crm_dev_workflow else EXPECTED_GROUP
-        cancel = "cancel-in-progress: false" if crm_dev_workflow else EXPECTED_CANCEL
+        cancel = CRM_FEEDBACK_CANCEL if crm_dev_workflow else EXPECTED_CANCEL
         if group not in concurrency_lines:
             errors.append("concurrency group must be workflow + PR number/ref")
         if cancel not in concurrency_lines:

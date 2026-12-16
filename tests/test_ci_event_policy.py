@@ -74,16 +74,29 @@ on:
       - dev
       - 'feat/parallel/**'
       - 'integration/parallel/**'
+      - 'feedback/parallel/**'
     paths-ignore:
       - '*.md'
       - '**/*.md'
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/feedback/parallel/') }}
 jobs:
-  gate:
+  preflight:
+    if: github.event.deleted == false
+    runs-on: ubuntu-latest
+  build-crm:
+    needs: preflight
+    if: github.event.deleted == false && !startsWith(github.ref, 'refs/heads/feedback/parallel/')
+    runs-on: ubuntu-latest
+  native-tests:
+    needs: build-crm
+    runs-on: ubuntu-latest
+  cloudflare-crm-spike:
+    needs: [build-crm, native-tests]
     runs-on: ubuntu-latest
   deploy-crm-dev:
+    needs: cloudflare-crm-spike
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
 """,
@@ -98,7 +111,7 @@ jobs:
         )
         self.assertEqual(
             check_workflow(path).errors,
-            ("CRM push must be restricted to dev, feat/parallel/** and integration/parallel/**",),
+            ("CRM push must be restricted to dev, feat/parallel/**, integration/parallel/** and feedback/parallel/**",),
         )
 
     def test_other_workflows_cannot_push_dev(self) -> None:
@@ -137,7 +150,7 @@ jobs:
         source = Path(__file__).resolve().parents[1] / ".github/workflows/cloudflare-crm-spike.yml"
         workflow = source.read_text(encoding="utf-8")
         self.assertIn('if [[ "$GITHUB_REF" == refs/heads/integration/parallel/* ]]; then', workflow)
-        self.assertIn('elif [[ "$GITHUB_REF" == refs/heads/feat/parallel/* ]]; then', workflow)
+        self.assertIn('elif [[ "$GITHUB_REF" == refs/heads/feat/parallel/* || "$GITHUB_REF" == refs/heads/feedback/parallel/* ]]; then', workflow)
         self.assertIn('FEATURE_BASE="$(git merge-base origin/dev HEAD)"', workflow)
         self.assertIn('packet-check --base origin/dev --before "$FEATURE_BASE"', workflow)
         self.assertIn('git merge-base --is-ancestor origin/dev HEAD', workflow)
@@ -151,21 +164,27 @@ jobs:
         path = Path(temporary.name) / ".github/workflows/cloudflare-crm-spike.yml"
         path.parent.mkdir(parents=True)
         cases = (
+            (original.replace("      - 'feedback/parallel/**'\n", "", 1), "CRM push must be restricted to dev, feat/parallel/**, integration/parallel/** and feedback/parallel/**"),
+            (original.replace("    if: github.event.deleted == false && !startsWith(github.ref, 'refs/heads/feedback/parallel/')", "    if: github.event.deleted == false", 1), "CRM full build must exclude feedback/parallel refs"),
+            (original.replace("    if: github.event.deleted == false\n", "    if: false\n", 1), "CRM preflight must run for every checked ref"),
+            (original.replace("    needs: preflight\n", "", 1), "CRM full build must require preflight"),
+            (original.replace("    needs: [build-crm, native-tests]", "    needs: build-crm", 1), "CRM Gate A must require build and native matrix"),
+            (original.replace("    needs: cloudflare-crm-spike", "    needs: preflight", 1), "CRM deploy must require full Gate A"),
             (original.replace("'**/*.md'", "'apps/**'"), "CRM may ignore only **/*.md documentation"),
             (original.replace("      - '*.md'", "      - 'docs/PROJECT_STATUS.md'\n      - '*.md'"),
              "CRM may ignore only **/*.md documentation"),
             (original.replace("    paths-ignore:", "    paths:"), "CRM may ignore only **/*.md documentation"),
-            (original.replace("cancel-in-progress: false", "cancel-in-progress: true"), "CRM must not cancel an active release"),
+            (original.replace("cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/feedback/parallel/') }}", "cancel-in-progress: true"), "CRM must not cancel an active release"),
             (original.replace("python scripts/crm-module-coverage.py",
                               "python scripts/generate_repository_navigation.py --check\n          python scripts/crm-module-coverage.py"),
              "CRM CI must not validate Markdown documentation"),
             (original.replace("concurrency:\n", "  pull_request:\n    branches:\n      - dev\nconcurrency:\n", 1), "CRM uses one dev pipeline, not duplicate pull_request builds"),
             (original.replace("concurrency:\n", "  workflow_dispatch:\nconcurrency:\n", 1), "CRM candidate preflight uses integration push, not workflow_dispatch"),
-            (original.replace("      - 'feat/parallel/**'\n", "", 1), "CRM push must be restricted to dev, feat/parallel/** and integration/parallel/**"),
-            (original.replace("      - 'integration/parallel/**'\n", "", 1), "CRM push must be restricted to dev, feat/parallel/** and integration/parallel/**"),
-            (original.replace("      - 'integration/parallel/**'", "      - 'untrusted/**'"), "CRM push must be restricted to dev, feat/parallel/** and integration/parallel/**"),
+            (original.replace("      - 'feat/parallel/**'\n", "", 1), "CRM push must be restricted to dev, feat/parallel/**, integration/parallel/** and feedback/parallel/**"),
+            (original.replace("      - 'integration/parallel/**'\n", "", 1), "CRM push must be restricted to dev, feat/parallel/**, integration/parallel/** and feedback/parallel/**"),
+            (original.replace("      - 'integration/parallel/**'", "      - 'untrusted/**'"), "CRM push must be restricted to dev, feat/parallel/**, integration/parallel/** and feedback/parallel/**"),
             (original.replace("if: github.event_name == 'push' && github.ref == 'refs/heads/dev'", "if: always()", 1), "CRM deploy job must run only on push to dev"),
-            (original.replace("      - dev\n", "      - dev\n      - experimental\n", 1), "CRM push must be restricted to dev, feat/parallel/** and integration/parallel/**"),
+            (original.replace("      - dev\n", "      - dev\n      - experimental\n", 1), "CRM push must be restricted to dev, feat/parallel/**, integration/parallel/** and feedback/parallel/**"),
         )
         for contents, expected_error in cases:
             with self.subTest(expected_error=expected_error):

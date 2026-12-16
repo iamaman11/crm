@@ -43,7 +43,7 @@ function runNodeTests(patterns: string[]): void {
   execFileSync(node, ["--test", ...Array.from(files).sort()], {stdio: "inherit"});
 }
 
-function checkWeb(): void {
+function checkWeb(preflight = false): void {
   // Validate the Vite source tree before the test runner creates lint fixtures.
   const webRoot = join(root, "apps/cloudflare-crm/web");
   const sources = readdirSync(webRoot, {recursive: true, withFileTypes: true})
@@ -83,9 +83,13 @@ function checkWeb(): void {
     run("pnpm", "web:contract:compatibility");
     run("pnpm", "web:generate", image);
     run(node, "scripts/crm-rpc-descriptors.mjs", image);
-    run("pnpm", "web:test:contracts");
     run("pnpm", "web:lint");
     run("pnpm", "web:typecheck:active");
+    if (preflight) {
+      console.log(JSON.stringify({event: "crm.web-preflight", result: "PASS", scope: "contracts-types-lint", gate_a: false}));
+      return;
+    }
+    run("pnpm", "web:test:contracts");
     run("pnpm", "web:test:client");
     run("pnpm", "--filter", "cloudflare-crm", "test");
     run("pnpm", "--filter", "cloudflare-crm", "build");
@@ -97,9 +101,10 @@ function checkWeb(): void {
 try {
   const [mode, ...args] = process.argv.slice(2);
   if (mode === undefined) checkWeb();
+  else if (mode === "--preflight" && args.length === 0) checkWeb(true);
   else if (mode === "--node-tests") runNodeTests(args);
   else if (mode === "--verify-tsconfig" && args.length === 1 && args[0] !== undefined) checkTsconfig(args[0]);
-  else throw new Error("expected --verify-tsconfig <path> or --node-tests <glob...>");
+  else throw new Error("expected --preflight, --verify-tsconfig <path> or --node-tests <glob...>");
 } catch (error: unknown) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
