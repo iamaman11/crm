@@ -133,3 +133,63 @@ test("0113 preserves historical reviews and fences revoked, foreign and non-admi
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
   } finally { db.close(); }
 });
+
+test("0119 restores composed Quote graphs on insert and update without duplicate or stale targets", () => {
+  const db=new DatabaseSync(":memory:");
+  try {
+    db.exec(`
+      CREATE TABLE crm_activity_automation_rules(
+        tenant TEXT, id TEXT, version INTEGER, enabled INTEGER, trigger_kind TEXT,
+        schedule_start_millis INTEGER, schedule_interval_seconds INTEGER,
+        schedule_calendar_frequency INTEGER, omit_primary_task INTEGER, approval_mode TEXT,
+        schedule_account_id TEXT, draft_actions_json TEXT, PRIMARY KEY(tenant,id)
+      );
+      CREATE TABLE crm_sales_quote_heads(
+        tenant TEXT, quote_id TEXT, deal_id TEXT, revision INTEGER, version INTEGER,
+        status TEXT, author TEXT
+      );
+      CREATE TABLE crm_sales_deal_records(tenant TEXT,id TEXT,account_id TEXT);
+      INSERT INTO crm_sales_deal_records VALUES('a','deal','account');
+      INSERT INTO crm_sales_quote_heads VALUES('a','quote','deal',1,2,'submitted','author');
+      CREATE VIEW crm_sales_quote_active_review_policy AS
+        SELECT r.tenant,r.id AS rule_id,r.version AS rule_version,
+          json_extract(n.value,'$.approve_quote.quote_id') AS quote_id,
+          json_extract(n.value,'$.approve_quote.quote_version') AS quote_version
+        FROM crm_activity_automation_rules r JOIN json_each(r.draft_actions_json) n
+        WHERE r.enabled=1 AND json_extract(n.value,'$.kind')='approve_quote';
+    `);
+    const prior=readFileSync(new URL("../migrations/0115_wave10_automation_optional_task_fields.sql",import.meta.url),"utf8");
+    const start=prior.indexOf("DROP TRIGGER crm_activity_automation_quote_rule_insert;");
+    assert.ok(start>=0);
+    db.exec(prior.slice(start).replace(/^DROP TRIGGER .*;$/gm,""));
+    const quote={kind:"approve_quote",key:"approve",subject:"",depends_on:[],priority:null,due_after_seconds:null,
+      approve_quote:{account_id:"account",quote_id:"quote",quote_revision:1,quote_version:2},
+      approval_policy:{mode:"serial",first_approver:"reviewer",second_approver:"second"}};
+    const task={key:"follow-up",subject:"Review approved quote",depends_on:["approve"],priority:null,due_after_seconds:3600};
+    const composed=[quote,task];
+    const insert=(id,nodes)=>db.prepare("INSERT INTO crm_activity_automation_rules VALUES('a',?,1,1,'deal_created',1000,0,0,1,'none','account',?)").run(id,JSON.stringify(nodes));
+    const update=nodes=>db.prepare("UPDATE crm_activity_automation_rules SET version=version+1,draft_actions_json=? WHERE id='rule'").run(JSON.stringify(nodes));
+    assert.throws(()=>insert("before",composed),/AUTOMATION_QUOTE_DEFINITION_INVALID/);
+    insert("rule",[quote]);
+    const before=db.prepare("SELECT * FROM crm_activity_automation_rules").all();
+    assert.throws(()=>update(composed),/AUTOMATION_QUOTE_DEFINITION_INVALID/);
+    db.exec(readFileSync(new URL("../migrations/0119_wave10_quote_composed_rule_guard.sql",import.meta.url),"utf8"));
+    assert.deepEqual(db.prepare("SELECT * FROM crm_activity_automation_rules").all(),before);
+    update(composed);
+    assert.deepEqual(JSON.parse(db.prepare("SELECT draft_actions_json FROM crm_activity_automation_rules WHERE id='rule'").get().draft_actions_json),composed);
+    const duplicate=[quote,{...quote,key:"duplicate"}];
+    const stale=[{...quote,approve_quote:{...quote.approve_quote,quote_version:3}},task];
+    const selfReview=[{...quote,approval_policy:{...quote.approval_policy,first_approver:"author"}},task];
+    const invalidTaskField=[{...quote,due_after_seconds:60},task];
+    for(const [nodes,error] of [[duplicate,/AUTOMATION_QUOTE_DEFINITION_INVALID/],[stale,/AUTOMATION_QUOTE_TARGET_STALE/],[selfReview,/AUTOMATION_QUOTE_TARGET_STALE/],[invalidTaskField,/AUTOMATION_QUOTE_DEFINITION_INVALID/]]) {
+      assert.throws(()=>update(nodes),error);
+      assert.throws(()=>insert("denied",nodes),error);
+    }
+    assert.throws(()=>insert("conflict",composed),/AUTOMATION_QUOTE_ALREADY_CONFIGURED/);
+    assert.equal(db.prepare("SELECT version FROM crm_activity_automation_rules WHERE id='rule'").get().version,2);
+    db.exec("DELETE FROM crm_activity_automation_rules WHERE id='rule'");
+    insert("new-rule",composed);
+    assert.equal(count(db,"crm_activity_automation_rules"),1);
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
+  } finally { db.close(); }
+});
