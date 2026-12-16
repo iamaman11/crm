@@ -17,12 +17,10 @@ permissions:
   contents: read
   actions: read
 jobs:
-  cloudflare-crm-spike:
+  build-crm:
     if: github.event.deleted == false
     runs-on: ubuntu-26.04
     timeout-minutes: 90
-    outputs:
-      bundle_name: ${{ steps.seal.outputs.bundle_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -288,7 +286,7 @@ jobs:
             cargo install --locked worker-build --version 0.9.0
           fi
           worker-build --version
-      - name: Build the test Worker, run Rust owner tests and prepare Chromium
+      - name: Build the test Worker and run Rust owner tests
         id: crm_owner_tests
         env:
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
@@ -327,19 +325,14 @@ jobs:
             (cd "$GITHUB_WORKSPACE" && node apps/cloudflare-crm/scripts/test-rust-owners.mts)
           }
           resource_snapshot start
-          # Isolate native and WASM compilation after repeated runner shutdowns.
-          # Chromium preparation can overlap the Worker build; no test is removed.
-          run_phase chromium bash scripts/prepare-chromium.sh &
-          chromium_pid=$!
-          chromium_rc=0
+          # Retain serial Cargo resource use after prior runner shutdowns.
+          # Chromium is prepared on the independent core runner.
           owners_rc=0
           worker_rc=0
           run_phase worker build_test_worker || worker_rc=$?
-          wait "$chromium_pid" || chromium_rc=$?
           run_phase owners test_original_owners || owners_rc=$?
-          printf 'CRM_OWNER_PHASE_SUMMARY worker=%s owners=%s chromium=%s\n' "$worker_rc" "$owners_rc" "$chromium_rc"
-          status=$chromium_rc
-          if (( owners_rc != 0 )); then status=$owners_rc; fi
+          printf 'CRM_OWNER_PHASE_SUMMARY worker=%s owners=%s\n' "$worker_rc" "$owners_rc"
+          status=$owners_rc
           if (( worker_rc != 0 )); then status=$worker_rc; fi
           echo "CRM_SCCACHE_STATS_STAGE=owner-tests"
           "$SCCACHE_PATH" --show-stats || echo "CRM_SCCACHE_STATS_UNAVAILABLE"
@@ -359,43 +352,246 @@ jobs:
           deny="$RUNNER_TEMP/crm-cargo-deny/bin/cargo-deny"
           (cd apps/cloudflare-crm/telegram-mtproto-proof && "$deny" --locked --config "$GITHUB_WORKSPACE/deny.toml" --target x86_64-unknown-linux-gnu check --show-stats)
           echo "CRM_TELEGRAM_PROOF_DEPENDENCY_SECURITY=PASS"
-      - name: Build the release Worker and test signed workerd/D1/Chromium
-        id: crm_native_workerd
+      - name: Build the release Worker exactly once
+        id: crm_release_build
         working-directory: apps/cloudflare-crm
         env:
           RUST_LOG: worker_build::build=info
-          CRM_SOURCE_SHA: ${{ github.sha }}
-          CRM_RPC_RUNTIME_PROOF: /tmp/crm-rpc-runtime.json
         shell: bash
         run: |
-          # Workerd reads the completed native-ci build. The release has its own output directory.
-          # Three Cargo jobs is the measured best on this 4-vCPU runner: four slowed the
-          # release, test build, and concurrent workerd/Chromium compared with three.
+          set -euo pipefail
           echo "CRM_RUNNER_LOGICAL_CPUS=$(nproc)"
           rm -f rust-party/target/cargo-timings/cargo-timing.html
           (cd rust-party && CARGO_BUILD_JOBS=3 worker-build --release --out-dir ../.release/native-build --locked --features native --timings &&
-            cp target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/crm-cargo-timings/native-release.html") &
-          release_pid=$!
-          status=0
-          rm -f "$CRM_RPC_RUNTIME_PROOF" "$CRM_RPC_RUNTIME_PROOF.core" "$CRM_RPC_RUNTIME_PROOF.scale"
-          # Separate Node processes: no shared D1, signing keys, fetch mock or ports.
-          if node --test --test-concurrency=2 rust-party/test/native.mts rust-party/test/native-scale.mts; then
-            node scripts/merge-native-proof.mts || status=$?
-          else
-            status=$?
-          fi
-          wait "$release_pid" || status=$?
+            cp target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/crm-cargo-timings/native-release.html")
           echo "CRM_SCCACHE_STATS_STAGE=release-worker"
           "$SCCACHE_PATH" --show-stats || echo "CRM_SCCACHE_STATS_UNAVAILABLE"
-          exit "$status"
       - name: Preserve Cargo build timing reports
-        if: ${{ always() && steps.crm_native_workerd.outcome != 'skipped' }}
+        if: ${{ always() && steps.crm_owner_tests.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crm-cargo-timings-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/crm-cargo-timings/*.html
           if-no-files-found: warn
           retention-days: 7
+      - name: Seal exact build inputs for test jobs (not a release)
+        shell: bash
+        working-directory: apps/cloudflare-crm
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- rust-party/Cargo.lock
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -s dist/index.html
+          for build in rust-party/build .release/native-build; do
+            test -s "$build/index.js"
+            test -s "$build/index_bg.wasm"
+          done
+          mkdir -p .release/ci-inputs
+          printf '%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > .release/ci-inputs/identity.txt
+          cp /tmp/crm-proto-descriptors.binpb /tmp/crm-module-coverage.json /tmp/crm-native-owner-dependency-trees.json .release/ci-inputs/
+          node --input-type=module -e '
+            import {execFileSync} from "node:child_process";
+            import {writeFileSync} from "node:fs";
+            const run=(command,args)=>execFileSync(command,args,{encoding:"utf8",maxBuffer:8*1024*1024}).trim();
+            const wasmGraph=(features,edges)=>run("cargo",["tree","--locked","--manifest-path",
+              "rust-party/Cargo.toml","--target","wasm32-unknown-unknown","--features",features,
+              "--edges",edges,"--charset","ascii"]);
+            writeFileSync(".release/ci-inputs/build-tools.json",JSON.stringify({
+              node:process.version,pnpm:run("pnpm",["--version"]),rust:run("rustc",["--version"]),
+              python:run("python",["--version"]),buf:run("pnpm",["exec","buf","--version"])}));
+            writeFileSync(".release/ci-inputs/wasm-graphs.json",JSON.stringify({
+              production_normal:wasmGraph("native","normal"),
+              production_normal_build:wasmGraph("native","normal,build"),
+              ci_normal_build_dev:wasmGraph("native-ci","normal,build,dev")}));
+          '
+          find dist rust-party/build .release/native-build .release/ci-inputs -type f \
+            ! -path .release/ci-inputs/checksums.txt -print0 | LC_ALL=C sort -z |
+            xargs -0 sha256sum > .release/ci-inputs/checksums.txt
+          sha256sum --check --strict .release/ci-inputs/checksums.txt
+      - name: Share verified build inputs with native and acceptance jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crm-ci-inputs-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: |
+            apps/cloudflare-crm/dist/
+            apps/cloudflare-crm/rust-party/build/
+            apps/cloudflare-crm/.release/native-build/
+            apps/cloudflare-crm/.release/ci-inputs/
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: true
+
+  native-tests:
+    needs: build-crm
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        group: [core, scale]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.1'
+      - name: Install pinned pnpm
+        id: pnpm_store
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global pnpm@12.21.0
+          pnpm --version | grep -Fx '12.21.0'
+          echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm package store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm_store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-crm-pnpm-12.21.0-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install pinned CRM dependencies
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+      # Generated Protobuf-ES files are ignored build outputs, not checkout files.
+      # Recreate them from this exact source and frozen Buf toolchain for the
+      # native test; the build job's generated workspace is not shared.
+      - name: Generate exact Protobuf-ES files
+        run: |
+          pnpm web:generate
+          test -s packages/client/gen/crm/parties/v3/party_pb.js
+          test -s packages/client/gen/crm/accounts/v2/account_pb.js
+      - name: Restore exact verified build inputs (no recompilation)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "crm-ci-inputs-$GITHUB_SHA-attempt-$GITHUB_RUN_ATTEMPT" --dir apps/cloudflare-crm
+          cd apps/cloudflare-crm
+          printf '%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | cmp - .release/ci-inputs/identity.txt
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sha256sum --check --strict .release/ci-inputs/checksums.txt
+      - name: Prepare headless Chromium for core acceptance
+        if: matrix.group == 'core'
+        working-directory: apps/cloudflare-crm
+        run: bash scripts/prepare-chromium.sh
+      - name: Run independent native group on shared test Worker
+        id: crm_native_workerd
+        working-directory: apps/cloudflare-crm
+        env:
+          CRM_SOURCE_SHA: ${{ github.sha }}
+          CRM_RPC_RUNTIME_PROOF: /tmp/crm-rpc-runtime.json
+          CRM_NATIVE_GROUP: ${{ matrix.group }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$CRM_NATIVE_GROUP" in
+            core) entry=rust-party/test/native.mts ;;
+            scale) entry=rust-party/test/native-scale.mts ;;
+            *) exit 1 ;;
+          esac
+          rm -f "$CRM_RPC_RUNTIME_PROOF.$CRM_NATIVE_GROUP"
+          node --test "$entry"
+          test -s "$CRM_RPC_RUNTIME_PROOF.$CRM_NATIVE_GROUP"
+          sha256sum --check --strict .release/ci-inputs/checksums.txt
+      - name: Preserve exact executed native group proof
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crm-native-group-${{ matrix.group }}-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: /tmp/crm-rpc-runtime.json.${{ matrix.group }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve native browser acceptance or safe failure evidence
+        if: ${{ always() && matrix.group == 'core' && steps.crm_native_workerd.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crm-native-party-proof-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ steps.crm_native_workerd.outcome == 'success' && 'apps/cloudflare-crm/e2e-evidence-native/' || 'apps/cloudflare-crm/e2e-evidence-native/failure.json' }}
+          if-no-files-found: warn
+          retention-days: 7
+
+  cloudflare-crm-spike:
+    needs: [build-crm, native-tests]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    outputs:
+      bundle_name: ${{ steps.seal.outputs.bundle_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.1'
+      - name: Install pinned pnpm
+        id: pnpm_store
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global pnpm@12.21.0
+          pnpm --version | grep -Fx '12.21.0'
+          echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm package store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm_store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-crm-pnpm-12.21.0-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install pinned CRM dependencies
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+      # Generated Protobuf-ES files are ignored build outputs, not checkout files.
+      # Recreate them from this exact source and frozen Buf toolchain for the
+      # native test; the build job's generated workspace is not shared.
+      - name: Generate exact Protobuf-ES files
+        run: |
+          pnpm web:generate
+          test -s packages/client/gen/crm/parties/v3/party_pb.js
+          test -s packages/client/gen/crm/accounts/v2/account_pb.js
+      - name: Restore exact verified build inputs (no recompilation)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "crm-ci-inputs-$GITHUB_SHA-attempt-$GITHUB_RUN_ATTEMPT" --dir apps/cloudflare-crm
+          cd apps/cloudflare-crm
+          printf '%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | cmp - .release/ci-inputs/identity.txt
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sha256sum --check --strict .release/ci-inputs/checksums.txt
+      - name: Restore and merge mandatory native proof groups
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CRM_SOURCE_SHA: ${{ github.sha }}
+          CRM_RPC_RUNTIME_PROOF: /tmp/crm-rpc-runtime.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          for group in core scale; do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+              --name "crm-native-group-$group-$GITHUB_SHA-attempt-$GITHUB_RUN_ATTEMPT" --dir /tmp
+          done
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "crm-native-party-proof-$GITHUB_SHA-attempt-$GITHUB_RUN_ATTEMPT" \
+            --dir apps/cloudflare-crm/e2e-evidence-native
+          node apps/cloudflare-crm/scripts/merge-native-proof.mts
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import {readFileSync} from "node:fs";
+            import {createHash} from "node:crypto";
+            const {artifact}=JSON.parse(readFileSync("/tmp/crm-rpc-runtime.json","utf8"));
+            for(const name of ["index.js","index_bg.wasm"]){
+              const actual=createHash("sha256").update(readFileSync("apps/cloudflare-crm/rust-party/build/"+name)).digest("hex");
+              assert.equal(artifact[name],actual,"executed proof must match restored test Worker");
+            }
+          '
+          cp apps/cloudflare-crm/.release/ci-inputs/crm-proto-descriptors.binpb /tmp/
+          cp apps/cloudflare-crm/.release/ci-inputs/crm-module-coverage.json /tmp/
+          echo "CRM_MODULE_COVERAGE_REPORT=/tmp/crm-module-coverage.json" >> "$GITHUB_ENV"
       - name: Verify compiled router, executed policy and RPC calls against Buf
         run: |
           set -euo pipefail
@@ -411,17 +607,6 @@ jobs:
             /tmp/crm-rpc-runtime.json.scale
             /tmp/crm-module-coverage.json
           if-no-files-found: error
-          retention-days: 7
-      - name: Preserve native browser acceptance or safe failure evidence
-        # No misleading second FAIL when an earlier gate skipped workerd/browser.
-        # A successful workerd test without mandatory evidence still fails the
-        # explicit "Require actual browser acceptance" step below.
-        if: ${{ always() && steps.crm_native_workerd.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: crm-native-party-proof-${{ github.sha }}-attempt-${{ github.run_attempt }}
-          path: ${{ steps.crm_native_workerd.outcome == 'success' && 'apps/cloudflare-crm/e2e-evidence-native/' || 'apps/cloudflare-crm/e2e-evidence-native/failure.json' }}
-          if-no-files-found: warn
           retention-days: 7
       - name: Select the production build for Wrangler verification
         working-directory: apps/cloudflare-crm/rust-party
@@ -505,9 +690,6 @@ jobs:
                 /\.(?:html|css|js|json|svg)$/.test(entry.name)?gzip9(child):0);
             },0);
             const hash=path=>createHash("sha256").update(readFileSync(path)).digest("hex");
-            const wasmGraph=(features,edges)=>run("cargo",["tree","--locked","--manifest-path",
-              "rust-party/Cargo.toml","--target","wasm32-unknown-unknown","--features",features,
-              "--edges",edges,"--charset","ascii"]);
             const productionAccess=JSON.parse(readFileSync("/tmp/crm-production-access.json","utf8"));
             if(productionAccess.result!=="PASS"||productionAccess.compiled_router_policy_parity!==true||
               productionAccess.configured_audience_enforced!==true||
@@ -520,9 +702,7 @@ jobs:
               tested_sha:process.env.CRM_BUILD_SHA,
               tree:run("git",["rev-parse","HEAD^{tree}"]),
               production_features:["native"],runtime_test_features:["native-ci"],
-              tools:{node:process.version,pnpm:run("pnpm",["--version"]),
-                rust:run("rustc",["--version"]),python:run("python",["--version"]),
-                buf:run("pnpm",["exec","buf","--version"])},
+              tools:JSON.parse(readFileSync(".release/ci-inputs/build-tools.json","utf8")),
               foundation_baseline:{
                 bytes:{production_wasm:size("rust-party/build/index_bg.wasm"),
                   production_worker:treeBytes("rust-party/build"),react_dist:treeBytes("dist")},
@@ -532,10 +712,8 @@ jobs:
                 gzip9_method:"Node zlib level 9 per file; React sum html/css/js/json/svg; not CDN transfer, CPU, or memory",
                 lock_sha256:{root_cargo:hash("../../Cargo.lock"),worker_cargo:hash("rust-party/Cargo.lock"),
                   pnpm:hash("../../pnpm-lock.yaml")},
-                native_owners:JSON.parse(readFileSync("/tmp/crm-native-owner-dependency-trees.json","utf8")),
-                worker_wasm:{production_normal:wasmGraph("native","normal"),
-                  production_normal_build:wasmGraph("native","normal,build"),
-                  ci_normal_build_dev:wasmGraph("native-ci","normal,build,dev")}
+                native_owners:JSON.parse(readFileSync(".release/ci-inputs/crm-native-owner-dependency-trees.json","utf8")),
+                worker_wasm:JSON.parse(readFileSync(".release/ci-inputs/wasm-graphs.json","utf8"))
               },
               independent_byte_reproducibility:"NOT_TESTED"
             },null,2)+"\n");
