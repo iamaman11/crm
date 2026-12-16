@@ -14,7 +14,7 @@ export default {
     // Cloudflare Access must authenticate the *human controller*. Its signed
     // ctx.access is not forwarded from another Worker and cannot be model-supplied.
     const controllerEmail = await verifiedMcpControllerEmail(
-      ctx.access, env.CRM_MCP_ACCESS_AUD, env.CRM_MCP_ALLOWED_EMAILS,
+      ctx.access, env.CRM_MCP_ACCESS_AUD,
     );
     if (!controllerEmail) return new Response("Access forbidden", { status: 403 });
     return createMcpHandler(

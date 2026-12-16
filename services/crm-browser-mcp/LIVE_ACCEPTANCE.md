@@ -7,8 +7,8 @@ owns CI/release, including workerd Durable Object restart tests.
 
 ## Preconditions
 
-- One authorized ChatGPT account with Universal Browser MCP connected is sufficient. The MCP controller must be allowed by the existing Cloudflare Access policy and Worker allowlist.
-- Rozaliya, Pollock and pvisakp are CRM browser profiles, not MCP controllers. They do not need separate ChatGPT accounts, OAuth connections or MCP allowlist entries.
+- One authorized ChatGPT account with Universal Browser MCP connected is sufficient. The MCP controller must be a member of the CRM Cloudflare account, authorized by the exact MCP Access application.
+- Rozaliya, Pollock and pvisakp are CRM browser profiles, not MCP controllers. They do not need separate ChatGPT accounts, OAuth connections.
 - First-time profile setup requires the human to complete Cloudflare Access login in the Browser Run Live View. Never use service-admin or a service token as a substitute for a human profile. Named profile contexts must bypass every configured service-token header; verify `service_token_status=false` in Access identity evidence.
 - CRM is a test tenant. Keep the product smoke read-only.
 - Browser Run capacity must be checked through `browser_status` before parallel profile tests; run concurrently only within the actual provider limit.
