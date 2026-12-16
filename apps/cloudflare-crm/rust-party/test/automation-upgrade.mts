@@ -18,8 +18,9 @@ type Database={prepare(query:string):Statement};
 export async function verifyAutomationUpgrade(sourceSql:SourceSql,ruleId:string,taskId:string){
  const source=fileURLToPath(new URL("../../migrations/",import.meta.url));
  const target="0084_activity_automation_authority.sql";
- const names=readdirSync(source).filter(name=>/^\d{4}.*\.sql$/.test(name)&&Number(name.slice(0,4))<=80).sort();
- assert.equal(names.length,79);
+ const allNames=readdirSync(source).filter(name=>/^\d{4}.*\.sql$/.test(name)).sort();
+ const names=allNames.filter(name=>Number(name.slice(0,4))<84);
+ assert.equal(names.length,81);
  const root=mkdtempSync(join(tmpdir(),"crm-562-d1-"));
  const migrations=join(root,"migrations");
  mkdirSync(migrations);
@@ -148,6 +149,8 @@ export async function verifyAutomationUpgrade(sourceSql:SourceSql,ruleId:string,
   // Upgrade the same populated frozen automation FK family through W10.
   // Snapshot every original column including the 0084 additions and sequences.
   const wave10="0090_wave10_process_admin.sql";
+  for(const name of allNames.filter(name=>name>target&&name<wave10))copyFileSync(join(source,name),join(migrations,name));
+  await worker.applyD1Migrations("DB");
   const family=[...tables,"crm_activity_automation_approval_delegations","crm_activity_automation_approval_escalations","crm_activity_automation_step_history"];
   const columns=await Promise.all(family.map(oldColumns));
   const familySnapshot=async()=>Object.fromEntries(await Promise.all(family.map(async(table,index)=>[
@@ -174,5 +177,41 @@ export async function verifyAutomationUpgrade(sourceSql:SourceSql,ruleId:string,
   console.log(JSON.stringify({event:"crm.automation.populated-d1-upgrade",result:"PASS",prior_migrations:names.length,
    preserved_tables:tables.length,legacy_runs:5,legacy_approval_gates:2,legacy_approval_decisions:2,
    partial_serial_parallel_preserved:true,legacy_evidence_not_invented:true,condition_evidence_immutable:true,committed_receipt:true,cancelled_receipt:true,foreign_key_check:true}));
+  // Continue the same populated database through the actual pre-0118 schema.
+  // Never downgrade the already upgraded signed integration fixture.
+  const ownerUpgrade="0118_wave10_cadence_workflow.sql";
+  const beforeNames=allNames.filter(name=>name<ownerUpgrade);
+  for(const name of beforeNames.filter(name=>name>wave10))copyFileSync(join(source,name),join(migrations,name));
+  await worker.applyD1Migrations("DB");
+  assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),beforeNames);
+  const oldKinds=["create_task","update_task","schedule_reminder","complete_task","advance_stage","enroll_cadence","escalate_sla","apply_project_template","approve_quote"];
+  const addedKinds=["change_cadence","create_document","issue_document","cancel_document_draft","void_document","queue_purpose_contact","publish_outbound","send_web_chat"];
+  const intentKinds=async()=>{
+   const schema=String((await sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='crm_activity_automation_action_intents'"))[0]?.sql);
+   const check=schema.match(/action_kind IN \(([^)]+)\)/);
+   assert.ok(check?.[1],"original action kind CHECK");
+   return [...check[1].matchAll(/'([^']+)'/g)].map(match=>match[1]).sort();
+  };
+  assert.deepEqual(await intentKinds(),[...oldKinds].sort());
+  const intentTables=["crm_activity_automation_action_intents","crm_activity_automation_action_execution",
+   "crm_activity_automation_action_admissions","crm_activity_automation_action_confirmations",
+   "crm_activity_automation_action_failures","crm_activity_automation_approval_gates",
+   "crm_activity_automation_approval_decisions","crm_activity_automation_approval_delegations",
+   "crm_activity_automation_approval_escalations","crm_activity_automation_step_history"];
+  const intentSnapshot=async()=>Object.fromEntries(await Promise.all(intentTables.map(async table=>[
+   table,await sql("SELECT rowid AS original_rowid,* FROM "+table+" ORDER BY rowid")
+  ] as const)));
+  const beforeOwnerUpgrade=await intentSnapshot();
+  for(const table of [intentTables[0],intentTables[1],intentTables[3],intentTables[5],intentTables[6]])
+   assert.ok(table&&beforeOwnerUpgrade[table]?.length,table);
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  copyFileSync(join(source,ownerUpgrade),join(migrations,ownerUpgrade));
+  await worker.applyD1Migrations("DB");
+  assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),[...beforeNames,ownerUpgrade]);
+  assert.deepEqual(await intentKinds(),[...oldKinds,...addedKinds].sort());
+  assert.deepEqual(await intentSnapshot(),beforeOwnerUpgrade,"actual 0118 migration must retain original immutable history");
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  assert.deepEqual(await approvalState(),historicalApprovals);
+  console.log(JSON.stringify({event:"crm.wave10.automation-populated-0118-upgrade",result:"PASS",rows_preserved:true,child_foreign_keys:true,original_rowids:true,old_kind_check:true,new_kind_check:true,actual_migration_ledger:true}));
  }finally{try{await harness.close();}finally{rmSync(root,{recursive:true,force:true});}}
 }

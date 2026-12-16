@@ -373,9 +373,10 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const automationFixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId:dealId,admin,viewer,tenantB,knownService,jwt,serviceJwt,runScheduled,reloadAutomationWorker};
  await verifyAutomation(automationFixture);
  await verifyAutomationApprovals({...automationFixture,jwt});
- // Exercise the populated D1 upgrade on genuine signed graph rows, not an
- // empty migration database. Narrow only the old kind CHECK in this isolated
- // fixture, then apply the exact 0118 DDL with preserved child FKs/rowids.
+ // The actual 0117 -> 0118 upgrade runs in automation-upgrade.mts on
+ // historical rows. Additionally prove the exact table-rebuild portion on
+ // this populated signed graph fixture, including already admitted new kinds.
+ // Never narrow the CHECK or replay unrelated 0118 CREATE objects here.
  const intentUpgrade=readFileSync(new URL("../../migrations/0118_wave10_cadence_workflow.sql",import.meta.url),"utf8");
  const intentTables=["crm_activity_automation_action_intents","crm_activity_automation_action_execution",
    "crm_activity_automation_action_admissions","crm_activity_automation_action_confirmations",
@@ -385,28 +386,15 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  ] as const)));
  const beforeIntentUpgrade=await intentSnapshot();
  for(const table of intentTables.slice(0,4))assert.ok(beforeIntentUpgrade[table]?.length,table);
- const migrationStatements=(source:string)=>source.split("\n").filter(line=>!line.trimStart().startsWith("--"))
-   .join("\n").split(/\n(?=CREATE |DROP |INSERT |PRAGMA )/).map(chunk=>chunk.trim()).filter(Boolean);
+ assert.ok(beforeIntentUpgrade.crm_activity_automation_action_intents?.some(row=>row.action_kind==="send_web_chat"),"signed P220 action must be preserved");
  const boundary=intentUpgrade.indexOf("DROP TRIGGER crm_activity_automation_serial_rule_insert;");
  assert.ok(boundary>0);
- const oldCheck=intentUpgrade.slice(0,boundary).replace("'enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','escalate_sla'","'enroll_cadence','escalate_sla'");
- await batch(migrationStatements(oldCheck).map(query=>statement(query)));
- assert.deepEqual(await intentSnapshot(),beforeIntentUpgrade);
- assert.ok(!String((await sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='crm_activity_automation_action_intents'"))[0]?.sql).includes("'change_cadence'"));
- const removeNewGuards=["crm_activity_automation_change_cadence_rule_insert","crm_activity_automation_change_cadence_rule_update",
-   "crm_activity_automation_change_cadence_claim_guard","crm_sales_automation_cadence_change_guard",
-   "crm_activity_automation_create_document_rule_insert","crm_activity_automation_create_document_rule_update",
-   "crm_activity_automation_create_document_claim_guard","crm_activity_automation_change_document_rule_insert",
-   "crm_activity_automation_change_document_rule_update","crm_activity_automation_change_document_claim_guard",
-   "crm_activity_automation_queue_purpose_contact_rule_insert","crm_activity_automation_queue_purpose_contact_rule_update",
-   "crm_activity_automation_queue_purpose_contact_claim_guard"].map(name=>"DROP TRIGGER "+name+";");
- await batch([...removeNewGuards,...migrationStatements(intentUpgrade)].map(query=>statement(query)));
- assert.deepEqual(await intentSnapshot(),beforeIntentUpgrade,"populated action upgrade must retain original immutable history");
+ const rebuildStatements=intentUpgrade.slice(0,boundary).split("\n").filter(line=>!line.trimStart().startsWith("--"))
+   .join("\n").split(/\n(?=CREATE |DROP |INSERT |PRAGMA )/).map(chunk=>chunk.trim()).filter(Boolean);
+ await batch(rebuildStatements.map(query=>statement(query)));
+ assert.deepEqual(await intentSnapshot(),beforeIntentUpgrade,"populated action rebuild must retain original immutable history");
  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
- assert.ok(String((await sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='crm_activity_automation_action_intents'"))[0]?.sql).includes("'change_cadence'"));
- assert.ok(String((await sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='crm_activity_automation_action_intents'"))[0]?.sql).includes("'create_document'"));
- for(const kind of ["issue_document","cancel_document_draft","void_document","queue_purpose_contact"])assert.ok(String((await sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='crm_activity_automation_action_intents'"))[0]?.sql).includes("'"+kind+"'"));
- console.log(JSON.stringify({event:"crm.wave10.automation-populated-0118-upgrade",result:"PASS",rows_preserved:true,child_foreign_keys:true,original_rowids:true,old_kind_check:true,new_kind_check:true}));
+ console.log(JSON.stringify({event:"crm.wave10.automation-populated-0118-rebuild",result:"PASS",rows_preserved:true,child_foreign_keys:true,original_rowids:true,signed_graph_rows:true}));
 
  await verifySalesLeads({dispatch:rpcFetch,sql,admin,viewer,tenantB});
  // A separate human reviewer, enrolled only in the isolated native fixture.
