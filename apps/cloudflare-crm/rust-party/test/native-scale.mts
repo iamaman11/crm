@@ -2,9 +2,9 @@
 // original owners and signed D1 harness; no state from native.mts is reused.
 import {verifyIdentityCandidateScale} from "./identity-resolution.mts";
 import {verifyRetentionPortfolioScale} from "./retention-portfolio.mts";
-import {registerNativeScaleTests} from "./native-harness.mts";
+import {registerIndependentNativeTests} from "./native-harness.mts";
 
-registerNativeScaleTests(async ({sql,rpcFetch,jwt,viewer,tenantB})=>{
+registerIndependentNativeTests("scale",async ({sql,rpcFetch,jwt,viewer,tenantB})=>{
   // Identity scale is independent of the legacy tenant A bounded CSV fixtures.
   await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)","tenant-identity-scale","Identity scale fixture");
   await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",

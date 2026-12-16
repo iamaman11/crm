@@ -60,6 +60,8 @@ jobs:
           python scripts/check_action_pinning.py
           node --check apps/cloudflare-crm/rust-party/test/native.mts
           node --check apps/cloudflare-crm/rust-party/test/native-scale.mts
+          node --check apps/cloudflare-crm/rust-party/test/native-automation.mts
+          node --check apps/cloudflare-crm/rust-party/test/automation-upgrade.mts
           node --test apps/cloudflare-crm/test/native-proof.node.test.mjs
           node --check apps/cloudflare-crm/e2e/live.mts
           node --check apps/cloudflare-crm/e2e/published-smoke.mts
@@ -598,7 +600,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        group: [core, scale]
+        group: [core, scale, automation]
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
@@ -669,6 +671,7 @@ jobs:
           case "$CRM_NATIVE_GROUP" in
             core) node --test rust-party/test/native.mts ;;
             scale) node --test rust-party/test/native-scale.mts ;;
+            automation) node --test rust-party/test/native-automation.mts ;;
             *) exit 1 ;;
           esac
           test -s "$CRM_RPC_RUNTIME_PROOF.$CRM_NATIVE_GROUP"
@@ -753,7 +756,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for group in core scale; do
+          for group in core scale automation; do
             gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
               --name "crm-native-group-$group-$GITHUB_SHA-attempt-$GITHUB_RUN_ATTEMPT" --dir /tmp
           done
@@ -784,6 +787,7 @@ jobs:
             /tmp/crm-rpc-runtime.json
             /tmp/crm-rpc-runtime.json.core
             /tmp/crm-rpc-runtime.json.scale
+            /tmp/crm-rpc-runtime.json.automation
             /tmp/crm-module-coverage.json
           if-no-files-found: error
           retention-days: 7

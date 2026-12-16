@@ -4,10 +4,11 @@ import assert from "node:assert/strict";
 import {readFileSync,writeFileSync} from "node:fs";
 import {record,string,strings} from "./json-boundary.mts";
 
-export function mergeNativeProofs(coreInput: unknown,scaleInput: unknown,sha: string){
+export function mergeNativeProofs(coreInput: unknown,scaleInput: unknown,automationInput: unknown,sha: string){
  assert.match(sha,/^[a-f0-9]{40}$/);
- const core=record(coreInput),scale=record(scaleInput);
- for(const [group,proof] of [["core",core],["scale",scale]] as const){
+ const core=record(coreInput),scale=record(scaleInput),automation=record(automationInput);
+ const groups=[["core",core],["scale",scale],["automation",automation]] as const;
+ for(const [group,proof] of groups){
    assert.equal(proof.group,group,"missing or mismatched native group");
    assert.equal(proof.source_sha,sha,"native group source mismatch");
    assert.equal(proof.result,"PASS","native group did not pass");
@@ -18,8 +19,10 @@ export function mergeNativeProofs(coreInput: unknown,scaleInput: unknown,sha: st
    for(const name of ["index.js","index_bg.wasm"])assert.match(string(record(proof.artifact)[name]),/^[a-f0-9]{64}$/);
    assert.ok(strings(proof.successful_rpc_calls).length>0,"empty native group");
  }
- assert.deepEqual(core.artifact,scale.artifact,"native groups tested different artifacts");
- assert.deepEqual(core.rpc,scale.rpc,"native groups exposed different compiled inventories");
+ for(const [,proof] of groups.slice(1)){
+   assert.deepEqual(core.artifact,proof.artifact,"native groups tested different artifacts");
+   assert.deepEqual(core.rpc,proof.rpc,"native groups exposed different compiled inventories");
+ }
  const rpc=record(core.rpc);
  assert.equal(rpc.compiled_policy_check,true);
  const methods=strings(rpc.registered_methods).sort();
@@ -36,8 +39,8 @@ export function mergeNativeProofs(coreInput: unknown,scaleInput: unknown,sha: st
    if(permission==="Write"||permission==="AdminRead")viewerDenied.push(path);
  }
  assert.deepEqual(paths.sort(),methods);
- const all=(field:string)=>[...new Set([...strings(core[field]),...strings(scale[field])])].sort();
- for(const proof of [core,scale]){
+ const all=(field:string)=>[...new Set(groups.flatMap(([,proof])=>strings(proof[field])))].sort();
+ for(const [,proof] of groups){
    const successful=strings(proof.successful_rpc_calls);
    assert.ok(successful.every(path=>methods.includes(path)),"unknown successful RPC");
    const writes=[...strings(proof.committed_rpc_calls),...strings(proof.no_change_rpc_calls)];
@@ -51,17 +54,19 @@ export function mergeNativeProofs(coreInput: unknown,scaleInput: unknown,sha: st
    "every write method must return either a committed receipt or an explicit no-change result");
  assert.deepEqual(strings(core.unauthenticated_denials).sort(),methods);
  assert.deepEqual(strings(core.viewer_denials).sort(),viewerDenied.sort());
- assert.deepEqual(strings(scale.unauthenticated_denials),[]);
- assert.deepEqual(strings(scale.viewer_denials),[]);
+ for(const [,proof] of groups.slice(1)){
+   assert.deepEqual(strings(proof.unauthenticated_denials),[]);
+   assert.deepEqual(strings(proof.viewer_denials),[]);
+ }
  assert.deepEqual(core.access_key_cache,{result:"PASS",ttl_seconds:300,rotation_refresh:true,
      previous_key_overlap:true,unknown_kid_denied:true});
- return {...core,group:"complete",groups:["core","scale"],successful_rpc_calls:successful,
+ return {...core,group:"complete",groups:groups.map(([group])=>group),successful_rpc_calls:successful,
    committed_rpc_calls:committed,no_change_rpc_calls:unchanged};
 }
 
 if(import.meta.main){
  const path=string(process.env.CRM_RPC_RUNTIME_PROOF),sha=string(process.env.CRM_SOURCE_SHA);
- const proof=mergeNativeProofs(JSON.parse(readFileSync(path+".core","utf8")),JSON.parse(readFileSync(path+".scale","utf8")),sha);
+ const proof=mergeNativeProofs(JSON.parse(readFileSync(path+".core","utf8")),JSON.parse(readFileSync(path+".scale","utf8")),JSON.parse(readFileSync(path+".automation","utf8")),sha);
  writeFileSync(path,JSON.stringify(proof,null,2)+"\n");
  console.log(JSON.stringify({event:"crm.signed-connect-acceptance",source_sha:sha,groups:proof.groups,
    result:"PASS",admin:true,viewer:true,unauthenticated_denied:true,legacy_mutations:0,verified_auth:true}));

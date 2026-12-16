@@ -1,0 +1,31 @@
+// Independent original Automation owner and approval lifecycle. The signed
+// prerequisite records are created through their existing owners in fresh D1.
+import assert from "node:assert/strict";
+import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import {fixtureRpc} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {createFixtureDeal,dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
+import {verifyAutomation} from "./automation.mts";
+import {verifyAutomationApprovals} from "./automation-approvals.mts";
+import {verifyPopulatedAutomationRebuild} from "./automation-upgrade.mts";
+import {registerIndependentNativeTests} from "./native-harness.mts";
+
+registerIndependentNativeTests("automation",async ({worker,testHarness,reloadAutomationWorker,sql,statement,batch,rpcFetch,admin,viewer,tenantB,knownService,jwt,serviceJwt})=>{
+ const partyId="automation-seed-party",accountId="automation-seed-account",contactId="automation-seed-contact",existingDealId="automation-seed-deal";
+ const precondition=(name:string)=>({idempotencyKey:"native-automation-seed-"+name});
+ assert.equal((await fixtureRpc(rpcFetch,PartyService.method.createParty,admin,{partyId,kind:2,displayName:"Automation source organization",precondition:precondition("party")})).status,200);
+ assert.equal((await fixtureRpc(rpcFetch,AccountService.method.createAccount,admin,{accountId,primaryPartyId:partyId,name:"Automation source account",precondition:precondition("account")})).status,200);
+ assert.equal((await fixtureRpc(rpcFetch,ContactPointService.method.createContactPoint,admin,{contactPointId:contactId,partyId,kind:1,value:"automation-source@example.test",preferred:true,precondition:precondition("contact")})).status,200);
+ assert.equal((await fixtureRpc(rpcFetch,DealService.method.createPipeline,admin,{pipelineId:"pipeline.enterprise",name:"Enterprise",stages:[{stageId:"lead",name:"Lead",probabilityBasisPoints:1000},{stageId:"qualified",name:"Qualified",probabilityBasisPoints:4500},{stageId:"won",name:"Historical terminal",probabilityBasisPoints:10000}],precondition:precondition("pipeline")})).status,200);
+ // The old Deal event is produced before any new rule is published, so the
+ // original no-backfill assertion retains its actual persisted source.
+ await createFixtureDeal(rpcFetch,admin,{...dealCreationInput(existingDealId,accountId,contactId),precondition:precondition("deal")});
+ const runScheduled=(input:Parameters<typeof worker.scheduled>[0])=>
+   testHarness.getWorker("crm-rust-party-ci-local").scheduled(input);
+ const fixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId,admin,viewer,tenantB,knownService,jwt,serviceJwt,runScheduled,reloadAutomationWorker};
+ await verifyAutomation(fixture);
+ await verifyAutomationApprovals(fixture);
+ await verifyPopulatedAutomationRebuild({sql,statement,batch},"create_task");
+});

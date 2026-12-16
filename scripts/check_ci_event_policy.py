@@ -110,12 +110,13 @@ def check_workflow(path: Path) -> WorkflowPolicyResult:
         # Keep the actual native commands explicit. This is checked before
         # compiling the original owners, including Enrichment's acceptance.
         if not all(line in native for line in (
-            "        group: [core, scale]",
+            "        group: [core, scale, automation]",
             "            core) node --test rust-party/test/native.mts ;;",
             "            scale) node --test rust-party/test/native-scale.mts ;;",
+            "            automation) node --test rust-party/test/native-automation.mts ;;",
             "            *) exit 1 ;;",
         )):
-            errors.append("CRM native matrix must execute both explicit test groups")
+            errors.append("CRM native matrix must execute all explicit test groups")
         if "    needs: [build-crm, native-tests]" not in job_header("cloudflare-crm-spike"):
             errors.append("CRM Gate A must require build and native matrix")
         if "    needs: cloudflare-crm-spike" not in job_header("deploy-crm-dev"):

@@ -2,11 +2,12 @@
 // Use genuine owner rows from the signed native test, project the old schema,
 // then apply 0084 on the same local binding. Never open a remote D1.
 import assert from "node:assert/strict";
-import {copyFileSync,mkdirSync,mkdtempSync,readdirSync,rmSync,writeFileSync} from "node:fs";
+import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {createTestHarness} from "wrangler";
+import type {HarnessScenario} from "./native-harness.mts";
 
 type Binding=string|number|null;
 type Row=Record<string,unknown>;
@@ -214,4 +215,32 @@ export async function verifyAutomationUpgrade(sourceSql:SourceSql,ruleId:string,
   assert.deepEqual(await approvalState(),historicalApprovals);
   console.log(JSON.stringify({event:"crm.wave10.automation-populated-0118-upgrade",result:"PASS",rows_preserved:true,child_foreign_keys:true,original_rowids:true,old_kind_check:true,new_kind_check:true,actual_migration_ledger:true}));
  }finally{try{await harness.close();}finally{rmSync(root,{recursive:true,force:true});}}
+}
+
+// Preserve all populated rows in each independent signed scenario, including
+// P220 Web Chat in core and the real task/approval history in Automation.
+export async function verifyPopulatedAutomationRebuild({sql,statement,batch}:Pick<HarnessScenario,"sql"|"statement"|"batch">,requiredKind:"send_web_chat"|"create_task"){
+ // The actual 0117 -> 0118 upgrade runs in automation-upgrade.mts on
+ // historical rows. Additionally prove the exact table-rebuild portion on
+ // this populated signed graph fixture, including already admitted new kinds.
+ // Never narrow the CHECK or replay unrelated 0118 CREATE objects here.
+ const intentUpgrade=readFileSync(new URL("../../migrations/0118_wave10_cadence_workflow.sql",import.meta.url),"utf8");
+ const intentTables=["crm_activity_automation_action_intents","crm_activity_automation_action_execution",
+   "crm_activity_automation_action_admissions","crm_activity_automation_action_confirmations",
+   "crm_activity_automation_action_failures","crm_activity_automation_approval_gates"];
+ const intentSnapshot=async()=>Object.fromEntries(await Promise.all(intentTables.map(async table=>[
+   table,await sql("SELECT rowid AS original_rowid,* FROM "+table+" ORDER BY rowid")
+ ] as const)));
+ const beforeIntentUpgrade=await intentSnapshot();
+ for(const table of intentTables.slice(0,4))assert.ok(beforeIntentUpgrade[table]?.length,table);
+ assert.ok(beforeIntentUpgrade.crm_activity_automation_action_intents?.some(row=>row.action_kind===requiredKind),`signed ${requiredKind} action must be preserved`);
+ const boundary=intentUpgrade.indexOf("DROP TRIGGER crm_activity_automation_serial_rule_insert;");
+ assert.ok(boundary>0);
+ const rebuildStatements=intentUpgrade.slice(0,boundary).split("\n").filter(line=>!line.trimStart().startsWith("--"))
+   .join("\n").split(/\n(?=CREATE |DROP |INSERT |PRAGMA )/).map(chunk=>chunk.trim()).filter(Boolean);
+ await batch(rebuildStatements.map(query=>statement(query)));
+ assert.deepEqual(await intentSnapshot(),beforeIntentUpgrade,"populated action rebuild must retain original immutable history");
+ assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+ console.log(JSON.stringify({event:"crm.wave10.automation-populated-0118-rebuild",result:"PASS",rows_preserved:true,child_foreign_keys:true,original_rowids:true,signed_graph_rows:true,required_kind:requiredKind}));
+
 }
