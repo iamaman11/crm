@@ -197,7 +197,7 @@ export async function verifyAutomationUpgrade(sourceSql:SourceSql,ruleId:string,
    "crm_activity_automation_action_admissions","crm_activity_automation_action_confirmations",
    "crm_activity_automation_action_failures","crm_activity_automation_approval_gates",
    "crm_activity_automation_approval_decisions","crm_activity_automation_approval_delegations",
-   "crm_activity_automation_approval_escalations","crm_activity_automation_step_history"];
+   "crm_activity_automation_approval_escalations","crm_activity_automation_step_history"] as const;
   const intentSnapshot=async()=>Object.fromEntries(await Promise.all(intentTables.map(async table=>[
    table,await sql("SELECT rowid AS original_rowid,* FROM "+table+" ORDER BY rowid")
   ] as const)));
