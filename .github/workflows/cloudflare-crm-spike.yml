@@ -659,13 +659,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          rm -f "$CRM_RPC_RUNTIME_PROOF.$CRM_NATIVE_GROUP"
           case "$CRM_NATIVE_GROUP" in
-            core) entry=rust-party/test/native.mts ;;
-            scale) entry=rust-party/test/native-scale.mts ;;
+            core) node --test rust-party/test/native.mts ;;
+            scale) node --test rust-party/test/native-scale.mts ;;
             *) exit 1 ;;
           esac
-          rm -f "$CRM_RPC_RUNTIME_PROOF.$CRM_NATIVE_GROUP"
-          node --test "$entry"
           test -s "$CRM_RPC_RUNTIME_PROOF.$CRM_NATIVE_GROUP"
           sha256sum --check --strict .release/ci-inputs/checksums.txt
       - name: Preserve exact executed native group proof

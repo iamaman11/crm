@@ -104,8 +104,18 @@ def check_workflow(path: Path) -> WorkflowPolicyResult:
             "    if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/rust/')" not in job_header("rust-owner-feedback")
         ):
             errors.append("CRM Rust owner feedback must be isolated and require preflight")
-        if "    needs: build-crm" not in job_header("native-tests"):
+        native = job_header("native-tests")
+        if "    needs: build-crm" not in native:
             errors.append("CRM native tests must require full build")
+        # Keep the actual native commands explicit. This is checked before
+        # compiling the original owners, including Enrichment's acceptance.
+        if not all(line in native for line in (
+            "        group: [core, scale]",
+            "            core) node --test rust-party/test/native.mts ;;",
+            "            scale) node --test rust-party/test/native-scale.mts ;;",
+            "            *) exit 1 ;;",
+        )):
+            errors.append("CRM native matrix must execute both explicit test groups")
         if "    needs: [build-crm, native-tests]" not in job_header("cloudflare-crm-spike"):
             errors.append("CRM Gate A must require build and native matrix")
         if "    needs: cloudflare-crm-spike" not in job_header("deploy-crm-dev"):

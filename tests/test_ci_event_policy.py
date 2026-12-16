@@ -96,6 +96,16 @@ jobs:
   native-tests:
     needs: build-crm
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        group: [core, scale]
+    steps:
+      - run: |
+          case "$CRM_NATIVE_GROUP" in
+            core) node --test rust-party/test/native.mts ;;
+            scale) node --test rust-party/test/native-scale.mts ;;
+            *) exit 1 ;;
+          esac
   cloudflare-crm-spike:
     needs: [build-crm, native-tests]
     runs-on: ubuntu-latest
@@ -173,6 +183,9 @@ jobs:
             (original.replace("    if: github.event.deleted == false\n", "    if: false\n", 1), "CRM preflight must run for every checked ref"),
             (original.replace("  build-crm:\n    needs: preflight\n", "  build-crm:\n", 1), "CRM full build must require preflight"),
             (original.replace("    if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/rust/')", "    if: true", 1), "CRM Rust owner feedback must be isolated and require preflight"),
+            (original.replace("        group: [core, scale]", "        group: [core]", 1), "CRM native matrix must execute both explicit test groups"),
+            (original.replace("core) node --test rust-party/test/native.mts ;;", "core) true ;;", 1), "CRM native matrix must execute both explicit test groups"),
+            (original.replace("scale) node --test rust-party/test/native-scale.mts ;;", "scale) true ;;", 1), "CRM native matrix must execute both explicit test groups"),
             (original.replace("    needs: [build-crm, native-tests]", "    needs: build-crm", 1), "CRM Gate A must require build and native matrix"),
             (original.replace("    needs: cloudflare-crm-spike", "    needs: preflight", 1), "CRM deploy must require full Gate A"),
             (original.replace("'**/*.md'", "'apps/**'"), "CRM may ignore only **/*.md documentation"),
