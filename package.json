@@ -8,6 +8,7 @@
     "pnpm": ">=12.21.0 <13"
   },
   "scripts": {
+    "test:sql": "node apps/cloudflare-crm/scripts/check-web.mts --node-tests \"apps/cloudflare-crm/test/*-migrations.node.test.mjs\"",
     "web:generate": "buf generate --template buf.gen.web.yaml",
     "gen": "pnpm web:generate",
     "web:typecheck": "pnpm web:generate && pnpm web:typecheck:active && pnpm web:typecheck:tools",
