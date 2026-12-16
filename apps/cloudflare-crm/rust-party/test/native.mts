@@ -53,7 +53,7 @@ import {verifyAutomationApprovals} from "./automation-approvals.mts";
 import {verifyEnrichment} from "./enrichment.mts";
 import {verifyPartyCsv} from "./party-csv.mts";
 import {verifyCustomerDataOperationsJobs,verifyPrivacyDataOperations,verifyPrivacyImportMinimization} from "./customer-data-operations-jobs.mts";
-import {verifyIdentityResolution,verifyIdentityCandidateScale} from "./identity-resolution.mts";
+import {verifyIdentityResolution} from "./identity-resolution.mts";
 import {verifyAccountOverview,verifyAccountBusinessOverview} from "./account-overview.mts";
 import {verifySalesQuotes} from "./sales-quotes.mts";
 import {verifyOrders,verifyOrderFinancialLineage} from "./orders.mts";
@@ -65,7 +65,6 @@ import {verifySubscriptionsUpgrade} from "./subscriptions-upgrade.mts";
 import {verifyBuyerLifecycleUpgrade} from "./buyer-lifecycle-upgrade.mts";
 import {verifyCatalogPricebook} from "./catalog.mts";
 import {verifyCustomerSuccess} from "./customer-success.mts";
-import {verifyRetentionPortfolioScale} from "./retention-portfolio.mts";
 import {verifyScheduledReportDelivery} from "./report-delivery.mts";
 import {verifyBusinessReport} from "./business-report.mts";
 import {verifyCustomerSuccessRenewals} from "./customer-success-renewals.mts";
@@ -575,13 +574,6 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Date.now()+offsetMs)});
    assert.equal(result.outcome,"ok");
  }});
-  // Identity scale is independent of the legacy tenant A bounded CSV fixtures.
-  await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)","tenant-identity-scale","Identity scale fixture");
-  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
-    "identity-scale-admin@example.test","tenant-identity-scale","admin",
-    "identity-scale-viewer@example.test","tenant-identity-scale","viewer");
-  await verifyIdentityCandidateScale(rpcFetch,sql,jwt("identity-scale-admin@example.test"),
-    jwt("identity-scale-viewer@example.test"),viewer);
   // Immutable padding belongs last; previous business acceptance uses its smaller original dataset.
   await verifySearchDiscoveryScale({dispatch:rpcFetch,sql,testHarness,admin,viewer,tenantB,
     reviewer:jwt(reviewerEmail),reviewerEmail,sourceSha,orderId:issuedDocument.source_id,accountId:issuedDocument.account_id});
@@ -601,13 +593,6 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
     tenant:territoryTenant,adminEmail:territoryAdmin,viewerEmail:territoryViewer,sourceSha,base});
   await verifyNoteCollaboration({dispatch:rpcFetch,sql,jwt,admin,viewer,tenantB,otherAccountId:accountNextId,base,sourceSha});
   await verifyNewEmployeeGuide({dispatch:rpcFetch,sql,jwt,admin,viewer,tenantB,base,sourceSha});
-  // Independent signed tenant; preserve earlier bounded business fixtures.
-  await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)","tenant-retention-scale","Retention portfolio scale fixture");
-  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
-    "retention-scale-admin@example.test","tenant-retention-scale","admin",
-    "retention-scale-viewer@example.test","tenant-retention-scale","viewer");
-  await verifyRetentionPortfolioScale({dispatch:rpcFetch,sql,
-    admin:jwt("retention-scale-admin@example.test"),viewer:jwt("retention-scale-viewer@example.test"),tenantB});
   await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1),(?,?,?,1)",
     "report-delivery-viewer@example.test","tenant-a","viewer",
     "report-delivery-stale@example.test","tenant-a","viewer",

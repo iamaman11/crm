@@ -1,5 +1,5 @@
 import {execFileSync} from "node:child_process";
-import {generateKeyPairSync,createSign} from "node:crypto";
+import {generateKeyPairSync,createSign,createHash} from "node:crypto";
 import {writeFileSync,readFileSync,readdirSync} from "node:fs";
 import {dirname,join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -45,7 +45,7 @@ type HarnessScenario = {
 };
 type Scenarios = (fixture: HarnessScenario) => Promise<void>;
 
-async function runNative(context: TestContext,scenarios: Scenarios,denialProof?: DenialProof): Promise<DenialProof | undefined>{
+async function runNative(context: TestContext,scenarios: Scenarios,denialProof?: DenialProof,independentScale=false): Promise<DenialProof | undefined>{
 const cwd=dirname(dirname(fileURLToPath(import.meta.url)));
 let base: string,fixtureDb: FixtureDb | undefined;
 const successfulCalls=new Set<string>();
@@ -127,6 +127,9 @@ const rpcFetch=async(path: string,options?: Parameters<TestHarness["fetch"]>[1])
 const sourceSha=execFileSync("git",["rev-parse","HEAD"],{cwd,encoding:"utf8"}).trim();
 assert.equal(process.env.CRM_SOURCE_SHA,sourceSha,"runtime evidence must identify tested checkout");
 const runtimeProof=string(process.env.CRM_RPC_RUNTIME_PROOF);
+const artifact=()=>Object.fromEntries(["index.js","index_bg.wasm"].map(name=>[name,
+ createHash("sha256").update(readFileSync(join(cwd,"build",name))).digest("hex")]));
+const testedArtifact=artifact();
 // SQL fixture access goes through the same native D1 binding as CRM.
 const partySnapshot=async()=>(await sql("SELECT "+
   "(SELECT json_group_array(json_array(tenant,id,state,version,actor)) FROM crm_party_records) AS states,"+
@@ -207,7 +210,7 @@ try{
  // The isolated denial harness proves idempotent migrations once. The
  // separate business harness still initializes its own fresh D1 and checks
  // the full migration ledger, without repeating that same reapply proof.
- if(denialProof===undefined)await testHarness.getWorker("crm-rust-party-ci-local").applyD1Migrations("DB");
+ if(denialProof===undefined&&!independentScale)await testHarness.getWorker("crm-rust-party-ci-local").applyD1Migrations("DB");
  assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_tenants"))[0]).n,2,
    "Wrangler D1 must preserve tenant fixtures");
  assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_party_records WHERE id='binary-rpc-proof-01'"))[0]).n,1,
@@ -219,7 +222,7 @@ try{
  // W10A regression: SQLite reparses every persisted schema object during
  // ALTER TABLE RENAME. The D1 limit is lower than desktop SQLite's default.
  // Exercise the real complete migration chain before any business scenario.
- if(denialProof===undefined){
+ if(denialProof===undefined&&!independentScale){
    await sql("CREATE TABLE fixture_w10_schema_reparse (id INTEGER PRIMARY KEY)");
    try{
      await sql("ALTER TABLE fixture_w10_schema_reparse RENAME TO fixture_w10_schema_reparse_renamed");
@@ -307,7 +310,7 @@ try{
  }
  // The denial matrix requires no business scenario state. Execute it once
  // in a separate native harness; do not repeat it in the business subtest.
- if(denialProof===undefined){
+ if(denialProof===undefined&&!independentScale){
    const beforeDenials=await partySnapshot();
    const unauthenticatedDenials=[],viewerDenials=[];
    for(const [path,rule] of rpc.policies){
@@ -346,8 +349,11 @@ try{
    console.log(JSON.stringify({event:"crm.access-jwks-cache-policy",result:"PASS",jwks_requests:jwksRequests}));
    return {rpc:inventory,unauthenticatedDenials,viewerDenials};
  }
- assert.deepEqual(inventory,denialProof.rpc,"isolated denial and business harnesses must expose identical compiled RPC/owner/policy inventory");
- const {unauthenticatedDenials,viewerDenials}=denialProof;
+ if(!independentScale){
+   assert.ok(denialProof,"core business acceptance requires the denial proof");
+   assert.deepEqual(inventory,denialProof.rpc,"isolated denial and business harnesses must expose identical compiled RPC/owner/policy inventory");
+ }
+ const {unauthenticatedDenials,viewerDenials}=denialProof??{unauthenticatedDenials:[],viewerDenials:[]};
  const tenantB=jwt("native-b@example.test");
  // Automation recovery exercises Wrangler's supported live Worker reload,
  // not reset(), which would destroy the fixture's D1 state. Reacquire the
@@ -368,12 +374,13 @@ try{
  };
  await scenarios({cwd,base,worker,testHarness,reloadAutomationWorker,sql,statement,batch,partySnapshot,rpcFetch,call,
    sourceSha,admin,viewer,tenantB,knownService,unknownService,jwt,serviceJwt,signedJwt,privateKey});
- assert.deepEqual([...new Set([...writesWithReceipt,...noChangeCalls])].sort(),[...mutationPaths].sort(),
-   "every write method must return either a committed receipt or an explicit no-change result");
- assert.deepEqual([...successfulCalls].sort(),[...rpc.registered_methods].sort(),
-   "every compiled RPC must have a successful executed binary call");
- writeFileSync(runtimeProof,JSON.stringify({
-   source_sha:sourceSha,result:"PASS",features:["native-ci"],rpc:inventory,
+ // Full set equality is enforced only after BOTH process-isolated suites
+ // finish successfully. Each RPC retains the same receipt and error checks.
+ assert.ok(successfulCalls.size>0,"native group must execute registered RPCs");
+ assert.deepEqual(artifact(),testedArtifact,"tested Worker artifact changed");
+ const group=independentScale?"scale":"core";
+ writeFileSync(runtimeProof+"."+group,JSON.stringify({
+   group,source_sha:sourceSha,result:"PASS",features:["native-ci"],rpc:inventory,artifact:testedArtifact,
    committed_rpc_calls:[...writesWithReceipt].sort(),
    no_change_rpc_calls:[...noChangeCalls].sort(),
    successful_rpc_calls:[...successfulCalls].sort(),
@@ -381,14 +388,13 @@ try{
    viewer_denials:viewerDenials.sort(),
    fixture_access:"D1 binding",runtime:"Wrangler createTestHarness/workerd",
    jwks_requests:jwksRequests,
-   access_key_cache:{result:"PASS",ttl_seconds:300,rotation_refresh:true,
-     previous_key_overlap:true,unknown_kid_denied:true},
+   ...(!independentScale?{access_key_cache:{result:"PASS",ttl_seconds:300,rotation_refresh:true,
+     previous_key_overlap:true,unknown_kid_denied:true}}:{}),
    authentication:"production JWKS path",
-  scenarios:"existing signed workerd assertions completed"
+   scenarios:"existing signed workerd assertions completed"
  },null,2)+"\n");
- console.log(JSON.stringify({event:"crm.signed-connect-acceptance",
-   result:"PASS",admin:true,viewer:true,unauthenticated_denied:true,
-   legacy_mutations:0,verified_auth:true}));
+ console.log(JSON.stringify({event:"crm.native-group-acceptance",group,source_sha:sourceSha,
+   result:"PASS",successful_methods:successfulCalls.size}));
 }catch(error){
  console.error(JSON.stringify({
    event:"crm.native-ci.scenario-failure",
@@ -417,4 +423,12 @@ test("CRM signed workerd integration",async context=>{
    await runNative(subtest,scenarios,denialProof);
  });
 });
+}
+
+// Node runs this file's test in a separate process: Wrangler's fetch mock,
+ // D1 database, ports and signing keys never overlap within a JS process.
+export function registerNativeScaleTests(scenarios: Scenarios){
+ test("CRM signed workerd identity and retention scale",async context=>{
+   await runNative(context,scenarios,undefined,true);
+ });
 }
