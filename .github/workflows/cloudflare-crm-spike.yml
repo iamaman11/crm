@@ -139,7 +139,7 @@ jobs:
           echo "Exact source: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Seal exact preflight reports for full acceptance
-        if: "!startsWith(github.ref, 'refs/heads/feedback/parallel/')"
+        if: "!startsWith(github.ref, 'refs/heads/feedback/parallel/') || startsWith(github.ref, 'refs/heads/feedback/parallel/rust/')"
         shell: bash
         run: |
           set -euo pipefail
@@ -149,13 +149,83 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > identity.txt
           sha256sum identity.txt crm-proto-descriptors.binpb crm-module-coverage.json > checksums.txt
       - name: Share verified preflight reports
-        if: "!startsWith(github.ref, 'refs/heads/feedback/parallel/')"
+        if: "!startsWith(github.ref, 'refs/heads/feedback/parallel/') || startsWith(github.ref, 'refs/heads/feedback/parallel/rust/')"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crm-preflight-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/crm-preflight/
           if-no-files-found: error
           retention-days: 7
+
+  rust-owner-feedback:
+    needs: preflight
+    if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/rust/')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0 # JSON packet policy checks Git paths; no Markdown inputs
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.1'
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # pinned existing Rust CI
+        with:
+          toolchain: 1.100.0
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - name: Restore exact verified preflight reports
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "crm-preflight-$GITHUB_SHA-attempt-$GITHUB_RUN_ATTEMPT" --dir "$RUNNER_TEMP/crm-preflight"
+          cd "$RUNNER_TEMP/crm-preflight"
+          printf '%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | cmp - identity.txt
+          sha256sum --check --strict checksums.txt
+          cp crm-proto-descriptors.binpb crm-module-coverage.json /tmp/
+          echo "CRM_MODULE_COVERAGE_REPORT=/tmp/crm-module-coverage.json" >> "$GITHUB_ENV"
+      - name: Install pinned sccache for Rust compilation
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.19.0
+      - name: Enable cross-commit compiler cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "$SCCACHE_PATH"
+          echo 'SCCACHE_GHA_ENABLED=true' >> "$GITHUB_ENV"
+          echo "RUSTC_WRAPPER=$SCCACHE_PATH" >> "$GITHUB_ENV"
+          "$SCCACHE_PATH" --version
+      - name: Restore host Rust feedback cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-crm-owner-feedback-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'apps/cloudflare-crm/rust-party/Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'modules/*/Cargo.toml', 'crates/*/Cargo.toml', 'apps/cloudflare-crm/rust-party/Cargo.toml') }}-${{ github.ref_name }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-crm-owner-feedback-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'apps/cloudflare-crm/rust-party/Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'modules/*/Cargo.toml', 'crates/*/Cargo.toml', 'apps/cloudflare-crm/rust-party/Cargo.toml') }}-
+      - name: Test the explicitly selected original Rust owner
+        env:
+          CARGO_PROFILE_TEST_DEBUG: line-tables-only
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" =~ ^refs/heads/feedback/parallel/rust/(crm-[a-z0-9-]+)/[a-zA-Z0-9_-]+$ ]]; then
+            owner="${BASH_REMATCH[1]}"
+          else
+            echo "Expected feedback/parallel/rust/<crm-owner>/<writer>" >&2
+            exit 1
+          fi
+          node apps/cloudflare-crm/scripts/test-rust-owners.mts --owner "$owner"
+          git diff --exit-code -- Cargo.lock apps/cloudflare-crm/rust-party/Cargo.lock
+          echo "Rust owner $owner PASS (host tests only; not Gate A)" >> "$GITHUB_STEP_SUMMARY"
 
   build-crm:
     needs: preflight

@@ -100,6 +100,10 @@ def check_workflow(path: Path) -> WorkflowPolicyResult:
             errors.append("CRM full build must exclude feedback/parallel refs")
         if "    needs: preflight" not in job_header("build-crm"):
             errors.append("CRM full build must require preflight")
+        if "    needs: preflight" not in job_header("rust-owner-feedback") or (
+            "    if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/rust/')" not in job_header("rust-owner-feedback")
+        ):
+            errors.append("CRM Rust owner feedback must be isolated and require preflight")
         if "    needs: build-crm" not in job_header("native-tests"):
             errors.append("CRM native tests must require full build")
         if "    needs: [build-crm, native-tests]" not in job_header("cloudflare-crm-spike"):

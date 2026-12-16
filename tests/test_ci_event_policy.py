@@ -85,6 +85,10 @@ jobs:
   preflight:
     if: github.event.deleted == false
     runs-on: ubuntu-latest
+  rust-owner-feedback:
+    needs: preflight
+    if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/rust/')
+    runs-on: ubuntu-latest
   build-crm:
     needs: preflight
     if: github.event.deleted == false && !startsWith(github.ref, 'refs/heads/feedback/parallel/')
@@ -167,7 +171,8 @@ jobs:
             (original.replace("      - 'feedback/parallel/**'\n", "", 1), "CRM push must be restricted to dev, feat/parallel/**, integration/parallel/** and feedback/parallel/**"),
             (original.replace("    if: github.event.deleted == false && !startsWith(github.ref, 'refs/heads/feedback/parallel/')", "    if: github.event.deleted == false", 1), "CRM full build must exclude feedback/parallel refs"),
             (original.replace("    if: github.event.deleted == false\n", "    if: false\n", 1), "CRM preflight must run for every checked ref"),
-            (original.replace("    needs: preflight\n", "", 1), "CRM full build must require preflight"),
+            (original.replace("  build-crm:\n    needs: preflight\n", "  build-crm:\n", 1), "CRM full build must require preflight"),
+            (original.replace("    if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/rust/')", "    if: true", 1), "CRM Rust owner feedback must be isolated and require preflight"),
             (original.replace("    needs: [build-crm, native-tests]", "    needs: build-crm", 1), "CRM Gate A must require build and native matrix"),
             (original.replace("    needs: cloudflare-crm-spike", "    needs: preflight", 1), "CRM deploy must require full Gate A"),
             (original.replace("'**/*.md'", "'apps/**'"), "CRM may ignore only **/*.md documentation"),

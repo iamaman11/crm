@@ -117,6 +117,8 @@ function metadata(features: string): unknown {
 }
 
 function main(): void {
+  const args = process.argv.slice(2);
+  assert(args.length === 0 || (args.length === 2 && args[0] === "--owner" && args[1]), "Expected --owner <linked original Rust package> or no arguments for full owner gate");
   const reportPath = process.env.CRM_MODULE_COVERAGE_REPORT;
   assert(reportPath, "Canonical module coverage report required");
   const report: unknown = JSON.parse(readFileSync(reportPath, "utf8"));
@@ -124,6 +126,17 @@ function main(): void {
   // for owner planning too, rather than independently parsing Cargo.toml.
   const production = metadata("native");
   const owners = ownerPlan(report, production, root, worker);
+  if (args.length !== 0) {
+    const name = args[1];
+    assert(name && owners.has(name), "Unknown or unlinked original Rust owner: " + name);
+    const flags = owners.get(name);
+    assert(flags);
+    const started = performance.now();
+    cargo(["test", "--locked", "-p", name, "--all-targets", ...flags]);
+    console.log(JSON.stringify({event: "crm.rust-owner-feedback", result: "PASS", owner: name,
+      feature_flags: flags, gate_a: false, elapsed_ms: Math.round(performance.now()-started)}));
+    return;
+  }
   cargo(["test", "--locked", "--workspace", "--all-targets"]);
   // Isolated native provider graph: never a WASM dependency or a second pipeline.
   const proofManifest = resolve(root, "apps/cloudflare-crm/telegram-mtproto-proof/Cargo.toml");
