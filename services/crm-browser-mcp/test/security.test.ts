@@ -149,6 +149,72 @@ test("exact Access app supplies normalized human controller identity without a s
   }
 });
 
+test("separate preview Access credentials are selected only for their exact origin", () => {
+  const previewOne = "https://crm-writer-preview-1.crm-5bd5e1e1.workers.dev";
+  const previewTwo = "https://crm-writer-preview-2.crm-5bd5e1e1.workers.dev";
+  const targets = siteAccessTargets([
+    {origin: CRM_ORIGIN, clientId: "crm-id", clientSecret: "crm-secret"},
+    {origin: previewOne, clientId: "preview-one-id", clientSecret: "preview-one-secret", requiredCredentials: true},
+    {origin: previewTwo, clientId: "preview-two-id", clientSecret: "preview-two-secret", requiredCredentials: true},
+  ]);
+
+  assert.equal(siteAccessForRequest(previewOne + "/api/session", targets)?.clientId, "preview-one-id");
+  assert.equal(siteAccessForRequest(previewTwo + "/api/session", targets)?.clientId, "preview-two-id");
+  assert.equal(siteAccessForRequest(CRM_ORIGIN + "/api/session", targets)?.clientId, "crm-id");
+  assert.equal(siteAccessForRequest(previewOne + ".evil.example/api/session", targets), null);
+  assert.equal(isTrustedSiteNavigationRequest(previewOne + "/clients", previewOne, true, true), true);
+  assert.equal(isTrustedSiteNavigationRequest(previewTwo + "/clients", previewOne, true, true), false,
+    "a redirect from preview one cannot inherit its explicit-navigation trust for preview two");
+  assert.equal(isTrustedSiteNavigationRequest(previewOne + "/clients", previewOne, true, false), false);
+  assert.equal(siteAccessCredentialsReady(previewOne + "/api/session", targets), true);
+  assert.equal(siteRequestDispositionForTargets(previewOne + "/api/session", "about:blank", true, targets), "site");
+  assert.equal(siteRequestDispositionForTargets(previewTwo + "/api/session", previewOne + "/", false, targets), "block",
+    "a page from preview one cannot use preview two credentials");
+  assert.equal(siteRequestDispositionForTargets("https://example.org/", previewOne + "/", false, targets), "public",
+    "redirects to unrelated public sites never receive preview credentials");
+
+  const missingPreviewCredentials = siteAccessTargets([
+    {origin: previewOne, requiredCredentials: true},
+  ]);
+  const partialPreviewCredentials = siteAccessTargets([
+    {origin: previewOne, clientId: "only-id", requiredCredentials: true},
+  ]);
+  assert.equal(siteAccessCredentialsReady(previewOne + "/api/session", partialPreviewCredentials), false,
+    "a partial preview pair disables that preview without breaking unrelated sites");
+  assert.equal(siteRequestDispositionForTargets("https://example.org/", previewOne + "/", false, partialPreviewCredentials), "public");
+  assert.equal(siteAccessCredentialsReady(previewOne + "/api/session", missingPreviewCredentials), false);
+  assert.equal(siteRequestDispositionForTargets(previewOne + "/api/session", "about:blank", true, missingPreviewCredentials), "block");
+  assert.equal(siteRequestDispositionForTargets("https://example.org/", previewOne + "/", false, missingPreviewCredentials), "public");
+  assert.throws(() => siteAccessTargets([
+    {origin: previewOne, clientId: "one", clientSecret: "secret"},
+    {origin: previewOne, clientId: "two", clientSecret: "secret"},
+  ]), /BROWSER_SITE_ACCESS_ORIGIN_DUPLICATE/);
+});
+
+test("site Access credentials are optional, exact-origin and fail closed when partial", () => {
+  assert.deepEqual(siteAccessConfiguration(undefined, undefined, undefined),
+    { origin: null, serviceCredentials: false });
+  assert.deepEqual(siteAccessConfiguration(CRM_ORIGIN, undefined, undefined),
+    { origin: CRM_ORIGIN, serviceCredentials: false });
+  assert.deepEqual(siteAccessConfiguration(CRM_ORIGIN, "id", "secret"),
+    { origin: CRM_ORIGIN, serviceCredentials: true });
+  assert.equal(siteRequestDisposition(CRM_ORIGIN + "/api/session", "https://example.org", false, CRM_ORIGIN, false),
+    "public", "interactive human login uses standard browser navigation and cookies");
+  assert.throws(() => siteAccessConfiguration(undefined, "id", "secret"),
+    /BROWSER_SITE_ACCESS_ORIGIN_MISSING/);
+  assert.throws(() => siteAccessConfiguration(CRM_ORIGIN, "id", undefined),
+    /BROWSER_SITE_ACCESS_CREDENTIALS_INCOMPLETE/);
+  assert.throws(() => siteAccessConfiguration(CRM_ORIGIN, undefined, "secret"),
+    /BROWSER_SITE_ACCESS_CREDENTIALS_INCOMPLETE/);
+  for (const invalid of ["https://crm-dev.crm-5bd5e1e1.workers.dev/clients",
+    "https://crm-dev.crm-5bd5e1e1.workers.dev/?token=secret",
+    "http://crm-dev.crm-5bd5e1e1.workers.dev", "https://127.0.0.1",
+    "https://user:password@example.org", "https://evil.example.com/hidden"]) {
+    assert.throws(() => siteAccessConfiguration(invalid, "id", "secret"),
+      /BROWSER_SITE_ACCESS_ORIGIN_INVALID/, invalid);
+  }
+});
+
 test("controller authentication fails closed on missing, wrong or invalid Access evidence", async () => {
   const aud = "exact-app-audience";
   const owner = { aud, getIdentity: async () => ({ email: "owner@example.test" }) };
