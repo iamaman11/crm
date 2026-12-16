@@ -16,15 +16,15 @@ Do not deploy from a feature branch. Do not change CRM Worker, D1, CRM Access ro
 
 ## 2. MCP controller authorization
 
-Cloudflare Access authenticates the human ChatGPT/MCP client at the MCP endpoint. The Worker independently validates the signed `ctx.access` evidence, the exact `CRM_MCP_ACCESS_AUD` audience and the Worker secret `CRM_MCP_ALLOWED_EMAILS`.
+Cloudflare Access authenticates the human ChatGPT/MCP client and authorizes CRM Cloudflare account membership. The Worker independently checks the server-created `ctx.access`, exact `CRM_MCP_ACCESS_AUD` and valid human email.
 
 - `CRM_MCP_ACCESS_AUD` is a non-secret Worker variable.
-- `CRM_MCP_ALLOWED_EMAILS` is a protected Worker secret containing comma/newline-separated controller emails.
-- The same intended controller set must be present in the existing Cloudflare Access allow policy.
-- Missing, malformed, expired, wrong-audience or unlisted identities fail closed.
+- The exact `crm-browser-mcp-access` application must use only the Cloudflare identity provider with Restrict to account members enabled, and its sole Allow rule must be Cloudflare Account Member for the CRM account (`5bd5e1e1e813f061afc259e91334262d`). No email list, bypass, or other Allow policy.
+- Missing, malformed, expired or wrong-audience identity evidence fails closed. Access denies nonmembers.
+- A new accepted account member can connect using their own OAuth login without a Worker configuration change. Membership grants access to the existing shared test profiles, including Admin.
 - Only the ChatGPT account(s) acting as MCP controllers need their own OAuth connection. CRM target users such as Rozaliya and Pollock are browser profiles, not MCP controllers; they do not need ChatGPT accounts or separate MCP connections.
 - Never share MCP OAuth tokens, cookies, Live View URLs or workspace handles as credentials.
-- Removing a controller requires removing the identity from both the Access policy and Worker allowlist, then reconnecting affected clients.
+- To remove a controller, remove their CRM account membership and immediately revoke their active Access sessions/tokens using Zero Trust > Team & Resources > Users > Revoke. Do not rely on membership removal alone to invalidate existing OAuth sessions; verify the old MCP connection and a fresh sign-in both fail. If needed, revoke all MCP application tokens and require reconnect. Already-issued browser handoff/Live View links are separate short-lived capabilities; close affected active browser sessions when offboarding. See [Cloudflare session management](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/).
 
 MCP controller authorization grants permission to operate the MCP endpoint only. It does not grant Cloudflare dashboard roles or CRM application permissions.
 

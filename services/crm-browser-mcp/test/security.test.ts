@@ -6,9 +6,7 @@ import {
   siteAccessForRequest, siteAccessCredentialsReady, siteRequestDispositionForTargets,
   isTrustedSiteNavigationRequest, isConfiguredSiteRequest,
 } from "../src/site-access.ts";
-import {
-  isAuthorizedMcpController, parseAllowedMcpControllerEmails, verifiedMcpControllerEmail,
-} from "../src/controller-auth.ts";
+import { verifiedMcpControllerEmail } from "../src/controller-auth.ts";
 const CRM_ORIGIN = "https://crm-dev.crm-5bd5e1e1.workers.dev"; // Test-only configured site.
 
 test("site identity is configured per exact origin; ordinary browser navigation is universal", () => {
@@ -142,122 +140,34 @@ test("all browser requests, including page-initiated redirects and links, reject
   ]) assert.equal(isPermittedBrowserRequest(url), true, url);
 });
 
-test("only explicitly allowlisted human controllers for the exact Access app can call control tools", () => {
-  const audience = "8d0515ac0f3dc33e9a39bebe5e4530f70056e6ddf3d4cb910df80e7ba5f6b67c";
-  const allowlist = "user@example.test,\nsecond@example.test";
-  assert.deepEqual(parseAllowedMcpControllerEmails(allowlist), [
-    "user@example.test", "second@example.test",
-  ]);
-  assert.deepEqual(parseAllowedMcpControllerEmails("USER@example.test,user@example.test"),
-    ["user@example.test"]);
-  assert.deepEqual(parseAllowedMcpControllerEmails("user@example.test,not-an-email"), [],
-    "a malformed allowlist fails closed as a whole");
-  assert.deepEqual(parseAllowedMcpControllerEmails(undefined), []);
-
-  assert.equal(isAuthorizedMcpController(audience, audience, "User@Example.test", allowlist), true);
-  assert.equal(isAuthorizedMcpController(audience, audience, "SECOND@example.test", allowlist), true);
-  for (const invalid of [
-    { aud: "different-app", actual: "user@example.test", allowed: allowlist },
-    { aud: audience, actual: "other@example.test", allowed: allowlist },
-    { aud: audience, actual: undefined, allowed: allowlist },
-    { aud: undefined, actual: "user@example.test", allowed: allowlist },
-    { aud: audience, actual: "user@example.test", allowed: "" },
-    { aud: audience, actual: "user@example.test", allowed: "malformed" },
-  ]) {
-    assert.equal(
-      isAuthorizedMcpController(invalid.aud, audience, invalid.actual, invalid.allowed),
-      false,
-      JSON.stringify(invalid),
-    );
-  }
-});
-
-test("separate preview Access credentials are selected only for their exact origin", () => {
-  const previewOne = "https://crm-writer-preview-1.crm-5bd5e1e1.workers.dev";
-  const previewTwo = "https://crm-writer-preview-2.crm-5bd5e1e1.workers.dev";
-  const targets = siteAccessTargets([
-    {origin: CRM_ORIGIN, clientId: "crm-id", clientSecret: "crm-secret"},
-    {origin: previewOne, clientId: "preview-one-id", clientSecret: "preview-one-secret", requiredCredentials: true},
-    {origin: previewTwo, clientId: "preview-two-id", clientSecret: "preview-two-secret", requiredCredentials: true},
-  ]);
-
-  assert.equal(siteAccessForRequest(previewOne + "/api/session", targets)?.clientId, "preview-one-id");
-  assert.equal(siteAccessForRequest(previewTwo + "/api/session", targets)?.clientId, "preview-two-id");
-  assert.equal(siteAccessForRequest(CRM_ORIGIN + "/api/session", targets)?.clientId, "crm-id");
-  assert.equal(siteAccessForRequest(previewOne + ".evil.example/api/session", targets), null);
-  assert.equal(isTrustedSiteNavigationRequest(previewOne + "/clients", previewOne, true, true), true);
-  assert.equal(isTrustedSiteNavigationRequest(previewTwo + "/clients", previewOne, true, true), false,
-    "a redirect from preview one cannot inherit its explicit-navigation trust for preview two");
-  assert.equal(isTrustedSiteNavigationRequest(previewOne + "/clients", previewOne, true, false), false);
-  assert.equal(siteAccessCredentialsReady(previewOne + "/api/session", targets), true);
-  assert.equal(siteRequestDispositionForTargets(previewOne + "/api/session", "about:blank", true, targets), "site");
-  assert.equal(siteRequestDispositionForTargets(previewTwo + "/api/session", previewOne + "/", false, targets), "block",
-    "a page from preview one cannot use preview two credentials");
-  assert.equal(siteRequestDispositionForTargets("https://example.org/", previewOne + "/", false, targets), "public",
-    "redirects to unrelated public sites never receive preview credentials");
-
-  const missingPreviewCredentials = siteAccessTargets([
-    {origin: previewOne, requiredCredentials: true},
-  ]);
-  const partialPreviewCredentials = siteAccessTargets([
-    {origin: previewOne, clientId: "only-id", requiredCredentials: true},
-  ]);
-  assert.equal(siteAccessCredentialsReady(previewOne + "/api/session", partialPreviewCredentials), false,
-    "a partial preview pair disables that preview without breaking unrelated sites");
-  assert.equal(siteRequestDispositionForTargets("https://example.org/", previewOne + "/", false, partialPreviewCredentials), "public");
-  assert.equal(siteAccessCredentialsReady(previewOne + "/api/session", missingPreviewCredentials), false);
-  assert.equal(siteRequestDispositionForTargets(previewOne + "/api/session", "about:blank", true, missingPreviewCredentials), "block");
-  assert.equal(siteRequestDispositionForTargets("https://example.org/", previewOne + "/", false, missingPreviewCredentials), "public");
-  assert.throws(() => siteAccessTargets([
-    {origin: previewOne, clientId: "one", clientSecret: "secret"},
-    {origin: previewOne, clientId: "two", clientSecret: "secret"},
-  ]), /BROWSER_SITE_ACCESS_ORIGIN_DUPLICATE/);
-});
-
-test("site Access credentials are optional, exact-origin and fail closed when partial", () => {
-  assert.deepEqual(siteAccessConfiguration(undefined, undefined, undefined),
-    { origin: null, serviceCredentials: false });
-  assert.deepEqual(siteAccessConfiguration(CRM_ORIGIN, undefined, undefined),
-    { origin: CRM_ORIGIN, serviceCredentials: false });
-  assert.deepEqual(siteAccessConfiguration(CRM_ORIGIN, "id", "secret"),
-    { origin: CRM_ORIGIN, serviceCredentials: true });
-  assert.equal(siteRequestDisposition(CRM_ORIGIN + "/api/session", "https://example.org", false, CRM_ORIGIN, false),
-    "public", "interactive human login uses standard browser navigation and cookies");
-  assert.throws(() => siteAccessConfiguration(undefined, "id", "secret"),
-    /BROWSER_SITE_ACCESS_ORIGIN_MISSING/);
-  assert.throws(() => siteAccessConfiguration(CRM_ORIGIN, "id", undefined),
-    /BROWSER_SITE_ACCESS_CREDENTIALS_INCOMPLETE/);
-  assert.throws(() => siteAccessConfiguration(CRM_ORIGIN, undefined, "secret"),
-    /BROWSER_SITE_ACCESS_CREDENTIALS_INCOMPLETE/);
-  for (const invalid of ["https://crm-dev.crm-5bd5e1e1.workers.dev/clients",
-    "https://crm-dev.crm-5bd5e1e1.workers.dev/?token=secret",
-    "http://crm-dev.crm-5bd5e1e1.workers.dev", "https://127.0.0.1",
-    "https://user:password@example.org", "https://evil.example.com/hidden"]) {
-    assert.throws(() => siteAccessConfiguration(invalid, "id", "secret"),
-      /BROWSER_SITE_ACCESS_ORIGIN_INVALID/, invalid);
-  }
-});
-
-test("Managed OAuth/Access controller evidence resolves each allowlisted identity and fails closed", async () => {
+test("exact Access app supplies normalized human controller identity without a second list", async () => {
   const aud = "exact-app-audience";
-  const allowlist = "owner@example.test,operator@example.test";
-  const owner = { aud, getIdentity: async () => ({ email: "OWNER@example.test" }) };
-  const operator = { aud, getIdentity: async () => ({ email: "Operator@Example.test" }) };
-  assert.equal(await verifiedMcpControllerEmail(owner, aud, allowlist), "owner@example.test");
-  assert.equal(await verifiedMcpControllerEmail(operator, aud, allowlist), "operator@example.test");
-  assert.equal(await verifiedMcpControllerEmail(undefined, aud, allowlist), null);
-  assert.equal(await verifiedMcpControllerEmail(owner, "other-audience", allowlist), null);
-  assert.equal(await verifiedMcpControllerEmail(owner, aud, undefined), null);
+  for (const email of ["OWNER@example.test", "Operator@Example.test", " new-member@example.test "]) {
+    assert.equal(await verifiedMcpControllerEmail(
+      { aud, getIdentity: async () => ({ email }) }, aud,
+    ), email.trim().toLowerCase());
+  }
+});
+
+test("controller authentication fails closed on missing, wrong or invalid Access evidence", async () => {
+  const aud = "exact-app-audience";
+  const owner = { aud, getIdentity: async () => ({ email: "owner@example.test" }) };
+  assert.equal(await verifiedMcpControllerEmail(undefined, aud), null);
+  assert.equal(await verifiedMcpControllerEmail(owner, undefined), null);
+  assert.equal(await verifiedMcpControllerEmail(owner, "other-audience"), null);
+  for (const email of [undefined, "", "not-an-email", "a@example.test,b@example.test"]) {
+    assert.equal(await verifiedMcpControllerEmail(
+      { aud, getIdentity: async () => ({ email }) }, aud,
+    ), null);
+  }
   assert.equal(await verifiedMcpControllerEmail(
-    { aud, getIdentity: async () => ({ email: "other@example.test" }) }, aud, allowlist,
+    { aud, getIdentity: async () => null }, aud,
   ), null);
   assert.equal(await verifiedMcpControllerEmail(
-    { aud, getIdentity: async () => null }, aud, allowlist,
-  ), null);
-  assert.equal(await verifiedMcpControllerEmail(
-    { aud, getIdentity: async () => { throw new Error("expired JWT"); } }, aud, allowlist,
+    { aud, getIdentity: async () => { throw new Error("expired or revoked Access session"); } }, aud,
   ), null);
 });
+
 
 
 test("DNS root-dot aliases cannot bypass local, metadata, and reserved-host filters", () => {

@@ -26,7 +26,7 @@ test("MCP controller identity and target-site credentials have separate owners",
   assert.match(index, /from "\.\/controller-auth"/);
   assert.match(session, /from "\.\/site-access"/);
   assert.doesNotMatch(controller, /SITE_ACCESS_|siteAccessTargets|siteRequestDisposition/);
-  assert.doesNotMatch(siteAccess, /CRM_MCP_ALLOWED_EMAILS|CRM_MCP_ACCESS_AUD|verifiedMcpControllerEmail/);
+  assert.doesNotMatch(siteAccess, /CRM_MCP_ACCESS_AUD|verifiedMcpControllerEmail/);
   for (const code of [index, session]) assert.doesNotMatch(code, /from "\.\/security"/);
 });
 

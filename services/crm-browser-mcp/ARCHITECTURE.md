@@ -14,8 +14,8 @@ It does not own CRM business logic, tenant permissions, records, persistence, or
 
 ```text
 MCP client
-  → Cloudflare Access authenticates the human controller
-  → Worker verifies signed controller identity + exact audience + allowlist
+  → Cloudflare Access authenticates the human controller and authorizes CRM account membership
+  → Worker verifies signed controller identity + exact audience
   → tool adapter validates the public MCP input
   → workspace router selects controller+UUID for normal workspaces or stable profile alias for saved CRM profiles
   → Worker probes the DO runtime epoch and sends a typed command
@@ -32,7 +32,7 @@ These concepts are independent and must stay different.
 
 ### 3.1 MCP controller identity
 
-The human ChatGPT account authorized to call the MCP endpoint. Cloudflare Access supplies server-verified `ctx.access`; the Worker checks the exact MCP audience and the `CRM_MCP_ALLOWED_EMAILS` allowlist. Every request is authenticated independently. The verified email determines normal controller namespaces, but named profile namespaces deliberately do not depend on it. Tool arguments, caller headers and user-supplied emails are not proof of identity.
+The human ChatGPT account authorized to call the MCP endpoint. Cloudflare Access authorizes membership in the CRM Cloudflare account using the native Cloudflare Account Member rule and supplies server-verified `ctx.access`; the Worker checks the exact MCP audience and valid human email. No Worker membership list. Every request is authenticated independently. The verified email determines normal controller namespaces, but named profile namespaces deliberately do not depend on it. Tool arguments, caller headers and user-supplied emails are not proof of identity.
 
 ### 3.2 Target profile selector
 
@@ -58,7 +58,7 @@ The target structure is intentionally small. It describes responsibilities, not 
 | `contracts.ts` | Shared `Env`, `Command`, `Target` and compile-time types | Slice A |
 | `tools.ts` | Existing 21 public tool schemas and thin adapters | Slice C |
 | `command-router.ts` | Verified controller/workspace command route and epoch/response adapter | Slice C |
-| `controller-auth.ts` | Signed human controller identity, audience and allowlist | Slice A |
+| `controller-auth.ts` | Signed human controller identity and exact audience | Slice A |
 | `site-access.ts` | Target-site exact-origin Access configuration and request disposition | Slice A |
 | `browser-workspaces.ts` | Normal controller+workspace routing and stable profile alias → DO identity | Existing; extended without another DO |
 | `browser-profiles.ts` | Fixed profile aliases, expected CRM emails and stable workspace handles | #505 |
@@ -88,7 +88,7 @@ Small existing pure helpers such as recovery, runtime epoch, browser checks, dev
 
 ## 6. Session, profile and workspace invariants
 
-- Every MCP request is authenticated against the controller allowlist. A saved CRM profile never bypasses controller authentication.
+- Every MCP request requires verified controller identity from the exact membership-gated Access application. A saved CRM profile never bypasses controller authentication.
 - Normal workspaces remain controller-scoped: each controller/workspace pair maps to a separate Durable Object name.
 - Named profile workspaces are stable and controller-independent: `profile:<alias>` maps to the existing DO class. The same profile can be selected from any authorized MCP controller.
 - One named profile has one active serialized workflow. Different profiles have separate DOs and isolated BrowserContext instances; they may run concurrently subject to the account's Browser Run capacity.
@@ -134,4 +134,4 @@ An arbitrary lowercase profile name on an exact public HTTPS origin selects a st
 
 Generic profile retention has no independent TTL. DO persistence and site authentication lifetime are separate: cookies may have explicit expiry, session cookies have no browser expiry timestamp, and the website may revoke a token at any time. Save metadata is informational only and never proves identity. A named website profile maps to one stable DO shared by all authenticated MCP controllers, matching the existing named CRM profiles. A current-session completed human-handoff receipt gates persistence; explicit Close refreshes same-origin storage after that receipt, without extending server-side authentication.
 
-Saved website workspace IDs use UUID version 8; normal generated workspace IDs use version 4. All calls resolve the Durable Object from the same handle, not from presence of a profile argument. Shared named profiles are intended only for explicitly authorized test identities and allowlisted operators. A native Browser Run session-not-found 404 is terminal, not a provider outage; only an explicit Open can allocate its replacement, preserving the saved site state.
+Saved website workspace IDs use UUID version 8; normal generated workspace IDs use version 4. All calls resolve the Durable Object from the same handle, not from presence of a profile argument. Shared named profiles are intended only for explicitly authorized test identities and authorized CRM account members. A native Browser Run session-not-found 404 is terminal, not a provider outage; only an explicit Open can allocate its replacement, preserving the saved site state.
