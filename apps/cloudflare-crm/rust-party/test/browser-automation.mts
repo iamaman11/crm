@@ -36,6 +36,13 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
     await assertMutation(await pending,method.name,options);
     await page.getByRole("heading",{name:/^Сохранено/}).last().waitFor();
   };
+   // Combined fixtures can place a target outside the first history page. Locate
+   // the exact original generated Task through the existing typed search.
+   const findRunByTask=async(taskId:string)=>{
+     const search=page.getByRole("form",{name:"Поиск запуска",exact:true});
+     await search.getByLabel("ID записи, события, задачи или запроса",{exact:true}).fill(taskId);
+     await search.getByRole("button",{name:"Найти запуск",exact:true}).click();
+   };
    // SK-08A: use the source link, original typed rule editor, and original Task
    // UI. No browser-created source ID or separate task mutation.
    let automationTeamId="";
@@ -191,9 +198,17 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await expect(summary.getByText("Всего запусков",{exact:true}).locator("..").getByRole("definition")).toHaveText("1");
    await expect(historyFilter.getByRole("heading",{name:"Задача подтверждена",exact:true})).toBeVisible();
    checkpoint("W10 automation UTC period and cross-rule summary");
+   // Reload intentionally resets local history filters. The unfiltered list is
+   // bounded to 25 runs in ascending sequence order, not an exact run lookup.
    await reloadDocument();
-   const autoTaskLink=page.getByRole("link",{name:"Открыть созданную задачу",exact:true});
-   await autoTaskLink.waitFor();
+   const earlierRuns=await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND seq<(SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?)",tenantA,tenantA,autoTaskId);
+   console.info(JSON.stringify({event:"crm.browser-automation-history-page",earlierTenantRuns:Number(earlierRuns[0]?.n)}));
+   await findRunByTask(autoTaskId);
+   await expect(historyFilter.getByText("Правило: "+autoRuleId+" · Версия: 1",{exact:true})).toBeVisible();
+   await expect(historyFilter.getByRole("heading",{name:"Задача подтверждена",exact:true})).toBeVisible();
+   const autoTaskLink=historyFilter.getByRole("link",{name:"Открыть созданную задачу",exact:true});
+   await expect(autoTaskLink).toHaveCount(1);
+   await expect(autoTaskLink).toHaveAttribute("href","#tasks?"+new URLSearchParams({accountId:"",taskId:autoTaskId}).toString());
    await autoTaskLink.click();
    await page.getByText(autoTitle,{exact:true}).first().waitFor();
    checkpoint("SK-08A typed Interaction deep link, rule publication, original Task, D1 receipts and reload");
@@ -603,7 +618,6 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await page.goto(dealReturnUrl.toString());
    await page.getByRole("heading",{name:"Автоматизация",exact:true}).waitFor();
    const dealSourceLabel="Источник: Сделка создана · ID: "+createdDealId+" · версия: 1";
-   await page.getByText(dealSourceLabel,{exact:true}).waitFor();
    const dealRun=(await sql(
      "SELECT task_id,status,source_version FROM crm_activity_automation_runs "+
      "WHERE tenant=? AND rule_id=? AND source_type='deal_created' AND source_id=?",
@@ -612,6 +626,8 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    assert.equal(dealRun.status,"committed");
    assert.equal(dealRun.source_version,createdDealEvent.deal_version);
    const dealTaskId=string(dealRun.task_id);
+   await findRunByTask(dealTaskId);
+   await page.getByText(dealSourceLabel,{exact:true}).waitFor();
    assert.equal((await sql(
      "SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",
      tenantA,dealTaskId))[0]?.n,1);
@@ -619,6 +635,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      "SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='activity_tasks.create'",
      tenantA,dealTaskId))[0]?.n,1);
    await reloadDocument();
+   await findRunByTask(dealTaskId);
    await page.getByText(dealSourceLabel,{exact:true}).waitFor();
    checkpoint("SK-08A.3 DealCreated Cron after browser unload, Task owner, D1 receipt and history reload");
 
@@ -700,13 +717,6 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    assert.equal(overdueRun.status,"committed");
    assert.equal(overdueRun.source_version,1);
    const generatedTaskId=string(overdueRun.task_id);
-   // Combined fixtures may have newer runs on the first history page. Locate
-   // the exact original generated Task through the existing typed search.
-   const findRunByTask=async(taskId:string)=>{
-     const search=page.getByRole("form",{name:"Поиск запуска",exact:true});
-     await search.getByLabel("ID записи, события, задачи или запроса",{exact:true}).fill(taskId);
-     await search.getByRole("button",{name:"Найти запуск",exact:true}).click();
-   };
    await findRunByTask(generatedTaskId);
    await page.getByText(sourceLabel,{exact:true}).waitFor();
    assert.equal((await sql(
