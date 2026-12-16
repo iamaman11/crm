@@ -2483,12 +2483,43 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByLabel("Значение контакта",{exact:true}).fill("browser-"+runId+"@example.org");
    await mutation(page.getByRole("button",{name:"Сохранить контакт",exact:true}),ContactPointService.method.createContactPoint);
    const candidateReadAudit=record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n;
-   await navigate("review","Качество и совпадения");
    const candidateCard=page.locator("section").filter({has:page.getByRole("heading",{name:"Совпадающие email",exact:true})});
    const candidateRow=candidateCard.getByRole("listitem").filter({
      has:page.getByRole("link",{name:"Browser Other "+runId,exact:true})
-   });
-   await candidateRow.getByRole("link",{name:"Browser Updated "+runId,exact:true}).waitFor();
+   }).filter({has:page.getByRole("link",{name:"Browser Updated "+runId,exact:true})});
+   // The original owner returns one 25-pair page ordered by Party IDs.
+   // Random fixture IDs do not guarantee that this pair is on page one.
+   // Follow actual rendered pagination and validate each typed owner response.
+   const findCandidatePair=async(open:()=>Promise<unknown>)=>{
+     const method=IdentityResolutionService.method.findSharedEmailCandidates;
+     const waitPage=()=>page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(method))&&r.request().method()==="POST");
+     const seen=new Set<string>();
+     let pending=waitPage();
+     await open();
+     for(let pageNumber=1;;pageNumber++){
+       const response=await pending;
+       assert.equal(response.status(),200,"Shared email candidate read");
+       const result=decodeFixtureRpcOutput(method,new Uint8Array(await response.body()));
+       const found=result.candidates.some(c=>
+         (c.firstParty?.partyId===partyId&&c.secondParty?.partyId===otherPartyId)||
+         (c.firstParty?.partyId===otherPartyId&&c.secondParty?.partyId===partyId));
+       const token=result.pageInfo?.nextPageToken??"";
+       console.log(JSON.stringify({event:"crm.browser.shared-email-candidate-page",page:pageNumber,
+         candidate_count:result.candidates.length,has_next:!!token,exact_pair_found:found}));
+       await candidateCard.getByRole("status").waitFor({state:"hidden"});
+       if(found){
+         await expect(candidateRow).toHaveCount(1);
+         await candidateRow.getByRole("link",{name:"Browser Updated "+runId,exact:true}).waitFor();
+         return;
+       }
+       assert.ok(token,"Exact shared-email pair absent after exhausting owner pages");
+       assert.ok(!seen.has(token),"Shared email candidate cursor repeated");
+       seen.add(token);
+       pending=waitPage();
+       await candidateCard.getByRole("button",{name:"Следующая страница",exact:true}).click();
+     }
+   };
+   await findCandidatePair(()=>navigate("review","Качество и совпадения"));
    await candidateRow.getByText(/есть неподтверждённые контакты/).waitFor();
    const candidateCompare=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(IdentityResolutionService.method.compareParties)));
    await candidateRow.getByRole("button",{name:"Сравнить пару",exact:true}).click();
@@ -2499,14 +2530,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await candidateRow.getByRole("link",{name:"Browser Other "+runId,exact:true}).first().click();
    assert.equal(new URL(await page.url()).hash,"#parties?partyId="+encodeURIComponent(otherPartyId));
    await page.getByRole("heading",{name:"Browser Other "+runId,exact:true}).waitFor();
-   await page.goBack();
-   await candidateCard.getByRole("listitem").filter({has:page.getByRole("link",{
-     name:"Browser Other "+runId,exact:true
-   })}).getByRole("button",{name:"Сравнить пару",exact:true}).waitFor();
-   await reloadDocument();
-   await candidateCard.getByRole("listitem").filter({has:page.getByRole("link",{
-     name:"Browser Other "+runId,exact:true
-   })}).getByRole("button",{name:"Сравнить пару",exact:true}).waitFor();
+   await findCandidatePair(()=>page.goBack());
+   await candidateRow.getByRole("button",{name:"Сравнить пару",exact:true}).waitFor();
+   await findCandidatePair(reloadDocument);
+   await candidateRow.getByRole("button",{name:"Сравнить пару",exact:true}).waitFor();
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
      candidateReadAudit,"Navigating candidate Party and returning/reloading must remain read-only");
    checkpoint("N-05 original shared-email candidate -> direct typed CompareParties -> unconfirmed verdict, Party links/reload, zero read audit");
