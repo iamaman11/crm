@@ -278,7 +278,27 @@ export async function verifyDocuments(f:Fixture&{jwt:(email:string)=>string;appl
         assert.equal(hash(readFileSync(path)),initialFile.sha256);
         assert.deepEqual(new Uint8Array(readFileSync(path)),initialFile.content);
       }
-      console.log(JSON.stringify({event:"crm.wave10.c61-browser",result:"PASS",source_sha:f.sourceSha,created_via_selector:true,account_reload:true,deal_reload:true,downloaded_bytes:true}));
+      // A full SHA-256 must wrap rather than widen the mobile visual viewport.
+      const mobile=await attachmentBrowser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},acceptDownloads:true,
+        viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true});
+      try{
+        const mobilePage=await mobile.newPage();
+        await mobilePage.goto(f.base+"/#sales/"+encodeURIComponent(buyerSource.dealId));
+        const mobileHistory=mobilePage.getByRole("region",{name:"История взаимодействий "+buyerSource.dealId,exact:true});
+        const mobileRow=mobileHistory.locator("ol > li").filter({hasText:browserText});
+        const label=mobileRow.getByText(winner.documentId+" · v"+issued.version.toString()+" · SHA-256 "+initialFile.sha256,{exact:true});
+        await label.waitFor();
+        const fits=await label.evaluate(el=>Array.from(el.getClientRects()).every(rect=>rect.width<=390));
+        assert.equal(fits,true,"attachment identifier must fit the mobile viewport without a long unbroken hash");
+        const download=mobilePage.waitForEvent("download");
+        await mobileRow.getByRole("button",{name:"Скачать документ",exact:true}).tap();
+        const file=await download;
+        const path=await file.path();assert.ok(path);
+        assert.equal(file.suggestedFilename(),initialFile.filename);
+        assert.equal(hash(readFileSync(path)),initialFile.sha256);
+        assert.deepEqual(new Uint8Array(readFileSync(path)),initialFile.content);
+      }finally{await mobile.close();}
+      console.log(JSON.stringify({event:"crm.wave10.c61-browser",result:"PASS",source_sha:f.sourceSha,created_via_selector:true,account_reload:true,deal_reload:true,downloaded_bytes:true,mobile_touch_download:true}));
     }finally{await author.close();await reader.close();}
   }finally{await attachmentBrowser.close();}
   // A delivery binds the actual issued bytes, signed identity and exact version.

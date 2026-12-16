@@ -27,7 +27,7 @@ function InteractionDocuments({item}:{item:Interaction}){
   if(!item.documents.length)return null;
   return <section aria-label="Документы взаимодействия">
     <ul>{item.documents.map(value=><li key={value.documentId+"/"+value.version.toString()}>
-      <span>{value.documentId} · v{value.version.toString()} · SHA-256 {value.sha256}</span>{" "}
+      <span style={{overflowWrap:"anywhere"}}>{value.documentId} · v{value.version.toString()} · SHA-256 {value.sha256}</span>{" "}
       <Button type="button" variant="secondary" disabled={busy} onClick={async()=>{
         setBusy(true);setError("");
         try{
