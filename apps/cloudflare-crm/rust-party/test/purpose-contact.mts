@@ -85,14 +85,14 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   const definition=String(schema[0]?.sql);
   assert.match(definition,/^CREATE VIEW crm_purpose_contact_policy AS\s/);
   const select=definition.replace(/^CREATE VIEW crm_purpose_contact_policy AS\s+/,"").replace(/;\s*$/,"");
-  const minute=Math.floor(Date.now()/60000)*60;
+  const fenceMinute=Math.floor(Date.now()/60000)*60;
   const revisionAt=async(seconds:number)=>{
     const rows=await sql("SELECT revision,authority,campaign_gate FROM ("+select.replaceAll("unixepoch('now')",String(seconds))+") WHERE tenant=? AND id=?","tenant-a",first.intentId);
     assert.equal(rows.length,1);
     return rows[0];
   };
-  assert.deepEqual(await revisionAt(minute+1),await revisionAt(minute+59),"unchanged policy must survive second crossings within one UTC minute");
-  assert.notDeepEqual(await revisionAt(minute+59),await revisionAt(minute+60),"quiet-hours minute fence must remain live");
+  assert.deepEqual(await revisionAt(fenceMinute+1),await revisionAt(fenceMinute+59),"unchanged policy must survive second crossings within one UTC minute");
+  assert.notDeepEqual(await revisionAt(fenceMinute+59),await revisionAt(fenceMinute+60),"quiet-hours minute fence must remain live");
   await runScheduled();await runScheduled();
   const firstRead=(await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,{intentId:first.intentId,receiptIdempotencyKey:first.precondition.idempotencyKey})).body;
   assert.equal(firstRead.intent?.status,PurposeContactStatus.DENIED);
