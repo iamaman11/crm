@@ -724,7 +724,8 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   const published=(await fixtureRpc(dispatch,sync.publishOutboundSyncRecord,admin,publish)).body;
   assert.ok(published.event?.eventId&&published.receipt?.originalRequestId);
   assert.equal(published.receipt.replayed,false);
-  assert.deepEqual(published.event.coordinate,exact);
+  // Decoded Protobuf messages include their schema type, unlike request initializers.
+  assert.deepEqual(published.event.coordinate,{$typeName:"crm.customer_data_operations.v2.OutboundSyncCoordinate",...exact});
   const eventId=published.event.eventId;
   const publishedExact={sourceId,publishedOnly:true,publishedEventId:eventId};
   assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,publishedFeed)).body.records,[{...outgoing,publicationEventId:eventId}]);
