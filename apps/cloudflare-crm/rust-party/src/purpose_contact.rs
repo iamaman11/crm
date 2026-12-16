@@ -1084,10 +1084,13 @@ pub(super) async fn dispatch(db: &D1Database, now: i64) -> Result<(u32, u32)> {
     let mut processed = 0;
     let mut failed = 0;
     for row in rows {
-        if dispatch_one(db, row, now).await.is_ok() {
-            processed += 1;
-        } else {
-            failed += 1;
+        match dispatch_one(db, row, now).await {
+            Ok(()) => processed += 1,
+            Err(error) => {
+                // Log only the Connect classification, never customer data.
+                worker::console_error!("CRM_PURPOSE_CONTACT_ROW_FAILED: {}", error.code.as_str());
+                failed += 1;
+            }
         }
     }
     Ok((processed, failed))
