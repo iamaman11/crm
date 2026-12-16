@@ -30,9 +30,13 @@ export async function verifyBrowserWebChat({page,viewerPage,foreignPage,base,ten
   await expect(page.getByText("Запрошена передача сотруднику",{exact:true})).toBeVisible();
   await expect(page.getByText("Приём сообщений остановлен. История сохранена.",{exact:true})).toBeVisible();
   await expect(page.getByText("Отправка подтверждена источником",{exact:true})).toBeVisible();
-  await expect(page.getByText("Источник подтвердил отказ",{exact:true})).toBeVisible();
-  // Grant revocation, preference race and consent race each persisted a cancelled reply.
-  await expect(page.getByText("Ответ отменён до отправки",{exact:true})).toHaveCount(3);
+  // Wave 10 adds the linked-recipient rejection and the old anonymous
+  // reply cancelled after the recipient link changed. All seven original
+  // owner reply outcomes must be rendered, not just the Wave 9 subset.
+  await expect(page.getByText("Источник подтвердил отказ",{exact:true})).toHaveCount(2);
+  await expect(page.getByText("Ответ отменён до отправки",{exact:true})).toHaveCount(4);
+  await expect(page.getByText("New linked support reply",{exact:true})).toBeVisible();
+  await expect(page.getByText("Original anonymous support reply",{exact:true})).toBeVisible();
   await expect(page.getByRole("link",{name:/Manual Support /})).toBeVisible();
   await expect(page.getByRole("button",{name:"Поставить ответ в очередь",exact:true})).toHaveCount(0);
   checkpoint("W9D Web Chat transcript, attachments and all reply outcomes");
