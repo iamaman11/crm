@@ -97,7 +97,7 @@ import {verifySalesLifecycle} from "./sales-lifecycle.mts";
 import {registerNativeTests} from "./native-harness.mts";
 
 registerNativeTests(async ({cwd,base,worker,testHarness,reloadAutomationWorker,sql,statement,batch,partySnapshot,rpcFetch,call,
- sourceSha,admin,viewer,tenantB,knownService,unknownService,jwt,serviceJwt})=>{
+ sourceSha,admin,viewer,tenantB,knownService,unknownService,jwt})=>{
  const describeQueryPlan=(value: unknown)=>JSON.stringify(value,
    (_key,item)=>typeof item==="bigint"?item.toString():item);
  const {id,creation,created,pagingPersonId}=await verifyParties({dispatch:rpcFetch,sql,partySnapshot,admin,viewer,tenantB,knownService,unknownService});
