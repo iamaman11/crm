@@ -1,7 +1,8 @@
 name: Cloudflare CRM Spike CI
 # One CRM pipeline: feature refs run Gate A only, integration refs run candidate Gate A, dev alone deploys. Markdown is documentation, never an application build input.
 # Mixed documentation/code pushes run the complete pipeline on Gate A refs.
-# feedback/parallel/** is intentionally preflight-only; it can never publish.
+# feedback/parallel/** is partial feedback only: preflight, rust/<owner>/<writer>,
+# ui/<test-name>/<writer> or domain/<scale|automation>/<writer>. It can never publish.
 on:
   push:
     branches:
@@ -168,6 +169,7 @@ jobs:
         if: startsWith(github.ref, 'refs/heads/feedback/parallel/')
         run: |
           echo 'Preflight PASS (not Writer/Combined/Production Gate A)' >> "$GITHUB_STEP_SUMMARY"
+          echo "Selected feedback ref: $GITHUB_REF" >> "$GITHUB_STEP_SUMMARY"
           echo "Exact source: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Seal exact preflight reports for full acceptance

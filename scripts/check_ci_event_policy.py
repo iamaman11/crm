@@ -151,8 +151,16 @@ def check_workflow(path: Path) -> WorkflowPolicyResult:
             "          name: crm-domain-feedback-${{ github.sha }}-attempt-${{ github.run_attempt }}",
         )):
             errors.append("CRM domain feedback must run original scoped tests and preserve partial evidence")
-        if "        if: startsWith(github.ref, 'refs/heads/feedback/parallel/ui/')" not in job_header("preflight"):
+        preflight = job_header("preflight")
+        ui_marker = "      - name: Run explicitly selected original UI test"
+        if ui_marker not in preflight or preflight[preflight.index(ui_marker) + 1:preflight.index(ui_marker) + 2] != [
+            "        if: startsWith(github.ref, 'refs/heads/feedback/parallel/ui/')"
+        ]:
             errors.append("CRM UI feedback must be isolated in preflight")
+        if "    continue-on-error: true" in domain or any(
+            line.startswith("        continue-on-error:") for line in domain
+        ):
+            errors.append("CRM domain feedback must fail closed")
         native = job_header("native-tests")
         if "    needs: build-crm" not in native:
             errors.append("CRM native tests must require only the verified test build")

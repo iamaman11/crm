@@ -225,6 +225,7 @@ jobs:
             (original.replace("    if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/domain/')", "    if: true", 1), "CRM domain feedback must be isolated and require preflight"),
             (original.replace("          worker-build --dev --locked --features native-ci --timings\n", "          true\n", 1), "CRM domain feedback must run original scoped tests and preserve partial evidence"),
             (original.replace("        if: startsWith(github.ref, 'refs/heads/feedback/parallel/ui/')", "        if: true", 1), "CRM UI feedback must be isolated in preflight"),
+            (original.replace("  domain-feedback:\n    needs: preflight\n", "  domain-feedback:\n    continue-on-error: true\n    needs: preflight\n", 1), "CRM domain feedback must fail closed"),
             (original.replace("        group: [core, scale, automation]", "        group: [core]", 1), "CRM native matrix must execute all explicit test groups"),
             (original.replace("core) node --test rust-party/test/native.mts ;;", "core) true ;;", 1), "CRM native matrix must execute all explicit test groups"),
             (original.replace("scale) node --test rust-party/test/native-scale.mts ;;", "scale) true ;;"), "CRM native matrix must execute all explicit test groups"),
