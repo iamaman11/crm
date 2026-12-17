@@ -16,6 +16,7 @@ import {
   RenewalStage,
   RenewalRisk,
 } from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
+import type {GetRenewalMutationResponse} from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
 import {DealService,DealStatus} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
@@ -321,11 +322,11 @@ export async function verifyCustomerSuccessRenewals({
     assert.equal(repeat.body.item?.coordination?.sourceVersion,1n);
     assert.equal(repeat.body.receipt?.replayed,true);
     assert.equal(repeat.body.receipt?.originalRequestId,linkableRecord.body.receipt?.requestId);
-    const confirmed=await fixtureRpc(dispatch,cs.getRenewalMutation,viewer,{
+    const confirmed: GetRenewalMutationResponse = (await fixtureRpc(dispatch,cs.getRenewalMutation,viewer,{
       recordId:linkableRecordId,receiptIdempotencyKey:input.precondition.idempotencyKey
-    });
-    assert.equal(confirmed.body.confirmedMutation?.resourceVersion,1n);
-    assert.equal(confirmed.body.confirmedMutation?.originalRequestId,linkableRecord.body.receipt?.requestId);
+    })).body;
+    assert.equal(confirmed.confirmedMutation?.resourceVersion,1n);
+    assert.equal(confirmed.confirmedMutation?.originalRequestId,linkableRecord.body.receipt?.requestId);
   }
   const expansionHead=await fixtureRpc(dispatch,cs.getRenewalCoordination,viewer,{recordId:linkableRecordId});
   assert.equal(expansionHead.body.item?.coordination?.version,2n);
