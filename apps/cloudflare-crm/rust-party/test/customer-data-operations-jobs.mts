@@ -26,7 +26,7 @@ import {
   PartyExportField,
   PartyExportJobStatus,
 } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
-import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {collectFixturePages,fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type JobFixture={
@@ -2070,11 +2070,20 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
 }
 
 
-// W11D baseline: small fixed mixed-owner workload, not a production SLO.
-export async function verifyMixedOwnerWorkload({dispatch,sql,admin,viewer,tenantB,tenant,adminEmail,sourceSha}:JobFixture&{
-  tenantB:string;tenant:string;adminEmail:string;sourceSha:string;
+// W11D: immutable engineering profiles; these are local baselines, not production SLOs.
+const mixedProfiles={
+  "bounded-v1":{rows:64,rounds:4,controlReads:false},
+  "local-scale-v1":{rows:2000,rounds:100,controlReads:true},
+} as const;
+type MixedProfile=keyof typeof mixedProfiles;
+const localScaleTargets={p95_ms:2000,p99_ms:5000,rows_per_second:20} as const;
+export async function verifyMixedOwnerWorkload({dispatch,sql,admin,viewer,tenantB,tenant,adminEmail,sourceSha,profile="bounded-v1"}:JobFixture&{
+  tenantB:string;tenant:string;adminEmail:string;sourceSha:string;profile?:MixedProfile;
 }){
-  const prefix="wave11d-mixed";
+  const {rows,rounds,controlReads}=mixedProfiles[profile];
+  assert.equal(rounds,Math.ceil(rows/20));
+  const invalidRows=Math.floor(rows/16),validRows=rows-invalidRows;
+  const prefix=profile==="bounded-v1"?"wave11d-mixed":"wave11d-scale";
   const pre=(key:string,expectedVersion?:bigint)=>({idempotencyKey:prefix+"-"+key,...(expectedVersion===undefined?{}:{expectedVersion})});
   const control=async()=>({
     parties:await sql("SELECT * FROM crm_party_records WHERE tenant=? ORDER BY id","tenant-b"),
@@ -2097,7 +2106,7 @@ export async function verifyMixedOwnerWorkload({dispatch,sql,admin,viewer,tenant
   await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId,primaryPartyId:partyId,name:"Mixed workload account",precondition:pre("account")});
   await fixtureRpc(dispatch,MemberService.method.createTeam,admin,{teamId,name:"Mixed workload team",description:"Isolated workload",roster:{memberEmails:[adminEmail]},precondition:pre("team")});
   await fixtureRpc(dispatch,cases.createQueue,admin,{queueId,teamId,name:"Mixed workload queue",precondition:pre("queue")});
-  const caseIds=Array.from({length:4},(_,i)=>prefix+"-case-"+i);
+  const caseIds=Array.from({length:rounds},(_,i)=>prefix+"-case-"+i);
   for(const caseId of caseIds)await fixtureRpc(dispatch,cases.createCase,admin,{
     caseId,partyId,accountId,queueId,subject:caseId,description:"Mixed workload",priority:CasePriority.NORMAL,precondition:pre(caseId)
   });
@@ -2105,7 +2114,7 @@ export async function verifyMixedOwnerWorkload({dispatch,sql,admin,viewer,tenant
     displayName:"Mixed workload CSV",precondition:pre("source")
   })).body.source;
   assert.ok(source?.sourceId);
-  const sourceId=source.sourceId, rows=64;
+  const sourceId=source.sourceId;
   const bytes=new TextEncoder().encode(["party_id,kind,display_name",
     ...Array.from({length:rows},(_,i)=>(i%16===15?" ":"mixed-ext-"+i)+",person,Mixed customer "+i)
   ].join("\r\n")+"\r\n");
@@ -2113,8 +2122,8 @@ export async function verifyMixedOwnerWorkload({dispatch,sql,admin,viewer,tenant
   let job=await createImportJob(dispatch,admin,artifact,sourceId,"Mixed workload CSV",prefix+"-job",prefix+"-create");
   job=await validateAllRows(dispatch,admin,job,prefix+"-validate");
   assert.equal(job.totalRows,rows);
-  assert.equal(job.validRows,60);
-  assert.equal(job.invalidRows,4);
+  assert.equal(job.validRows,validRows);
+  assert.equal(job.invalidRows,invalidRows);
   job=(await fixtureRpc(dispatch,jobs.finalizePartyImportValidation,admin,{
     importJobId:job.importJobId,expectedVersion:job.version,precondition:pre("finalize")
   })).body.importJob!;
@@ -2126,8 +2135,9 @@ export async function verifyMixedOwnerWorkload({dispatch,sql,admin,viewer,tenant
   const selection={accountId,startUnixSeconds:start,endExclusiveUnixSeconds:end,fields:[BusinessReportField.SERVICE_BACKLOG]};
   const report=()=>fixtureRpc(dispatch,DealService.method.getBusinessReport,viewer,selection);
   const originalReport=await report();
-  assert.equal(originalReport.body.metrics.find(m=>m.field===BusinessReportField.SERVICE_BACKLOG)?.exactValue,"4");
-  const samples:{import:number[];queue:number[];report:number[]}={import:[],queue:[],report:[]};
+  assert.equal(originalReport.body.metrics.find(m=>m.field===BusinessReportField.SERVICE_BACKLOG)?.exactValue,String(rounds));
+  const samples:{import:number[];queue:number[];report:number[];control:number[]}={import:[],queue:[],report:[],control:[]};
+  const controlRead=()=>fixtureRpc(dispatch,PartyService.method.getParty,tenantB,{partyId:controlPartyId});
   const timed=async<T,>(kind:keyof typeof samples,operation:()=>Promise<T>):Promise<T>=>{
     const start=performance.now();
     const result=await operation();
@@ -2139,11 +2149,15 @@ export async function verifyMixedOwnerWorkload({dispatch,sql,admin,viewer,tenant
     const caseId=caseIds[i]!;
     const input={importJobId:job.importJobId,expectedVersion:job.version,precondition:pre("execute-"+i)};
     const assignment={caseId,queueId,assigneeIdentity:adminEmail,precondition:pre("assign-"+i,1n)};
-    const [imported,assigned,reported]=await Promise.all([
+    const [imported,assigned,reported,controlResult]=await Promise.all([
       timed("import",()=>fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,input)),
       timed("queue",()=>fixtureRpc(dispatch,cases.assignCase,admin,assignment)),
       timed("report",report),
+      controlReads?timed("control",controlRead):undefined,
     ]);
+    if(controlReads){
+      assert.deepEqual(controlResult?.body.party,controlCreated.party);
+    }
     assert.ok(imported.body.receipt);
     assert.ok(imported.body.importJob);
     job=imported.body.importJob;
@@ -2151,7 +2165,7 @@ export async function verifyMixedOwnerWorkload({dispatch,sql,admin,viewer,tenant
     assert.equal(assigned.body.case?.assigneeIdentity,adminEmail);
     assert.equal(assigned.body.case?.version,2n);
     assert.ok(assigned.body.receipt);
-    assert.equal(reported.body.metrics.find(m=>m.field===BusinessReportField.SERVICE_BACKLOG)?.exactValue,"4");
+    assert.equal(reported.body.metrics.find(m=>m.field===BusinessReportField.SERVICE_BACKLOG)?.exactValue,String(rounds));
     const replay=await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,input);
     assert.equal(replay.body.receipt?.replayed,true);
     assert.equal(replay.body.receipt?.originalRequestId,imported.body.receipt.originalRequestId??imported.body.receipt.requestId);
@@ -2162,15 +2176,20 @@ export async function verifyMixedOwnerWorkload({dispatch,sql,admin,viewer,tenant
   }
   const elapsedMs=Math.round(performance.now()-elapsed);
   assert.equal(job.status,ImportJobStatus.COMPLETED);
-  assert.equal(job.succeededRows,60);
-  assert.equal(job.invalidRows,4);
-  assert.equal(await partyCount(),Number(before)+60);
-  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant=? AND source_id=?",tenant,sourceId))[0]?.n,60);
-  const read=(await fixtureRpc(dispatch,jobs.listPartyImportRows,viewer,{importJobId:job.importJobId,page:{pageSize:100}})).body;
-  assert.equal(read.importRows.length,rows);
-  assert.equal(new Set(read.importRows.map(row=>row.importRowId)).size,rows);
-  assert.deepEqual(read.importRows.map(row=>row.rowPosition),Array.from({length:rows},(_,i)=>i+1));
-  for(const row of read.importRows){
+  assert.equal(job.succeededRows,validRows);
+  assert.equal(job.invalidRows,invalidRows);
+  assert.equal(await partyCount(),Number(before)+validRows);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant=? AND source_id=?",tenant,sourceId))[0]?.n,validRows);
+  const read=await collectFixturePages(async pageToken=>{
+    const result=(await fixtureRpc(dispatch,jobs.listPartyImportRows,viewer,{
+      importJobId:job.importJobId,page:{pageSize:100,pageToken}
+    })).body;
+    return {items:result.importRows,nextPageToken:result.pageInfo?.nextPageToken};
+  },100);
+  assert.equal(read.length,rows);
+  assert.equal(new Set(read.map(row=>row.importRowId)).size,rows);
+  assert.deepEqual(read.map(row=>row.rowPosition),Array.from({length:rows},(_,i)=>i+1));
+  for(const row of read){
     const invalid=row.rowPosition%16===0;
     assert.equal(row.status,invalid?ImportRowStatus.INVALID:ImportRowStatus.SUCCEEDED);
     if(invalid)assert.ok(row.diagnostics.some(d=>d.code==="IMPORT_DUPLICATE_OR_EMPTY_SOURCE_ID"));
@@ -2186,8 +2205,25 @@ export async function verifyMixedOwnerWorkload({dispatch,sql,admin,viewer,tenant
   assert.equal((await fixtureRpcError(dispatch,jobs.getPartyImportJob,tenantB,{importJobId:job.importJobId})).status,404);
   assert.deepEqual(await control(),controlBefore);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  assert.equal(samples.import.length,rounds);
+  assert.equal(samples.queue.length,rounds);
+  assert.equal(samples.report.length,rounds);
+  assert.equal(samples.control.length,controlReads?rounds:0);
+  // Nearest-rank percentiles. Do not extrapolate four smoke samples or claim
+  // a production SLO from a single local CI runner. Compare but do not gate
+  // correctness on these provisional timing targets.
+  const timings=controlReads?Object.fromEntries(Object.entries(samples).map(([lane,values])=>{
+    const sorted=[...values].sort((a,b)=>a-b);
+    const p95=sorted[Math.ceil(sorted.length*0.95)-1]!;
+    const p99=sorted[Math.ceil(sorted.length*0.99)-1]!;
+    return [lane,{n:sorted.length,p95_ms:p95,p99_ms:p99,
+      within_provisional_target:p95<=localScaleTargets.p95_ms&&p99<=localScaleTargets.p99_ms}];
+  })):undefined;
+  const rowsPerSecond=Math.round(rows*1000/Math.max(1,elapsedMs)*100)/100;
   console.log(JSON.stringify({event:"crm.wave11.mixed-owner-baseline",result:"PASS",source_sha:sourceSha,
-    profile:"bounded-v1",rows,valid_rows:60,invalid_rows:4,queue_assignments:caseIds.length,
-    concurrent_lanes:3,elapsed_ms:elapsedMs,samples_ms:samples,exact_row_outcomes:true,
+    profile,rows,valid_rows:validRows,invalid_rows:invalidRows,queue_assignments:caseIds.length,
+    concurrent_lanes:controlReads?4:3,elapsed_ms:elapsedMs,samples_ms:samples,exact_row_outcomes:true,
+    ...(timings?{nearest_rank:timings,processed_rows_per_second:rowsPerSecond,
+      provisional_targets:localScaleTargets,throughput_within_provisional_target:rowsPerSecond>=localScaleTargets.rows_per_second}:{}),
     receipt_replay:true,control_tenant_unchanged:true,foreign_keys_clean:true,production_slo:false}));
 }

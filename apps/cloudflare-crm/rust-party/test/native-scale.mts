@@ -28,4 +28,10 @@ registerIndependentNativeTests("scale",async (fixture)=>{
     adminEmail,tenant,"admin",viewerEmail,tenant,"viewer");
   await verifyMixedOwnerWorkload({dispatch:rpcFetch,sql,admin:jwt(adminEmail),viewer:jwt(viewerEmail),tenantB,tenant,adminEmail,sourceSha});
   await verifyBoundedTenantRecovery(fixture);
+  const scaleTenant="tenant-wave11d-scale",scaleAdmin="wave11d-scale-admin@example.test",scaleViewer="wave11d-scale-viewer@example.test";
+  await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)",scaleTenant,"W11D local scale workload");
+  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
+    scaleAdmin,scaleTenant,"admin",scaleViewer,scaleTenant,"viewer");
+  await verifyMixedOwnerWorkload({dispatch:rpcFetch,sql,admin:jwt(scaleAdmin),viewer:jwt(scaleViewer),
+    tenantB,tenant:scaleTenant,adminEmail:scaleAdmin,sourceSha,profile:"local-scale-v1"});
 });
