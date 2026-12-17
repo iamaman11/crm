@@ -550,24 +550,34 @@ pub async fn actor(req: &Request, env: &Env) -> Result<Option<Actor>> {
         }
         return Ok(None);
     }
-    // A known external recipient is never implicitly enrolled as CRM staff.
-    // Historical grants count even after revocation or expiry.
-    let external = db
-        .prepare("SELECT 1 AS known FROM crm_sales_quote_grant_events WHERE json_extract(state,'$.subject')=? UNION ALL SELECT 1 AS known FROM crm_document_delivery_events WHERE json_extract(state,'$.recipient')=? UNION ALL SELECT 1 AS known FROM crm_sales_partner_grant_events WHERE json_extract(state,'$.scope.subject')=? AND COALESCE(json_extract(state,'$.scope.external_recipient'),0)=1 LIMIT 1")
-        .bind(&[JsValue::from_str(&identity), JsValue::from_str(&identity), JsValue::from_str(&identity)])?
+    // A known inactive member or external recipient is never implicitly
+    // enrolled as CRM staff. Historical grants count after revocation/expiry.
+    let known = db
+        .prepare("SELECT 1 AS known FROM crm_users WHERE email=? UNION ALL SELECT 1 AS known FROM crm_sales_quote_grant_events WHERE json_extract(state,'$.subject')=? UNION ALL SELECT 1 AS known FROM crm_document_delivery_events WHERE json_extract(state,'$.recipient')=? UNION ALL SELECT 1 AS known FROM crm_sales_partner_grant_events WHERE json_extract(state,'$.scope.subject')=? AND COALESCE(json_extract(state,'$.scope.external_recipient'),0)=1 LIMIT 1")
+        .bind(&[
+            JsValue::from_str(&identity),
+            JsValue::from_str(&identity),
+            JsValue::from_str(&identity),
+            JsValue::from_str(&identity),
+        ])?
         .first::<serde_json::Value>(None)
         .await?;
-    if external.is_some() {
+    if known.is_some() {
         return Ok(None);
     }
     // Preserve the existing CRM onboarding contract for human identities:
     // a verified previously unknown person receives one isolated test workspace.
     // This is the only enrollment path; user-supplied identity/tenant headers
-    // never become trusted. INSERT OR IGNORE handles simultaneous first visits.
+    // never become trusted. Recheck membership in the atomic batch so a
+    // concurrent enrollment/provision cannot leave an unused tenant behind.
     let tenant = super::native_request_id()?;
     db.batch(vec![
-        db.prepare("INSERT OR IGNORE INTO crm_tenants (id, name) VALUES (?, ?)")
-            .bind(&[JsValue::from_str(&tenant), JsValue::from_str("Test CRM")])?,
+        db.prepare("INSERT OR IGNORE INTO crm_tenants (id, name) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM crm_users WHERE email=?)")
+            .bind(&[
+                JsValue::from_str(&tenant),
+                JsValue::from_str("Test CRM"),
+                JsValue::from_str(&identity),
+            ])?,
         db.prepare("INSERT OR IGNORE INTO crm_users (email, tenant_id, role) VALUES (?, ?, ?)")
             .bind(&[
                 JsValue::from_str(&identity),

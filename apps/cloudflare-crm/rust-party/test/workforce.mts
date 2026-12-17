@@ -300,16 +300,30 @@ export async function verifyWorkforce({dispatch,sql,jwt,accountId,admin,viewer,t
    }
  }
  assert.equal(deactivate.body.member?.active,false);
+ // W11C: a denied request cannot silently create an isolated workspace.
+ // Capture all tenants and the original inactive membership before the first
+ // post-revocation authentication, not just the original tenant's audit.
+ const revokedTenants=()=>sql("SELECT id,name FROM crm_tenants ORDER BY id");
+ const revokedMember=()=>sql("SELECT tenant_id,role,active,version FROM crm_users WHERE email=?",assignee);
+ const tenantsAtRevocation=await revokedTenants();
+ const membershipAtRevocation=await revokedMember();
+ const revokedReadAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit");
  assert.equal((await fixtureRpcError(dispatch,member.getMyMembership,invitedJwt,{})).status,401);
- const revokedReadAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a");
  assert.equal((await fixtureRpcError(dispatch,task.getTask,invitedJwt,{taskId:raceUpdateId})).status,401);
  assert.equal((await fixtureRpcError(dispatch,task.listTasks,invitedJwt,{
    search:raceUpdateId,page:{pageSize:1}
  })).status,401);
  assert.equal((await fixtureRpc(dispatch,task.getTask,admin,{taskId:raceUpdateId})).body.task?.taskId,raceUpdateId);
- assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"),revokedReadAudit);
+ for(let attempt=0;attempt<2;attempt++){
+   assert.equal((await fixtureRpcError(dispatch,member.getMyMembership,invitedJwt,{})).status,401);
+ }
+ assert.deepEqual(await revokedTenants(),tenantsAtRevocation,"revoked authentication must never allocate a workspace");
+ assert.deepEqual(await revokedMember(),membershipAtRevocation,"revoked identity must remain on its original inactive membership");
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),revokedReadAudit);
  console.log(JSON.stringify({event:"crm.native-w10c-search-revoked-member",result:"PASS",
    original_discovery:true,committed_revocation:true,source_read_denied:true,search_denied:true,source_retained:true,no_read_audit:true}));
+ console.log(JSON.stringify({event:"crm.wave11.revoked-access-no-enrollment",result:"PASS",
+   same_signed_identity:true,source_read_denied:true,search_denied:true,no_tenant_allocation:true,original_membership_unchanged:true,no_audit_write:true}));
  assert.equal((await fixtureRpcError(dispatch,task.createTask,admin,{
    ...delegatedCreate,taskId:"sk07-task-inactive",assigneeEmail:assignee,
    precondition:{idempotencyKey:"sk07-task-inactive"}
