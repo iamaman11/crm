@@ -461,6 +461,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.sales.v2.LeadService.ListLeads
+    - id: sales.lead.preview_assessment
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.LeadService.PreviewLeadAssessment
     - id: sales.lead.qualify
       version: 2.0.0
       binding:

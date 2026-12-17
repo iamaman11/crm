@@ -1,7 +1,10 @@
 use super::*;
 use crate::{diagnostics, sales_leads};
 use crm_module_sdk::RecordId;
-use crm_sales::lead::{Lead, LeadDecision, LeadStatus};
+use crm_sales::lead::{
+    AssessmentFact, AssessmentInput, AssessmentRecommendation, Lead, LeadAssessment, LeadDecision,
+    LeadStatus,
+};
 
 pub(super) struct LeadV2Service(pub SalesV2Service);
 
@@ -14,6 +17,61 @@ fn lead_id(raw: &str) -> std::result::Result<RecordId, ConnectError> {
         return Err(ConnectError::invalid_argument("SALES_LEAD_ID_INVALID"));
     }
     RecordId::try_new(raw).map_err(|_| ConnectError::invalid_argument("SALES_LEAD_ID_INVALID"))
+}
+
+fn assessment_fact(
+    value: buffa::EnumValue<sale_wire::LeadAssessmentFact>,
+) -> std::result::Result<AssessmentFact, ConnectError> {
+    use sale_wire::LeadAssessmentFact as Wire;
+    match value {
+        buffa::EnumValue::Known(Wire::LEAD_ASSESSMENT_FACT_UNKNOWN) => Ok(AssessmentFact::Unknown),
+        buffa::EnumValue::Known(Wire::LEAD_ASSESSMENT_FACT_NO) => Ok(AssessmentFact::No),
+        buffa::EnumValue::Known(Wire::LEAD_ASSESSMENT_FACT_YES) => Ok(AssessmentFact::Yes),
+        _ => Err(ConnectError::invalid_argument("SALES_LEAD_ASSESSMENT_FACT_REQUIRED")),
+    }
+}
+
+fn assessment_input(
+    input: &sale_wire::LeadAssessmentInput,
+) -> std::result::Result<AssessmentInput, ConnectError> {
+    Ok(AssessmentInput {
+        model_version: input.model_version,
+        need: assessment_fact(input.need)?,
+        fit: assessment_fact(input.fit)?,
+        budget: assessment_fact(input.budget)?,
+        timing: assessment_fact(input.timing)?,
+        source_note: input.source_note.clone(),
+    })
+}
+
+fn assessment_to_wire(value: LeadAssessment) -> sale_wire::LeadAssessment {
+    use sale_wire::LeadAssessmentFact as Fact;
+    use sale_wire::LeadAssessmentRecommendation as Recommendation;
+    let fact = |value| match value {
+        AssessmentFact::Unknown => Fact::LEAD_ASSESSMENT_FACT_UNKNOWN,
+        AssessmentFact::No => Fact::LEAD_ASSESSMENT_FACT_NO,
+        AssessmentFact::Yes => Fact::LEAD_ASSESSMENT_FACT_YES,
+    };
+    sale_wire::LeadAssessment {
+        input: sale_wire::LeadAssessmentInput {
+            model_version: value.input.model_version,
+            need: fact(value.input.need).into(),
+            fit: fact(value.input.fit).into(),
+            budget: fact(value.input.budget).into(),
+            timing: fact(value.input.timing).into(),
+            source_note: value.input.source_note,
+            ..Default::default()
+        }
+        .into(),
+        score: value.score,
+        recommendation: match value.recommendation {
+            AssessmentRecommendation::Review => Recommendation::LEAD_ASSESSMENT_RECOMMENDATION_REVIEW,
+            AssessmentRecommendation::NotRecommended => Recommendation::LEAD_ASSESSMENT_RECOMMENDATION_NOT_RECOMMENDED,
+            AssessmentRecommendation::Qualify => Recommendation::LEAD_ASSESSMENT_RECOMMENDATION_QUALIFY,
+        }
+        .into(),
+        ..Default::default()
+    }
 }
 
 fn to_wire(lead: Lead) -> sale_wire::Lead {
@@ -35,6 +93,7 @@ fn to_wire(lead: Lead) -> sale_wire::Lead {
             .map(|id| id.as_str().to_owned())
             .unwrap_or_default(),
         version: lead.version,
+        assessment: lead.assessment.map(assessment_to_wire).into(),
         ..Default::default()
     }
 }
@@ -92,6 +151,7 @@ impl LeadV2Service {
         id: &str,
         pre: Option<&core_v2::MutationPrecondition>,
         reason: &str,
+        assessment: Option<&sale_wire::LeadAssessmentInput>,
         decision: LeadDecision,
         operation: &'static str,
     ) -> std::result::Result<(sale_wire::Lead, core_v2::MutationReceipt), ConnectError> {
@@ -107,6 +167,7 @@ impl LeadV2Service {
                 version.unwrap_or_default(),
                 decision,
                 reason,
+                assessment.map(assessment_input).transpose()?,
             )
             .await,
         )
@@ -206,6 +267,34 @@ impl sale_wire::LeadService for LeadV2Service {
     }
 
     #[worker::send]
+    async fn preview_lead_assessment(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::PreviewLeadAssessmentRequest>,
+    ) -> ServiceResult<sale_wire::PreviewLeadAssessmentResponse> {
+        let input = req.to_owned_message();
+        let id = lead_id(&input.lead_id)?;
+        let db = self.0.d1()?;
+        let lead = sales_leads::load(&db, &self.0.tenant, id.as_str())
+            .await
+            .map_err(|e| diagnostics::read_error(&self.0.request_id, &e))?
+            .ok_or_else(|| ConnectError::not_found("SALES_LEAD_NOT_FOUND"))?;
+        if lead.version != input.expected_version || !lead.status.can_decide() {
+            return Err(ConnectError::aborted("SALES_LEAD_VERSION_CONFLICT"));
+        }
+        let value = input.assessment.as_option().ok_or_else(|| {
+            ConnectError::invalid_argument("SALES_LEAD_ASSESSMENT_REQUIRED")
+        })?;
+        let assessment = LeadAssessment::evaluate(assessment_input(value)?)
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        RpcResponse::ok(sale_wire::PreviewLeadAssessmentResponse {
+            lead_version: lead.version,
+            assessment: assessment_to_wire(assessment).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn qualify_lead(
         &self,
         _ctx: RequestContext,
@@ -217,6 +306,7 @@ impl sale_wire::LeadService for LeadV2Service {
                 &input.lead_id,
                 input.precondition.as_option(),
                 &input.reason,
+                input.assessment.as_option(),
                 LeadDecision::Qualify,
                 "QualifyLead",
             )
@@ -240,6 +330,7 @@ impl sale_wire::LeadService for LeadV2Service {
                 &input.lead_id,
                 input.precondition.as_option(),
                 &input.reason,
+                input.assessment.as_option(),
                 LeadDecision::Reject,
                 "RejectLead",
             )

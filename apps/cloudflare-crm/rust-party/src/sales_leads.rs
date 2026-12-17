@@ -8,7 +8,7 @@ use super::{
 use crm_customer_accounts::{AccountPartyRole, AccountStatus};
 use crm_identity_resolution::CanonicalResolution;
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
-use crm_sales::lead::{Lead, LeadDecision, LeadStatus};
+use crm_sales::lead::{AssessmentInput, Lead, LeadAssessment, LeadDecision, LeadStatus};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
@@ -31,6 +31,7 @@ struct Snapshot {
     reason: String,
     deal_id: Option<String>,
     version: i64,
+    assessment_json: Option<String>,
 }
 
 fn storage_error(error: impl std::fmt::Display) -> worker::Error {
@@ -39,6 +40,15 @@ fn storage_error(error: impl std::fmt::Display) -> worker::Error {
 
 impl Snapshot {
     fn into_lead(self) -> Result<Lead> {
+        let assessment = self
+            .assessment_json
+            .as_deref()
+            .map(serde_json::from_str::<LeadAssessment>)
+            .transpose()
+            .map_err(storage_error)?;
+        if let Some(value) = &assessment {
+            value.validate().map_err(storage_error)?;
+        }
         Ok(Lead {
             id: RecordId::try_new(self.id).map_err(storage_error)?,
             original_party_id: RecordId::try_new(self.original_party_id).map_err(storage_error)?,
@@ -51,6 +61,7 @@ impl Snapshot {
                 .transpose()
                 .map_err(storage_error)?,
             version: self.version,
+            assessment,
         })
     }
 }
@@ -64,7 +75,7 @@ struct Event {
     occurred_at: i64,
 }
 
-const FIELDS: &str = "id,original_party_id,name,status,reason,deal_id,version";
+const FIELDS: &str = "id,original_party_id,name,status,reason,deal_id,version,assessment_json";
 
 pub(super) struct Saved {
     pub lead: Lead,
@@ -260,8 +271,17 @@ pub(super) async fn decide(
     version: i64,
     decision: LeadDecision,
     reason: &str,
+    assessment: Option<AssessmentInput>,
 ) -> Result<WriteResult<Saved>> {
-    let fingerprint = digest((decision, id, version, reason.trim()))?;
+    let assessment = match assessment.map(LeadAssessment::evaluate).transpose() {
+        Ok(value) => value,
+        Err(error) => return Ok(Err(domain(error))),
+    };
+    // Preserve the digest of historical/manual requests exactly.
+    let fingerprint = match &assessment {
+        Some(value) => digest((decision, id, version, reason.trim(), value))?,
+        None => digest((decision, id, version, reason.trim()))?,
+    };
     match prior(ctx).await {
         Ok(Some(event)) => return saved(event, &fingerprint, true),
         Ok(None) => (),
@@ -273,7 +293,11 @@ pub(super) async fn decide(
             ErrorCategory::NotFound,
         )));
     };
-    let lead = match current.decide(version, decision, reason) {
+    let result = match assessment {
+        Some(value) => current.decide_with_assessment(version, decision, reason, value),
+        None => current.decide(version, decision, reason),
+    };
+    let lead = match result {
         Ok(value) => value,
         Err(error) => {
             return match prior(ctx).await {
@@ -283,11 +307,19 @@ pub(super) async fn decide(
             };
         }
     };
+    let assessment_json = lead
+        .assessment
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(storage_error)?;
     let write = bind(
         ctx.db,
-        "UPDATE crm_sales_lead_records SET status=?,reason=?,version=version+1,idem_key=?,idem_digest=?,request_id=?,actor=?
+        "UPDATE crm_sales_lead_records SET status=?,reason=?,assessment_json=?,version=version+1,idem_key=?,idem_digest=?,request_id=?,actor=?
          WHERE tenant=? AND id=? AND version=? AND status='new'",
-        &[text(decision.wire_name()), text(&lead.reason), text(ctx.key), text(&fingerprint),
+        &[text(decision.wire_name()), text(&lead.reason),
+          assessment_json.as_deref().map(text).unwrap_or(JsValue::NULL),
+          text(ctx.key), text(&fingerprint),
           text(ctx.request_id), text(ctx.actor), text(ctx.tenant), text(id), number(version)],
     )?.run().await;
     let d1_statement_changes = write

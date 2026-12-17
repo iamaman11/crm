@@ -4,7 +4,7 @@ import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/ac
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {IdentityResolutionService} from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
-import {LeadService,LeadStatus} from "../../../../packages/client/gen/crm/sales/v2/lead_pb.js";
+import {LeadAssessmentFact,LeadAssessmentRecommendation,LeadService,LeadStatus} from "../../../../packages/client/gen/crm/sales/v2/lead_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -55,9 +55,46 @@ export async function verifySalesLeads({dispatch,sql,admin,viewer,tenantB}:Fixtu
   assert.equal((await fixtureRpcError(dispatch,lead.qualifyLead,admin,{
     leadId,reason:" ",precondition:precondition(1n),
   })).status,400);
-  const decision={leadId,reason:"Confirmed need",precondition:precondition(1n)};
+  const assessment={modelVersion:1,need:LeadAssessmentFact.YES,fit:LeadAssessmentFact.YES,
+    budget:LeadAssessmentFact.YES,timing:LeadAssessmentFact.NO,sourceNote:"Discovery meeting"};
+  const previewInput={leadId,expectedVersion:1n,assessment};
+  const snapshot=async()=>({
+    records:await sql("SELECT * FROM crm_sales_lead_records WHERE tenant=? AND id=?","tenant-a",leadId),
+    events:await sql("SELECT * FROM crm_sales_lead_events WHERE tenant=? AND id=? ORDER BY version","tenant-a",leadId),
+    audit:await sql("SELECT action,request_id FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY action,request_id","tenant-a",leadId),
+  });
+  const before=await snapshot();
+  const preview=(await fixtureRpc(dispatch,lead.previewLeadAssessment,admin,previewInput)).body;
+  assert.equal(preview.leadVersion,1n);
+  assert.equal(preview.assessment?.score,75);
+  assert.equal(preview.assessment?.recommendation,LeadAssessmentRecommendation.QUALIFY);
+  assert.deepEqual((await fixtureRpc(dispatch,lead.previewLeadAssessment,viewer,previewInput)).body,preview);
+  assert.equal((await fixtureRpcError(dispatch,lead.previewLeadAssessment,tenantB,previewInput)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,lead.previewLeadAssessment,admin,{...previewInput,expectedVersion:2n})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,lead.previewLeadAssessment,admin,{...previewInput,
+    assessment:{...assessment,modelVersion:2}})).status,400);
+  const incomplete={...assessment,timing:LeadAssessmentFact.UNKNOWN};
+  const unknown=(await fixtureRpc(dispatch,lead.previewLeadAssessment,admin,{...previewInput,assessment:incomplete})).body.assessment;
+  assert.equal(unknown?.score,undefined);
+  assert.equal(unknown?.recommendation,LeadAssessmentRecommendation.REVIEW);
+  const low=(await fixtureRpc(dispatch,lead.previewLeadAssessment,admin,{...previewInput,
+    assessment:{...assessment,budget:LeadAssessmentFact.NO}})).body.assessment;
+  assert.equal(low?.score,50);
+  assert.equal(low?.recommendation,LeadAssessmentRecommendation.NOT_RECOMMENDED);
+  const noFit=(await fixtureRpc(dispatch,lead.previewLeadAssessment,admin,{...previewInput,
+    assessment:{...assessment,fit:LeadAssessmentFact.NO,timing:LeadAssessmentFact.YES}})).body.assessment;
+  assert.equal(noFit?.score,75);
+  assert.equal(noFit?.recommendation,LeadAssessmentRecommendation.NOT_RECOMMENDED);
+  assert.equal((await fixtureRpcError(dispatch,lead.qualifyLead,admin,{
+    leadId,reason:"Insufficient evidence",precondition:precondition(1n),assessment:incomplete,
+  })).status,400);
+  assert.deepEqual(await snapshot(),before);
+  const decision={leadId,reason:"Confirmed need",precondition:precondition(1n),assessment};
   const qualified=await fixtureRpc(dispatch,lead.qualifyLead,admin,decision);
   assert.equal(qualified.body.lead?.status,LeadStatus.QUALIFIED);
+  assert.deepEqual(qualified.body.lead?.assessment,preview.assessment);
+  assert.equal((await fixtureRpcError(dispatch,lead.qualifyLead,admin,{...decision,
+    assessment:{...assessment,timing:LeadAssessmentFact.YES}})).status,409);
   assert.equal((await fixtureRpc(dispatch,lead.qualifyLead,admin,decision)).body.receipt?.replayed,true);
 
   // Reject stays terminal and cannot add a Deal or edit its prior decision.
@@ -68,6 +105,7 @@ export async function verifySalesLeads({dispatch,sql,admin,viewer,tenantB}:Fixtu
     leadId:rejectedId,reason:"Unrelated request",precondition:precondition(1n),
   });
   assert.equal(denied.body.lead?.status,LeadStatus.REJECTED);
+  assert.equal(denied.body.lead?.assessment,undefined);
   assert.equal((await fixtureRpcError(dispatch,lead.convertLead,admin,{
     leadId:rejectedId,deal,precondition:precondition(2n),
   })).status,409);
@@ -121,6 +159,7 @@ export async function verifySalesLeads({dispatch,sql,admin,viewer,tenantB}:Fixtu
   assert.equal(converted?.dealId,winner.input.deal.dealId);
   assert.equal(converted?.originalPartyId,partyId);
   assert.equal(converted?.status,LeadStatus.CONVERTED);
+  assert.deepEqual(converted?.assessment,preview.assessment);
   const replay=await fixtureRpc(dispatch,lead.convertLead,admin,winner.input);
   assert.equal(replay.body.receipt?.replayed,true);
   assert.deepEqual(replay.body.lead,converted);
@@ -130,6 +169,8 @@ export async function verifySalesLeads({dispatch,sql,admin,viewer,tenantB}:Fixtu
   assert.equal(receipt?.originalRequestId,winner.result.headers.get("x-request-id"));
   const events=(await fixtureRpc(dispatch,lead.listLeadEvents,viewer,{leadId})).body.events;
   assert.deepEqual(events.map(event=>event.snapshot?.status),[LeadStatus.NEW,LeadStatus.QUALIFIED,LeadStatus.CONVERTED]);
+  assert.deepEqual(events.map(event=>event.snapshot?.assessment),[undefined,preview.assessment,preview.assessment]);
+  console.log(JSON.stringify({event:"crm.wave11.lead-assessment",result:"PASS",model_version:1,boundary:75,unknown_preserved:true,preview_no_write:true,role_tenant:true,receipt_replay:true,conversion_lineage:true}));
   assert.equal((await fixtureRpcError(dispatch,lead.listLeadEvents,tenantB,{leadId})).status,404);
 
   const linked=await sql("SELECT id FROM crm_sales_deal_records WHERE tenant=? AND source_lead_id=?","tenant-a",leadId);

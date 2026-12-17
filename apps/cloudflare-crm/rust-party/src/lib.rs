@@ -3144,6 +3144,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.LeadService/PreviewLeadAssessment",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.sales.v2.LeadService/QualifyLead",
         RpcPolicy {
             permission: RpcPermission::Write,

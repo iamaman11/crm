@@ -60,8 +60,8 @@ export type { Interaction } from "../gen/crm/activities/v2/interaction_pb.js";
 export type { AutomationRule, AutomationRun, AutomationApprovalGate, SimulateAutomationRuleResponse } from "../gen/crm/activities/v2/automation_pb.js";
 export { AutomationServiceScope, AutomationTrigger, AutomationRuleLifecycle, AutomationDraftBaseState, AutomationCalendarFrequency, AutomationRunStatus, AutomationRunDisposition, AutomationActionKind, AutomationCadenceChangeCommand, AutomationActionPhase, AutomationActionStopReason, AutomationActionAdmissionOutcome, AutomationStepKind, AutomationSlaClock, AutomationApprovalMode,
   AutomationApprovalDecision, AutomationApprovalGateStatus, AutomationConditionField, AutomationConditionOperator, AutomationConditionOutcome, AutomationSimulationEligibility } from "../gen/crm/activities/v2/automation_pb.js";
-export type { Lead } from "../gen/crm/sales/v2/lead_pb.js";
-export { LeadStatus } from "../gen/crm/sales/v2/lead_pb.js";
+export type { Lead, LeadAssessment } from "../gen/crm/sales/v2/lead_pb.js";
+export { LeadAssessmentFact, LeadAssessmentRecommendation, LeadStatus } from "../gen/crm/sales/v2/lead_pb.js";
 export type { Deal, DealCapabilities, OpportunityParticipant } from "../gen/crm/sales/v2/deal_pb.js";
 export { OpportunityTeamRole, DealBuyerRole } from "../gen/crm/sales/v2/deal_pb.js";
 export type { SalesQuota, SalesQuotaConfiguration, SalesQuotaScope, SalesQuotaFactCursor, GetSalesQuotaPerformanceResponse } from "../gen/crm/sales/v2/deal_pb.js";

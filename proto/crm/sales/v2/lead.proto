@@ -14,6 +14,48 @@ enum LeadStatus {
   LEAD_STATUS_CONVERTED = 4;
 }
 
+// Staff-provided assessment, not automatically verified external facts.
+enum LeadAssessmentFact {
+  LEAD_ASSESSMENT_FACT_UNSPECIFIED = 0;
+  LEAD_ASSESSMENT_FACT_UNKNOWN = 1;
+  LEAD_ASSESSMENT_FACT_NO = 2;
+  LEAD_ASSESSMENT_FACT_YES = 3;
+}
+
+enum LeadAssessmentRecommendation {
+  LEAD_ASSESSMENT_RECOMMENDATION_UNSPECIFIED = 0;
+  LEAD_ASSESSMENT_RECOMMENDATION_REVIEW = 1;
+  LEAD_ASSESSMENT_RECOMMENDATION_NOT_RECOMMENDED = 2;
+  LEAD_ASSESSMENT_RECOMMENDATION_QUALIFY = 3;
+}
+
+message LeadAssessmentInput {
+  uint32 model_version = 1;
+  LeadAssessmentFact need = 2;
+  LeadAssessmentFact fit = 3;
+  LeadAssessmentFact budget = 4;
+  LeadAssessmentFact timing = 5;
+  string source_note = 6;
+}
+
+message LeadAssessment {
+  LeadAssessmentInput input = 1;
+  // Absent if any fact is unknown.
+  optional uint32 score = 2;
+  LeadAssessmentRecommendation recommendation = 3;
+}
+
+message PreviewLeadAssessmentRequest {
+  string lead_id = 1;
+  int64 expected_version = 2;
+  LeadAssessmentInput assessment = 3;
+}
+
+message PreviewLeadAssessmentResponse {
+  int64 lead_version = 1;
+  LeadAssessment assessment = 2;
+}
+
 message Lead {
   string lead_id = 1;
   string original_party_id = 2;
@@ -22,6 +64,7 @@ message Lead {
   string reason = 5;
   string deal_id = 6;
   int64 version = 7;
+  LeadAssessment assessment = 8;
 }
 
 message LeadCapabilities {
@@ -71,6 +114,7 @@ message QualifyLeadRequest {
   string lead_id = 1;
   string reason = 2;
   crm.core.v2.MutationPrecondition precondition = 3;
+  LeadAssessmentInput assessment = 4;
 }
 
 message QualifyLeadResponse {
@@ -82,6 +126,7 @@ message RejectLeadRequest {
   string lead_id = 1;
   string reason = 2;
   crm.core.v2.MutationPrecondition precondition = 3;
+  LeadAssessmentInput assessment = 4;
 }
 
 message RejectLeadResponse {
@@ -124,6 +169,9 @@ service LeadService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc ListLeads(ListLeadsRequest) returns (ListLeadsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc PreviewLeadAssessment(PreviewLeadAssessmentRequest) returns (PreviewLeadAssessmentResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc QualifyLead(QualifyLeadRequest) returns (QualifyLeadResponse) {
