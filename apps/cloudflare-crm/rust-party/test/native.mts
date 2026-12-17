@@ -66,7 +66,7 @@ import {verifyCatalogPricebook} from "./catalog.mts";
 import {verifyCustomerSuccess} from "./customer-success.mts";
 import {verifyScheduledReportDelivery} from "./report-delivery.mts";
 import {verifyBusinessReport} from "./business-report.mts";
-import {verifyCustomerSuccessRenewals} from "./customer-success-renewals.mts";
+import {verifyCustomerSuccessRenewals,verifyRenewalServiceHandoff} from "./customer-success-renewals.mts";
 import {verifyCustomerSuccessRenewalUpgrade} from "./customer-success-renewal-upgrade.mts";
 import {typedBrowser} from "./typed-browser.mts";
 import {fixtureRpc,fixtureRpcError,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -576,5 +576,12 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   await verifyBusinessReport({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId});
   await verifyScheduledReportDelivery({dispatch:rpcFetch,sql,admin,viewer:jwt("report-delivery-viewer@example.test"),
     stale:jwt("report-delivery-stale@example.test"),inactive:jwt("report-delivery-inactive@example.test"),tenantB,runScheduled});
+
+  // Independent W11B chronology after prior fixture count assertions.
+  await verifyRenewalServiceHandoff({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha,reloadAutomationWorker,
+    runScheduled:async(offsetMs=0)=>{
+      const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Date.now()+offsetMs)});
+      assert.equal(result.outcome,"ok");
+    }});
 
 });

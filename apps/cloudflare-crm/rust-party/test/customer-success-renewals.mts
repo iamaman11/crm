@@ -5,6 +5,9 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {
   CustomerSuccessService,
+  HealthSnapshotStatus,
+  RenewalReadinessStatus,
+  RiskDecision,
   RenewalOpportunityKind,
   RenewalSourceKind,
   RenewalDecision,
@@ -20,7 +23,13 @@ import type {GetRenewalMutationResponse} from "../../../../packages/client/gen/c
 import {DealService,DealStatus} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
-import {TaskPriority} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
+import {TaskPriority,TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
+import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {CasePriority,CaseService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import {ConsentAuthorizationService} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
+import {SalesCadenceService,CadenceActionKind,CadenceConditionKind} from "../../../../packages/client/gen/crm/sales/v2/cadence_pb.js";
+import {CadenceEnrollmentService,CadenceEnrollmentStatus} from "../../../../packages/client/gen/crm/sales/v2/cadence_enrollment_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace,decodeFixtureDetail} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {DomainErrorDetailSchema} from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
@@ -757,4 +766,132 @@ export async function verifyCustomerSuccessRenewals({
     deal_link_transfer_record_id:transferNew.body.item?.coordination?.recordId,
     followup_task_id:followupTaskId,status:"PASS",
   }));
+}
+
+// W11B/AR-10: one actual account, a due renewal, original urgent Case and
+// withdrawn proactive consent. The employee-approved existing Risk owner
+// creates the internal service Task; the cadence owner must not create contact.
+// Keep this scenario independent of existing renewal and cadence fixtures.
+export async function verifyRenewalServiceHandoff({
+  dispatch,sql,admin,viewer,tenantB,sourceSha,runScheduled,reloadAutomationWorker,
+}:Pick<Fixture,"dispatch"|"sql"|"admin"|"viewer"|"tenantB"> & {
+  sourceSha:string;runScheduled:(offsetMs?:number)=>Promise<void>;reloadAutomationWorker:()=>Promise<void>;
+}){
+  const cs=CustomerSuccessService.method, cadence=CadenceEnrollmentService.method;
+  const cases=CaseService.method, consent=ConsentAuthorizationService.method;
+  const suffix=randomUUID(),partyId="w11b-party-"+suffix,accountId="w11b-account-"+suffix;
+  const planId="w11b-plan-"+suffix,caseId="w11b-case-"+suffix,queueId="w11b-queue-"+suffix;
+  const teamId="w11b-team-"+suffix,contactPointId="w11b-contact-"+suffix;
+  const authorizationId="w11b-consent-"+suffix,cadenceId="w11b-cadence-"+suffix;
+  const enrollmentId="w11b-enrollment-"+suffix,snapshotId="w11b-health-"+suffix;
+  const playbookId="w11b-risk-"+suffix,purpose="sales.cadence.renewal-service";
+  const ownerIdentity=(await fixtureRpc(dispatch,MemberService.method.getMyMembership,admin,{})).body.member?.email;
+  assert.ok(ownerIdentity);
+  const due=Math.floor(Date.now()/86400000)-1;
+  await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId,kind:2,displayName:"Renewal service handoff "+suffix,precondition:pre("handoff-party")});
+  await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId,primaryPartyId:partyId,name:"Renewal service handoff",precondition:pre("handoff-account")});
+  const plan={planId,accountId,name:"At-risk renewal",desiredOutcome:"Resolve service issue before renewal",
+    ownerIdentity,renewalDateEpochDays:due,renewalStage:RenewalStage.REVIEW,renewalRisk:RenewalRisk.HIGH,
+    renewalBlockers:["SERVICE_REVIEW_REQUIRED"],renewalNextAction:"Resolve service concern before proactive follow-up",precondition:pre("handoff-plan")};
+  await fixtureRpc(dispatch,cs.createSuccessPlan,admin,plan);
+  const active=await fixtureRpc(dispatch,cs.updateSuccessPlan,admin,{
+    ...plan,expectedVersion:1n,status:SuccessPlanStatus.ACTIVE,precondition:pre("handoff-plan-active",1n),
+  });
+  assert.equal(active.body.plan?.version,2n);
+  await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{contactPointId,partyId,kind:1,value:ownerIdentity,preferred:false,precondition:pre("handoff-contact")});
+  await fixtureRpc(dispatch,ContactPointService.method.verifyOwnEmailContactPoint,admin,{contactPointId,precondition:pre("handoff-contact-verify",1n)});
+  await fixtureRpc(dispatch,consent.grantVerifiedEmailConsent,admin,{authorizationId,partyId,contactPointId,purpose,jurisdiction:"eu",precondition:pre("handoff-grant")});
+  await fixtureRpc(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,{cadenceId,name:"Renewal proactive contact",purpose,
+    steps:[{action:CadenceActionKind.TASK,subject:"Prepare proactive renewal contact",condition:CadenceConditionKind.ALWAYS}],precondition:pre("handoff-cadence")});
+  await fixtureRpc(dispatch,cadence.enrollCadence,admin,{enrollmentId,cadenceId,cadenceVersion:1n,partyId,accountId,contactPointId,
+    assigneeIdentity:ownerIdentity,timezone:"UTC",precondition:pre("handoff-enroll")});
+  await fixtureRpc(dispatch,MemberService.method.createTeam,admin,{teamId,name:teamId,roster:{memberEmails:[ownerIdentity]},precondition:pre("handoff-team")});
+  await fixtureRpc(dispatch,cases.createQueue,admin,{queueId,name:queueId,teamId,precondition:pre("handoff-queue")});
+  const urgent=await fixtureRpc(dispatch,cases.createCase,admin,{caseId,accountId,partyId,queueId,priority:CasePriority.URGENT,
+    subject:"Critical service issue before renewal",description:"Original service issue",precondition:pre("handoff-case")});
+  assert.equal(urgent.body.case?.priority,CasePriority.URGENT);
+  assert.ok(urgent.body.receipt?.requestId);
+  const withdrawInput={authorizationId,precondition:pre("handoff-withdraw",1n)};
+  const withdrawn=await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,withdrawInput);
+  assert.ok(withdrawn.body.receipt?.requestId);
+  const stateBefore=await sql("SELECT critical_service,allowed FROM crm_sales_cadence_safety WHERE tenant=? AND id=?","tenant-a",enrollmentId);
+  assert.deepEqual(stateBefore,[{critical_service:1,allowed:0}]);
+
+  const scopedTasks=()=>sql("SELECT id,version,state FROM crm_activity_task_records WHERE tenant=? AND account_id=? ORDER BY id","tenant-a",accountId);
+  const noContact=async()=>{
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",enrollmentId),[{n:0}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects e JOIN crm_purpose_contact_intents i ON i.tenant=e.tenant AND i.id=e.intent_id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",enrollmentId),[{n:0}]);
+  };
+  assert.deepEqual(await scopedTasks(),[]);
+  // Bound retries by actual dispatcher batches rather than sleeping.
+  for(let i=0;i<3;i++){
+    await runScheduled(i*300001);
+    if((await fixtureRpc(dispatch,cadence.getCadenceEnrollment,viewer,{enrollmentId})).body.enrollment?.status===CadenceEnrollmentStatus.STOPPED)break;
+  }
+  const stopped=(await fixtureRpc(dispatch,cadence.getCadenceEnrollment,viewer,{enrollmentId})).body.enrollment;
+  assert.equal(stopped?.status,CadenceEnrollmentStatus.STOPPED);
+  assert.equal(stopped.outcomeCode,"CRITICAL_SERVICE");
+  assert.equal(stopped.lastTaskId,undefined);
+  await noContact();
+  assert.deepEqual(await scopedTasks(),[]);
+
+  // The actual health projection is captured after the Case and withdrawal.
+  // 100 is a fixture threshold, not a calibrated production policy.
+  const health=await fixtureRpc(dispatch,cs.refreshHealth,admin,{accountId,planId,snapshotId,rubricVersion:"cs-health-v1",precondition:pre("handoff-health")});
+  assert.equal(health.body.snapshot?.status,HealthSnapshotStatus.COMPLETE);
+  assert.ok(health.body.snapshot?.score!==undefined);
+  const reason="Overdue renewal; review critical Case "+caseId+"; proactive consent withdrawn; internal service handoff only";
+  const playbook=await fixtureRpc(dispatch,cs.saveRiskPlaybook,admin,{playbook:{
+    playbookId,accountId,accountVersion:1n,version:1n,title:"Service handoff",scoreAtOrBelow:100,
+    actionSubject:"Resolve critical service issue before renewal",actionDescription:reason,
+  },precondition:pre("handoff-playbook")});
+  assert.equal(playbook.body.playbook?.approvedBy,ownerIdentity);
+  const evaluateInput={accountId,playbookId,playbookVersion:1n,snapshotId,precondition:pre("handoff-evaluate")};
+  const evaluation=await fixtureRpc(dispatch,cs.evaluateRiskPlaybook,admin,evaluateInput);
+  assert.equal(evaluation.body.evaluation?.decision,RiskDecision.THRESHOLD_CROSSED);
+  const taskId=evaluation.body.evaluation?.taskId;
+  assert.ok(taskId);
+  const task=(await fixtureRpc(dispatch,TaskService.method.getTask,viewer,{taskId,receiptIdempotencyKey:taskId})).body;
+  assert.equal(task.task?.accountId,accountId);
+  assert.equal(task.task?.assigneeIdentity,ownerIdentity);
+  assert.equal(task.task?.description,reason);
+  assert.equal(task.task?.priority,TaskPriority.HIGH);
+  const originalTaskRequest=task.confirmedMutation?.originalRequestId;
+  assert.ok(originalTaskRequest);
+  assert.equal(task.confirmedMutation?.resourceVersion,1n);
+  assert.equal((await scopedTasks()).length,1);
+  assert.deepEqual(await sql("SELECT original_request_id,task_id,task_version,task_request_id FROM crm_sales_cadence_followup_sources WHERE tenant=? AND account_id=? AND kind='risk_evaluation' AND source_id=? AND source_version=1 AND snapshot_id=?",
+    "tenant-a",accountId,playbookId,snapshotId),[{original_request_id:evaluation.body.receipt?.requestId,task_id:taskId,task_version:1,task_request_id:originalTaskRequest}]);
+
+  const renewalInput={planId,opportunityKind:RenewalOpportunityKind.RENEWAL,
+    sourceKind:RenewalSourceKind.RISK_EVALUATION,sourceId:playbookId+":"+snapshotId,sourceVersion:1n,
+    periodStartEpochDay:due-365,periodEndEpochDay:due-1,dueDateEpochDay:due,ownerIdentity,decision:RenewalDecision.OPEN,
+    nextAction:"Resolve original service Case before any renewal outreach",precondition:pre("handoff-renewal")};
+  const renewal=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,renewalInput);
+  const recordId=renewal.body.item?.coordination?.recordId;
+  assert.ok(recordId);
+  assert.equal(renewal.body.item?.readiness?.status,RenewalReadinessStatus.OVERDUE);
+  assert.equal(renewal.body.item?.coordination?.sourceId,renewalInput.sourceId);
+  const tasksBeforeReload=await scopedTasks();
+  await reloadAutomationWorker();
+  for(let i=0;i<3;i++)await runScheduled(i*300001);
+  const replay=await fixtureRpc(dispatch,cs.evaluateRiskPlaybook,admin,{...evaluateInput,precondition:pre("handoff-evaluate-repeat")});
+  assert.equal(replay.body.evaluation?.taskId,taskId);
+  assert.equal(replay.body.receipt?.originalRequestId,evaluation.body.receipt?.requestId);
+  const renewedSignal=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,{...renewalInput,precondition:pre("handoff-renewal-repeat")});
+  assert.equal(renewedSignal.body.item?.coordination?.recordId,recordId);
+  assert.equal(renewedSignal.body.receipt?.originalRequestId,renewal.body.receipt?.requestId);
+  assert.equal((await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,withdrawInput)).body.receipt?.originalRequestId,withdrawn.body.receipt?.requestId);
+  assert.deepEqual(await scopedTasks(),tasksBeforeReload);
+  await noContact();
+  assert.deepEqual((await fixtureRpc(dispatch,cadence.getCadenceEnrollment,viewer,{enrollmentId})).body.enrollment,stopped);
+  assert.equal((await fixtureRpc(dispatch,cases.getCase,viewer,{caseId})).body.case?.priority,CasePriority.URGENT);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='activity_tasks.create' AND request_id=?","tenant-a",taskId,originalTaskRequest),[{n:1}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_customer_success_renewal_records WHERE tenant=? AND plan_id=?","tenant-a",planId),[{n:1}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='sales.cadence.stopped'","tenant-a",enrollmentId),[{n:1}]);
+  assert.equal((await fixtureRpcError(dispatch,TaskService.method.getTask,tenantB,{taskId})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,cs.getRenewalCoordination,tenantB,{recordId})).status,404);
+  console.log(JSON.stringify({event:"crm.wave11.renewal-service-handoff",result:"PASS",source_sha:sourceSha,
+    overdue_renewal:true,original_urgent_case:true,withdrawn_consent:true,zero_proactive_contact:true,one_assigned_internal_task:true,
+    explicit_reason:true,original_risk_task_receipt:true,one_renewal:true,worker_reload:true,scheduler_retry:true,tenant_isolation:true,external_delivery:false}));
 }
