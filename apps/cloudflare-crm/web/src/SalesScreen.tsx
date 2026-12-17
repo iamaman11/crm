@@ -14,7 +14,7 @@ import {enumValue} from "./enumFields";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,ConnectionStatus,QueryNotice} from "./hooks";
 import {AccountPicker,AccountPageName} from "./Pickers";
 import {SearchField} from "./SearchField";
-import {DealActions,DealContactPicker,DealDetails,dealStatusText,forecastCategoryText,probabilitySourceText} from "./DealRecord";
+import {DealActions,DealContactPicker,DealDetails,DealStageAdvice,dealStatusText,forecastCategoryText,probabilitySourceText} from "./DealRecord";
 import {inputDate,parseDate} from "./calendarInput";
 import {dealHref,salesViewHref,salesPipelineHref,documentsHref,automationRuleHref,quoteReviewHref} from "./routes";
 import {navigateTo} from "./navigation";
@@ -895,6 +895,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
               </>}
               <p>Проверено: {dateText(timing.evaluatedAt)}</p>
             </div>}
+            {timing&&<DealStageAdvice deal={d} timing={timing}/>}
             {d.status===DealStatus.OPEN&&query.stale&&<p>Сроки не подтверждены после обновления.</p>}
             {expandedDeal!==d.dealId&&<DealActions variant="board"
               capabilities={boardPage.dealCapabilities.find(p=>p.dealId===d.dealId)?.capabilities}

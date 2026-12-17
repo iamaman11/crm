@@ -344,6 +344,14 @@ message DealStageTiming {
   google.protobuf.Timestamp sla_due_at = 8;
   bool target_exceeded = 9;
   bool sla_breached = 10;
+  // Derived by Sales from this same versioned timing evidence, not a grant.
+  DealStageRecommendation recommendation = 11;
+}
+
+enum DealStageRecommendation {
+  DEAL_STAGE_RECOMMENDATION_UNSPECIFIED = 0;
+  DEAL_STAGE_RECOMMENDATION_REVIEW_TARGET_DELAY = 1;
+  DEAL_STAGE_RECOMMENDATION_REVIEW_SLA_BREACH = 2;
 }
 
 message ListDealsRequest {

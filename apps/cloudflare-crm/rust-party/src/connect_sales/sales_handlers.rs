@@ -256,6 +256,16 @@ impl SalesV2Service {
                 .into(),
             target_exceeded: timing.value.target_exceeded,
             sla_breached: timing.value.sla_breached,
+            recommendation: match timing.value.recommendation() {
+                Some(crm_sales::StageRecommendation::ReviewTargetDelay) => {
+                    sale_wire::DealStageRecommendation::DEAL_STAGE_RECOMMENDATION_REVIEW_TARGET_DELAY
+                }
+                Some(crm_sales::StageRecommendation::ReviewSlaBreach) => {
+                    sale_wire::DealStageRecommendation::DEAL_STAGE_RECOMMENDATION_REVIEW_SLA_BREACH
+                }
+                None => sale_wire::DealStageRecommendation::DEAL_STAGE_RECOMMENDATION_UNSPECIFIED,
+            }
+            .into(),
             ..Default::default()
         }
     }

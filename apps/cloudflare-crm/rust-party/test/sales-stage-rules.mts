@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {chromium} from "playwright";
-import {DealService,DealCloseClassification,PipelineStageForwardMode,PipelineStageBackwardMode} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import {DealService,DealCloseClassification,PipelineStageForwardMode,PipelineStageBackwardMode,DealStageRecommendation} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {fixtureRpc, fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {formatRpcFailure} from "../../scripts/rpc-error-response.mts";
@@ -398,9 +398,13 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   assert.equal(freshTiming.slaBreached,false);
   assert.equal(lateTiming.targetExceeded,true);
   assert.equal(lateTiming.slaBreached,true);
+  assert.equal(freshTiming.recommendation,DealStageRecommendation.UNSPECIFIED);
+  assert.equal(lateTiming.recommendation,DealStageRecommendation.REVIEW_SLA_BREACH);
   const lateDetail=(await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId:lateId})).body.stageTiming;
   assert.deepEqual(lateDetail?.enteredAt,lateTiming.enteredAt);
   assert.deepEqual(lateDetail?.slaDueAt,lateTiming.slaDueAt);
+  assert.equal(lateDetail?.recommendation,lateTiming.recommendation);
+  assert.equal((await fixtureRpcError(dispatch,sales.getDeal,tenantB,{dealId:lateId})).status,404);
   const riskBrowser=await chromium.launch({headless:true});
   try {
     const context=await riskBrowser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},viewport:{width:1280,height:900}});
@@ -413,9 +417,19 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
       await newRisk.getByText(/^SLA: не нарушен/).waitFor();
       await oldRisk.getByText(/^Целевой срок: превышен/).waitFor();
       await oldRisk.getByText(/^SLA: нарушен/).waitFor();
+      const advice=page.getByRole("region",{name:"Рекомендация по сделке",exact:true});
+      await advice.getByText("Нарушен SLA этапа",{exact:true}).waitFor();
+      assert.equal(await advice.count(),1,"fresh deal has no unsupported risk recommendation");
+      const source=advice.getByRole("link",{name:"Открыть исходную сделку",exact:true});
+      assert.ok((await source.getAttribute("href"))?.includes(lateId));
+      await source.click();
+      const original=page.getByRole("region",{name:"Подробности сделки "+lateId,exact:true});
+      await original.getByRole("region",{name:"Рекомендация по сделке",exact:true}).getByText("Нарушен SLA этапа",{exact:true}).waitFor();
+      const tasks=original.getByRole("link",{name:"Проверить задачи этой сделки",exact:true});
+      assert.ok((await tasks.getAttribute("href"))?.includes(lateId));
     }finally{await context.close();}
   }finally{await riskBrowser.close();}
   assert.deepEqual(await audit(),thresholdAudit);
-  console.log(JSON.stringify({event:"crm.workspace.stage-timing-threshold",result:"PASS",source_sha:sourceSha,opposite_sides:true,original_event_trigger:true,board_detail_parity:true,browser:true,no_read_audit:true}));
+  console.log(JSON.stringify({event:"crm.workspace.stage-timing-threshold",result:"PASS",source_sha:sourceSha,opposite_sides:true,original_event_trigger:true,board_detail_parity:true,browser:true,no_read_audit:true,typed_recommendation:true,source_deal_navigation:true,tenant_isolation:true}));
   console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true,regression_reason:true,transfer:true,archive_after_move:true,stage_timing:true,checklist:true,catalog_migration:true,migration_multi_deal_atomic_rollback:true}));
 }

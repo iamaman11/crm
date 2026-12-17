@@ -150,6 +150,29 @@ pub struct StageTiming {
     pub sla_breached: bool,
 }
 
+/// Bounded, read-only recommendation from the original stage clock.
+/// It is not a transition permission or a new risk score.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageRecommendation {
+    ReviewTargetDelay,
+    ReviewSlaBreach,
+}
+
+impl StageTiming {
+    pub fn recommendation(&self) -> Option<StageRecommendation> {
+        if self.elapsed_seconds.is_none() {
+            return None;
+        }
+        if self.sla_breached {
+            Some(StageRecommendation::ReviewSlaBreach)
+        } else if self.target_exceeded {
+            Some(StageRecommendation::ReviewTargetDelay)
+        } else {
+            None
+        }
+    }
+}
+
 impl StageRules {
     fn validate_checklist(&self) -> Result<(), SdkError> {
         let mut ids = BTreeSet::new();
@@ -709,12 +732,28 @@ mod tests {
         assert_eq!(equal.target_due_at, Some(61_000_000_000));
         assert_eq!(equal.sla_due_at, Some(121_000_000_000));
         assert!(!equal.target_exceeded);
+        assert_eq!(equal.recommendation(), None);
+        let target_delay = rules.timing(Some(entered), 61_000_000_001).unwrap();
+        assert_eq!(
+            target_delay.recommendation(),
+            Some(StageRecommendation::ReviewTargetDelay)
+        );
+        let at_sla = rules.timing(Some(entered), 121_000_000_000).unwrap();
+        assert_eq!(
+            at_sla.recommendation(),
+            Some(StageRecommendation::ReviewTargetDelay)
+        );
         let late = rules.timing(Some(entered), 121_000_000_001).unwrap();
         assert!(late.target_exceeded && late.sla_breached);
+        assert_eq!(
+            late.recommendation(),
+            Some(StageRecommendation::ReviewSlaBreach)
+        );
         let unknown = rules.timing(None, 121_000_000_001).unwrap();
         assert_eq!(unknown.elapsed_seconds, None);
         assert_eq!(unknown.sla_due_at, None);
         assert!(!unknown.sla_breached);
+        assert_eq!(unknown.recommendation(), None);
         assert!(rules.timing(Some(entered), 0).is_err());
         assert!(rules.timing(Some(i64::MAX - 1), i64::MAX).is_err());
         stages[0].rules = Some(rules.clone());

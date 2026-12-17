@@ -1,8 +1,8 @@
 import {DealPartners} from "./DealPartners";
 import {useCallback,useState} from "react";
 import {Button,SelectField} from "@ultimate-crm/ui";
-import type {ContactPoint,Deal,DealCapabilities,SalesPipeline,CommercialCloseFact} from "@ultimate-crm/client/cloudflare";
-import {DealEventKind,OpportunityTeamRole,DealBuyerRole,RelationshipStatus} from "@ultimate-crm/client/cloudflare";
+import type {ContactPoint,Deal,DealCapabilities,SalesPipeline,CommercialCloseFact,DealStageTiming} from "@ultimate-crm/client/cloudflare";
+import {DealEventKind,OpportunityTeamRole,DealBuyerRole,RelationshipStatus,DealStageRecommendation} from "@ultimate-crm/client/cloudflare";
 import {ContactPointStatus,DealStatus,DealCloseClassification,ForecastCategory,ProbabilitySource} from "@ultimate-crm/client/cloudflare";
 import {api,dateText} from "./api";
 import {contactKindLabel} from "./contactLabels";
@@ -11,7 +11,7 @@ import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} 
 import {moneyText,percentText} from "./money";
 import type {CurrencyCatalog} from "./money";
 import {calendarDateText} from "./localeText";
-import {scopeHref,contactHref,taskHref,dealTasksHref} from "./routes";
+import {scopeHref,contactHref,taskHref,dealTasksHref,dealHref} from "./routes";
 import {stageName as stageLabel} from "./salesPipelineCatalog";
 import {InteractionTimeline} from "./InteractionTimeline";
 import {ownerLabel,type ownerChoices} from "./ownerCatalog";
@@ -314,6 +314,31 @@ function DealPlaybook({deal,pipeline,catalogVersion}:{deal:Deal;pipeline:SalesPi
   </details>;
 }
 
+// Shared display of the Sales owner's typed recommendation. Never calculate
+// deadlines, score, or mutation permission in the browser.
+export function DealStageAdvice({deal,timing,detail=false}:{deal:Deal;timing:DealStageTiming;detail?:boolean}){
+  if(deal.status!==DealStatus.OPEN)return null;
+  let reason:string,action:string;
+  switch(timing.recommendation){
+    case DealStageRecommendation.REVIEW_SLA_BREACH:
+      reason="Нарушен SLA этапа";
+      action="Разберите причину нарушения SLA и согласуйте следующий шаг.";
+      break;
+    case DealStageRecommendation.REVIEW_TARGET_DELAY:
+      reason="Превышен целевой срок этапа";
+      action="Проверьте причину задержки и актуализируйте план работы.";
+      break;
+    default:return null;
+  }
+  return <section aria-label="Рекомендация по сделке">
+    <strong>{reason}</strong>
+    <p>{action}</p>
+    <p>Основание: история входа в этап, воронка v{timing.catalogVersion.toString()} · на {dateText(timing.evaluatedAt)}.</p>
+    {detail?<a href={dealTasksHref(deal.dealId,deal.accountId)}>Проверить задачи этой сделки</a>:
+      <a href={dealHref(deal.dealId)}>Открыть исходную сделку</a>}
+  </section>;
+}
+
 // One canonical GetDeal/ContactPoint read projection for inline/full page.
 export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvance,onClose,onReopen}:{
  dealId:string;currencies:CurrencyCatalog;pipelines:readonly SalesPipeline[];choices:DealOwnerChoices;
@@ -358,6 +383,8 @@ export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvanc
         {details.data.stageTiming.targetDurationSeconds!==undefined&&<p>Целевое время: {details.data.stageTiming.targetDurationSeconds} сек. · {details.data.stageTiming.targetDueAt?dateText(details.data.stageTiming.targetDueAt):"Срок неизвестен"}{details.data.stageTiming.targetExceeded?" · превышено":""}</p>}
         {details.data.stageTiming.slaDurationSeconds!==undefined&&<p>SLA: {details.data.stageTiming.slaDurationSeconds} сек. · {details.data.stageTiming.slaDueAt?dateText(details.data.stageTiming.slaDueAt):"Срок неизвестен"}{details.data.stageTiming.slaBreached?" · нарушен":""}</p>}
       </section>}
+      {!details.busy&&!details.stale&&!details.error&&details.data?.stageTiming&&
+        <DealStageAdvice deal={deal} timing={details.data.stageTiming} detail/>}
       <p>Сумма: {moneyText(deal.amount,currencies)} · вероятность: {percentText(deal.probabilityBasisPoints)}%</p>
       {deal.status===DealStatus.OPEN&&<p>{probabilitySourceText(deal.probabilitySource)} · {forecastCategoryText(deal.forecastCategory)}</p>}
       <p>Ожидаемое закрытие: {deal.expectedCloseDate?calendarDateText(deal.expectedCloseDate):"Не назначено"}</p>

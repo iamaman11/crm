@@ -62,7 +62,8 @@ export { AutomationServiceScope, AutomationTrigger, AutomationRuleLifecycle, Aut
   AutomationApprovalDecision, AutomationApprovalGateStatus, AutomationConditionField, AutomationConditionOperator, AutomationConditionOutcome, AutomationSimulationEligibility } from "../gen/crm/activities/v2/automation_pb.js";
 export type { Lead, LeadAssessment } from "../gen/crm/sales/v2/lead_pb.js";
 export { LeadAssessmentFact, LeadAssessmentRecommendation, LeadStatus } from "../gen/crm/sales/v2/lead_pb.js";
-export type { Deal, DealCapabilities, OpportunityParticipant } from "../gen/crm/sales/v2/deal_pb.js";
+export type { Deal, DealCapabilities, OpportunityParticipant, DealStageTiming } from "../gen/crm/sales/v2/deal_pb.js";
+export { DealStageRecommendation } from "../gen/crm/sales/v2/deal_pb.js";
 export { OpportunityTeamRole, DealBuyerRole } from "../gen/crm/sales/v2/deal_pb.js";
 export type { SalesQuota, SalesQuotaConfiguration, SalesQuotaScope, SalesQuotaFactCursor, GetSalesQuotaPerformanceResponse } from "../gen/crm/sales/v2/deal_pb.js";
 export { SalesForecastDecision, SalesForecastAction } from "../gen/crm/sales/v2/deal_pb.js";
