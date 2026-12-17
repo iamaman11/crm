@@ -20,7 +20,7 @@ CREATE VIEW crm_purpose_contact_policy AS
   (SELECT CAST(version AS TEXT) FROM crm_contact_preferences WHERE tenant=i.tenant AND party_id=i.party_id AND channel='email'),
   (SELECT COUNT(*) FROM crm_purpose_contact_effects WHERE tenant=i.tenant AND party_id=i.party_id
    AND started_at>unixepoch('now')-86400 AND started_at<=unixepoch('now')),
-  (unixepoch('now') / 60),
+  unixepoch('now'),
   (SELECT e.version FROM crm_sales_cadence_enrollments e WHERE e.tenant=i.tenant AND e.id=i.cadence_enrollment_id),
   (SELECT s.allowed FROM crm_sales_cadence_safety s WHERE s.tenant=i.tenant AND s.id=i.cadence_enrollment_id),
   (SELECT s.campaign_gate FROM crm_sales_cadence_safety s WHERE s.tenant=i.tenant AND s.id=i.cadence_enrollment_id),
