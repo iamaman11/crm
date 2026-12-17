@@ -241,34 +241,35 @@ jobs:
           echo "Rust owner $owner PASS (host tests only; not Gate A)" >> "$GITHUB_STEP_SUMMARY"
 
   build-crm:
+    name: build-crm (test)
     needs: preflight
     if: github.event.deleted == false && !startsWith(github.ref, 'refs/heads/feedback/parallel/')
     runs-on: ubuntu-26.04
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        group: [test, release]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - &crm_build_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0 # JSON packet policy checks Git paths; no Markdown inputs
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - &crm_build_node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '26.13.1'
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - &crm_build_python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.15.2'
           cache: pip
           cache-dependency-path: requirements-dev.txt
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # pinned existing Rust CI
+      - &crm_build_rust
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # pinned existing Rust CI
         with:
           toolchain: 1.100.0
           targets: wasm32-unknown-unknown
           components: rustfmt, clippy
-      - name: Install pinned pnpm
+      - &crm_build_pnpm
+        name: Install pinned pnpm
         id: pnpm_store
         shell: bash
         run: |
@@ -276,16 +277,19 @@ jobs:
           npm install --global pnpm@12.21.0
           pnpm --version | grep -Fx '12.21.0'
           echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-      - name: Restore pnpm package store
+      - &crm_build_pnpm_cache
+        name: Restore pnpm package store
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.pnpm_store.outputs.path }}
           key: ${{ runner.os }}-${{ runner.arch }}-crm-pnpm-12.21.0-${{ hashFiles('pnpm-lock.yaml') }}
-      - name: Install pinned shared contract toolchain
+      - &crm_build_dependencies
+        name: Install pinned shared contract toolchain
         shell: bash
         run: |
           pnpm install --frozen-lockfile
-      - name: Restore exact verified preflight reports
+      - &crm_build_preflight_reports
+        name: Restore exact verified preflight reports
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -299,7 +303,6 @@ jobs:
           cp crm-proto-descriptors.binpb crm-module-coverage.json /tmp/
           echo "CRM_MODULE_COVERAGE_REPORT=/tmp/crm-module-coverage.json" >> "$GITHUB_ENV"
       - name: Run full web tests and compile React once
-        if: matrix.group == 'test'
         env:
           CRM_PROTO_DESCRIPTOR_FILE: /tmp/crm-proto-descriptors.binpb
         shell: bash
@@ -312,11 +315,13 @@ jobs:
       # The two lanes use separate runners. Both retain the pinned toolchain and Cargo fingerprints.
       # The Mozilla compiler cache reuses Rust object results across source SHA changes.
       # Cargo still checks fingerprints and compiles changed sources and native feature graphs.
-      - name: Install pinned sccache for Rust compilation
+      - &crm_build_sccache
+        name: Install pinned sccache for Rust compilation
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.19.0
-      - name: Enable cross-commit compiler cache
+      - &crm_build_sccache_enable
+        name: Enable cross-commit compiler cache
         shell: bash
         run: |
           set -euo pipefail
@@ -326,7 +331,8 @@ jobs:
           "$SCCACHE_PATH" --version
       # Cargo unpacks registry/cache and git/db on demand. Keep compiled dependencies
       # and fingerprints, but avoid transferring a second copy of dependency sources.
-      - name: Restore Cargo compilation cache
+      - &crm_build_cargo_cache
+        name: Restore Cargo compilation cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -345,7 +351,8 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-crm-cargo-v4-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'apps/cloudflare-crm/rust-party/Cargo.lock') }}
             ${{ runner.os }}-${{ runner.arch }}-crm-cargo-v4-${{ hashFiles('rust-toolchain.toml') }}-
       # Measure before changing Cargo's native target/build cache layout.
-      - name: Measure restored Cargo cache components
+      - &crm_build_cargo_cache_size
+        name: Measure restored Cargo cache components
         shell: bash
         run: |
           set -euo pipefail
@@ -377,7 +384,6 @@ jobs:
       # Cache only its executable, not a security result: every run still
       # evaluates both the root and Worker Cargo.lock files from this SHA.
       - name: Cache pinned cargo-deny CLI
-        if: matrix.group == 'test'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/crm-cargo-deny/bin/cargo-deny
@@ -386,7 +392,6 @@ jobs:
       # free of the upstream Cloudflare chrono advisory; do NOT silently ignore
       # or misreport the separately deferred Worker native/WASM finding.
       - name: Verify locked ROOT Rust dependencies, licenses and sources
-        if: matrix.group == 'test'
         shell: bash
         run: |
           set -euo pipefail
@@ -415,22 +420,16 @@ jobs:
           (cd apps/cloudflare-crm/rust-party && "$deny" --locked --config "$GITHUB_WORKSPACE/deny.toml" --target wasm32-unknown-unknown check --show-stats)
           echo "CRM_ROOT_AND_WORKER_DEPENDENCY_SECURITY=PASS"
       # Release lane runs Clippy before production compilation, with no competing Cargo process.
-      - name: Check Worker with WASM Clippy
-        if: matrix.group == 'release'
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Use the same upstream async wasm-bindgen codegen mode as worker-build 0.9.0.
-          WASM_BINDGEN_USE_JS_SYS=1 cargo clippy --jobs 3 --locked --workspace --manifest-path apps/cloudflare-crm/rust-party/Cargo.toml --target wasm32-unknown-unknown --features native -- -D clippy::all -D unfulfilled_lint_expectations
-      # Installer binaries are cached separately from Cargo compilation outputs.
-      - name: Cache pinned native Rust tool CLIs
+      - &crm_build_native_tools_cache
+        name: Cache pinned native Rust tool CLIs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/bin/wasm-bindgen
             ~/.cargo/bin/worker-build
           key: ${{ runner.os }}-crm-rust1100-wasm-bindgen-0.2.130-worker-build-0.9.0-v1
-      - name: Install exact native wasm-bindgen CLI from Cargo registry
+      - &crm_build_bindgen
+        name: Install exact native wasm-bindgen CLI from Cargo registry
         # worker-build 0.9.0 supports WASM_BINDGEN_BIN. P17 tries the exact
         # upstream release digest first, retaining the pinned Cargo fallback.
         run: |
@@ -454,7 +453,8 @@ jobs:
           fi
           test "$(wasm-bindgen --version)" = "wasm-bindgen 0.2.130"
           echo "WASM_BINDGEN_BIN=$(command -v wasm-bindgen)" >> "$GITHUB_ENV"
-      - name: Use Binaryen optimizer from the frozen workspace
+      - &crm_build_binaryen
+        name: Use Binaryen optimizer from the frozen workspace
         # worker-build 0.9.0 supports WASM_OPT_BIN; use the SAME upstream
         # Binaryen version 132, without relying on GitHub Releases downloads.
         run: |
@@ -462,7 +462,8 @@ jobs:
           test -x "$WASM_OPT"
           "$WASM_OPT" --version | grep '132'
           echo "WASM_OPT_BIN=$WASM_OPT" >> "$GITHUB_ENV"
-      - name: Install pinned workers-rs build CLI
+      - &crm_build_worker_build
+        name: Install pinned workers-rs build CLI
         run: |
           if ! command -v worker-build >/dev/null ||
              ! worker-build --version 2>&1 | grep -Fq '0.9.0'; then
@@ -470,7 +471,6 @@ jobs:
           fi
           worker-build --version
       - name: Build the test Worker and run Rust owner tests
-        if: matrix.group == 'test'
         id: crm_owner_tests
         env:
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
@@ -522,7 +522,7 @@ jobs:
           "$SCCACHE_PATH" --show-stats || echo "CRM_SCCACHE_STATS_UNAVAILABLE"
           exit "$status"
       - name: Preserve committed Telegram proof Cargo.lock for diagnosis
-        if: ${{ always() && matrix.group == 'test' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crm-telegram-proof-cargo-lock-${{ github.sha }}-${{ github.run_attempt }}
@@ -530,38 +530,22 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Verify locked native MTProto proof dependencies
-        if: matrix.group == 'test'
         shell: bash
         run: |
           set -euo pipefail
           deny="$RUNNER_TEMP/crm-cargo-deny/bin/cargo-deny"
           (cd apps/cloudflare-crm/telegram-mtproto-proof && "$deny" --locked --config "$GITHUB_WORKSPACE/deny.toml" --target x86_64-unknown-linux-gnu check --show-stats)
           echo "CRM_TELEGRAM_PROOF_DEPENDENCY_SECURITY=PASS"
-      - name: Build the release Worker exactly once
-        if: matrix.group == 'release'
-        id: crm_release_build
-        working-directory: apps/cloudflare-crm
-        env:
-          RUST_LOG: worker_build::build=info
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "CRM_RUNNER_LOGICAL_CPUS=$(nproc)"
-          mkdir -p "$RUNNER_TEMP/crm-cargo-timings"
-          rm -f rust-party/target/cargo-timings/cargo-timing.html
-          (cd rust-party && CARGO_BUILD_JOBS=3 worker-build --release --out-dir ../.release/native-build --locked --features native --timings &&
-            cp target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/crm-cargo-timings/native-release.html")
-          echo "CRM_SCCACHE_STATS_STAGE=release-worker"
-          "$SCCACHE_PATH" --show-stats || echo "CRM_SCCACHE_STATS_UNAVAILABLE"
       - name: Preserve Cargo build timing reports
-        if: ${{ always() && (steps.crm_owner_tests.outcome != 'skipped' || steps.crm_release_build.outcome != 'skipped') }}
+        if: ${{ always() && steps.crm_owner_tests.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: crm-cargo-timings-${{ matrix.group }}-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          name: crm-cargo-timings-test-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/crm-cargo-timings/*.html
           if-no-files-found: warn
           retention-days: 7
-      - name: Record actual pinned tools and locked feature graphs
+      - &crm_build_metadata
+        name: Record actual pinned tools and locked feature graphs
         working-directory: apps/cloudflare-crm
         shell: bash
         run: |
@@ -583,7 +567,6 @@ jobs:
               ci_normal_build_dev:wasmGraph("native-ci","normal,build,dev")}));
           ' "$RUNNER_TEMP/crm-build-metadata"
       - name: Seal exact build inputs for test jobs (not a release)
-        if: matrix.group == 'test'
         shell: bash
         working-directory: apps/cloudflare-crm
         run: |
@@ -602,7 +585,6 @@ jobs:
             xargs -0 sha256sum > .release/ci-inputs/checksums.txt
           sha256sum --check --strict .release/ci-inputs/checksums.txt
       - name: Share verified build inputs with native and acceptance jobs
-        if: matrix.group == 'test'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crm-ci-inputs-${{ github.sha }}-attempt-${{ github.run_attempt }}
@@ -613,8 +595,62 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           include-hidden-files: true
+
+  build-production:
+    name: build-crm (release)
+    needs: preflight
+    if: github.event.deleted == false && !startsWith(github.ref, 'refs/heads/feedback/parallel/')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - *crm_build_checkout
+      - *crm_build_node
+      - *crm_build_python
+      - *crm_build_rust
+      - *crm_build_pnpm
+      - *crm_build_pnpm_cache
+      - *crm_build_dependencies
+      - *crm_build_preflight_reports
+      - *crm_build_sccache
+      - *crm_build_sccache_enable
+      - *crm_build_cargo_cache
+      - *crm_build_cargo_cache_size
+      - name: Check Worker with WASM Clippy
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Use the same upstream async wasm-bindgen codegen mode as worker-build 0.9.0.
+          WASM_BINDGEN_USE_JS_SYS=1 cargo clippy --jobs 3 --locked --workspace --manifest-path apps/cloudflare-crm/rust-party/Cargo.toml --target wasm32-unknown-unknown --features native -- -D clippy::all -D unfulfilled_lint_expectations
+      # Installer binaries are cached separately from Cargo compilation outputs.
+      - *crm_build_native_tools_cache
+      - *crm_build_bindgen
+      - *crm_build_binaryen
+      - *crm_build_worker_build
+      - name: Build the release Worker exactly once
+        id: crm_release_build
+        working-directory: apps/cloudflare-crm
+        env:
+          RUST_LOG: worker_build::build=info
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "CRM_RUNNER_LOGICAL_CPUS=$(nproc)"
+          mkdir -p "$RUNNER_TEMP/crm-cargo-timings"
+          rm -f rust-party/target/cargo-timings/cargo-timing.html
+          (cd rust-party && CARGO_BUILD_JOBS=3 worker-build --release --out-dir ../.release/native-build --locked --features native --timings &&
+            cp target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/crm-cargo-timings/native-release.html")
+          echo "CRM_SCCACHE_STATS_STAGE=release-worker"
+          "$SCCACHE_PATH" --show-stats || echo "CRM_SCCACHE_STATS_UNAVAILABLE"
+      - name: Preserve Cargo build timing reports
+        if: ${{ always() && steps.crm_release_build.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crm-cargo-timings-release-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/crm-cargo-timings/*.html
+          if-no-files-found: warn
+          retention-days: 7
+      - *crm_build_metadata
       - name: Seal exact production Worker inputs
-        if: matrix.group == 'release'
         working-directory: apps/cloudflare-crm
         shell: bash
         run: |
@@ -631,7 +667,6 @@ jobs:
             xargs -0 sha256sum > .release/production-inputs/checksums.txt
           sha256sum --check --strict .release/production-inputs/checksums.txt
       - name: Share verified production Worker inputs
-        if: matrix.group == 'release'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crm-production-inputs-${{ github.sha }}-attempt-${{ github.run_attempt }}
@@ -643,6 +678,7 @@ jobs:
           include-hidden-files: true
 
   native-tests:
+    # Only the verified test artifact is needed here; production may still build.
     needs: build-crm
     strategy:
       fail-fast: false
@@ -741,7 +777,7 @@ jobs:
           retention-days: 7
 
   cloudflare-crm-spike:
-    needs: [build-crm, native-tests]
+    needs: [build-crm, build-production, native-tests]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     outputs:

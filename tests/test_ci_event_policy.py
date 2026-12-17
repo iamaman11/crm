@@ -93,30 +93,22 @@ jobs:
     needs: preflight
     if: github.event.deleted == false && !startsWith(github.ref, 'refs/heads/feedback/parallel/')
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        group: [test, release]
     steps:
       - name: Run full web tests and compile React once
-        if: matrix.group == 'test'
       - name: Build the test Worker and run Rust owner tests
-        if: matrix.group == 'test'
       - name: Verify locked ROOT Rust dependencies, licenses and sources
-        if: matrix.group == 'test'
       - name: Verify locked native MTProto proof dependencies
-        if: matrix.group == 'test'
-      - name: Check Worker with WASM Clippy
-        if: matrix.group == 'release'
-      - name: Build the release Worker exactly once
-        if: matrix.group == 'release'
-      - name: Seal exact production Worker inputs
-        if: matrix.group == 'release'
-      - name: Share verified production Worker inputs
-        if: matrix.group == 'release'
       - name: Seal exact build inputs for test jobs (not a release)
-        if: matrix.group == 'test'
       - name: Share verified build inputs with native and acceptance jobs
-        if: matrix.group == 'test'
+  build-production:
+    needs: preflight
+    if: github.event.deleted == false && !startsWith(github.ref, 'refs/heads/feedback/parallel/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Worker with WASM Clippy
+      - name: Build the release Worker exactly once
+      - name: Seal exact production Worker inputs
+      - name: Share verified production Worker inputs
   native-tests:
     needs: build-crm
     runs-on: ubuntu-latest
@@ -132,7 +124,7 @@ jobs:
             *) exit 1 ;;
           esac
   cloudflare-crm-spike:
-    needs: [build-crm, native-tests]
+    needs: [build-crm, build-production, native-tests]
     runs-on: ubuntu-latest
   deploy-crm-dev:
     needs: cloudflare-crm-spike
@@ -206,16 +198,20 @@ jobs:
             (original.replace("      - 'feedback/parallel/**'\n", "", 1), "CRM push must be restricted to dev, feat/parallel/**, integration/parallel/** and feedback/parallel/**"),
             (original.replace("    if: github.event.deleted == false && !startsWith(github.ref, 'refs/heads/feedback/parallel/')", "    if: github.event.deleted == false", 1), "CRM full build must exclude feedback/parallel refs"),
             (original.replace("    if: github.event.deleted == false\n", "    if: false\n", 1), "CRM preflight must run for every checked ref"),
-            (original.replace("  build-crm:\n    needs: preflight\n", "  build-crm:\n", 1), "CRM full build must require preflight"),
+            (original.replace("  build-crm:\n    name: build-crm (test)\n    needs: preflight\n", "  build-crm:\n    name: build-crm (test)\n", 1), "CRM full build must require preflight"),
             (original.replace("    if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/rust/')", "    if: true", 1), "CRM Rust owner feedback must be isolated and require preflight"),
-            (original.replace("        group: [test, release]", "        group: [test]", 1), "CRM full build must execute both build lanes"),
-            (original.replace("      - name: Build the release Worker exactly once\n        if: matrix.group == 'release'", "      - name: Build the release Worker exactly once\n        if: matrix.group == 'test'", 1), "CRM build lanes must retain mandatory checks and artifacts"),
+            (original.replace("  build-production:\n", "  build-production-omitted:\n", 1), "CRM full build must exclude feedback/parallel refs"),
+            (original.replace("  build-production:\n    name: build-crm (release)\n    needs: preflight\n", "  build-production:\n    name: build-crm (release)\n", 1), "CRM full build must require preflight"),
+            (original.replace("      - name: Build the release Worker exactly once\n", "      - name: Build the release Worker exactly once\n        if: false\n", 1), "CRM build lanes must retain mandatory checks and artifacts"),
             (original.replace("      - name: Check Worker with WASM Clippy\n", "      - name: Omitted Clippy\n", 1), "CRM build lanes must retain mandatory checks and artifacts"),
+            (original.replace("    needs: build-crm\n", "    needs: [build-crm, build-production]\n", 1), "CRM native tests must require only the verified test build"),
+            (original.replace("      - name: Seal exact production Worker inputs\n", "      - name: Seal exact production Worker inputs\n        continue-on-error: true\n", 1), "CRM build lanes must retain mandatory checks and artifacts"),
             (original.replace("        group: [core, scale, automation]", "        group: [core]", 1), "CRM native matrix must execute all explicit test groups"),
             (original.replace("core) node --test rust-party/test/native.mts ;;", "core) true ;;", 1), "CRM native matrix must execute all explicit test groups"),
             (original.replace("scale) node --test rust-party/test/native-scale.mts ;;", "scale) true ;;", 1), "CRM native matrix must execute all explicit test groups"),
             (original.replace("automation) node --test rust-party/test/native-automation.mts ;;", "automation) true ;;", 1), "CRM native matrix must execute all explicit test groups"),
-            (original.replace("    needs: [build-crm, native-tests]", "    needs: build-crm", 1), "CRM Gate A must require build and native matrix"),
+            (original.replace("    needs: [build-crm, build-production, native-tests]", "    needs: [build-crm, native-tests]", 1), "CRM Gate A must require both builds and native matrix"),
+            (original.replace("    needs: [build-crm, build-production, native-tests]", "    needs: [build-crm, build-production]", 1), "CRM Gate A must require both builds and native matrix"),
             (original.replace("    needs: cloudflare-crm-spike", "    needs: preflight", 1), "CRM deploy must require full Gate A"),
             (original.replace("'**/*.md'", "'apps/**'"), "CRM may ignore only **/*.md documentation"),
             (original.replace("      - '*.md'", "      - 'docs/PROJECT_STATUS.md'\n      - '*.md'"),
