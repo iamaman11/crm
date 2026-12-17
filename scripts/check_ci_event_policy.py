@@ -139,6 +139,20 @@ def check_workflow(path: Path) -> WorkflowPolicyResult:
             "    if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/rust/')" not in job_header("rust-owner-feedback")
         ):
             errors.append("CRM Rust owner feedback must be isolated and require preflight")
+        domain = job_header("domain-feedback")
+        if "    needs: preflight" not in domain or (
+            "    if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/domain/')" not in domain
+        ):
+            errors.append("CRM domain feedback must be isolated and require preflight")
+        if not all(line in domain for line in (
+            "            scale) node --test rust-party/test/native-scale.mts ;;",
+            "            automation) node --test rust-party/test/native-automation.mts ;;",
+            "          worker-build --dev --locked --features native-ci --timings",
+            "          name: crm-domain-feedback-${{ github.sha }}-attempt-${{ github.run_attempt }}",
+        )):
+            errors.append("CRM domain feedback must run original scoped tests and preserve partial evidence")
+        if "        if: startsWith(github.ref, 'refs/heads/feedback/parallel/ui/')" not in job_header("preflight"):
+            errors.append("CRM UI feedback must be isolated in preflight")
         native = job_header("native-tests")
         if "    needs: build-crm" not in native:
             errors.append("CRM native tests must require only the verified test build")

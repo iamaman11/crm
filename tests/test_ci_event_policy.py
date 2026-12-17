@@ -85,6 +85,9 @@ jobs:
   preflight:
     if: github.event.deleted == false
     runs-on: ubuntu-latest
+    steps:
+      - name: Run explicitly selected original UI test
+        if: startsWith(github.ref, 'refs/heads/feedback/parallel/ui/')
   rust-owner-feedback:
     needs: preflight
     if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/rust/')
@@ -109,6 +112,19 @@ jobs:
       - name: Build the release Worker exactly once
       - name: Seal exact production Worker inputs
       - name: Share verified production Worker inputs
+  domain-feedback:
+    needs: preflight
+    if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/domain/')
+    steps:
+      - run: |
+          worker-build --dev --locked --features native-ci --timings
+          case "$CRM_FEEDBACK_GROUP" in
+            scale) node --test rust-party/test/native-scale.mts ;;
+            automation) node --test rust-party/test/native-automation.mts ;;
+          esac
+      - name: Preserve partial domain evidence (never Gate A input)
+        with:
+          name: crm-domain-feedback-${{ github.sha }}-attempt-${{ github.run_attempt }}
   native-tests:
     needs: build-crm
     runs-on: ubuntu-latest
@@ -206,10 +222,13 @@ jobs:
             (original.replace("      - name: Check Worker with WASM Clippy\n", "      - name: Omitted Clippy\n", 1), "CRM build lanes must retain mandatory checks and artifacts"),
             (original.replace("    needs: build-crm\n", "    needs: [build-crm, build-production]\n", 1), "CRM native tests must require only the verified test build"),
             (original.replace("      - name: Seal exact production Worker inputs\n", "      - name: Seal exact production Worker inputs\n        continue-on-error: true\n", 1), "CRM build lanes must retain mandatory checks and artifacts"),
+            (original.replace("    if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/domain/')", "    if: true", 1), "CRM domain feedback must be isolated and require preflight"),
+            (original.replace("          worker-build --dev --locked --features native-ci --timings\n", "          true\n", 1), "CRM domain feedback must run original scoped tests and preserve partial evidence"),
+            (original.replace("        if: startsWith(github.ref, 'refs/heads/feedback/parallel/ui/')", "        if: true", 1), "CRM UI feedback must be isolated in preflight"),
             (original.replace("        group: [core, scale, automation]", "        group: [core]", 1), "CRM native matrix must execute all explicit test groups"),
             (original.replace("core) node --test rust-party/test/native.mts ;;", "core) true ;;", 1), "CRM native matrix must execute all explicit test groups"),
-            (original.replace("scale) node --test rust-party/test/native-scale.mts ;;", "scale) true ;;", 1), "CRM native matrix must execute all explicit test groups"),
-            (original.replace("automation) node --test rust-party/test/native-automation.mts ;;", "automation) true ;;", 1), "CRM native matrix must execute all explicit test groups"),
+            (original.replace("scale) node --test rust-party/test/native-scale.mts ;;", "scale) true ;;"), "CRM native matrix must execute all explicit test groups"),
+            (original.replace("automation) node --test rust-party/test/native-automation.mts ;;", "automation) true ;;"), "CRM native matrix must execute all explicit test groups"),
             (original.replace("    needs: [build-crm, build-production, native-tests]", "    needs: [build-crm, native-tests]", 1), "CRM Gate A must require both builds and native matrix"),
             (original.replace("    needs: [build-crm, build-production, native-tests]", "    needs: [build-crm, build-production]", 1), "CRM Gate A must require both builds and native matrix"),
             (original.replace("    needs: cloudflare-crm-spike", "    needs: preflight", 1), "CRM deploy must require full Gate A"),

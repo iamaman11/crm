@@ -145,6 +145,25 @@ jobs:
           set -euo pipefail
           pnpm web:preflight
           git diff --exit-code -- pnpm-lock.yaml
+      - name: Run explicitly selected original UI test
+        if: startsWith(github.ref, 'refs/heads/feedback/parallel/ui/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" =~ ^refs/heads/feedback/parallel/ui/([a-z0-9][a-z0-9._-]*)/[a-zA-Z0-9_-]+$ ]]; then
+            scope="${BASH_REMATCH[1]}"
+          else
+            echo "Expected feedback/parallel/ui/<test-name>/<writer>" >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          files=(apps/cloudflare-crm/test/"$scope".vitest.test.{mjs,mts,ts,tsx})
+          if (( ${#files[@]} != 1 )); then
+            echo "CRM_UI_FEEDBACK_SCOPE_INVALID: $scope" >&2
+            exit 1
+          fi
+          pnpm exec vitest run --config apps/cloudflare-crm/vitest.config.mts "${files[0]}"
+          echo "UI test $scope PASS (selected Vitest scope only; not Gate A)" >> "$GITHUB_STEP_SUMMARY"
       - name: Explicit non-acceptance result
         if: startsWith(github.ref, 'refs/heads/feedback/parallel/')
         run: |
@@ -152,7 +171,7 @@ jobs:
           echo "Exact source: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Seal exact preflight reports for full acceptance
-        if: "!startsWith(github.ref, 'refs/heads/feedback/parallel/') || startsWith(github.ref, 'refs/heads/feedback/parallel/rust/')"
+        if: "!startsWith(github.ref, 'refs/heads/feedback/parallel/') || startsWith(github.ref, 'refs/heads/feedback/parallel/rust/') || startsWith(github.ref, 'refs/heads/feedback/parallel/domain/')"
         shell: bash
         run: |
           set -euo pipefail
@@ -162,7 +181,7 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > identity.txt
           sha256sum identity.txt crm-proto-descriptors.binpb crm-module-coverage.json > checksums.txt
       - name: Share verified preflight reports
-        if: "!startsWith(github.ref, 'refs/heads/feedback/parallel/') || startsWith(github.ref, 'refs/heads/feedback/parallel/rust/')"
+        if: "!startsWith(github.ref, 'refs/heads/feedback/parallel/') || startsWith(github.ref, 'refs/heads/feedback/parallel/rust/') || startsWith(github.ref, 'refs/heads/feedback/parallel/domain/')"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crm-preflight-${{ github.sha }}-attempt-${{ github.run_attempt }}
@@ -676,6 +695,85 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           include-hidden-files: true
+
+  domain-feedback:
+    needs: preflight
+    if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/domain/')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - *crm_build_checkout
+      - name: Select existing native domain and UI scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" =~ ^refs/heads/feedback/parallel/domain/(scale|automation)/[a-zA-Z0-9_-]+$ ]]; then
+            group="${BASH_REMATCH[1]}"
+          else
+            echo "Expected feedback/parallel/domain/<scale|automation>/<writer>" >&2
+            exit 1
+          fi
+          echo "CRM_FEEDBACK_GROUP=$group" >> "$GITHUB_ENV"
+      - *crm_build_node
+      - *crm_build_pnpm
+      - *crm_build_pnpm_cache
+      - *crm_build_dependencies
+      - *crm_build_preflight_reports
+      - name: Run original domain UI logic and compile real React assets
+        env:
+          CRM_PROTO_DESCRIPTOR_FILE: /tmp/crm-proto-descriptors.binpb
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm web:generate "$CRM_PROTO_DESCRIPTOR_FILE"
+          case "$CRM_FEEDBACK_GROUP" in
+            scale) pnpm exec vitest run --config apps/cloudflare-crm/vitest.config.mts apps/cloudflare-crm/test/retention-cohorts.vitest.test.mjs ;;
+            automation) pnpm exec vitest run --config apps/cloudflare-crm/vitest.config.mts apps/cloudflare-crm/test/automation-route.vitest.test.mjs ;;
+            *) exit 1 ;;
+          esac
+          pnpm --filter cloudflare-crm build
+          git diff --exit-code -- pnpm-lock.yaml
+      - *crm_build_rust
+      - *crm_build_sccache
+      - *crm_build_sccache_enable
+      - *crm_build_cargo_cache
+      - *crm_build_native_tools_cache
+      - *crm_build_bindgen
+      - *crm_build_binaryen
+      - *crm_build_worker_build
+      - name: Compile only the existing native-ci Worker for domain feedback
+        working-directory: apps/cloudflare-crm/rust-party
+        shell: bash
+        run: |
+          set -euo pipefail
+          worker-build --dev --locked --features native-ci --timings
+          test -s build/index.js
+          test -s build/index_bg.wasm
+          git diff --exit-code -- Cargo.lock
+      - name: Execute original signed domain RPC and fresh workerd D1 tests
+        working-directory: apps/cloudflare-crm
+        env:
+          CRM_SOURCE_SHA: ${{ github.sha }}
+          CRM_RPC_RUNTIME_PROOF: /tmp/crm-domain-feedback.json
+          CRM_PROTO_DESCRIPTOR_FILE: /tmp/crm-proto-descriptors.binpb
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          case "$CRM_FEEDBACK_GROUP" in
+            scale) node --test rust-party/test/native-scale.mts ;;
+            automation) node --test rust-party/test/native-automation.mts ;;
+            *) exit 1 ;;
+          esac
+          test -s "$CRM_RPC_RUNTIME_PROOF.$CRM_FEEDBACK_GROUP"
+          echo "Domain $CRM_FEEDBACK_GROUP PASS (selected UI logic and signed D1 only; not Gate A)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve partial domain evidence (never Gate A input)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crm-domain-feedback-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: /tmp/crm-domain-feedback.json.*
+          if-no-files-found: error
+          retention-days: 7
 
   native-tests:
     # Only the verified test artifact is needed here; production may still build.
