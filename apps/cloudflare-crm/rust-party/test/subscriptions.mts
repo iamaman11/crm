@@ -13,7 +13,7 @@ import {CasePriority,CaseService,SlaService} from "../../../../packages/client/g
 import type {CreateCaseResponse} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {SubscriptionService,SubscriptionState,SubscriptionTransition,EntitlementStatus} from "../../../../packages/client/gen/crm/contracts/v2/subscription_pb.js";
 import type {Subscription} from "../../../../packages/client/gen/crm/contracts/v2/subscription_pb.js";
-import {CustomerSuccessService,CommercialRenewalStatus,RenewalOpportunityKind,RenewalSourceKind,RenewalDecision,RenewalStage,RenewalRisk,RenewalReadinessStatus,SuccessPlanStatus} from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
+import {CustomerSuccessService,CommercialRenewalStatus,RenewalOpportunityKind,RenewalSourceKind,RenewalDecision,RenewalStage,RenewalRisk,RenewalReadinessStatus,SuccessPlanStatus,ChurnReasonCategory} from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
 import {DealService,DealStatus} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace,fixtureRpcPath,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -77,7 +77,10 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.equal(eligible.body.status,EntitlementStatus.AVAILABLE);
   assert.equal(eligible.body.remaining,10n);
   const firstUsage={...grant,amount:2n,sourceReference:"first-"+randomUUID(),precondition:pre(2n)};
-  assert.equal((await fixtureRpc(dispatch,rpc.recordSubscriptionUsage,admin,firstUsage)).body.subscription?.balances[0]?.used,2n);
+  const firstUsageSaved=await fixtureRpc(dispatch,rpc.recordSubscriptionUsage,admin,firstUsage);
+  assert.equal(firstUsageSaved.body.subscription?.balances[0]?.used,2n);
+  const firstUsageRequest=firstUsageSaved.body.receipt?.requestId;
+  assert.ok(firstUsageRequest);
   // Leave enough time for the signed usage/browser checks and the future
   // contract termination boundary to remain inside the renewed period.
   const secondEnd=firstEnd+120_000;
@@ -106,6 +109,18 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.equal(zeroSub?.usage.length,1,"previous-period usage remains evidence, not current usage");
   assert.equal(zeroSub?.usage[0]?.amount,2n);
   assert.equal(zeroSub?.historyComplete,true);
+  // A delayed replay from the previous period must recover its original
+  // receipt, not consume the renewed period or invent a new source ID.
+  const lateUsage=await fixtureRpc(dispatch,rpc.recordSubscriptionUsage,admin,firstUsage);
+  assert.equal(lateUsage.body.receipt?.replayed,true);
+  assert.equal(lateUsage.body.receipt?.originalRequestId,firstUsageRequest);
+  assert.equal(lateUsage.body.subscription?.version,3n);
+  assert.equal(zeroSub?.usage[0]?.subscriptionVersion,3n);
+  assert.equal(zeroSub?.usage[0]?.sourceReference,firstUsage.sourceReference);
+  assert.equal(zeroSub?.usage[0]?.originalRequestId,firstUsageRequest);
+  assertTimestamp(zeroSub?.usage[0]?.periodStart,activated.body.subscription?.period?.start);
+  assert.equal((await fixtureRpc(dispatch,rpc.getSubscription,viewer,{subscriptionId})).body.subscription?.version,4n);
+  assert.equal((await fixtureRpc(dispatch,rpc.checkEntitlement,viewer,grant)).body.remaining,10n);
   const firstRetention=zero?.inputs?.adoption?.retention?.periods.find(p=>p.subscriptionId===subscriptionId&&p.outcome==="renewed");
   assert.equal(firstRetention?.subscriptionVersion,3n);
   assert.equal(firstRetention?.outcomeVersion,4n);
@@ -155,6 +170,10 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.deepEqual(measuredSub?.usage.map(event=>event.amount),[2n,6n]);
   assert.equal(measuredSub?.usage[1]?.sourceReference,winner.sourceReference);
   assert.equal(measuredSub?.usage[1]?.originalRequestId,evidence.body.confirmedMutation?.originalRequestId);
+  assert.deepEqual(measuredSub?.usage[0],zeroSub?.usage[0],"original previous-period usage is immutable");
+  assert.equal(measuredSub?.usage[1]?.subscriptionVersion,5n);
+  assertTimestamp(measuredSub?.usage[1]?.periodStart,renewed.body.subscription?.period?.start);
+  assert.equal(new Set(measuredSub?.usage.map(event=>event.originalRequestId)).size,2);
   assert.equal((await fixtureRpc(dispatch,cs.refreshHealth,admin,adoptionInput)).body.snapshot?.inputs?.adoption?.subscriptions.find(s=>s.subscriptionId===subscriptionId)?.grants[0]?.used,0n);
   assert.deepEqual((await fixtureRpc(dispatch,cs.getHealthSnapshot,viewer,{snapshotId:adoptionSnapshotId})).body.snapshot,measured);
   assert.equal((await fixtureRpcError(dispatch,cs.getHealthSnapshot,tenantB,{snapshotId:adoptionSnapshotId})).status,404);
@@ -209,7 +228,7 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   assert.ok(activated.body.subscription);
   assert.ok(renewed.body.subscription);
-  await verifyCommercialRenewal(f,activated.body.subscription,renewed.body.subscription);
+  const churn=await verifyCommercialRenewal(f,activated.body.subscription,renewed.body.subscription);
   // Wait only after all entitlement and termination checks. The reporting
   // window must be historical and the final snapshot must cover its end.
   await delay(Math.max(0,secondEnd+30-Date.now()));
@@ -219,6 +238,21 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.equal(finalRetention?.confirmedRenewals,1);
   assert.equal(finalRetention?.confirmedTerminations,1);
   assert.equal(finalRetention?.knownOutcomeRetentionPercent,50);
+  // C179: one confirmed termination in the period ledger, with exactly
+  // one explicitly recorded classified churn signal for that obligation.
+  // The operator signal must not increment the subscription outcome count.
+  const churnSignals=finalRetention?.churnSignals.filter(signal=>signal.recordId===churn.recordId)??[];
+  assert.equal(churnSignals.length,1);
+  assert.equal(churnSignals[0]?.churnCategory,ChurnReasonCategory.BUDGET);
+  assert.equal(churnSignals[0]?.reason,churn.reason);
+  assert.equal(churnSignals[0]?.evidence,churn.evidence);
+  assert.equal(churnSignals[0]?.originalRequestId,churn.requestId);
+  assert.equal(churnSignals[0]?.commercialPeriod?.subscriptionId,subscriptionId);
+  assertTimestamp(churnSignals[0]?.commercialPeriod?.start,renewed.body.subscription?.period?.start);
+  assertTimestamp(churnSignals[0]?.commercialPeriod?.end,renewed.body.subscription?.period?.end);
+  assert.equal(finalRetention?.periods.filter(p=>p.subscriptionId===subscriptionId&&p.outcome==="terminated").length,1);
+  console.log(JSON.stringify({event:"crm.wave11.usage-retention-lineage",result:"PASS",source_sha:f.sourceSha,
+    late_previous_period_receipt:true,original_usage_ids:true,one_termination:true,one_classified_churn_signal:true,cohort_rate_unchanged:true}));
   // The same exact half-open cohort contains the confirmed renewal and the
   // later confirmed termination. This checks both numerator and denominator
   // composition against the original subscription events.
@@ -419,6 +453,25 @@ async function verifyCommercialRenewal(f:Fixture,previous:Subscription,successor
   console.log(JSON.stringify({event:"crm.customer-success.commercial-renewal.native",result:"PASS",
     source_sha:f.sourceSha,explicit_period_evidence:true,won_not_renewed:true,cross_signal_dedup:true,
     plan_revision_in_place:true,server_paging:true,role_and_tenant:true,receipt:true,browser_reload:true}));
+
+  // Record the operator's classified cause against the real second
+  // commercial period after existing queue/browser assertions.
+  const churnInput={...request(newPeriod),opportunityKind:RenewalOpportunityKind.CHURN,
+    sourceId:sourceId+"-churn",decision:RenewalDecision.CHURNED,
+    nextAction:"Review the confirmed termination",reason:"Budget no longer available",
+    evidence:"Customer confirmed budget termination",churnCategory:ChurnReasonCategory.BUDGET,precondition:key()};
+  const churned=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,churnInput);
+  const churnId=churned.body.item?.coordination?.recordId;
+  const churnRequest=churned.body.receipt?.requestId;
+  assert.ok(churnId&&churnRequest);
+  const duplicate=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,{...churnInput,precondition:key()});
+  assert.equal(duplicate.body.item?.coordination?.recordId,churnId);
+  assert.equal(duplicate.body.receipt?.originalRequestId,churnRequest);
+  assert.equal((await fixtureRpcError(dispatch,cs.createRenewalCoordination,admin,
+    {...churnInput,churnCategory:ChurnReasonCategory.COMPETITOR,precondition:key()})).status,409);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='customer_success.renewal.create'",
+    "tenant-a",churnId),[{n:1}]);
+  return {recordId:churnId,requestId:churnRequest,reason:churnInput.reason,evidence:churnInput.evidence};
 }
 
 // Read and select through the existing React route with real Connect requests.

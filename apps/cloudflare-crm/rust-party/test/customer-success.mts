@@ -294,6 +294,15 @@ export async function verifyCustomerSuccess({
     refreshed.body.snapshot?.factors.reduce((sum, factor) => sum + factor.maximum, 0),
     100,
   );
+  // C174/P415: independently recompute the displayed versioned score
+  // from its exact returned factor contributions, not a second scoring model.
+  assert.equal(refreshed.body.snapshot?.rubricVersion,"cs-health-v1");
+  const factors=refreshed.body.snapshot?.factors??[];
+  assert.ok(factors.length>0);
+  assert.equal(new Set(factors.map(factor=>factor.key)).size,factors.length);
+  assert.ok(factors.every(factor=>factor.contribution>=0&&factor.contribution<=factor.maximum&&factor.explanation.trim().length>0));
+  const recomputed=Math.min(100,factors.reduce((sum,factor)=>sum+factor.contribution,0));
+  assert.equal(refreshed.body.snapshot?.score,recomputed);
   const allowedOwners = [
     "crm.customer-accounts", "crm.customer360", "crm.sales", "crm.support",
   ];
