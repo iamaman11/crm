@@ -119,7 +119,7 @@ export function LeadScreen() {
         <a href={partyHref(detail.data.entry.lead.originalPartyId)}>Первоначальный участник</a>
       </p>}
       <ol>{detail.data?.events.map(({snapshot})=>snapshot&&<li key={snapshot.version.toString()}>
-        {statusLabels[snapshot.status]}{snapshot.reason&&snapshot.status!==LeadStatus.CONVERTED&&" — "+snapshot.reason}
+        <span>{statusLabels[snapshot.status]}{snapshot.reason&&snapshot.status!==LeadStatus.CONVERTED&&" — "+snapshot.reason}</span>
         {snapshot.assessment&&<AssessmentSummary assessment={snapshot.assessment}/>}
       </li>)}</ol>
       <Button variant="secondary" onClick={()=>setFocused("")}>Закрыть историю</Button>

@@ -95,7 +95,11 @@ impl LeadAssessment {
         let (score, recommendation) = if facts.contains(&AssessmentFact::Unknown) {
             (None, AssessmentRecommendation::Review)
         } else {
-            let score = facts.iter().filter(|fact| **fact == AssessmentFact::Yes).count() as u32 * 25;
+            let score = facts
+                .iter()
+                .filter(|fact| **fact == AssessmentFact::Yes)
+                .count() as u32
+                * 25;
             let recommendation = if score >= 75
                 && input.need == AssessmentFact::Yes
                 && input.fit == AssessmentFact::Yes

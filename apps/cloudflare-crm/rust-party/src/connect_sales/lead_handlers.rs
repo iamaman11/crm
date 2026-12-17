@@ -65,9 +65,15 @@ fn assessment_to_wire(value: LeadAssessment) -> sale_wire::LeadAssessment {
         .into(),
         score: value.score,
         recommendation: match value.recommendation {
-            AssessmentRecommendation::Review => Recommendation::LEAD_ASSESSMENT_RECOMMENDATION_REVIEW,
-            AssessmentRecommendation::NotRecommended => Recommendation::LEAD_ASSESSMENT_RECOMMENDATION_NOT_RECOMMENDED,
-            AssessmentRecommendation::Qualify => Recommendation::LEAD_ASSESSMENT_RECOMMENDATION_QUALIFY,
+            AssessmentRecommendation::Review => {
+                Recommendation::LEAD_ASSESSMENT_RECOMMENDATION_REVIEW
+            }
+            AssessmentRecommendation::NotRecommended => {
+                Recommendation::LEAD_ASSESSMENT_RECOMMENDATION_NOT_RECOMMENDED
+            }
+            AssessmentRecommendation::Qualify => {
+                Recommendation::LEAD_ASSESSMENT_RECOMMENDATION_QUALIFY
+            }
         }
         .into(),
         ..Default::default()
