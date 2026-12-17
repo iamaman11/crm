@@ -278,14 +278,15 @@ export async function verifyCustomerSuccessRenewals({
     stage:{pipelineId:"pipeline.enterprise",stageId:"lead"},
     precondition:pre("renewal-update-link-deal"),
   });
-  const linkableRecord=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,{
+  const expansionInput={
     planId,opportunityKind:RenewalOpportunityKind.EXPANSION,
     sourceKind:RenewalSourceKind.MANUAL,sourceId:"cs-renewal-update-link-"+suffix,sourceVersion:1n,
     periodStartEpochDay:periodStart,periodEndEpochDay:periodEnd,
     dueDateEpochDay:renewalDateEpochDays+6,ownerIdentity,decision:RenewalDecision.OPEN,
     nextAction:"Link the Sales Deal after initial coordination",
     precondition:pre("renewal-update-link-record"),
-  });
+  };
+  const linkableRecord=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,expansionInput);
   const linkableRecordId=linkableRecord.body.item?.coordination?.recordId;
   assert.ok(linkableRecordId);
   const linkedByUpdate=await fixtureRpc(dispatch,cs.updateRenewalCoordination,admin,{
@@ -296,6 +297,43 @@ export async function verifyCustomerSuccessRenewals({
   });
   assert.equal(linkedByUpdate.body.item?.coordination?.version,2n);
   assert.equal(linkedByUpdate.body.item?.coordination?.linkedDealSnapshot?.dealId,linkableDealId);
+
+  // W11A C71/P365: a late repeat of the original expansion signal must
+  // recover its original receipt, not create another opportunity or erase
+  // the subsequently established Deal link. Different keys are intentional.
+  const expansionState=async()=>({
+    records:await sql("SELECT id,version,state,linked_deal_id FROM crm_customer_success_renewal_records WHERE tenant=? AND plan_id=? AND opportunity_kind='expansion' AND source_kind='manual' AND source_id=?","tenant-a",planId,expansionInput.sourceId),
+    audit:await sql("SELECT action,request_id,actor FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY action,request_id","tenant-a",linkableRecordId),
+    deal:await sql("SELECT id,version,state FROM crm_sales_deal_records WHERE tenant=? AND id=?","tenant-a",linkableDealId),
+    salesReceipts:await count(sql,"SELECT COUNT(*) n FROM crm_sales_deal_receipts WHERE tenant='tenant-a'"),
+    tasks:await count(sql,"SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant='tenant-a' AND account_id=?",customerSuccessAccountId),
+  });
+  const expansionBefore=await expansionState();
+  assert.equal(expansionBefore.records.length,1);
+  assert.equal(expansionBefore.records[0]?.linked_deal_id,linkableDealId);
+  const expansionRepeats=[{...expansionInput,precondition:pre("expansion-repeat-a")},
+    {...expansionInput,precondition:pre("expansion-repeat-b")}];
+  for(const input of expansionRepeats){
+    const repeat=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,input);
+    assert.equal(repeat.body.item?.coordination?.recordId,linkableRecordId);
+    assert.equal(repeat.body.item?.coordination?.version,1n,"repeat returns the immutable original creation");
+    assert.equal(repeat.body.item?.coordination?.sourceId,expansionInput.sourceId);
+    assert.equal(repeat.body.item?.coordination?.sourceVersion,1n);
+    assert.equal(repeat.body.receipt?.replayed,true);
+    assert.equal(repeat.body.receipt?.originalRequestId,linkableRecord.body.receipt?.requestId);
+    const confirmed=await fixtureRpc(dispatch,cs.getRenewalMutation,viewer,{
+      recordId:linkableRecordId,receiptIdempotencyKey:input.precondition.idempotencyKey
+    });
+    assert.equal(confirmed.body.confirmedMutation?.resourceVersion,1n);
+    assert.equal(confirmed.body.confirmedMutation?.originalRequestId,linkableRecord.body.receipt?.requestId);
+  }
+  const expansionHead=await fixtureRpc(dispatch,cs.getRenewalCoordination,viewer,{recordId:linkableRecordId});
+  assert.equal(expansionHead.body.item?.coordination?.version,2n);
+  assert.equal(expansionHead.body.item?.coordination?.linkedDealSnapshot?.dealId,linkableDealId);
+  assert.equal(expansionHead.body.currentDeal?.dealId,linkableDealId);
+  assert.equal((await fixtureRpcError(dispatch,cs.getRenewalCoordination,tenantB,{recordId:linkableRecordId})).status,404);
+  assert.deepEqual(await expansionState(),expansionBefore,"signal replay must preserve opportunity, original link, Sales/Tasks and audit");
+  console.log(JSON.stringify({event:"crm.wave11.expansion-signal-lineage",result:"PASS",original_record:linkableRecordId,source_version:1,original_receipt:true,current_link_preserved:true,one_opportunity:true,no_sales_or_task_mutation:true,tenant_isolation:true}));
   assert.equal((await fixtureRpcError(dispatch,cs.updateRenewalCoordination,admin,{
     recordId:queueRecord.body.item?.coordination?.recordId??"",expectedVersion:1n,
     dueDateEpochDay:renewalDateEpochDays-5,ownerIdentity,decision:RenewalDecision.OPEN,
