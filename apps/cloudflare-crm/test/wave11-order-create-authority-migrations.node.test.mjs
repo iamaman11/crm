@@ -134,7 +134,7 @@ test("0123 original Order write fences expired/revoked/cancelled admission and k
       assert.equal(db.prepare("SELECT count(*) n FROM crm_audit WHERE action LIKE 'orders.%'").get().n,0);
     };
     const live=()=>db.prepare("SELECT count(*) n FROM crm_order_automation_create_authority").get().n;
-    const ownerReceipt=()=>db.prepare("SELECT key,original_request_id,resource_id,resource_version FROM crm_order_automation_owner_receipts").all();
+    const ownerReceipt=()=>db.prepare("SELECT key,original_request_id,resource_id,resource_version FROM crm_order_automation_owner_receipts").all().map(row=>({...row}));
     assert.equal(write(db,valid),0);
     assert.throws(()=>write(db,{...valid,raw:true}),/ORDERS_AUTOMATION_EFFECT_FENCE/);
     noEffect();
