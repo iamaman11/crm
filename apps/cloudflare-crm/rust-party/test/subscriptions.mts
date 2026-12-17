@@ -326,9 +326,8 @@ async function verifyCommercialRenewal(f:Fixture,previous:Subscription,successor
     stage:{pipelineId:"pipeline.enterprise",stageId:"lead"},precondition:key(),
   });
   assert.equal(deal.body.deal?.version,1n);
-  const second=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,{
-    ...request(newPeriod),linkedDealId:dealId,expectedDealVersion:1n,
-  });
+  const secondInput={...request(newPeriod),linkedDealId:dealId,expectedDealVersion:1n};
+  const second=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,secondInput);
   const secondId=second.body.item?.coordination?.recordId;
   assert.ok(secondId);
   assert.notEqual(secondId,record.recordId);
@@ -364,6 +363,37 @@ async function verifyCommercialRenewal(f:Fixture,previous:Subscription,successor
   assert.notEqual(updated.body.item?.subscriptionRenewal?.status,CommercialRenewalStatus.CONFIRMED);
   const history=await fixtureRpc(dispatch,cs.listRenewalCoordinationHistory,viewer,{recordId:secondId});
   assert.deepEqual(history.body.versions.map(v=>v.coordination?.planVersion),[3n,2n]);
+
+  // W11A C71/P365: a new signal identity for the same commercial obligation
+  // must reuse the original coordination and immutable Deal snapshot even
+  // after the Deal is won and the plan/current coordination are revised.
+  const repeatLinked=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,{
+    ...secondInput,sourceId:sourceId+"-linked-repeat",sourceVersion:2n,precondition:key(),
+  });
+  const original=repeatLinked.body.item?.coordination;
+  assert.equal(original?.recordId,secondId);
+  assert.equal(original?.version,1n);
+  assert.equal(original?.planVersion,2n);
+  assert.equal(original?.sourceId,secondInput.sourceId);
+  assert.equal(original?.linkedDealSnapshot?.dealId,dealId);
+  assert.equal(original?.linkedDealSnapshot?.version,1n);
+  assert.equal(original?.commercialPeriod?.subscriptionId,newPeriod.subscriptionId);
+  assert.equal(original?.commercialPeriod?.contractId,newPeriod.contractId);
+  assertTimestamp(original?.commercialPeriod?.start,newPeriod.start);
+  assertTimestamp(original?.commercialPeriod?.end,newPeriod.end);
+  assert.equal(repeatLinked.body.receipt?.replayed,true);
+  assert.equal(repeatLinked.body.receipt?.originalRequestId,second.body.receipt?.requestId);
+  const stillLinked=(await fixtureRpc(dispatch,cs.getRenewalCoordination,viewer,{recordId:secondId})).body;
+  assert.equal(stillLinked.item?.coordination?.version,2n);
+  assert.equal(stillLinked.item?.coordination?.linkedDealSnapshot?.dealId,dealId);
+  assert.equal(stillLinked.currentDeal?.status,DealStatus.WON);
+  assert.equal(stillLinked.currentDeal?.version,2n);
+  assert.notEqual(stillLinked.item?.subscriptionRenewal?.status,CommercialRenewalStatus.CONFIRMED);
+  assert.deepEqual((await fixtureRpc(dispatch,cs.listRenewalCoordinationHistory,viewer,{recordId:secondId})).body.versions,history.body.versions);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='customer_success.renewal.create'",
+    "tenant-a",secondId),[{n:1}]);
+  console.log(JSON.stringify({event:"crm.wave11.commercial-renewal-signal-lineage",result:"PASS",source_sha:f.sourceSha,
+    one_obligation:true,one_opportunity:true,original_receipt:true,linked_deal_preserved:true,won_not_renewed:true}));
   const queue=await collectFixturePages(async pageToken=>{
     const {body}=await fixtureRpc(dispatch,cs.listRenewalCoordinations,viewer,{
       accountId,subscriptionId:previous.subscriptionId,contractId:oldPeriod.contractId,page:{pageSize:1,pageToken},
