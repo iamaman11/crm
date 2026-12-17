@@ -98,8 +98,29 @@ def check_workflow(path: Path) -> WorkflowPolicyResult:
             errors.append("CRM preflight must run for every checked ref")
         if CRM_FULL_GUARD not in job_header("build-crm"):
             errors.append("CRM full build must exclude feedback/parallel refs")
-        if "    needs: preflight" not in job_header("build-crm"):
+        build = job_header("build-crm")
+        if "    needs: preflight" not in build:
             errors.append("CRM full build must require preflight")
+        if "        group: [test, release]" not in build:
+            errors.append("CRM full build must execute both build lanes")
+        for name, lane in (
+            ("Run full web tests and compile React once", "test"),
+            ("Build the test Worker and run Rust owner tests", "test"),
+            ("Verify locked ROOT Rust dependencies, licenses and sources", "test"),
+            ("Verify locked native MTProto proof dependencies", "test"),
+            ("Check Worker with WASM Clippy", "release"),
+            ("Build the release Worker exactly once", "release"),
+            ("Seal exact production Worker inputs", "release"),
+            ("Share verified production Worker inputs", "release"),
+            ("Seal exact build inputs for test jobs (not a release)", "test"),
+            ("Share verified build inputs with native and acceptance jobs", "test"),
+        ):
+            marker = f"      - name: {name}"
+            if marker not in build or build[build.index(marker) + 1:build.index(marker) + 2] != [
+                f"        if: matrix.group == '{lane}'"
+            ]:
+                errors.append("CRM build lanes must retain mandatory checks and artifacts")
+                break
         if "    needs: preflight" not in job_header("rust-owner-feedback") or (
             "    if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/rust/')" not in job_header("rust-owner-feedback")
         ):

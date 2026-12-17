@@ -93,6 +93,30 @@ jobs:
     needs: preflight
     if: github.event.deleted == false && !startsWith(github.ref, 'refs/heads/feedback/parallel/')
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        group: [test, release]
+    steps:
+      - name: Run full web tests and compile React once
+        if: matrix.group == 'test'
+      - name: Build the test Worker and run Rust owner tests
+        if: matrix.group == 'test'
+      - name: Verify locked ROOT Rust dependencies, licenses and sources
+        if: matrix.group == 'test'
+      - name: Verify locked native MTProto proof dependencies
+        if: matrix.group == 'test'
+      - name: Check Worker with WASM Clippy
+        if: matrix.group == 'release'
+      - name: Build the release Worker exactly once
+        if: matrix.group == 'release'
+      - name: Seal exact production Worker inputs
+        if: matrix.group == 'release'
+      - name: Share verified production Worker inputs
+        if: matrix.group == 'release'
+      - name: Seal exact build inputs for test jobs (not a release)
+        if: matrix.group == 'test'
+      - name: Share verified build inputs with native and acceptance jobs
+        if: matrix.group == 'test'
   native-tests:
     needs: build-crm
     runs-on: ubuntu-latest
@@ -184,6 +208,9 @@ jobs:
             (original.replace("    if: github.event.deleted == false\n", "    if: false\n", 1), "CRM preflight must run for every checked ref"),
             (original.replace("  build-crm:\n    needs: preflight\n", "  build-crm:\n", 1), "CRM full build must require preflight"),
             (original.replace("    if: github.event.deleted == false && startsWith(github.ref, 'refs/heads/feedback/parallel/rust/')", "    if: true", 1), "CRM Rust owner feedback must be isolated and require preflight"),
+            (original.replace("        group: [test, release]", "        group: [test]", 1), "CRM full build must execute both build lanes"),
+            (original.replace("      - name: Build the release Worker exactly once\n        if: matrix.group == 'release'", "      - name: Build the release Worker exactly once\n        if: matrix.group == 'test'", 1), "CRM build lanes must retain mandatory checks and artifacts"),
+            (original.replace("      - name: Check Worker with WASM Clippy\n", "      - name: Omitted Clippy\n", 1), "CRM build lanes must retain mandatory checks and artifacts"),
             (original.replace("        group: [core, scale, automation]", "        group: [core]", 1), "CRM native matrix must execute all explicit test groups"),
             (original.replace("core) node --test rust-party/test/native.mts ;;", "core) true ;;", 1), "CRM native matrix must execute all explicit test groups"),
             (original.replace("scale) node --test rust-party/test/native-scale.mts ;;", "scale) true ;;", 1), "CRM native matrix must execute all explicit test groups"),
