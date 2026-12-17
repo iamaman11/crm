@@ -2120,7 +2120,7 @@ export async function verifyMixedOwnerWorkload({dispatch,sql,admin,viewer,tenant
   const originalReport=await report();
   assert.equal(originalReport.body.metrics.find(m=>m.field===BusinessReportField.SERVICE_BACKLOG)?.exactValue,"4");
   const samples:{import:number[];queue:number[];report:number[]}={import:[],queue:[],report:[]};
-  const timed=async<T>(kind:keyof typeof samples,operation:()=>Promise<T>):Promise<T>=>{
+  const timed=async<T,>(kind:keyof typeof samples,operation:()=>Promise<T>):Promise<T>=>{
     const start=performance.now();
     const result=await operation();
     samples[kind].push(Math.round(performance.now()-start));

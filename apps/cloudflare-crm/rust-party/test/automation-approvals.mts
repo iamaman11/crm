@@ -340,19 +340,42 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   await tick();await tick();assert.equal(await count(delegated.run.taskId),1);
   await delegated.disable();
   const delegateRevoked=await scenario("delegate-revoked",Mode.SINGLE);
-  assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,{
-    ...delegateRevoked.input("transfer",Decision.DELEGATE),delegateEmail:second
-  })).status,200);
-  assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,delegateRevoked.input("vote"))).status,200);
+  const revokedTransfer={...delegateRevoked.input("transfer",Decision.DELEGATE),delegateEmail:second};
+  const transferSaved=(await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,revokedTransfer)).body;
+  const revokedVote=delegateRevoked.input("vote");
+  const voteSaved=(await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,revokedVote)).body;
+  assert.ok(transferSaved.evidence&&voteSaved.evidence);
+  const revokedDecisions=()=>sql("SELECT d.* FROM crm_activity_automation_approval_decisions d JOIN crm_activity_automation_runs r ON r.tenant=d.tenant AND r.seq=d.run_seq WHERE r.tenant=? AND r.task_id=? ORDER BY d.slot","tenant-a",delegateRevoked.run.taskId);
+  const decisionSnapshot=await revokedDecisions();
+  assert.equal(decisionSnapshot.length,1);
+  assert.equal(await count(delegateRevoked.run.taskId),0);
   assert.equal((await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{
     email:second,active:false,precondition:key("delegate-revoke",3n)
   })).status,200);
+  const auditAfterRevoke=await sql("SELECT * FROM crm_audit WHERE tenant_id=? ORDER BY rowid","tenant-a");
+  for(const input of [revokedVote,delegateRevoked.input("after-revoke")]){
+    assert.equal((await fixtureRpcError(dispatch,methods.decideAutomationApproval,reviewer,input)).status,401);
+  }
+  assert.deepEqual(await revokedDecisions(),decisionSnapshot);
+  assert.deepEqual(await sql("SELECT * FROM crm_audit WHERE tenant_id=? ORDER BY rowid","tenant-a"),auditAfterRevoke);
+  await reloadAutomationWorker();
   await tick();assert.equal((await delegateRevoked.get()).run?.approvalGate?.status,Gate.AUTHORITY_MISSING);
+  assert.equal(await count(delegateRevoked.run.taskId),0);
+  const originalTransfer=await delegateRevoked.get(revokedTransfer.precondition.idempotencyKey);
+  const originalVote=await delegateRevoked.get(revokedVote.precondition.idempotencyKey);
+  assert.deepEqual(originalTransfer.confirmedApproval,transferSaved.evidence);
+  assert.deepEqual(originalVote.confirmedApproval,voteSaved.evidence);
+  assert.equal(originalVote.confirmedMutation?.originalRequestId,voteSaved.evidence.originalRequestId);
+  assert.deepEqual(await revokedDecisions(),decisionSnapshot);
   assert.equal((await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{
     email:second,active:true,precondition:key("delegate-restore",4n)
   })).status,200);
   await tick();assert.equal((await delegateRevoked.get()).run?.approvalGate?.status,Gate.AUTHORITY_MISSING);
   assert.equal(await count(delegateRevoked.run.taskId),0);
+  assert.deepEqual(await revokedDecisions(),decisionSnapshot);
+  console.log(JSON.stringify({event:"crm.wave11.delegated-next-step-revoked",result:"PASS",original_vote_preserved:true,
+    original_transfer_preserved:true,revoked_retry_denied:true,revoked_new_key_denied:true,denial_no_audit:true,
+    worker_reload:true,next_protected_effect_zero:true,restored_membership_fenced:true}));
   await delegateRevoked.disable();
   console.log(JSON.stringify({event:"crm.native-w8-automation-join-delegation",result:"PASS",any_single_approval:true,
     any_both_reject:true,cancel_vote_race:true,cross_run_receipt_fenced:true,second_hop_denied:true,delegate_revocation_fenced:true}));
