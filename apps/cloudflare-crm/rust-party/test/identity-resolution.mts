@@ -7,7 +7,7 @@ import { IdentityResolutionService, SharedContactKind, UnmergeLinkKind } from ".
 import { ContactPointKind, ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
-import { collectFixturePages, decodeFixtureDetail, fixtureRpc, fixtureRpcRace, sendFixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import { collectFixturePages, decodeFixtureDetail, fixtureRpc, fixtureRpcRace, fixtureRpcPath, sendFixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { record, records } from "../../scripts/json-boundary.mts";
 
@@ -161,6 +161,26 @@ export async function verifyIdentityResolution(
    audit:await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='identity_resolution.merge'",
      "tenant-a",mergeOpId)
  });
+ // W11C: malformed binary/typed requests cannot produce an owner effect.
+ // Use the generated method coordinate, but deliberately invalid protobuf:
+ // field 1 is length-delimited and declares four bytes with only one present.
+ const deniedState=()=>Promise.all([
+   sql("SELECT * FROM crm_identity_merge_records WHERE tenant=? ORDER BY id","tenant-a"),
+   sql("SELECT * FROM crm_identity_merge_receipts WHERE tenant=? ORDER BY key","tenant-a"),
+   sql("SELECT id,version,state FROM crm_party_records WHERE tenant=? AND id IN (?,?) ORDER BY id","tenant-a",mergeSourceId,mergeSurvivorId),
+   sql("SELECT COUNT(*) AS n FROM crm_audit")
+ ]);
+ const beforeMalformed=await deniedState();
+ const malformed=await dispatch(fixtureRpcPath(methods.mergeParty),{
+   method:"POST",headers:{"content-type":"application/proto","connect-protocol-version":"1","cf-access-jwt-assertion":admin},
+   body:Uint8Array.of(10,4,97)
+ });
+ assert.equal(malformed.status,400);
+ await sendFixtureRpc(dispatch,methods.mergeParty,admin,{...intent,displayNameRule:"unregistered_rule"},400);
+ await sendFixtureRpc(dispatch,methods.mergeParty,admin,{...intent,sourcePartyVersion:0n},409);
+ assert.deepEqual(await deniedState(),beforeMalformed);
+ console.log(JSON.stringify({event:"crm.wave11.identity-typed-command-fence",result:"PASS",
+   malformed_protobuf:true,invalid_rule:true,invalid_version:true,zero_owner_receipts:true,zero_audit_writes:true}));
  const beforeMergeAdapterFailure=await mergeBefore();
  await sql("ALTER TABLE crm_identity_merge_receipts RENAME TO fixture_unavailable_identity_merge_receipts");
  try {
@@ -341,6 +361,23 @@ export async function verifyIdentityResolution(
  assert.deepEqual(afterDownstream,beforeDownstream,"canonical lineage never rewires other owners");
  assert.deepEqual((await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId:mergeOpId})).body.originalReferenceSnapshot,
    committedSnapshot,"Unmerge preserves the original reference snapshot");
+ // C374/P519: the compensated operation retains both exact original
+ // request IDs, not a second fabricated merge or reparented business data.
+ const undoProof=(await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{
+   operationId:mergeOpId,receiptIdempotencyKey:unmergeKey
+ })).body;
+ assert.equal(undoProof.confirmedMutation?.resourceVersion,2n);
+ assert.equal(undoProof.confirmedMutation?.originalRequestId,undone.body.receipt?.requestId);
+ assert.equal(undoProof.operation?.active,false);
+ assert.equal((await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{
+   operationId:mergeOpId,receiptIdempotencyKey:mergeKey
+ })).body.confirmedMutation?.originalRequestId,merged.body.receipt?.requestId);
+ assert.deepEqual(await sql("SELECT action,actor,request_id FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid","tenant-a",mergeOpId),[
+   {action:"identity_resolution.merge",actor:"native-a@example.test",request_id:merged.body.receipt?.requestId},
+   {action:"identity_resolution.unmerge",actor:"native-a@example.test",request_id:undone.body.receipt?.requestId}
+ ]);
+ console.log(JSON.stringify({event:"crm.wave11.identity-compensation-lineage",result:"PASS",
+   same_operation:true,original_merge_receipt:true,original_unmerge_receipt:true,authenticated_human_actor:true,original_references_preserved:true}));
  // Create a subsequent source-side reference; current comparison changes,
  // but historical inventory and original receipt must remain byte-stable.
  const laterContactId="merge-later-contact-"+randomUUID();
@@ -701,6 +738,11 @@ export async function verifyIdentityCandidateScale(
    leftContactVersion:1n,rightContactVersion:1n,action:"register",
    precondition:{idempotencyKey:scalePrefix+"review-positive-register"}
  };
+ const independentPair=()=>sql("SELECT id,version,state FROM crm_party_records WHERE tenant=? AND id IN (?,?) ORDER BY id",
+   "tenant-identity-scale",verifiedPair[0],verifiedPair[1]);
+ const beforeProposal=await independentPair();
+ assert.equal(beforeProposal.length,2);
+ const mergeCountBeforeProposal=await count("SELECT COUNT(*) AS n FROM crm_identity_merge_records WHERE tenant='tenant-identity-scale'");
  const positive=(await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,verifiedIntent)).body;
  const positiveId=positive.candidateCase?.caseId;
  assert.ok(positiveId);
@@ -743,6 +785,15 @@ export async function verifyIdentityCandidateScale(
  })).body;
  assert.equal(stillDistinct.identityConfirmed,false);
  assert.equal(stillDistinct.operatorConfirmed,false);
+ assert.deepEqual(await independentPair(),beforeProposal);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_records WHERE tenant='tenant-identity-scale'"),mergeCountBeforeProposal);
+ for(const partyId of verifiedPair){
+   const canonical=(await fixtureRpc(dispatch,methods.resolveCanonicalParty,viewer,{partyId})).body;
+   assert.equal(canonical.canonicalPartyId,partyId);
+   assert.deepEqual(canonical.mergeOperationPath,[]);
+ }
+ console.log(JSON.stringify({event:"crm.wave11.identity-suggestion-no-merge",result:"PASS",
+   original_pair_unchanged:true,verified_evidence:true,review_only:true,no_canonical_edge:true}));
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_candidate_receipts WHERE tenant='tenant-identity-scale'"),5);
  console.log(JSON.stringify({event:"crm.native-w8-candidate-review",result:"PASS",
    original_case:true,tenant_isolation:true,viewer_denied:true,source_cas:true,
