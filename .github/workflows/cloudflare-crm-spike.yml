@@ -157,8 +157,10 @@ jobs:
             echo "Expected feedback/parallel/ui/<test-name>/<writer>" >&2
             exit 1
           fi
-          shopt -s nullglob
-          files=(apps/cloudflare-crm/test/"$scope".vitest.test.{mjs,mts,ts,tsx})
+          files=()
+          for file in apps/cloudflare-crm/test/"$scope".vitest.test.{mjs,mts,ts,tsx}; do
+            if [[ -f "$file" ]]; then files+=("$file"); fi
+          done
           if (( ${#files[@]} != 1 )); then
             echo "CRM_UI_FEEDBACK_SCOPE_INVALID: $scope" >&2
             exit 1
