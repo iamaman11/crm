@@ -329,7 +329,8 @@ test("combined Automation receipt projections respect the D1 five-term compound 
     apply(database, migrationNames);
     for (const [name, expectedTerms] of [
       ["crm_sales_automation_owner_receipts", 4],
-      ["crm_activity_automation_document_contact_receipts", 4],
+      ["crm_order_automation_owner_receipts", 1],
+      ["crm_activity_automation_document_contact_receipts", 5],
       ["crm_activity_automation_owner_receipts", 5],
     ]) {
       const row = database.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name=?").get(name);

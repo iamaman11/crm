@@ -595,7 +595,8 @@ pub(super) async fn mutate_automation_typed(
         | TaskActionKind::VoidDocument
         | TaskActionKind::EscalateSla
         | TaskActionKind::ApplyProjectTemplate
-        | TaskActionKind::ApproveQuote => {
+        | TaskActionKind::ApproveQuote
+        | TaskActionKind::CreateOrder => {
             return Ok(Err(MutationFailure::domain(
                 "AUTOMATION_TASK_UPDATE_EFFECT_FENCE",
                 ErrorCode::PermissionDenied,
