@@ -3714,9 +3714,11 @@ mod tests {
         assert_eq!(planned[0].task_id, again[0].task_id);
         let mut duplicate_order = order.clone();
         duplicate_order.key = "duplicate-order".into();
-        assert!(scheduled
-            .plan_effects(false, &[order.clone(), duplicate_order])
-            .is_err());
+        assert!(
+            scheduled
+                .plan_effects(false, &[order.clone(), duplicate_order])
+                .is_err()
+        );
         assert!(scheduled.plan_effects(true, &[order.clone()]).is_err());
         assert!(plan.plan_effects(false, &[order.clone()]).is_err());
         order.create_order.as_mut().unwrap().account_id = "account-other".into();
