@@ -6,7 +6,7 @@ import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse,Workspa
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,newId,dateMillisText} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
-import {taskHref,dealHref,projectHref,serviceHref,documentRevisionHref} from "./routes";
+import {taskHref,dealHref,projectHref,serviceHref,documentRevisionHref,ordersHref} from "./routes";
 import type {AutomationRunSelection,QuoteReviewSelection} from "./routes";
 import {allMembers,humanMember} from "./memberCatalog";
 import {allTeams} from "./teamCatalog";
@@ -32,6 +32,10 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Версия участника":["Party revision","Wersja strony"],
   "SHA-256 конверта":["Envelope SHA-256","SHA-256 koperty"],
   "Версия интеграционного контракта":["Integration contract revision","Wersja kontraktu integracji"],
+  "Создать заказ":["Create order","Utwórz zamówienie"],
+  "Создать заказ по принятому предложению":["Create order from accepted quote","Utwórz zamówienie z zaakceptowanej oferty"],
+  "Открыть заказ действия":["Open action order","Otwórz zamówienie działania"],
+  "Однократное расписание без основной задачи. Укажите принятую клиентом редакцию и версию подтверждения. Следующие действия ожидают исходную квитанцию Orders.":["One-off schedule without a primary task. Specify the customer-accepted quote revision and acceptance version. Dependent actions wait for the original Orders receipt.","Jednorazowy harmonogram bez zadania głównego. Wskaż rewizję oferty zaakceptowaną przez klienta i wersję akceptacji. Działania zależne czekają na oryginalne potwierdzenie Orders."],
   "Согласовать коммерческое предложение":["Approve quote","Zatwierdź ofertę"],
   "Вернуться к предложению":["Back to quote","Wróć do oferty"],
   "Настройка согласования предложения":["Quote approval setup","Konfiguracja zatwierdzania oferty"],
@@ -1469,6 +1473,8 @@ function actionResourceLink(action:AutomationRun["actionEvidence"][number],tr:(v
     case AutomationActionKind.CANCEL_DOCUMENT_DRAFT:
     case AutomationActionKind.VOID_DOCUMENT:
       return <a href={documentRevisionHref({documentId:action.resourceId,version:action.expectedResourceVersion+1n})}>{tr("Открыть версию документа")}</a>;
+    case AutomationActionKind.CREATE_ORDER:
+      return action.createOrder?<a href={ordersHref(action.createOrder.accountId,action.resourceId)}>{tr("Открыть заказ действия")}</a>:null;
     case AutomationActionKind.ADVANCE_STAGE:
       return <a href={dealHref(action.resourceId)}>{tr("Открыть сделку")}</a>;
     case AutomationActionKind.ESCALATE_SLA:

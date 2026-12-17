@@ -3688,6 +3688,39 @@ mod tests {
         assert!(mixed[1].ready(&[mixed[0].task_id.clone()]));
         assert!(!mixed[2].ready(&[mixed[0].task_id.clone()]));
         assert!(mixed[2].ready(&[mixed[0].task_id.clone(), mixed[1].task_id.clone()]));
+
+        let mut order = node("order", &[]);
+        order.kind = TaskActionKind::CreateOrder;
+        order.subject.clear();
+        order.create_order = Some(CreateOrderAction {
+            account_id: "account-1".into(),
+            quote_id: "quote-1".into(),
+            quote_revision: 1,
+            quote_version: 4,
+        });
+        let after_order = node("after-order", &["order"]);
+        let planned = scheduled
+            .plan_effects(false, &[after_order.clone(), order.clone()])
+            .unwrap();
+        assert_eq!(planned[0].kind, TaskActionKind::CreateOrder);
+        assert_eq!(planned[0].resource_id, planned[0].task_id);
+        assert_eq!(planned[0].expected_resource_version, 0);
+        assert_eq!(planned[0].create_order, order.create_order);
+        assert!(!planned[1].ready(&[]));
+        assert!(planned[1].ready(&[planned[0].task_id.clone()]));
+        let again = scheduled
+            .plan_effects(false, &[order.clone(), after_order])
+            .unwrap();
+        assert_eq!(planned[0].task_id, again[0].task_id);
+        let mut duplicate_order = order.clone();
+        duplicate_order.key = "duplicate-order".into();
+        assert!(scheduled
+            .plan_effects(false, &[order.clone(), duplicate_order])
+            .is_err());
+        assert!(scheduled.plan_effects(true, &[order.clone()]).is_err());
+        assert!(plan.plan_effects(false, &[order.clone()]).is_err());
+        order.create_order.as_mut().unwrap().account_id = "account-other".into();
+        assert!(scheduled.plan_effects(false, &[order]).is_err());
         assert!(
             scheduled
                 .plan_effects(true, &[prepare, document, review])

@@ -475,7 +475,11 @@ export async function verifySalesQuotes(f:Fixture) {
   await verifyBuyerBrowserRevoked(f,buyerGrantId,1n);
   // W11A: the existing signed scheduler executes Orders.CreateOrder, not a
   // Task surrogate. Buyer acceptance remains an independent original fact.
-  for(const scenario of ["recover","cancel"] as const){
+  const orderPublisher="order-publisher-"+randomUUID()+"@example.test";
+  assert.equal((await fixtureRpc(dispatch,MemberService.method.provisionMember,admin,{
+    email:orderPublisher,role:MemberRole.ADMIN,precondition:key()
+  })).status,200);
+  for(const scenario of ["recover","cancel","revoked"] as const){
     const targetId="quote-order-workflow-"+scenario+"-"+randomUUID();
     await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:targetId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
     await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:targetId,precondition:pre(1n)});
@@ -484,7 +488,7 @@ export async function verifySalesQuotes(f:Fixture) {
     const ruleId="order-workflow-"+randomUUID();
     const target={accountId:f.accountId,quoteId:targetId,quoteRevision:1n,quoteVersion:4n};
     const node={key:"order",kind:AutomationActionKind.CREATE_ORDER,subject:"",dependsOn:[],createOrder:target,
-      ...(scenario==="cancel"?{approvalPolicy:{mode:AutomationApprovalMode.SINGLE,firstApprover:f.reviewerEmail,delaySeconds:0n,expirySeconds:3600n}}:{})};
+      ...(scenario!=="recover"?{approvalPolicy:{mode:AutomationApprovalMode.SINGLE,firstApprover:f.reviewerEmail,delaySeconds:0n,expirySeconds:3600n}}:{})};
     const definition={ruleId,trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,omitPrimaryTask:true,
       taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",dueAfterSeconds:0n,
       scheduleAccountId:f.accountId,scheduleStartMillis:BigInt(start),scheduleIntervalSeconds:0n,draftActions:[node]};
@@ -505,7 +509,8 @@ export async function verifySalesQuotes(f:Fixture) {
     assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...wrong,precondition:key()})).status>=400);
     const duplicate={...definition,draftActions:[node,{...node,key:"duplicate"}]};
     assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...duplicate,precondition:key()})).status>=400);
-    const published=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...definition,precondition:key()})).body.rule;
+    const publisher=scenario==="revoked"?f.jwt(orderPublisher):admin;
+    const published=(await fixtureRpc(dispatch,automation.putAutomationRule,publisher,{...definition,precondition:key()})).body.rule;
     assert.equal(published?.draftActions[0]?.createOrder?.quoteVersion,4n);
     const plan=(await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,scheduleOccurrenceMillis:BigInt(start)})).body.hypotheticalEffects[0];
     assert.ok(plan);
@@ -517,7 +522,31 @@ export async function verifySalesQuotes(f:Fixture) {
     const tick=async()=>assert.equal((await f.runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(start)})).outcome,"ok");
     const lookup={ruleId,sourceType:AutomationTrigger.SCHEDULE_DUE,sourceId:"schedule-"+start,expectedRuleVersion:1n};
     const read=async()=>(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,lookup)).body.run;
-    if(scenario==="cancel"){
+    if(scenario==="revoked"){
+      await tick();await tick();
+      const pinned=await read();
+      assert.equal(pinned?.status,AutomationRunStatus.PENDING);
+      assert.equal(pinned?.actionEvidence[0]?.attemptCount,0n);
+      assert.deepEqual(await orderEvents(),[]);
+      assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,reviewer,{
+        ruleId,ruleVersion:1n,sourceType:lookup.sourceType,sourceId:lookup.sourceId,
+        expectedTaskId:plan.taskId,decision:AutomationApprovalDecision.APPROVE,precondition:key()
+      })).status,200);
+      assert.equal((await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{
+        email:orderPublisher,active:false,precondition:pre(1n)
+      })).status,200);
+      await f.reloadAutomationWorker();await tick();
+      assert.equal((await read())?.disposition,12);
+      assert.equal((await read())?.actionEvidence[0]?.attemptCount,0n);
+      assert.deepEqual(await orderEvents(),[]);
+      assert.equal((await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{
+        email:orderPublisher,active:true,precondition:pre(2n)
+      })).status,200);
+      await tick();await tick();
+      assert.equal((await read())?.disposition,12,"restoration cannot revive pinned publisher authority");
+      assert.deepEqual(await orderEvents(),[]);
+      assert.equal((await fixtureRpc(dispatch,automation.cancelAutomationRun,admin,{...lookup,precondition:key()})).status,200);
+    }else if(scenario==="cancel"){
       await tick();await tick();
       assert.equal((await read())?.status,AutomationRunStatus.PENDING);
       assert.deepEqual(await orderEvents(),[]);
@@ -558,7 +587,7 @@ export async function verifySalesQuotes(f:Fixture) {
     }
     await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...definition,enabled:false,precondition:pre(1n)});
   }
-  console.log(JSON.stringify({event:"crm.wave11.autonomous-order",result:"PASS",source_sha:f.sourceSha,scoped_buyer:true,original_order_receipt:true,no_task_proxy:true,worker_reload:true,lost_confirmation:true,cancelled_zero_effects:true}));
+  console.log(JSON.stringify({event:"crm.wave11.autonomous-order",result:"PASS",source_sha:f.sourceSha,scoped_buyer:true,original_order_receipt:true,no_task_proxy:true,worker_reload:true,lost_confirmation:true,cancelled_zero_effects:true,revoked_publisher_zero_effects:true,restored_membership_fenced:true}));
 
   // The buyer page is deliberately kept open while the grant is revoked.
   // Both the commit boundary and the next read must re-check the live grant.
