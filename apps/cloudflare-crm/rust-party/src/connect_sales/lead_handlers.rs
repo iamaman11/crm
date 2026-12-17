@@ -27,7 +27,9 @@ fn assessment_fact(
         buffa::EnumValue::Known(Wire::LEAD_ASSESSMENT_FACT_UNKNOWN) => Ok(AssessmentFact::Unknown),
         buffa::EnumValue::Known(Wire::LEAD_ASSESSMENT_FACT_NO) => Ok(AssessmentFact::No),
         buffa::EnumValue::Known(Wire::LEAD_ASSESSMENT_FACT_YES) => Ok(AssessmentFact::Yes),
-        _ => Err(ConnectError::invalid_argument("SALES_LEAD_ASSESSMENT_FACT_REQUIRED")),
+        _ => Err(ConnectError::invalid_argument(
+            "SALES_LEAD_ASSESSMENT_FACT_REQUIRED",
+        )),
     }
 }
 
@@ -288,9 +290,10 @@ impl sale_wire::LeadService for LeadV2Service {
         if lead.version != input.expected_version || !lead.status.can_decide() {
             return Err(ConnectError::aborted("SALES_LEAD_VERSION_CONFLICT"));
         }
-        let value = input.assessment.as_option().ok_or_else(|| {
-            ConnectError::invalid_argument("SALES_LEAD_ASSESSMENT_REQUIRED")
-        })?;
+        let value = input
+            .assessment
+            .as_option()
+            .ok_or_else(|| ConnectError::invalid_argument("SALES_LEAD_ASSESSMENT_REQUIRED"))?;
         let assessment = LeadAssessment::evaluate(assessment_input(value)?)
             .map_err(|error| ConnectError::invalid_argument(error.code))?;
         RpcResponse::ok(sale_wire::PreviewLeadAssessmentResponse {
