@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
-import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import {AccountPartyRole,AccountService,AccountStatus} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {IdentityResolutionService} from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
@@ -180,4 +180,39 @@ export async function verifySalesLeads({dispatch,sql,admin,viewer,tenantB}:Fixtu
     "tenant-a",receipt?.originalRequestId??"",
   );
   assert.deepEqual(proof,[{action:"sales_deals.create"},{action:"sales_leads.convert"}]);
+}
+
+/** Start the existing commercial fixture from a real qualified Lead instead
+ * of an unrelated pre-created Deal. Retain the native conversion race above. */
+export async function createStandardSaleLead({dispatch,sql,admin,viewer,tenantB}:Fixture,accountId:string,dealId:string){
+  const account=(await fixtureRpc(dispatch,AccountService.method.getAccount,viewer,{accountId})).body.account;
+  assert.ok(account);
+  assert.equal(account.status,AccountStatus.ACTIVE);
+  const partyId=account.parties.find(p=>p.role===AccountPartyRole.PRIMARY)?.partyId;
+  assert.ok(partyId);
+  const leadId="standard-sale-"+randomUUID(),lead=LeadService.method;
+  const create={leadId,partyId,name:"Standard sale — verified interest",precondition:precondition()};
+  await fixtureRpc(dispatch,lead.createLead,admin,create);
+  assert.equal((await fixtureRpc(dispatch,lead.createLead,admin,create)).body.receipt?.replayed,true);
+  const assessment={modelVersion:1,need:LeadAssessmentFact.YES,fit:LeadAssessmentFact.YES,
+    budget:LeadAssessmentFact.YES,timing:LeadAssessmentFact.YES,sourceNote:"Synthetic staff-confirmed standard sale"};
+  const preview=(await fixtureRpc(dispatch,lead.previewLeadAssessment,admin,{leadId,expectedVersion:1n,assessment})).body.assessment;
+  assert.equal(preview?.score,100);
+  assert.equal(preview?.recommendation,LeadAssessmentRecommendation.QUALIFY);
+  const qualified=await fixtureRpc(dispatch,lead.qualifyLead,admin,{
+    leadId,reason:"Verified standard sale",assessment,precondition:precondition(1n),
+  });
+  assert.deepEqual(qualified.body.lead?.assessment,preview);
+  const conversion={leadId,deal:{dealId,name:"Quote fixture",accountId,
+    stage:{pipelineId:"pipeline.enterprise",stageId:"lead"}},precondition:precondition(2n)};
+  const converted=await fixtureRpc(dispatch,lead.convertLead,admin,conversion);
+  assert.equal(converted.body.lead?.dealId,dealId);
+  assert.equal(converted.body.lead?.status,LeadStatus.CONVERTED);
+  assert.deepEqual(converted.body.lead?.assessment,preview);
+  const replay=await fixtureRpc(dispatch,lead.convertLead,admin,conversion);
+  assert.equal(replay.body.receipt?.replayed,true);
+  assert.equal(replay.body.receipt?.originalRequestId,converted.body.receipt?.requestId);
+  assert.equal((await fixtureRpcError(dispatch,lead.getLead,tenantB,{leadId})).status,404);
+  assert.deepEqual(await sql("SELECT id FROM crm_sales_deal_records WHERE tenant=? AND source_lead_id=?","tenant-a",leadId),[{id:dealId}]);
+  return leadId;
 }

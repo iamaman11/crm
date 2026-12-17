@@ -72,7 +72,7 @@ import {typedBrowser} from "./typed-browser.mts";
 import {fixtureRpc,fixtureRpcError,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {number} from "../../scripts/json-boundary.mts";
-import {verifySalesLeads} from "./sales-leads.mts";
+import {createStandardSaleLead,verifySalesLeads} from "./sales-leads.mts";
 import {verifySalesCreate} from "./sales-create.mts";
 import {verifySalesUpdate} from "./sales-update.mts";
 import {verifySalesPages} from "./sales-pages.mts";
@@ -379,9 +379,9 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  // The original sales fixture account is explicitly inactive; Catalog rejects it.
  const quoteAccountId=String((await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id LIKE 'account-aaa-active-%' LIMIT 1","tenant-a"))[0]?.id??"");
  assert.ok(quoteAccountId,"Quote fixture needs an existing active account");
- await fixtureRpc(rpcFetch,sales.createDeal,admin,{dealId:quoteDealId,name:"Quote fixture",accountId:quoteAccountId,stage:{pipelineId:"pipeline.enterprise",stageId:"lead"},precondition:{idempotencyKey:"quote-deal-"+quoteDealId}});
+ const standardSaleLeadId=await createStandardSaleLead({dispatch:rpcFetch,sql,admin,viewer,tenantB},quoteAccountId,quoteDealId);
  const orderQuoteFixture=await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),reviewerEmail,jwt,runScheduled,reloadAutomationWorker,viewer,tenantB,buyer:jwt("native-buyer@example.test"),dealId:quoteDealId,accountId:quoteAccountId,base,sourceSha});
- const settlementOrderId=await verifyOrders({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha,...orderQuoteFixture});
+ const settlementOrderId=await verifyOrders({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha,reloadAutomationWorker,standardSaleLeadId,standardSaleDealId:quoteDealId,...orderQuoteFixture});
  const settlementOrderEvents=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",settlementOrderId);
  // Preserve the original pre-link W7 settlement fixture for its populated upgrade.
  const settlementEvidenceEvents=await sql("SELECT * FROM crm_order_settlement_events WHERE tenant=? AND order_id=? AND version<=11 ORDER BY version","tenant-a",settlementOrderId);

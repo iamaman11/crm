@@ -13,10 +13,42 @@ type Fixture={
   admin:string;viewer:string;tenantB:string;accountId:string;
   acceptedQuoteId:string;draftQuoteId:string;approvedUnacceptedQuoteId:string;cancellationQuoteId:string;browserQuoteId:string;buyerGrantId:string;
   base:string;sourceSha:string;economicsEurQuoteId:string;
+  standardSaleLeadId:string;standardSaleDealId:string;reloadAutomationWorker:()=>Promise<void>;
 };
 const key=()=>({idempotencyKey:"orders-"+randomUUID()});
 const pre=(version:bigint)=>({...key(),expectedVersion:version});
 const ts=(ms:number)=>({seconds:BigInt(Math.floor(ms/1000)),nanos:(ms%1000)*1_000_000});
+
+
+/** Join actual immutable original-owner rows, not generated IDs or a
+ * parallel commercial model. Called after creation/recovery on the same D1. */
+async function verifyStandardSaleLineage(f:Fixture,orderId:string,quoteId:string,requestId:string){
+  const evidence=await f.sql(
+    "SELECT l.id AS lead_id,d.id AS deal_id,q.quote_id,q.revision,o.order_id,o.account_id,"+
+    " e.request_id,r.original_request_id,a.request_id AS audit_request_id,"+
+    " json_extract(e.quote_snapshot,'$.accepted_request_id') AS accepted_request_id,q.request_id AS quote_request_id"+
+    " FROM crm_sales_lead_records l"+
+    " JOIN crm_sales_deal_records d ON d.tenant=l.tenant AND d.source_lead_id=l.id AND d.id=l.deal_id"+
+    " JOIN crm_sales_quote_events q ON q.tenant=d.tenant AND q.deal_id=d.id AND q.action='accept'"+
+    " JOIN crm_order_records o ON o.tenant=q.tenant AND o.quote_id=q.quote_id AND o.quote_revision=q.revision"+
+    " JOIN crm_order_events e ON e.tenant=o.tenant AND e.order_id=o.order_id AND e.version=1 AND e.action='create'"+
+    " JOIN crm_order_receipts r ON r.tenant=e.tenant AND r.key=e.idempotency_key AND r.order_id=e.order_id AND r.version=e.version"+
+    " JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id AND a.action='orders.create'"+
+    " WHERE l.tenant=? AND l.id=? AND d.id=? AND q.quote_id=? AND o.order_id=?"+
+    " AND l.status='converted' AND json_extract(l.assessment_json,'$.score')=100",
+    "tenant-a",f.standardSaleLeadId,f.standardSaleDealId,quoteId,orderId,
+  );
+  assert.equal(evidence.length,1,"one continuous qualified Lead / Deal / accepted Quote / Order / receipt / audit");
+  const row=evidence[0];
+  assert.ok(row);
+  assert.equal(row.account_id,f.accountId);
+  assert.equal(row.revision,1);
+  assert.equal(row.request_id,requestId);
+  assert.equal(row.original_request_id,requestId);
+  assert.equal(row.audit_request_id,requestId);
+  assert.equal(row.accepted_request_id,row.quote_request_id);
+  assert.ok(row.quote_request_id);
+}
 
 export async function verifyOrders(f:Fixture){
   const {dispatch,sql,admin,viewer,tenantB,accountId}=f;
@@ -42,6 +74,9 @@ export async function verifyOrders(f:Fixture){
   assert.equal(created.body.order?.quoteAcceptance?.source,"scoped_buyer");
   assert.equal(created.body.order?.quoteAcceptance?.recordedBy,"native-buyer@example.test");
   assert.equal(created.body.order?.quoteAcceptance?.evidenceRef,f.buyerGrantId);
+  const creationRequestId=created.headers.get("x-request-id");
+  assert.ok(creationRequestId);
+  await verifyStandardSaleLineage(f,orderId,f.acceptedQuoteId,creationRequestId);
   const orderCalculation=created.body.order?.quoteCalculation;
   const accepted=await fixtureRpc(dispatch,QuoteService.method.getQuote,admin,{quoteId:f.acceptedQuoteId,revision:1n});
   assert.equal(accepted.body.quote?.acceptance?.source,"scoped_buyer");
@@ -982,6 +1017,10 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await createButton.click();
       await page.getByRole("heading",{name:/Результат записи не подтверждён/}).waitFor();
       assert.equal(await createButton.isDisabled(),true);
+      assert.equal(createIds.length,1);
+      assert.ok(createIds[0]);
+      await verifyStandardSaleLineage(f,orderId,f.browserQuoteId,createIds[0]);
+      await f.reloadAutomationWorker();
       page.once("dialog",dialog=>void dialog.accept());
       await page.reload();
       await page.getByRole("button",{name:"Проверить результат записи",exact:true}).waitFor();
@@ -1003,7 +1042,9 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       ),[{request_id:createIds[0],original_request_id:createIds[0],audit_id:createIds[0]}]);
       assert.deepEqual(await f.sql("SELECT order_id,version FROM crm_order_records WHERE tenant=? AND quote_id=? AND quote_revision=1","tenant-a",f.browserQuoteId),[{order_id:orderId,version:1}]);
       await page.unroute(createRoute);
+      await verifyStandardSaleLineage(f,orderId,f.browserQuoteId,createIds[0]);
       console.log(JSON.stringify({event:"crm.browser.ar13-order-create-recovery",result:"PASS",source_sha:f.sourceSha,one_create:true,receipt_only:true,supervisor_navigation:true,original_order_event_receipt_audit:true}));
+      console.log(JSON.stringify({event:"crm.wave11.standard-sale-owner-lineage",result:"PASS",source_sha:f.sourceSha,lead_deal_quote_order:true,actual_worker_reload:true,one_create:true,receipt_only:true,supervisor_navigation:true,external_effect:false}));
       const openButton=page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true});
       await openButton.waitFor({timeout:30000});
       await assertListMoney(page);
