@@ -7,6 +7,7 @@ import {CatalogService,CatalogItemKind,CatalogLifecycle,ConfigurationRuleKind} f
 import {QuoteService,QuoteStatus,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,QuoteGrantAction,BuyerQuoteOutcome} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace,fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {AutomationService,AutomationActionKind,AutomationApprovalMode,AutomationApprovalDecision,AutomationTrigger,AutomationRunStatus} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import {OrderService,OrderStatus} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
 import {MemberService,MemberRole} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -472,6 +473,92 @@ export async function verifySalesQuotes(f:Fixture) {
   await fixtureRpc(dispatch,rpc.revokeQuoteGrant,admin,{grantId:buyerGrantId,quoteId:buyerQuoteId,precondition:pre(1n)});
   assert.equal((await fixtureRpcError(scoped,rpc.getBuyerQuote,f.buyer,getBuyer)).status,403);
   await verifyBuyerBrowserRevoked(f,buyerGrantId,1n);
+  // W11A: the existing signed scheduler executes Orders.CreateOrder, not a
+  // Task surrogate. Buyer acceptance remains an independent original fact.
+  for(const scenario of ["recover","cancel"] as const){
+    const targetId="quote-order-workflow-"+scenario+"-"+randomUUID();
+    await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:targetId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+    await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:targetId,precondition:pre(1n)});
+    await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{quoteId:targetId,precondition:pre(2n)});
+    const start=Date.now()+120000;
+    const ruleId="order-workflow-"+randomUUID();
+    const target={accountId:f.accountId,quoteId:targetId,quoteRevision:1n,quoteVersion:4n};
+    const node={key:"order",kind:AutomationActionKind.CREATE_ORDER,subject:"",dependsOn:[],createOrder:target,
+      ...(scenario==="cancel"?{approvalPolicy:{mode:AutomationApprovalMode.SINGLE,firstApprover:f.reviewerEmail,delaySeconds:0n,expirySeconds:3600n}}:{})};
+    const definition={ruleId,trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,omitPrimaryTask:true,
+      taskSubject:"Unused primary",assigneeEmail:"native-a@example.test",dueAfterSeconds:0n,
+      scheduleAccountId:f.accountId,scheduleStartMillis:BigInt(start),scheduleIntervalSeconds:0n,draftActions:[node]};
+    const orderEvents=()=>sql("SELECT order_id,request_id,idempotency_key FROM crm_order_events WHERE tenant=? AND quote_id=?","tenant-a",targetId);
+    assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...definition,precondition:key()})).status>=400,
+      "internal approval cannot authorize an Order before customer acceptance");
+    const grantId="buyer-order-workflow-"+randomUUID();
+    await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,{...buyerGrantInput,grantId,quoteId:targetId,expiresAt:ts(Date.now()+60000),precondition:key()});
+    const buyerScoped:RpcDispatch=(path,options)=>dispatch(path,{...options,headers:{...options.headers,"x-crm-buyer-grant":grantId}});
+    const buyerInput={grantId,expectedGrantVersion:1n};
+    const buyer=(await fixtureRpc(buyerScoped,rpc.getBuyerQuote,f.buyer,buyerInput)).body.quote;
+    assert.ok(buyer?.canDecide);
+    const accepted=await fixtureRpc(buyerScoped,rpc.decideBuyerQuote,f.buyer,{...buyerInput,quoteRevision:1n,termsSha256:buyer.termsSha256,
+      outcome:BuyerQuoteOutcome.ACCEPTED,precondition:pre(3n)});
+    assert.equal(accepted.body.outcome,BuyerQuoteOutcome.ACCEPTED);
+    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...definition,precondition:key()})).status,403);
+    const wrong={...definition,draftActions:[{...node,createOrder:{...target,quoteVersion:3n}}]};
+    assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...wrong,precondition:key()})).status>=400);
+    const duplicate={...definition,draftActions:[node,{...node,key:"duplicate"}]};
+    assert.ok((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...duplicate,precondition:key()})).status>=400);
+    const published=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...definition,precondition:key()})).body.rule;
+    assert.equal(published?.draftActions[0]?.createOrder?.quoteVersion,4n);
+    const plan=(await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId,version:1n,scheduleOccurrenceMillis:BigInt(start)})).body.hypotheticalEffects[0];
+    assert.ok(plan);
+    assert.equal(plan.kind,AutomationActionKind.CREATE_ORDER);
+    assert.equal(plan.capabilityMethod,"crm.orders.v2.OrderService/CreateOrder");
+    assert.equal(plan.resourceId,plan.taskId);
+    assert.equal(plan.expectedResourceVersion,0n);
+    assert.deepEqual(await orderEvents(),[]);
+    const tick=async()=>assert.equal((await f.runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(start)})).outcome,"ok");
+    const lookup={ruleId,sourceType:AutomationTrigger.SCHEDULE_DUE,sourceId:"schedule-"+start,expectedRuleVersion:1n};
+    const read=async()=>(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,lookup)).body.run;
+    if(scenario==="cancel"){
+      await tick();await tick();
+      assert.equal((await read())?.status,AutomationRunStatus.PENDING);
+      assert.deepEqual(await orderEvents(),[]);
+      assert.equal((await fixtureRpc(dispatch,automation.cancelAutomationRun,admin,{...lookup,precondition:key()})).status,200);
+      await f.reloadAutomationWorker();await tick();await tick();
+      assert.deepEqual(await orderEvents(),[]);
+    }else{
+      // The Order event, receipt and audit commit before the graph's separate
+      // confirmation. Lose that acknowledgement and reload the real Worker.
+      await sql("CREATE TRIGGER fixture_fail_order_graph_confirmation BEFORE INSERT ON crm_activity_automation_action_confirmations WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs r ON r.tenant=i.tenant AND r.seq=i.run_seq WHERE i.tenant=NEW.tenant AND i.run_seq=NEW.run_seq AND i.action_number=NEW.action_number AND i.action_kind='create_order' AND r.rule_id='"+ruleId+"') BEGIN SELECT RAISE(ABORT,'fixture order confirmation unavailable'); END");
+      let original="";
+      try{
+        await tick();
+        const pending=await read();
+        assert.equal(pending?.status,AutomationRunStatus.PENDING);
+        assert.equal(pending?.actionEvidence[0]?.receiptObserved,true);
+        assert.equal(pending?.actionEvidence[0]?.confirmedRequestId,"");
+        const rows=await orderEvents();
+        assert.equal(rows.length,1);
+        assert.equal(rows[0]?.idempotency_key,plan.taskId);
+        original=String(rows[0]?.request_id);
+      }finally{await sql("DROP TRIGGER fixture_fail_order_graph_confirmation");}
+      await f.reloadAutomationWorker();await tick();await tick();
+      const committed=await read();
+      assert.equal(committed?.status,AutomationRunStatus.COMMITTED);
+      assert.equal(committed?.actionEvidence[0]?.confirmedRequestId,original);
+      const order=(await fixtureRpc(dispatch,OrderService.method.getOrder,viewer,{orderId:plan.resourceId,receiptIdempotencyKey:plan.taskId})).body;
+      assert.equal(order.order?.status,OrderStatus.CONFIRMED);
+      assert.equal(order.order?.quoteId,targetId);
+      assert.equal(order.order?.accountId,f.accountId);
+      assert.equal(order.order?.quoteAcceptance?.source,"scoped_buyer");
+      assert.equal(order.confirmedMutation?.originalRequestId,original);
+      assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_order_automation_owner_receipts WHERE tenant=? AND key=? AND original_request_id=?","tenant-a",plan.taskId,original),[{n:1}]);
+      assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",plan.taskId),[{n:0}]);
+      assert.equal((await fixtureRpcError(dispatch,OrderService.method.getOrder,tenantB,{orderId:plan.resourceId})).status,404);
+      await tick();
+      assert.equal((await orderEvents()).length,1);
+    }
+    await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...definition,enabled:false,precondition:pre(1n)});
+  }
+  console.log(JSON.stringify({event:"crm.wave11.autonomous-order",result:"PASS",source_sha:f.sourceSha,scoped_buyer:true,original_order_receipt:true,no_task_proxy:true,worker_reload:true,lost_confirmation:true,cancelled_zero_effects:true}));
 
   // The buyer page is deliberately kept open while the grant is revoked.
   // Both the commit boundary and the next read must re-check the live grant.

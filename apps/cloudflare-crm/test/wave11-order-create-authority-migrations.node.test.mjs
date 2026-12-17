@@ -22,6 +22,7 @@ function setup() {
   db.exec(migration("0052_sales_quotes.sql"));
   db.exec(migration("0055_orders_lifecycle.sql"));
   db.exec(migration("0122_wave11_order_create_authority.sql"));
+  db.exec("CREATE VIEW crm_order_automation_create_authority AS SELECT '' tenant,'' effect_key,'' request_id,'' order_id,'' quote_id,0 quote_revision,0 quote_version,'' account_id WHERE 0");
   return db;
 }
 
@@ -51,7 +52,8 @@ function write(db, {tenant="a", id="order", q, accountId="account", revision=1, 
   return db.prepare(append).run(tenant,id,version,action,"admin",id+"-request-"+version,100+expected,
     q.quote_id,revision,accountId,JSON.stringify(accepted),snapshot,key,"0".repeat(64),
     tenant,id,expected,tenant,key,expected,tenant,q.quote_id,revision,
-    expected,tenant,q.quote_id,revision,acceptedVersion,acceptedAt,acceptedRequest,accountId).changes;
+    expected,tenant,q.quote_id,revision,acceptedVersion,acceptedAt,acceptedRequest,accountId,
+    "admin",tenant,key,id+"-request-"+version,id,q.quote_id,revision,acceptedVersion,accountId).changes;
 }
 
 test("0122 fresh order requires exact accepted revision and current tenant account in the original INSERT", () => {

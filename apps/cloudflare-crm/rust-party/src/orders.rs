@@ -264,7 +264,7 @@ async fn append(
     // when the INSERT executes. Historical receipts and later lifecycle events
     // do not depend on current eligibility.
     let write=bind(ctx.db,
-        "INSERT INTO crm_order_events(tenant,order_id,version,action,actor,request_id,occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_order_events WHERE tenant=? AND order_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_order_events WHERE tenant=? AND idempotency_key=?) AND (CAST(? AS INTEGER)>0 OR NOT EXISTS(SELECT 1 FROM crm_order_records WHERE tenant=? AND quote_id=? AND quote_revision=CAST(? AS INTEGER))) AND (CAST(? AS INTEGER)>0 OR EXISTS(SELECT 1 FROM crm_order_create_authority a WHERE a.tenant=? AND a.quote_id=? AND a.quote_revision=CAST(? AS INTEGER) AND a.accepted_event_version=CAST(? AS INTEGER) AND a.accepted_event_at_unix_nanos=CAST(? AS INTEGER) AND a.accepted_request_id=? AND a.account_id IS ?))",
+        "INSERT INTO crm_order_events(tenant,order_id,version,action,actor,request_id,occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_order_events WHERE tenant=? AND order_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_order_events WHERE tenant=? AND idempotency_key=?) AND (CAST(? AS INTEGER)>0 OR NOT EXISTS(SELECT 1 FROM crm_order_records WHERE tenant=? AND quote_id=? AND quote_revision=CAST(? AS INTEGER))) AND (CAST(? AS INTEGER)>0 OR EXISTS(SELECT 1 FROM crm_order_create_authority a WHERE a.tenant=? AND a.quote_id=? AND a.quote_revision=CAST(? AS INTEGER) AND a.accepted_event_version=CAST(? AS INTEGER) AND a.accepted_event_at_unix_nanos=CAST(? AS INTEGER) AND a.accepted_request_id=? AND a.account_id IS ?)) AND (?<>'service:crm-automation' OR EXISTS(SELECT 1 FROM crm_order_automation_create_authority a WHERE a.tenant=? AND a.effect_key=? AND a.request_id=? AND a.order_id=? AND a.quote_id=? AND a.quote_revision=CAST(? AS INTEGER) AND a.quote_version=CAST(? AS INTEGER) AND a.account_id IS ?))",
         &[text(&ctx.actor.tenant),text(&order.order_id),number(order.version),text(action),text(&ctx.actor.identity),
           text(ctx.request_id),number(order.updated_at_unix_nanos),text(&order.quote.quote.quote_id),
           number(order.quote.quote.revision),order.account_id.as_deref().map(text).unwrap_or(JsValue::NULL),text(&quote_snapshot),text(&snapshot),text(ctx.key),text(digest),
@@ -272,6 +272,9 @@ async fn append(
           number(expected),text(&ctx.actor.tenant),text(&order.quote.quote.quote_id),number(order.quote.quote.revision),
           number(expected),text(&ctx.actor.tenant),text(&order.quote.quote.quote_id),number(order.quote.quote.revision),
           number(order.quote.accepted_event_version),number(order.quote.accepted_event_at_unix_nanos),text(&order.quote.accepted_request_id),
+          order.account_id.as_deref().map(text).unwrap_or(JsValue::NULL),
+          text(&ctx.actor.identity),text(&ctx.actor.tenant),text(ctx.key),text(ctx.request_id),text(&order.order_id),
+          text(&order.quote.quote.quote_id),number(order.quote.quote.revision),number(order.quote.accepted_event_version),
           order.account_id.as_deref().map(text).unwrap_or(JsValue::NULL)])
         .map_err(write_preparation_failed)?
         .run().await;
@@ -304,6 +307,15 @@ pub(super) async fn replay_create(
             ErrorCategory::Authorization,
         ));
     }
+    replay_create_receipt(ctx, order_id, quote_id, revision).await
+}
+
+async fn replay_create_receipt(
+    ctx: &Context<'_>,
+    order_id: &str,
+    quote_id: &str,
+    revision: i64,
+) -> WriteResult<Option<Saved>> {
     if !valid_id(order_id)
         || !valid_id(quote_id)
         || revision < 1
@@ -331,6 +343,27 @@ pub(super) async fn create(
     if let Some(value) = replay_create(ctx, order_id, quote_id, revision).await? {
         return Ok(value);
     }
+    create_new(
+        ctx,
+        order_id,
+        quote_id,
+        revision,
+        accepted_quote,
+        account_identity,
+        now,
+    )
+    .await
+}
+
+async fn create_new(
+    ctx: &Context<'_>,
+    order_id: &str,
+    quote_id: &str,
+    revision: i64,
+    accepted_quote: Option<AcceptedQuoteCapability>,
+    account_identity: Option<AccountIdentity>,
+    now: i64,
+) -> WriteResult<Saved> {
     let input = (quote_id, revision);
     let digest = digest(ctx, order_id, 0, "create", &input)?;
     let accepted_quote = accepted_quote.ok_or_else(|| {
@@ -380,6 +413,151 @@ pub(super) async fn create(
         return Err(conflict("ORDERS_ACCOUNT_IDENTITY_MISMATCH"));
     }
     append(ctx, order, 0, "create", &digest).await
+}
+
+/// Validate the exact immutable customer acceptance. Current account authority
+/// and live action admission are also rechecked at commit time.
+pub(super) async fn validate_automation_target(
+    db: &D1Database,
+    tenant: &str,
+    target: &crm_activities::automation::CreateOrderAction,
+) -> std::result::Result<(), connectrpc::ConnectError> {
+    target
+        .validate()
+        .map_err(|e| connectrpc::ConnectError::invalid_argument(e.code))?;
+    let eligible = bind(
+        db,
+        "SELECT accepted_request_id FROM crm_order_create_authority WHERE tenant=? AND quote_id=? AND quote_revision=CAST(? AS INTEGER) AND accepted_event_version=CAST(? AS INTEGER) AND account_id=?",
+        &[text(tenant),text(&target.quote_id),number(target.quote_revision),number(target.quote_version),text(&target.account_id)],
+    )
+    .map_err(|_| connectrpc::ConnectError::unavailable("ORDERS_AUTHORITY_READ_FAILED"))?
+    .first::<serde_json::Value>(None)
+    .await
+    .map_err(|_| connectrpc::ConnectError::unavailable("ORDERS_AUTHORITY_READ_FAILED"))?;
+    if eligible.is_none() {
+        return Err(connectrpc::ConnectError::invalid_argument(
+            "ORDERS_AUTOMATION_TARGET_NOT_ELIGIBLE",
+        ));
+    }
+    Ok(())
+}
+
+/// Only the existing immutable Automation intent can invoke this path. No
+/// public RPC obtains the service actor or a general Orders mutation right.
+pub(super) async fn create_automation(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    request_id: &str,
+) -> WriteResult<Saved> {
+    #[derive(Deserialize)]
+    struct Pinned {
+        intent_json: String,
+    }
+    #[derive(Deserialize)]
+    struct Intent {
+        resource_id: String,
+        expected_resource_version: i64,
+        account_id: String,
+        create_order: crm_activities::automation::CreateOrderAction,
+    }
+    let denied = || {
+        rejected(
+            "ORDERS_AUTOMATION_EFFECT_FENCE",
+            ErrorCategory::Authorization,
+        )
+    };
+    let pinned = bind(
+        db,
+        "SELECT intent_json FROM crm_activity_automation_action_intents WHERE tenant=? AND effect_key=? AND action_kind='create_order' AND capability_version=2",
+        &[text(tenant), text(key)],
+    )
+    .map_err(read_failed)?
+    .first::<Pinned>(None)
+    .await
+    .map_err(read_failed)?
+    .ok_or_else(denied)?;
+    let intent: Intent = serde_json::from_str(&pinned.intent_json).map_err(|_| decode_failed())?;
+    let target = intent.create_order;
+    target.validate().map_err(domain)?;
+    if intent.resource_id != key
+        || intent.expected_resource_version != 0
+        || intent.account_id != target.account_id
+    {
+        return Err(denied());
+    }
+    let actor = Actor {
+        tenant: tenant.to_owned(),
+        identity: "service:crm-automation".into(),
+        role: "automation".into(),
+        scope_grant_id: None,
+    };
+    let ctx = Context {
+        db,
+        actor: &actor,
+        key,
+        request_id,
+    };
+    if let Some(saved) =
+        replay_create_receipt(&ctx, key, &target.quote_id, target.quote_revision).await?
+    {
+        // Readback uses durable original admission and receipt, not live lease.
+        let original = bind(
+            db,
+            "SELECT resource_version AS version,original_request_id FROM crm_order_automation_owner_receipts WHERE tenant=? AND key=? AND resource_id=? AND resource_version=1",
+            &[text(tenant), text(key), text(key)],
+        )
+        .map_err(read_failed)?
+        .first::<EvidenceRow>(None)
+        .await
+        .map_err(read_failed)?
+        .ok_or_else(denied)?;
+        if saved.original_request_id.as_deref() != Some(original.original_request_id.as_str()) {
+            return Err(denied());
+        }
+        return Ok(saved);
+    }
+    let live = bind(
+        db,
+        "SELECT order_id FROM crm_order_automation_create_authority WHERE tenant=? AND effect_key=? AND request_id=? AND order_id=?",
+        &[text(tenant), text(key), text(request_id), text(key)],
+    )
+    .map_err(read_failed)?
+    .first::<serde_json::Value>(None)
+    .await
+    .map_err(read_failed)?;
+    if live.is_none() {
+        return Err(denied());
+    }
+    let accepted = match crate::sales_quotes::accepted_revision(
+        db,
+        tenant,
+        &target.quote_id,
+        target.quote_revision,
+    )
+    .await
+    .map_err(read_failed)?
+    {
+        crate::sales_quotes::AcceptedQuoteLookup::Accepted(value)
+            if value.accepted_event_version == target.quote_version =>
+        {
+            *value
+        }
+        _ => return Err(denied()),
+    };
+    let identity = crate::accounts::identity(db, tenant, &target.account_id)
+        .await
+        .map_err(read_failed)?;
+    create_new(
+        &ctx,
+        key,
+        &target.quote_id,
+        target.quote_revision,
+        Some(accepted),
+        identity,
+        crate::now_nanos(),
+    )
+    .await
 }
 
 pub(super) async fn mutate<T: Serialize, F>(

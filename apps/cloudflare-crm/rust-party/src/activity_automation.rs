@@ -660,6 +660,20 @@ impl ActionEvidenceRow {
         Ok(intent.approve_quote)
     }
 
+    pub(super) fn create_order(
+        &self,
+    ) -> Result<Option<crm_activities::automation::CreateOrderAction>, ConnectError> {
+        #[derive(Deserialize)]
+        struct Intent {
+            create_order: Option<crm_activities::automation::CreateOrderAction>,
+        }
+        let intent: Intent = serde_json::from_str(&self.intent_json).map_err(|_| storage())?;
+        if intent.create_order.is_some() != (self.action_kind == ActionKind::CreateOrder) {
+            return Err(storage());
+        }
+        Ok(intent.create_order)
+    }
+
     pub(super) fn apply_project_template(
         &self,
     ) -> Result<Option<crm_activities::automation::PlannedProjectTemplate>, ConnectError> {
@@ -790,6 +804,18 @@ impl RunRow {
                                     && action.due_delay_seconds == 0
                                     && action.reminder_after_seconds == 0
                                     && action.create_document().is_ok_and(|value| {
+                                        value.is_some_and(|target| target.validate().is_ok())
+                                    })
+                            }
+                            ActionKind::CreateOrder => {
+                                action.action_number > 1
+                                    && self.source_type == "schedule_due"
+                                    && self.manual_initiator_version == 0
+                                    && action.effect_key == action.resource_id
+                                    && action.expected_resource_version == 0
+                                    && action.due_delay_seconds == 0
+                                    && action.reminder_after_seconds == 0
+                                    && action.create_order().is_ok_and(|value| {
                                         value.is_some_and(|target| target.validate().is_ok())
                                     })
                             }
@@ -1877,6 +1903,14 @@ pub(super) fn normalize_task_nodes(
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_DOCUMENT_ONE_OFF_REQUIRED"));
         }
+        if node.kind == ActionKind::CreateOrder
+            && (input.trigger != "schedule_due"
+                || input.schedule_interval_seconds != 0
+                || input.schedule_calendar_frequency != 0
+                || !input.omit_primary_task)
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_ORDER_ONE_OFF_REQUIRED"));
+        }
         if node.kind == ActionKind::ApproveQuote
             && (input.trigger != "schedule_due"
                 || input.schedule_interval_seconds != 0
@@ -2962,7 +2996,7 @@ const RUN_SELECT: &str = concat!(
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].due_after_seconds')",
     " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant",
     " AND v.rule_id=a.rule_id AND v.version=a.rule_version),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END) END,",
-    "'reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote') THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
+    "'reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote','create_order') THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].reminder_after_seconds') END,",
     " json_extract(v.state,'$.reminder_after_seconds')) FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) END,",
@@ -3005,7 +3039,7 @@ const RUN_SELECT: &str = concat!(
     "'pinned_due_after_seconds',COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].due_after_seconds'),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END),",
     "'pinned_task_priority',json_extract(e.intent_json,'$.priority'),",
-    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote') THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
+    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task','advance_stage','enroll_cadence','change_cadence','create_document','issue_document','cancel_document_draft','void_document','queue_purpose_contact','publish_outbound','send_web_chat','escalate_sla','apply_project_template','approve_quote','create_order') THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0) END)",
     " FROM crm_activity_automation_approval_state g JOIN crm_activity_automation_rule_versions v",
     " ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version",
@@ -3498,6 +3532,16 @@ async fn validate_existing_targets(
     let conditions =
         RuleConditions::decode(&input.conditions_json).map_err(|error| invalid_code(error.code))?;
     for node in draft_actions(&input.draft_actions_json)? {
+        if let Some(target) = &node.create_order {
+            if input.trigger != "schedule_due" || input.schedule_account_id != target.account_id {
+                return Err(invalid(
+                    "ACTIVITIES_AUTOMATION_TARGET_ACCOUNT_SCOPE_REQUIRED",
+                ));
+            }
+            if input.enabled {
+                super::orders::validate_automation_target(db, tenant, target).await?;
+            }
+        }
         if let Some(target) = &node.approve_quote {
             if input.trigger != "schedule_due" || input.schedule_account_id != target.account_id {
                 return Err(invalid(
@@ -5014,7 +5058,31 @@ async fn execute_graph_action(
     } else {
         action
     };
-    let result = if action.action_kind == ActionKind::ApproveQuote {
+    let result = if action.action_kind == ActionKind::CreateOrder {
+        if !context.system_actor {
+            return Err(ConnectError::permission_denied(
+                "AUTOMATION_ORDER_SYSTEM_ADMISSION_REQUIRED",
+            ));
+        }
+        Ok(super::orders::create_automation(
+            db,
+            context.tenant,
+            &action.effect_key,
+            context.request_id,
+        )
+        .await
+        .map(|saved| {
+            (
+                saved.order.order_id,
+                Some(
+                    saved
+                        .original_request_id
+                        .unwrap_or_else(|| context.request_id.to_owned()),
+                ),
+            )
+        })
+        .map_err(activity_tasks::MutationFailure::Write))
+    } else if action.action_kind == ActionKind::ApproveQuote {
         if !context.system_actor {
             return Err(ConnectError::permission_denied(
                 "AUTOMATION_QUOTE_SYSTEM_ADMISSION_REQUIRED",
@@ -5369,6 +5437,7 @@ async fn execute_graph_action(
                         ActionKind::SendWebChat => "AUTOMATION_WEB_CHAT_OWNER_UNAVAILABLE",
                         ActionKind::EscalateSla => "AUTOMATION_SUPPORT_OWNER_UNAVAILABLE",
                         ActionKind::ApplyProjectTemplate => "AUTOMATION_PROJECT_OWNER_UNAVAILABLE",
+                        ActionKind::CreateOrder => "AUTOMATION_ORDER_OWNER_UNAVAILABLE",
                         _ => "AUTOMATION_TASK_OWNER_UNAVAILABLE",
                     },
                     "unknown",
@@ -5803,7 +5872,12 @@ fn graph_intents(
             let mut value = serde_json::to_value(primary).map_err(|_| storage())?;
             value["id"] = json!(effect.task_id.as_str());
             value["subject"] = json!(effect.subject);
-            if let Some(quote) = &effect.approve_quote {
+            if let Some(target) = &effect.create_order {
+                value["create_order"] = serde_json::to_value(target).map_err(|_| storage())?;
+                value["resource_id"] = json!(effect.resource_id.as_str());
+                value["expected_resource_version"] = json!(0);
+                value["description"] = json!(null);
+            } else if let Some(quote) = &effect.approve_quote {
                 value["approve_quote"] = serde_json::to_value(quote).map_err(|_| storage())?;
                 value["resource_id"] = json!(effect.resource_id.as_str());
                 value["expected_resource_version"] = json!(effect.expected_resource_version);

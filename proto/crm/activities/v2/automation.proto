@@ -546,6 +546,7 @@ enum AutomationActionKind {
   AUTOMATION_ACTION_KIND_QUEUE_PURPOSE_CONTACT = 15;
   AUTOMATION_ACTION_KIND_PUBLISH_OUTBOUND = 16;
   AUTOMATION_ACTION_KIND_SEND_WEB_CHAT = 17;
+  AUTOMATION_ACTION_KIND_CREATE_ORDER = 18;
 }
 // Current action-level readback; not a separate scheduler or lease.
 // Why an unconfirmed action is stopped in the current authoritative state.
@@ -680,6 +681,7 @@ message AutomationActionEvidence {
   AutomationQueuePurposeContact queue_purpose_contact = 45;
   AutomationPublishOutbound publish_outbound = 46;
   AutomationSendWebChat send_web_chat = 47;
+  AutomationCreateOrder create_order = 48;
 }
 // Current admission counters from the same authorized run projection as
 // its disposition. These are not immutable execution evidence or billing.
@@ -1070,6 +1072,13 @@ message AutomationApproveQuote {
   int64 quote_revision = 3;
   int64 quote_version = 4;
 }
+// Exact customer-accepted revision, not an internal approval.
+message AutomationCreateOrder {
+  string account_id = 1;
+  string quote_id = 2;
+  int64 quote_revision = 3;
+  int64 quote_version = 4;
+}
 message AutomationApplyProjectTemplate {
   string account_id = 1;
   string project_id = 2;
@@ -1129,6 +1138,7 @@ message AutomationSimulationTaskNode {
   AutomationQueuePurposeContact queue_purpose_contact = 28;
   AutomationPublishOutbound publish_outbound = 29;
   AutomationSendWebChat send_web_chat = 30;
+  AutomationCreateOrder create_order = 31;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -1168,6 +1178,7 @@ message AutomationSimulationTaskEffect {
   AutomationQueuePurposeContact queue_purpose_contact = 32;
   AutomationPublishOutbound publish_outbound = 33;
   AutomationSendWebChat send_web_chat = 34;
+  AutomationCreateOrder create_order = 35;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;

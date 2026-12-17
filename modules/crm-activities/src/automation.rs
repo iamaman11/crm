@@ -910,6 +910,7 @@ pub enum TaskActionKind {
     EscalateSla,
     ApplyProjectTemplate,
     ApproveQuote,
+    CreateOrder,
 }
 
 impl TaskActionKind {
@@ -971,6 +972,7 @@ impl TaskActionKind {
             Self::EscalateSla => "crm.support.v2.SlaService/EscalateCase",
             Self::ApplyProjectTemplate => "crm.projects.v2.ProjectService/ChangeProject",
             Self::ApproveQuote => "crm.sales.v2.QuoteService/ApproveQuote",
+            Self::CreateOrder => "crm.orders.v2.OrderService/CreateOrder",
         }
     }
 }
@@ -1500,6 +1502,29 @@ impl ApproveQuoteAction {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CreateOrderAction {
+    pub account_id: String,
+    pub quote_id: String,
+    pub quote_revision: i64,
+    pub quote_version: i64,
+}
+
+impl CreateOrderAction {
+    pub fn validate(&self) -> Result<(), SdkError> {
+        if self.quote_revision < 1
+            || self.quote_version < self.quote_revision
+            || self.quote_version == i64::MAX
+            || [&self.account_id, &self.quote_id]
+                .into_iter()
+                .any(|id| RecordId::try_new(id.as_str()).is_err())
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_ORDER_TARGET_INVALID"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TaskActionNode {
     #[serde(default, skip_serializing_if = "TaskActionKind::is_create_task")]
     pub kind: TaskActionKind,
@@ -1534,6 +1559,8 @@ pub struct TaskActionNode {
     pub apply_project_template: Option<ApplyProjectTemplateAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approve_quote: Option<ApproveQuoteAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_order: Option<CreateOrderAction>,
     // UpdateTask: absent = Keep, empty = Clear, nonempty = Set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description_patch: Option<String>,
@@ -1597,6 +1624,7 @@ pub struct PlannedTaskEffect {
     pub escalate_sla: Option<EscalateSlaAction>,
     pub apply_project_template: Option<PlannedProjectTemplate>,
     pub approve_quote: Option<ApproveQuoteAction>,
+    pub create_order: Option<CreateOrderAction>,
     pub kind: TaskActionKind,
     pub key: String,
     /// Unique effect identity, not necessarily a new Task resource.
@@ -1672,6 +1700,7 @@ pub fn ordered_task_nodes(
     let mut cadence_targets = BTreeSet::new();
     let mut document_targets = BTreeSet::new();
     let mut quote_targets = BTreeSet::new();
+    let mut order_targets = BTreeSet::new();
     for node in additional {
         if node.key == PRIMARY
             || node.key == SOURCE_TASK_TARGET
@@ -1718,6 +1747,20 @@ pub fn ordered_task_nodes(
             }
         } else if node.approve_quote.is_some() {
             return Err(invalid("ACTIVITIES_AUTOMATION_QUOTE_TARGET_INVALID"));
+        }
+        if node.kind == TaskActionKind::CreateOrder {
+            let target = node
+                .create_order
+                .as_ref()
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ORDER_TARGET_INVALID"))?;
+            target.validate()?;
+            if include_primary
+                || !order_targets.insert((target.quote_id.as_str(), target.quote_revision))
+            {
+                return Err(invalid("ACTIVITIES_AUTOMATION_ORDER_TARGET_INVALID"));
+            }
+        } else if node.create_order.is_some() {
+            return Err(invalid("ACTIVITIES_AUTOMATION_ORDER_TARGET_INVALID"));
         }
         if node.kind == TaskActionKind::ApplyProjectTemplate {
             node.apply_project_template
@@ -1860,6 +1903,7 @@ pub fn ordered_task_nodes(
                 | TaskActionKind::EscalateSla
                 | TaskActionKind::ApplyProjectTemplate
                 | TaskActionKind::ApproveQuote
+                | TaskActionKind::CreateOrder
         ) {
             if !node.subject.is_empty()
                 || node.target_action_key.is_some()
@@ -2004,6 +2048,7 @@ pub fn ordered_task_nodes(
                 | TaskActionKind::EscalateSla
                 | TaskActionKind::ApplyProjectTemplate
                 | TaskActionKind::ApproveQuote
+                | TaskActionKind::CreateOrder
         ) {
             continue;
         }
@@ -2097,6 +2142,7 @@ impl PlannedAutomationTask {
             escalate_sla: None,
             apply_project_template: None,
             approve_quote: None,
+            create_order: None,
             kind: TaskActionKind::CreateTask,
             key: PRIMARY.to_owned(),
             task_id: self.task_id.clone(),
@@ -2169,6 +2215,7 @@ impl PlannedAutomationTask {
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
+                    create_order: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -2213,6 +2260,7 @@ impl PlannedAutomationTask {
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
+                    create_order: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -2257,6 +2305,7 @@ impl PlannedAutomationTask {
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
+                    create_order: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -2301,6 +2350,7 @@ impl PlannedAutomationTask {
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
+                    create_order: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -2345,6 +2395,7 @@ impl PlannedAutomationTask {
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
+                    create_order: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -2390,6 +2441,7 @@ impl PlannedAutomationTask {
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
+                    create_order: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -2441,6 +2493,7 @@ impl PlannedAutomationTask {
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
+                    create_order: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -2488,6 +2541,7 @@ impl PlannedAutomationTask {
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: None,
+                    create_order: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     resource_id: task_id.clone(),
@@ -2538,6 +2592,7 @@ impl PlannedAutomationTask {
                     escalate_sla: Some(escalate_sla.clone()),
                     apply_project_template: None,
                     approve_quote: None,
+                    create_order: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -2583,6 +2638,7 @@ impl PlannedAutomationTask {
                     escalate_sla: None,
                     apply_project_template: None,
                     approve_quote: Some(target.clone()),
+                    create_order: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -2592,6 +2648,51 @@ impl PlannedAutomationTask {
                     account_id: self.account_id.clone(),
                     deal_id: None,
                     subject: "ApproveQuote".to_owned(),
+                    description_patch: None,
+                    clear_due: false,
+                    target: self.target.clone(),
+                    priority: self.priority,
+                    due_after_seconds: None,
+                    retry_delay_seconds: node.retry_delay_seconds,
+                    retry_attempt_limit: node.retry_attempt_limit,
+                    approval_policy: node.approval_policy.clone(),
+                    reminder_after_seconds: None,
+                    wait_for_completion: false,
+                    completion_join_any: false,
+                    start_after_seconds: node.start_after_seconds,
+                });
+                continue;
+            }
+            if let Some(target) = &node.create_order {
+                if self.source_trigger != AutomationTrigger::ScheduleDue
+                    || target.account_id != self.account_id
+                {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_ORDER_SOURCE_REQUIRED"));
+                }
+                let resource_id = task_id.clone();
+                effects.push(PlannedTaskEffect {
+                    source_task: None,
+                    advance_stage: None,
+                    enroll_cadence: None,
+                    change_cadence: None,
+                    create_document: None,
+                    change_document: None,
+                    queue_purpose_contact: None,
+                    publish_outbound: None,
+                    send_web_chat: None,
+                    escalate_sla: None,
+                    apply_project_template: None,
+                    approve_quote: None,
+                    create_order: Some(target.clone()),
+                    kind: node.kind,
+                    key: node.key.clone(),
+                    task_id,
+                    resource_id,
+                    expected_resource_version: 0,
+                    depends_on,
+                    account_id: self.account_id.clone(),
+                    deal_id: None,
+                    subject: "CreateOrder".to_owned(),
                     description_patch: None,
                     clear_due: false,
                     target: self.target.clone(),
@@ -2640,6 +2741,7 @@ impl PlannedAutomationTask {
                     escalate_sla: None,
                     apply_project_template: Some(project_template),
                     approve_quote: None,
+                    create_order: None,
                     kind: node.kind,
                     key: node.key.clone(),
                     task_id,
@@ -2753,6 +2855,7 @@ impl PlannedAutomationTask {
                 escalate_sla: None,
                 apply_project_template: None,
                 approve_quote: None,
+                create_order: None,
                 kind: node.kind,
                 key: node.key.clone(),
                 resource_id,
@@ -3528,6 +3631,7 @@ mod tests {
             escalate_sla: None,
             apply_project_template: None,
             approve_quote: None,
+            create_order: None,
             description_patch: None,
             clear_due: false,
             priority: None,
@@ -3806,6 +3910,7 @@ mod tests {
             escalate_sla: None,
             apply_project_template: None,
             approve_quote: None,
+            create_order: None,
             description_patch: None,
             clear_due: false,
             priority: None,

@@ -522,6 +522,11 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                 .as_ref()
                                 .map(Self::approve_quote_wire)
                                 .into(),
+                            create_order: effect
+                                .create_order
+                                .as_ref()
+                                .map(Self::create_order_wire)
+                                .into(),
                             apply_project_template: effect
                                 .apply_project_template
                                 .as_ref()
@@ -572,6 +577,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                                     | automation::ActionKind::EscalateSla
                                     | automation::ActionKind::ApplyProjectTemplate
                                     | automation::ActionKind::ApproveQuote
+                                    | automation::ActionKind::CreateOrder
                             ) {
                                 0
                             } else {
@@ -1287,6 +1293,9 @@ impl AutomationV2Service {
             automation::ActionKind::VoidDocument => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_VOID_DOCUMENT
             }
+            automation::ActionKind::CreateOrder => {
+                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_ORDER
+            }
             automation::ActionKind::ApproveQuote => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_APPROVE_QUOTE
             }
@@ -1457,6 +1466,18 @@ impl AutomationV2Service {
         value: &crm_activities::automation::ApproveQuoteAction,
     ) -> auto_wire::AutomationApproveQuote {
         auto_wire::AutomationApproveQuote {
+            account_id: value.account_id.clone(),
+            quote_id: value.quote_id.clone(),
+            quote_revision: value.quote_revision,
+            quote_version: value.quote_version,
+            ..Default::default()
+        }
+    }
+
+    fn create_order_wire(
+        value: &crm_activities::automation::CreateOrderAction,
+    ) -> auto_wire::AutomationCreateOrder {
+        auto_wire::AutomationCreateOrder {
             account_id: value.account_id.clone(),
             quote_id: value.quote_id.clone(),
             quote_revision: value.quote_revision,
@@ -1682,6 +1703,9 @@ impl AutomationV2Service {
                     Known(
                         auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_VOID_DOCUMENT,
                     ) => automation::ActionKind::VoidDocument,
+                    Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_ORDER) => {
+                        automation::ActionKind::CreateOrder
+                    }
                     Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_APPROVE_QUOTE) => {
                         automation::ActionKind::ApproveQuote
                     }
@@ -1787,6 +1811,14 @@ impl AutomationV2Service {
                         .transpose()?,
                     approve_quote: node.approve_quote.as_option().map(|value| {
                         crm_activities::automation::ApproveQuoteAction {
+                            account_id: value.account_id.clone(),
+                            quote_id: value.quote_id.clone(),
+                            quote_revision: value.quote_revision,
+                            quote_version: value.quote_version,
+                        }
+                    }),
+                    create_order: node.create_order.as_option().map(|value| {
+                        crm_activities::automation::CreateOrderAction {
                             account_id: value.account_id.clone(),
                             quote_id: value.quote_id.clone(),
                             quote_revision: value.quote_revision,
@@ -2634,6 +2666,11 @@ impl AutomationV2Service {
                             .as_ref()
                             .map(Self::approve_quote_wire)
                             .into(),
+                        create_order: node
+                            .create_order
+                            .as_ref()
+                            .map(Self::create_order_wire)
+                            .into(),
                         apply_project_template: node
                             .apply_project_template
                             .as_ref()
@@ -3189,6 +3226,11 @@ impl AutomationV2Service {
                             .approve_quote()?
                             .as_ref()
                             .map(Self::approve_quote_wire)
+                            .into(),
+                        create_order: action
+                            .create_order()?
+                            .as_ref()
+                            .map(Self::create_order_wire)
                             .into(),
                         apply_project_template: action
                             .apply_project_template()?
