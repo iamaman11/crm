@@ -2077,12 +2077,20 @@ export async function verifyMixedOwnerWorkload({dispatch,sql,admin,viewer,tenant
   const prefix="wave11d-mixed";
   const pre=(key:string,expectedVersion?:bigint)=>({idempotencyKey:prefix+"-"+key,...(expectedVersion===undefined?{}:{expectedVersion})});
   const control=async()=>({
-    parties:await sql("SELECT * FROM crm_party_records WHERE tenant=? ORDER BY party_id","tenant-b"),
+    parties:await sql("SELECT * FROM crm_party_records WHERE tenant=? ORDER BY id","tenant-b"),
     receipts:await sql("SELECT * FROM crm_customer_data_operation_receipts WHERE tenant=? ORDER BY key","tenant-b"),
     audit:await sql("SELECT * FROM crm_audit WHERE tenant_id=? ORDER BY rowid","tenant-b"),
     members:await sql("SELECT * FROM crm_users WHERE tenant_id=? ORDER BY email","tenant-b"),
   });
+  // A nonempty signed control record prevents a vacuous tenant-isolation proof.
+  const controlPartyId=prefix+"-control";
+  const controlCreated=(await fixtureRpc(dispatch,PartyService.method.createParty,tenantB,{
+    partyId:controlPartyId,kind:PartyKind.ORGANIZATION,displayName:"Control tenant customer",precondition:pre("control-party")
+  })).body;
+  assert.ok(controlCreated.receipt);
   const controlBefore=await control();
+  assert.ok(controlBefore.parties.some(row=>row.id===controlPartyId&&row.version===1));
+  assert.ok(controlBefore.audit.length>0);
   const cases=CaseService.method, jobs=CustomerDataOperationsService.method;
   const partyId=prefix+"-party",accountId=prefix+"-account",teamId=prefix+"-team",queueId=prefix+"-queue";
   await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId,kind:PartyKind.ORGANIZATION,displayName:"Mixed workload customer",precondition:pre("party")});
