@@ -338,11 +338,33 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
       await adminStale.close();
     }finally{await mobile.close();}
   }finally{await browser.close();}
-  await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{email:reviewerEmail,active:false,precondition:pre("deactivate",1n)});
   const en4=ids("en",4);
+  const query={query:content.title+" en4",locale:"en"};
+  // The identical signed principal can retrieve the exact published source
+  // before revocation. A remembered result is never a new authorization.
+  const accessible=(await fixtureRpc(dispatch,m.searchArticles,reviewer,query)).body.revisions;
+  assert.ok(accessible.some(item=>item.revisionId===en4.revisionId));
+  assert.equal((await fixtureRpc(dispatch,m.getArticleRevision,reviewer,en4)).body.revision?.content?.body,content.body);
+  await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{email:reviewerEmail,active:false,precondition:pre("deactivate",1n)});
+  const sourceState=()=>sql("SELECT version,status,state FROM crm_knowledge_revisions WHERE tenant=? AND revision_id=?","tenant-a",en4.revisionId);
+  const beforeDenied=await sourceState();
+  const tenantsBeforeDenied=await sql("SELECT id,name FROM crm_tenants ORDER BY id");
+  const auditBeforeDenied=await sql("SELECT COUNT(*) n FROM crm_audit");
+  const receiptsBeforeDenied=await sql("SELECT COUNT(*) n FROM crm_knowledge_receipts");
+  for(let i=0;i<2;i++){
+    assert.equal((await fixtureRpcError(dispatch,m.searchArticles,reviewer,query)).status,401);
+    assert.equal((await fixtureRpcError(dispatch,m.getArticleRevision,reviewer,en4)).status,401);
+  }
   const denied=await fixtureRpcError(dispatch,m.retireArticleRevision,reviewer,{...en4,precondition:pre("inactive",3n)});
-  assert.ok([401,403,404].includes(denied.status));
+  assert.equal(denied.status,401);
   assert.equal((await fixtureRpc(dispatch,m.getArticleRevision,admin,en4)).body.revision?.status,Status.PUBLISHED);
+  assert.deepEqual(await sourceState(),beforeDenied);
+  assert.deepEqual(await sql("SELECT id,name FROM crm_tenants ORDER BY id"),tenantsBeforeDenied);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit"),auditBeforeDenied);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_knowledge_receipts"),receiptsBeforeDenied);
+  console.log(JSON.stringify({event:"crm.wave11.knowledge-revoked-principal",result:"PASS",source_sha:sourceSha,
+    same_signed_principal:true,original_published_revision:true,search_denied:true,direct_read_denied:true,
+    mutation_denied:true,no_tenant_allocation:true,no_receipt_or_audit_write:true}));
   console.log(JSON.stringify({event:"crm.search-discovery.knowledge",result:"PASS",source_sha:sourceSha,
     published_only:true,tenant_ab:true,viewer_admin_parity:true,unicode_bounds:true,literal_normalization:true,
     page_sizes:[15,1],no_read_audit_receipt:true,query_failure_retry_empty:true,
