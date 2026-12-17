@@ -354,7 +354,12 @@ impl CadenceEnrollment {
                 return Ok(CadenceDecision::Idle);
             }
         }
-        let reason = if facts.eligibility == CadenceEligibility::Denied {
+        // A live critical service case is the operational handoff reason
+        // even when proactive consent is also absent. Both outcomes stop
+        // contact; this precedence never grants permission to contact.
+        let reason = if facts.critical_service {
+            Some(CadenceStopReason::CriticalService)
+        } else if facts.eligibility == CadenceEligibility::Denied {
             Some(CadenceStopReason::ConsentDenied)
         } else if facts.replied {
             Some(CadenceStopReason::Replied)
@@ -362,8 +367,6 @@ impl CadenceEnrollment {
             Some(CadenceStopReason::Converted)
         } else if facts.disqualified {
             Some(CadenceStopReason::Disqualified)
-        } else if facts.critical_service {
-            Some(CadenceStopReason::CriticalService)
         } else {
             None
         };
@@ -710,6 +713,39 @@ mod tests {
         assert_eq!(
             stopped.decide(20_000_000_001, &facts()).unwrap(),
             CadenceDecision::Idle
+        );
+    }
+
+    #[test]
+    fn critical_service_and_withdrawal_stop_without_claim_and_preserve_handoff_reason() {
+        let first = enrollment();
+        let due = first.due_at().unwrap();
+        let mut both = facts();
+        both.eligibility = CadenceEligibility::Denied;
+        both.critical_service = true;
+        for value in [first.clone(), first.pause(1).unwrap()] {
+            assert_eq!(
+                value.decide(due, &both).unwrap(),
+                CadenceDecision::Stop(CadenceStopReason::CriticalService)
+            );
+            let stopped = value.apply_due(value.version, due, &both).unwrap();
+            assert_eq!(
+                stopped.state,
+                CadenceState::Stopped {
+                    reason: CadenceStopReason::CriticalService,
+                }
+            );
+            assert_eq!(
+                stopped.decide(due + 1, &facts()).unwrap(),
+                CadenceDecision::Idle
+            );
+        }
+        let claimed = first.apply_due(1, due, &facts()).unwrap();
+        assert_eq!(
+            claimed.decide(due, &both).unwrap(),
+            CadenceDecision::Reconcile {
+                operation_key: first.operation_key(),
+            }
         );
     }
 

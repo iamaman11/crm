@@ -551,6 +551,32 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.deepEqual(await readUrgent(lateUrgent),stoppedBefore);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects e JOIN crm_purpose_contact_intents i ON i.tenant=e.tenant AND i.id=e.intent_id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",urgentLateId),[{n:0}]);
   console.log(JSON.stringify({event:"crm.wave10.p348-urgent-cadence-stop",result:"PASS",source_sha:sourceSha,original_case:true,before_and_after_claim:true,paused_campaign:true,zero_denied_task_receipts:true,independent_service:true,independent_cadence:true,no_restart:true}));
+
+  // W11B: simultaneous critical service and withdrawn proactive consent.
+  // Preserve the critical service reason before claim as well as after claim;
+  // neither outcome can create or resume the prohibited contact.
+  const combined=await create("Critical service with consent withdrawn");
+  await fixtureRpc(dispatch,rpc.enrollCadence,admin,combined.input);
+  const combinedCase=await createUrgent(combined);
+  await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{
+    authorizationId:combined.authorizationId,precondition:{...key(),expectedVersion:1n},
+  });
+  assert.deepEqual(await sql("SELECT critical_service,allowed FROM crm_sales_cadence_safety WHERE tenant=? AND id=?",
+    "tenant-a",combined.input.enrollmentId),[{critical_service:1,allowed:0}]);
+  for(let i=0;i<3;i++)await runScheduled(i*300001);
+  const combinedStopped=await readUrgent(combined);
+  assert.equal(combinedStopped?.status,Status.STOPPED);
+  assert.equal(combinedStopped.outcomeCode,"CRITICAL_SERVICE");
+  assert.equal(combinedStopped.lastTaskId,undefined);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?",
+    "tenant-a",combined.input.enrollmentId),[{n:0}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_sales_cadence_enrollment_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.enrollment_id AND a.request_id=e.request_id AND a.action='sales.cadence.stopped' WHERE e.tenant=? AND e.enrollment_id=? AND e.outcome_code='CRITICAL_SERVICE'",
+    "tenant-a",combined.input.enrollmentId),[{n:1}]);
+  assert.equal((await fixtureRpc(dispatch,cases.getCase,viewer,{caseId:combinedCase})).body.case?.priority,CasePriority.URGENT);
+  await runScheduled(1200004);
+  assert.deepEqual(await readUrgent(combined),combinedStopped);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getCadenceEnrollment,tenantB,{enrollmentId:combined.input.enrollmentId})).status,404);
+  console.log(JSON.stringify({event:"crm.wave11.critical-service-withdrawal-fence",result:"PASS",source_sha:sourceSha,critical_service_reason:true,withdrawn_consent:true,zero_contact_intents:true,one_stop_audit:true,retry_stable:true,original_case:true,tenant_isolation:true}));
   console.log(JSON.stringify({event:"crm.native.cadence-batch",result:"PASS",source_sha:sourceSha,segment_version:true,partial_result:true,individual_receipts:true,replay:true,stale_cancel:true,zero_cancelled_effects:true,role_tenant:true}));
   console.log(JSON.stringify({event:"crm.native.cadence-enrollment",result:"PASS",source_sha:sourceSha,immutable_version:true,original_task_receipt:true,revocation_stop:true,role_tenant:true,replay:true}));
   // P337: original Workflow occurrence, not a direct scheduler-created
