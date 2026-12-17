@@ -1,11 +1,13 @@
 // Independent tenant-scoped scale acceptance. Uses the same compiled Worker,
 // original owners and signed D1 harness; no state from native.mts is reused.
 import {verifyMixedOwnerWorkload} from "./customer-data-operations-jobs.mts";
+import {verifyBoundedTenantRecovery} from "./tenant-recovery.mts";
 import {verifyIdentityCandidateScale} from "./identity-resolution.mts";
 import {verifyRetentionPortfolioScale} from "./retention-portfolio.mts";
 import {registerIndependentNativeTests} from "./native-harness.mts";
 
-registerIndependentNativeTests("scale",async ({sql,rpcFetch,jwt,viewer,tenantB,sourceSha})=>{
+registerIndependentNativeTests("scale",async (fixture)=>{
+  const {sql,rpcFetch,jwt,viewer,tenantB,sourceSha}=fixture;
   // Identity scale is independent of the legacy tenant A bounded CSV fixtures.
   await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)","tenant-identity-scale","Identity scale fixture");
   await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
@@ -25,4 +27,5 @@ registerIndependentNativeTests("scale",async ({sql,rpcFetch,jwt,viewer,tenantB,s
   await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
     adminEmail,tenant,"admin",viewerEmail,tenant,"viewer");
   await verifyMixedOwnerWorkload({dispatch:rpcFetch,sql,admin:jwt(adminEmail),viewer:jwt(viewerEmail),tenantB,tenant,adminEmail,sourceSha});
+  await verifyBoundedTenantRecovery(fixture);
 });

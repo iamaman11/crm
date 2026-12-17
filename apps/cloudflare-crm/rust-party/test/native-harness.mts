@@ -28,9 +28,15 @@ type RpcInventory = {compiled_policy_check: true; registered_methods: string[]; 
 type DenialProof = {rpc: Record<string,unknown>; unauthenticatedDenials: string[]; viewerDenials: string[]};
 type Claims = Record<string, unknown>;
 type Sign = import("node:crypto").KeyObject;
+type RecoveryTarget = {
+ sql: (query:string,...params:BindingValue[])=>Promise<Record<string,unknown>[]>;
+ rpcFetch: (path:string,options?:Parameters<TestHarness["fetch"]>[1])=>ReturnType<TestHarness["fetch"]>;
+ close: ()=>Promise<void>;
+};
 export type HarnessScenario = {
  cwd: string; base: string; worker: Omit<WorkerHandle,"getEnv" | "applyD1Migrations">; testHarness: TestHarness;
  reloadAutomationWorker: () => Promise<void>;
+ openRecoveryTarget: () => Promise<RecoveryTarget>;
  sql: (query: string,...params: BindingValue[]) => Promise<Record<string,unknown>[]>;
  statement: (query: string,...params: BindingValue[]) => Statement;
  batch: (statements: Statement[]) => Promise<FixtureResult[]>;
@@ -372,7 +378,32 @@ try{
    fixtureDb=nextEnv.DB;
    assert.ok(fixtureDb,"D1 binding must survive the native Worker reload");
  };
- await scenarios({cwd,base,worker,testHarness,reloadAutomationWorker,sql,statement,batch,partySnapshot,rpcFetch,call,
+ // A separate ephemeral Wrangler harness using the same tested Worker and migration
+ // history. Refuse to restore anything until its database is proven empty.
+ const openRecoveryTarget=async():Promise<RecoveryTarget>=>{
+   const target=createTestHarness({root:cwd,workers:[{configPath,vars:workerVars}]});
+   try{
+     const origin=(await target.listen()).url.origin;
+     assert.notEqual(origin,base);
+     const targetWorker=target.getWorker<Record<string,unknown> & {DB:FixtureDb}>("crm-rust-party-ci-local");
+     await target.getWorker("crm-rust-party-ci-local").applyD1Migrations("DB");
+     const targetEnv=await targetWorker.getEnv();
+     assert.equal(targetEnv.CRM_CI_LOCAL_ONLY,"yes");
+     assert.equal(targetEnv.GIT_SHA,sourceSha);
+     const db=targetEnv.DB;
+     const targetSql=async(query:string,...params:BindingValue[])=>{
+       const prepared=db.prepare(query);
+       const result=await (params.length?prepared.bind(...params):prepared).all();
+       assert.equal(result.success,true);
+       return result.results.map(row=>({...row}));
+     };
+     assert.equal((await targetSql("SELECT COUNT(*) AS n FROM crm_tenants"))[0]?.n,0,
+       "recovery target must be an independent empty local D1");
+     return {sql:targetSql,rpcFetch:(path,options)=>target.fetch(origin+path,options),
+       close:async()=>{await target.close();}};
+   }catch(error){await target.close();throw error;}
+ };
+ await scenarios({cwd,base,worker,testHarness,reloadAutomationWorker,openRecoveryTarget,sql,statement,batch,partySnapshot,rpcFetch,call,
    sourceSha,admin,viewer,tenantB,knownService,unknownService,jwt,serviceJwt,signedJwt,privateKey});
  // Full set equality is enforced only after all required process-isolated suites
  // finish successfully. Each RPC retains the same receipt and error checks.

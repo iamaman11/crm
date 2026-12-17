@@ -2122,7 +2122,7 @@ export async function verifyMixedOwnerWorkload({dispatch,sql,admin,viewer,tenant
   const partyCount=async()=> (await sql("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant=?",tenant))[0]?.n;
   const before=await partyCount();
   assert.equal(typeof before,"number");
-  const end=BigInt(Math.floor(Date.now()/1000)+86400),start=end-2n*86400n;
+  const end=BigInt(Math.floor(Date.now()/1000)),start=end-2n*86400n;
   const selection={accountId,startUnixSeconds:start,endExclusiveUnixSeconds:end,fields:[BusinessReportField.SERVICE_BACKLOG]};
   const report=()=>fixtureRpc(dispatch,DealService.method.getBusinessReport,viewer,selection);
   const originalReport=await report();
@@ -2154,8 +2154,11 @@ export async function verifyMixedOwnerWorkload({dispatch,sql,admin,viewer,tenant
     assert.equal(reported.body.metrics.find(m=>m.field===BusinessReportField.SERVICE_BACKLOG)?.exactValue,"4");
     const replay=await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,input);
     assert.equal(replay.body.receipt?.replayed,true);
+    assert.equal(replay.body.receipt?.originalRequestId,imported.body.receipt.originalRequestId??imported.body.receipt.requestId);
     assert.equal(replay.body.importJob?.version,job.version);
-    assert.equal((await fixtureRpc(dispatch,cases.assignCase,admin,assignment)).body.receipt?.replayed,true);
+    const assignedReplay=(await fixtureRpc(dispatch,cases.assignCase,admin,assignment)).body.receipt;
+    assert.equal(assignedReplay?.replayed,true);
+    assert.equal(assignedReplay?.originalRequestId,assigned.body.receipt.originalRequestId??assigned.body.receipt.requestId);
   }
   const elapsedMs=Math.round(performance.now()-elapsed);
   assert.equal(job.status,ImportJobStatus.COMPLETED);
