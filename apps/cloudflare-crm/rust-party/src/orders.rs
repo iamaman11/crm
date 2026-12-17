@@ -260,13 +260,19 @@ async fn append(
 ) -> WriteResult<Saved> {
     let quote_snapshot = encode(&order.quote).map_err(|_| decode_failed())?;
     let snapshot = encode(&order).map_err(|_| decode_failed())?;
+    // Fresh creation must still have its exact accepted quote and active account
+    // when the INSERT executes. Historical receipts and later lifecycle events
+    // do not depend on current eligibility.
     let write=bind(ctx.db,
-        "INSERT INTO crm_order_events(tenant,order_id,version,action,actor,request_id,occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_order_events WHERE tenant=? AND order_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_order_events WHERE tenant=? AND idempotency_key=?) AND (CAST(? AS INTEGER)>0 OR NOT EXISTS(SELECT 1 FROM crm_order_records WHERE tenant=? AND quote_id=? AND quote_revision=CAST(? AS INTEGER)))",
+        "INSERT INTO crm_order_events(tenant,order_id,version,action,actor,request_id,occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_order_events WHERE tenant=? AND order_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_order_events WHERE tenant=? AND idempotency_key=?) AND (CAST(? AS INTEGER)>0 OR NOT EXISTS(SELECT 1 FROM crm_order_records WHERE tenant=? AND quote_id=? AND quote_revision=CAST(? AS INTEGER))) AND (CAST(? AS INTEGER)>0 OR EXISTS(SELECT 1 FROM crm_order_create_authority a WHERE a.tenant=? AND a.quote_id=? AND a.quote_revision=CAST(? AS INTEGER) AND a.accepted_event_version=CAST(? AS INTEGER) AND a.accepted_event_at_unix_nanos=CAST(? AS INTEGER) AND a.accepted_request_id=? AND a.account_id IS ?))",
         &[text(&ctx.actor.tenant),text(&order.order_id),number(order.version),text(action),text(&ctx.actor.identity),
           text(ctx.request_id),number(order.updated_at_unix_nanos),text(&order.quote.quote.quote_id),
           number(order.quote.quote.revision),order.account_id.as_deref().map(text).unwrap_or(JsValue::NULL),text(&quote_snapshot),text(&snapshot),text(ctx.key),text(digest),
           text(&ctx.actor.tenant),text(&order.order_id),number(expected),text(&ctx.actor.tenant),text(ctx.key),
-          number(expected),text(&ctx.actor.tenant),text(&order.quote.quote.quote_id),number(order.quote.quote.revision)])
+          number(expected),text(&ctx.actor.tenant),text(&order.quote.quote.quote_id),number(order.quote.quote.revision),
+          number(expected),text(&ctx.actor.tenant),text(&order.quote.quote.quote_id),number(order.quote.quote.revision),
+          number(order.quote.accepted_event_version),number(order.quote.accepted_event_at_unix_nanos),text(&order.quote.accepted_request_id),
+          order.account_id.as_deref().map(text).unwrap_or(JsValue::NULL)])
         .map_err(write_preparation_failed)?
         .run().await;
     let zero_code = if expected == 0 {
