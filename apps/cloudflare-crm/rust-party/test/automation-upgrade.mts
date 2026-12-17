@@ -214,17 +214,32 @@ export async function verifyAutomationUpgrade(sourceSql:SourceSql,ruleId:string,
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   assert.deepEqual(await approvalState(),historicalApprovals);
   console.log(JSON.stringify({event:"crm.wave10.automation-populated-0118-upgrade",result:"PASS",rows_preserved:true,child_foreign_keys:true,original_rowids:true,old_kind_check:true,new_kind_check:true,actual_migration_ledger:true}));
+
+  // Prove the actual additive W11 migration on the same populated history.
+  const orderUpgrade="0123_wave11_order_automation.sql";
+  const beforeOrderNames=allNames.filter(name=>name<orderUpgrade);
+  for(const name of beforeOrderNames.filter(name=>name>ownerUpgrade))copyFileSync(join(source,name),join(migrations,name));
+  await worker.applyD1Migrations("DB");
+  assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),beforeOrderNames);
+  assert.deepEqual(await intentKinds(),[...oldKinds,...addedKinds].sort());
+  const beforeOrderUpgrade=await intentSnapshot();
+  copyFileSync(join(source,orderUpgrade),join(migrations,orderUpgrade));
+  await worker.applyD1Migrations("DB");
+  assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),[...beforeOrderNames,orderUpgrade]);
+  assert.deepEqual(await intentKinds(),[...oldKinds,...addedKinds,"create_order"].sort());
+  assert.deepEqual(await intentSnapshot(),beforeOrderUpgrade,"0123 must retain every original row, rowid and child");
+  assert.deepEqual(await approvalState(),historicalApprovals);
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({event:"crm.wave11.automation-populated-0123-upgrade",result:"PASS",rows_preserved:true,child_foreign_keys:true,original_rowids:true,old_kind_check:true,new_kind_check:true,actual_migration_ledger:true}));
  }finally{try{await harness.close();}finally{rmSync(root,{recursive:true,force:true});}}
 }
 
-// Preserve all populated rows in each independent signed scenario, including
-// P220 Web Chat in core and the real task/approval history in Automation.
-export async function verifyPopulatedAutomationRebuild({sql,statement,batch}:Pick<HarnessScenario,"sql"|"statement"|"batch">,requiredKind:"send_web_chat"|"create_task"){
- // The actual 0117 -> 0118 upgrade runs in automation-upgrade.mts on
- // historical rows. Additionally prove the exact table-rebuild portion on
- // this populated signed graph fixture, including already admitted new kinds.
- // Never narrow the CHECK or replay unrelated 0118 CREATE objects here.
- const intentUpgrade=readFileSync(new URL("../../migrations/0118_wave10_cadence_workflow.sql",import.meta.url),"utf8");
+// Preserve populated signed graph rows, including both Web Chat and Orders
+// in core. Historical 0118 and actual 0123 upgrade proofs remain above.
+export async function verifyPopulatedAutomationRebuild({sql,statement,batch}:Pick<HarnessScenario,"sql"|"statement"|"batch">,requiredKinds:readonly ("send_web_chat"|"create_task"|"create_order")[]){
+ // Replay only the current intent-table rebuild on the populated current
+ // schema. Replaying a historical CHECK would silently remove CreateOrder.
+ const intentUpgrade=readFileSync(new URL("../../migrations/0123_wave11_order_automation.sql",import.meta.url),"utf8");
  const intentTables=["crm_activity_automation_action_intents","crm_activity_automation_action_execution",
    "crm_activity_automation_action_admissions","crm_activity_automation_action_confirmations",
    "crm_activity_automation_action_failures","crm_activity_automation_approval_gates"];
@@ -233,7 +248,7 @@ export async function verifyPopulatedAutomationRebuild({sql,statement,batch}:Pic
  ] as const)));
  const beforeIntentUpgrade=await intentSnapshot();
  for(const table of intentTables.slice(0,4))assert.ok(beforeIntentUpgrade[table]?.length,table);
- assert.ok(beforeIntentUpgrade.crm_activity_automation_action_intents?.some(row=>row.action_kind===requiredKind),`signed ${requiredKind} action must be preserved`);
+ for(const kind of requiredKinds)assert.ok(beforeIntentUpgrade.crm_activity_automation_action_intents?.some(row=>row.action_kind===kind),`signed ${kind} action must be preserved`);
  const boundary=intentUpgrade.indexOf("DROP TRIGGER crm_activity_automation_serial_rule_insert;");
  assert.ok(boundary>0);
  const rebuildStatements=intentUpgrade.slice(0,boundary).split("\n").filter(line=>!line.trimStart().startsWith("--"))
@@ -241,6 +256,6 @@ export async function verifyPopulatedAutomationRebuild({sql,statement,batch}:Pic
  await batch(rebuildStatements.map(query=>statement(query)));
  assert.deepEqual(await intentSnapshot(),beforeIntentUpgrade,"populated action rebuild must retain original immutable history");
  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
- console.log(JSON.stringify({event:"crm.wave10.automation-populated-0118-rebuild",result:"PASS",rows_preserved:true,child_foreign_keys:true,original_rowids:true,signed_graph_rows:true,required_kind:requiredKind}));
+ console.log(JSON.stringify({event:"crm.wave11.automation-populated-0123-rebuild",result:"PASS",rows_preserved:true,child_foreign_keys:true,original_rowids:true,signed_graph_rows:true,required_kinds:requiredKinds}));
 
 }

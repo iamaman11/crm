@@ -50,5 +50,5 @@ registerIndependentNativeTests("automation",async ({worker,testHarness,reloadAut
  const fixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId,admin,viewer,tenantB,knownService,jwt,serviceJwt,runScheduled,reloadAutomationWorker};
  await verifyAutomation(fixture);
  await verifyAutomationApprovals(fixture);
- await verifyPopulatedAutomationRebuild({sql,statement,batch},"create_task");
+ await verifyPopulatedAutomationRebuild({sql,statement,batch},["create_task"]);
 });

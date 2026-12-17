@@ -368,8 +368,6 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifySalesCoverage({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
  await verifySalesCommercial({dispatch:rpcFetch,sql,statement,batch,accountId,admin,viewer,tenantB,forecastReviewer});
  await verifyLifecycle({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB});
- // Keep the real P220 Web Chat rows in the original cross-owner suite.
- await verifyPopulatedAutomationRebuild({sql,statement,batch},"send_web_chat");
 
  await verifySalesLeads({dispatch:rpcFetch,sql,admin,viewer,tenantB});
  // A separate human reviewer, enrolled only in the isolated native fixture.
@@ -381,6 +379,8 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  assert.ok(quoteAccountId,"Quote fixture needs an existing active account");
  const standardSaleLeadId=await createStandardSaleLead({dispatch:rpcFetch,sql,admin,viewer,tenantB},quoteAccountId,quoteDealId);
  const orderQuoteFixture=await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),reviewerEmail,jwt,runScheduled,reloadAutomationWorker,viewer,tenantB,buyer:jwt("native-buyer@example.test"),dealId:quoteDealId,accountId:quoteAccountId,base,sourceSha});
+ // Prove the latest CHECK rebuild preserves original P220 Web Chat and W11 Orders.
+ await verifyPopulatedAutomationRebuild({sql,statement,batch},["send_web_chat","create_order"]);
  const settlementOrderId=await verifyOrders({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha,reloadAutomationWorker,standardSaleLeadId,standardSaleDealId:quoteDealId,...orderQuoteFixture});
  const settlementOrderEvents=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",settlementOrderId);
  // Preserve the original pre-link W7 settlement fixture for its populated upgrade.
