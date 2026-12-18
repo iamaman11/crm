@@ -154,6 +154,9 @@ def validate_manifest_semantics(manifest: dict[str, Any], source: str) -> list[s
     overlap = sorted(set(required_ids) & set(optional_ids))
     if overlap:
         errors.append(f"{source}: dependencies cannot be both required and optional: {overlap}")
+    contradictory = sorted((set(required_ids) | set(optional_ids)) & set(conflict_ids))
+    if contradictory:
+        errors.append(f"{source}: dependencies cannot also be declared as conflicts: {contradictory}")
 
     for category in ("capabilities", "events"):
         keys = _contract_keys(manifest["provides"][category])
@@ -185,7 +188,15 @@ def _counts(values: Iterable[Any]) -> dict[Any, int]:
     return counts
 
 
-def validate_manifest_set(entries: list[tuple[Path, dict[str, Any]]]) -> list[str]:
+def validate_manifest_set(
+    entries: list[tuple[Path, dict[str, Any]]], *, complete: bool = True
+) -> list[str]:
+    """Validate a selected manifest set; complete sets must contain every required module.
+
+    Explicit partial inspection can omit other modules, but cannot contain a known
+    conflict, duplicate owner, or dependency cycle. This is static set validation,
+    not version resolution or an installation/activation mechanism.
+    """
     errors: list[str] = []
     by_module: dict[str, tuple[Path, dict[str, Any]]] = {}
     providers: dict[tuple[str, str, str], str] = {}
@@ -217,12 +228,14 @@ def validate_manifest_set(entries: list[tuple[Path, dict[str, Any]]]) -> list[st
 
     graph: dict[str, set[str]] = {}
     known = set(by_module)
-    for module_id, (_, manifest) in by_module.items():
-        graph[module_id] = {
-            item["module_id"]
-            for item in manifest["dependencies"]["required"]
-            if item["module_id"] in known
-        }
+    for module_id, (path, manifest) in sorted(by_module.items()):
+        required = {item["module_id"] for item in manifest["dependencies"]["required"]}
+        if complete:
+            for dependency in sorted(required - known):
+                errors.append(f"{path}: required module missing: {dependency}")
+        for conflict in sorted(set(manifest["dependencies"]["conflicts"]) & known):
+            errors.append(f"{path}: module '{module_id}' conflicts with selected module '{conflict}'")
+        graph[module_id] = required & known
     errors.extend(_dependency_cycle_errors(graph))
     return errors
 
@@ -294,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
         errors.extend(validate_manifest_semantics(manifest, str(path)))
         entries.append((path, manifest))
 
-    errors.extend(validate_manifest_set(entries))
+    errors.extend(validate_manifest_set(entries, complete=not args.paths))
     if errors:
         print("Module manifest validation FAILED:")
         for error in errors:

@@ -55,11 +55,6 @@ def build_report(root: Path = ROOT) -> dict:
     for manifest in (ROOT / "modules").glob("*/Cargo.toml"):
         if manifest.parent not in module_dirs:
             errors.append(f"{manifest}: missing sibling module.yaml")
-    known = {x["module_id"] for _, x in entries}
-    for path, manifest in entries:
-        for dep in manifest["dependencies"]["required"]:
-            if dep["module_id"] not in known:
-                errors.append(f"{path}: required module missing: {dep['module_id']}")
     if errors:
         raise ValueError("module manifests invalid:\n" + "\n".join(sorted(errors)))
 

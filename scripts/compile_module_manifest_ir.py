@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
         errors.extend(validate_manifest_semantics(manifest, str(path)))
         entries.append((path, manifest))
 
-    errors.extend(validate_manifest_set(entries))
+    errors.extend(validate_manifest_set(entries, complete=not args.paths))
     if errors:
         print("Module manifest compilation FAILED:")
         for error in errors:

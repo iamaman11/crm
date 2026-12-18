@@ -7,6 +7,7 @@ from scripts.validate_module_manifests import (
     ManifestError,
     canonical_digest,
     strict_yaml_load,
+    validate_manifest_semantics,
     validate_manifest_set,
 )
 
@@ -51,13 +52,17 @@ class DependencyGraphTests(unittest.TestCase):
                 "required": [
                     {"module_id": dependency, "version_range": "^1.0.0"}
                     for dependency in dependencies
-                ]
+                ],
+                "optional": [],
+                "conflicts": [],
             },
             "provides": {
                 "capabilities": [],
                 "events": [],
                 "objects": [],
             },
+            "storage": {"record_types": [], "private_state_namespaces": []},
+            "lifecycle": {"retained_record_types": []},
         }
 
     def test_detects_required_dependency_cycle(self) -> None:
@@ -67,6 +72,45 @@ class DependencyGraphTests(unittest.TestCase):
         ]
         errors = validate_manifest_set(entries)
         self.assertTrue(any("dependency cycle" in error for error in errors))
+
+    def test_missing_required_module_rejected_in_complete_set(self) -> None:
+        entries = [(Path("a/module.yaml"), self.manifest("crm.a", ["crm.b"]))]
+        self.assertEqual(validate_manifest_set(entries), [
+            "a/module.yaml: required module missing: crm.b"
+        ])
+        self.assertEqual(validate_manifest_set(entries, complete=False), [])
+        entries.append((Path("b/module.yaml"), self.manifest("crm.b", [])))
+        self.assertEqual(validate_manifest_set(entries), [])
+
+    def test_absent_optional_module_is_allowed(self) -> None:
+        manifest = self.manifest("crm.a", [])
+        manifest["dependencies"]["optional"] = [
+            {"module_id": "crm.b", "version_range": "^1.0.0"}
+        ]
+        self.assertEqual(validate_manifest_set([(Path("a/module.yaml"), manifest)]), [])
+
+    def test_one_sided_conflict_rejected_in_complete_and_partial_sets(self) -> None:
+        first = self.manifest("crm.a", [])
+        second = self.manifest("crm.b", [])
+        second["dependencies"]["conflicts"] = ["crm.a"]
+        entries = [(Path("a/module.yaml"), first), (Path("b/module.yaml"), second)]
+        expected = ["b/module.yaml: module 'crm.b' conflicts with selected module 'crm.a'"]
+        self.assertEqual(validate_manifest_set(entries), expected)
+        self.assertEqual(validate_manifest_set(list(reversed(entries))), expected)
+        self.assertEqual(validate_manifest_set(entries, complete=False), expected)
+        self.assertEqual(validate_manifest_set(entries[1:]), [])
+
+    def test_dependency_cannot_be_its_own_conflict(self) -> None:
+        for kind in ("required", "optional"):
+            with self.subTest(kind=kind):
+                manifest = self.manifest("crm.a", [])
+                manifest["dependencies"][kind] = [
+                    {"module_id": "crm.b", "version_range": "^1.0.0"}
+                ]
+                manifest["dependencies"]["conflicts"] = ["crm.b"]
+                self.assertEqual(validate_manifest_semantics(manifest, "a/module.yaml"), [
+                    "a/module.yaml: dependencies cannot also be declared as conflicts: ['crm.b']"
+                ])
 
     def test_detects_duplicate_object_owner(self) -> None:
         first = self.manifest("crm.a", [])
