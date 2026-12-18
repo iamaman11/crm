@@ -467,7 +467,17 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jw
   assert.equal(byRequest.body.events[0]?.requestId,publicationId);
   const auditId=byRequest.body.events[0]?.auditId;
   assert.ok(auditId);
+  // A real committed publication must survive ordinary D1 tampering. This
+  // is local schema protection, not an external immutable storage claim.
+  const committedAudit=await sql("SELECT rowid,* FROM crm_audit WHERE tenant_id=? AND id=?","tenant-a",auditId);
+  assert.equal(committedAudit.length,1);
+  await assert.rejects(sql("UPDATE crm_audit SET actor='forged' WHERE tenant_id=? AND id=?","tenant-a",auditId),/CRM_AUDIT_APPEND_ONLY/);
+  await assert.rejects(sql("DELETE FROM crm_audit WHERE tenant_id=? AND id=?","tenant-a",auditId),/CRM_AUDIT_APPEND_ONLY/);
+  await assert.rejects(sql("INSERT OR REPLACE INTO crm_audit(id,tenant_id,action,subject_id,created_at) VALUES(?,?,'forged','subject','now')",auditId,"tenant-a"),/CRM_AUDIT_APPEND_ONLY/);
+  assert.deepEqual(await sql("SELECT rowid,* FROM crm_audit WHERE tenant_id=? AND id=?","tenant-a",auditId),committedAudit);
   assert.deepEqual((await fixtureRpc(dispatch,service.listAdministrativeAudit,admin,{operationId:auditId})).body.events,byRequest.body.events);
+  console.log(JSON.stringify({event:"crm.wave11.audit-append-only",result:"PASS",original_publication:true,
+    update_denied:true,delete_denied:true,replace_denied:true,original_readback:true,external_worm:false}));
   assert.deepEqual((await fixtureRpc(dispatch,service.listAdministrativeAudit,admin,{
     scope:AdministrativeAuditScope.AUTOMATION,operationId:publicationId
   })).body.events,[]);
