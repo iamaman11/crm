@@ -10,6 +10,8 @@
         "modules/*/module.yaml",
         "modules/crm-support/**",
         "schemas/**",
+        "scripts/validate_module_manifests.py",
+        "scripts/compile_module_manifest_ir.py",
         "scripts/contract_lifecycle.py",
         "scripts/contract_lifecycle_preproduction.py",
         "scripts/contract_lifecycle_transitions.py",

@@ -9,7 +9,9 @@ from datetime import date, datetime
 import hashlib
 import json
 import math
+import operator
 from pathlib import Path
+import re
 import sys
 from typing import Any, Iterable
 
@@ -127,6 +129,35 @@ def validate_schema(manifest: dict[str, Any], schema: dict[str, Any], source: st
     return errors
 
 
+# The active in-process manifests use stable major.minor.patch versions and
+# comma-separated explicit comparisons. Deliberately reject unsupported
+# range syntax instead of silently treating it as compatible.
+_STABLE_VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+_COMPARISON = re.compile(r"(>=|<=|=|>|<)\s*(" + _STABLE_VERSION + r")")
+_COMPARE = {
+    "=": operator.eq, ">=": operator.ge, "<=": operator.le,
+    ">": operator.gt, "<": operator.lt,
+}
+
+
+def _stable_version(value: str) -> tuple[int, int, int]:
+    if not re.fullmatch(_STABLE_VERSION, value):
+        raise ManifestError(f"unsupported stable module version {value!r}")
+    major, minor, patch = value.split(".")
+    return int(major), int(minor), int(patch)
+
+
+def _dependency_constraints(value: str) -> list[tuple[str, tuple[int, int, int]]]:
+    constraints = []
+    for part in value.split(","):
+        match = _COMPARISON.fullmatch(part.strip())
+        if match is None:
+            raise ManifestError(f"unsupported dependency version range {value!r}; use explicit stable comparisons")
+        op, version = match.groups()
+        constraints.append((op, _stable_version(version)))
+    return constraints
+
+
 def _contract_keys(items: Iterable[dict[str, Any]]) -> list[tuple[str, str]]:
     return [(item["id"], item["version"]) for item in items]
 
@@ -194,8 +225,9 @@ def validate_manifest_set(
     """Validate a selected manifest set; complete sets must contain every required module.
 
     Explicit partial inspection can omit other modules, but cannot contain a known
-    conflict, duplicate owner, or dependency cycle. This is static set validation,
-    not version resolution or an installation/activation mechanism.
+    conflict, incompatible selected version, duplicate owner, or dependency cycle.
+    This checks the selected stable versions, not a package version solver or
+    an installation/activation mechanism.
     """
     errors: list[str] = []
     by_module: dict[str, tuple[Path, dict[str, Any]]] = {}
@@ -233,6 +265,23 @@ def validate_manifest_set(
         if complete:
             for dependency in sorted(required - known):
                 errors.append(f"{path}: required module missing: {dependency}")
+        for kind in ("required", "optional"):
+            for dependency in manifest["dependencies"][kind]:
+                target_id = dependency["module_id"]
+                requirement = dependency["version_range"]
+                try:
+                    constraints = _dependency_constraints(requirement)
+                    if target_id not in known:
+                        continue
+                    target_version = by_module[target_id][1]["version"]
+                    selected = _stable_version(target_version)
+                    if not all(_COMPARE[op](selected, bound) for op, bound in constraints):
+                        errors.append(
+                            f"{path}: {kind} module {target_id}@{target_version} "
+                            f"does not satisfy {requirement}"
+                        )
+                except ManifestError as exc:
+                    errors.append(f"{path}: {kind} module {target_id}: {exc}")
         for conflict in sorted(set(manifest["dependencies"]["conflicts"]) & known):
             errors.append(f"{path}: module '{module_id}' conflicts with selected module '{conflict}'")
         graph[module_id] = required & known

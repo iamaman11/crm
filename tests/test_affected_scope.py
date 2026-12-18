@@ -239,6 +239,21 @@ class AffectedScopeTests(unittest.TestCase):
                 exclude_markdown=True,
             )
 
+    def test_manifest_tools_are_contract_inputs(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        for path in ("scripts/validate_module_manifests.py", "scripts/compile_module_manifest_ir.py"):
+            with self.subTest(path=path):
+                report = build_report(
+                    root, "origin/dev", paths=[path],
+                    metadata={"packages": [], "workspace_members": []},
+                    head_sha="manifest-change",
+                )
+                self.assertIn("contracts", [scope["id"] for scope in report["selected_scopes"]])
+                self.assertEqual(
+                    [workflow["name"] for workflow in report["selected_workflows"]],
+                    ["Cloudflare CRM Spike CI"],
+                )
+
     def test_real_source_changes_still_trigger_owner_workflows(self) -> None:
         root = Path(__file__).resolve().parents[1]
         empty = {"packages": [], "workspace_members": []}
