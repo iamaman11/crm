@@ -29,6 +29,8 @@ type DenialProof = {rpc: Record<string,unknown>; unauthenticatedDenials: string[
 type Claims = Record<string, unknown>;
 type Sign = import("node:crypto").KeyObject;
 type RecoveryTarget = {
+ statement: (query:string,...params:BindingValue[])=>Statement;
+ batch: (statements:Statement[])=>Promise<FixtureResult[]>;
  sql: (query:string,...params:BindingValue[])=>Promise<Record<string,unknown>[]>;
  rpcFetch: (path:string,options?:Parameters<TestHarness["fetch"]>[1])=>ReturnType<TestHarness["fetch"]>;
  close: ()=>Promise<void>;
@@ -391,15 +393,24 @@ try{
      assert.equal(targetEnv.CRM_CI_LOCAL_ONLY,"yes");
      assert.equal(targetEnv.GIT_SHA,sourceSha);
      const db=targetEnv.DB;
-     const targetSql=async(query:string,...params:BindingValue[])=>{
+     const targetStatement=(query:string,...params:BindingValue[])=>{
        const prepared=db.prepare(query);
-       const result=await (params.length?prepared.bind(...params):prepared).all();
+       return params.length?prepared.bind(...params):prepared;
+     };
+     const targetSql=async(query:string,...params:BindingValue[])=>{
+       const result=await targetStatement(query,...params).all();
        assert.equal(result.success,true);
        return result.results.map(row=>({...row}));
      };
+     const targetBatch=async(statements:Statement[])=>{
+       const results=await db.batch(statements);
+       assert.equal(results.length,statements.length);
+       assert.ok(results.every(result=>result.success));
+       return results;
+     };
      assert.equal((await targetSql("SELECT COUNT(*) AS n FROM crm_tenants"))[0]?.n,0,
        "recovery target must be an independent empty local D1");
-     return {sql:targetSql,rpcFetch:(path,options)=>target.fetch(origin+path,options),
+     return {sql:targetSql,statement:targetStatement,batch:targetBatch,rpcFetch:(path,options)=>target.fetch(origin+path,options),
        close:async()=>{await target.close();}};
    }catch(error){await target.close();throw error;}
  };

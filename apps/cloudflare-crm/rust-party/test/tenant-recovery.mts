@@ -58,29 +58,30 @@ export function requireCurrentRecoveryRows(archived:unknown,current:unknown){
   assert.ok(isDeepStrictEqual(archived,current),"RECOVERY_CHECKPOINT_STALE");
 }
 
-async function restoreBoundedCheckpoint(targetSql:Sql,schema:readonly Record<string,unknown>[],
+type RecoveryTarget=Awaited<ReturnType<HarnessScenario["openRecoveryTarget"]>>;
+
+async function restoreBoundedCheckpoint(target:RecoveryTarget,schema:readonly Record<string,unknown>[],
   tenant:string,archived:Record<string,unknown>,current:unknown){
   requireCurrentRecoveryRows(archived,current);
-  // Only for the offline, isolated local target. Replaying historical inserts
-  // with original triggers would manufacture new receipt/audit identities.
+  // Only for the offline, isolated local target. Prepare and validate the
+  // complete batch before any mutation. D1 commits schema and row changes
+  // together or rolls them all back; no partially restored tenant is exposed.
   const triggers=schema.filter(row=>row.type==="trigger"&&scope.some(item=>item.table===row.tbl_name));
-  for(const row of triggers)await targetSql("DROP TRIGGER "+identifier(row.name));
-  try{
-    for(const item of scope){
-      const columns=(await targetSql("PRAGMA table_info("+item.table+")")).map(row=>String(row.name));
-      assert.ok(columns.length>0);
-      for(const row of records(archived[item.table])){
-        assert.equal(row[item.tenantColumn],tenant);
-        await targetSql("INSERT INTO "+item.table+"("+columns.map(identifier).join(",")+") VALUES("+columns.map(()=>"?").join(",")+")",
-          ...columns.map(column=>scalar(row[column])));
-      }
-    }
-  }finally{
-    for(const row of triggers){
-      assert.equal(typeof row.sql,"string");
-      await targetSql(String(row.sql));
+  const statements=triggers.map(row=>target.statement("DROP TRIGGER "+identifier(row.name)));
+  for(const item of scope){
+    const columns=(await target.sql("PRAGMA table_info("+item.table+")")).map(row=>String(row.name));
+    assert.ok(columns.length>0);
+    for(const row of records(archived[item.table])){
+      assert.equal(row[item.tenantColumn],tenant);
+      statements.push(target.statement("INSERT INTO "+item.table+"("+columns.map(identifier).join(",")+") VALUES("+columns.map(()=>"?").join(",")+")",
+        ...columns.map(column=>scalar(row[column]))));
     }
   }
+  for(const row of triggers){
+    assert.equal(typeof row.sql,"string");
+    statements.push(target.statement(String(row.sql)));
+  }
+  await target.batch(statements);
 }
 
 export async function verifyBoundedTenantRecovery({sql,rpcFetch,jwt,sourceSha,openRecoveryTarget}:HarnessScenario){
@@ -189,14 +190,26 @@ export async function verifyBoundedTenantRecovery({sql,rpcFetch,jwt,sourceSha,op
       assert.deepEqual(currentAtHandoff,sourceRows);
       // Correctly checksummed, but predates a real committed revocation.
       // Refuse before any target schema or business-state changes.
-      await assert.rejects(restoreBoundedCheckpoint(target.sql,sourceSchema,tenant,oldRows,currentAtHandoff),
+      await assert.rejects(restoreBoundedCheckpoint(target,sourceSchema,tenant,oldRows,currentAtHandoff),
         /RECOVERY_CHECKPOINT_STALE/);
-      await assert.rejects(restoreBoundedCheckpoint(target.sql,sourceSchema,tenant,archived,undefined),
+      await assert.rejects(restoreBoundedCheckpoint(target,sourceSchema,tenant,archived,undefined),
         /RECOVERY_AUTHORITY_UNAVAILABLE/);
       assert.deepEqual(await snapshot(target.sql,tenant),empty);
       assert.deepEqual(await snapshot(target.sql,controlTenant),controlBefore);
       assert.deepEqual(await target.sql(crmSchemaInventorySql),sourceSchema);
-      await restoreBoundedCheckpoint(target.sql,sourceSchema,tenant,archived,currentAtHandoff);
+      // Exercise a real D1 constraint failure after the restore statements.
+      // The failed batch must roll back every row AND trigger change, not
+      // merely reject before writing. The ordinary restore then succeeds.
+      const failingTarget:RecoveryTarget={...target,batch:statements=>target.batch([
+        ...statements,target.statement("INSERT INTO crm_tenants(id,name) VALUES(?,?)",tenant,"Duplicate restore fault"),
+      ])};
+      await assert.rejects(restoreBoundedCheckpoint(failingTarget,sourceSchema,tenant,archived,currentAtHandoff),
+        /UNIQUE constraint failed|SQLITE_CONSTRAINT/i);
+      assert.deepEqual(await snapshot(target.sql,tenant),empty);
+      assert.deepEqual(await snapshot(target.sql,controlTenant),controlBefore);
+      assert.deepEqual(await target.sql(crmSchemaInventorySql),sourceSchema);
+      assert.deepEqual(await target.sql("PRAGMA foreign_key_check"),[]);
+      await restoreBoundedCheckpoint(target,sourceSchema,tenant,archived,currentAtHandoff);
       assert.deepEqual(await target.sql(crmSchemaInventorySql),sourceSchema);
       assert.deepEqual(await target.sql("PRAGMA foreign_key_check"),[]);
       assert.deepEqual(await snapshot(target.sql,tenant),sourceRows);
@@ -273,7 +286,7 @@ export async function verifyBoundedTenantRecovery({sql,rpcFetch,jwt,sourceSha,op
         checkpoint_to_verified_ms:checkpointToVerifiedMs,checkpoint_row_loss:0,resumed_original_task_owner:true,
         original_receipts:true,original_audit:true,revoked_access_denied:true,control_tenant_unchanged:true,
         pre_revocation_archive_denied:true,missing_current_authority_denied:true,stale_import_zero_writes:true,
-        source_available_required:true,
+        source_available_required:true,atomic_restore_batch:true,failed_restore_rolled_back:true,
         source_unchanged:true,schema_and_foreign_keys_verified:true,local_only:true,production_rpo_rto:false}));
     }finally{await target.close();}
   }finally{rmSync(root,{recursive:true,force:true});}
