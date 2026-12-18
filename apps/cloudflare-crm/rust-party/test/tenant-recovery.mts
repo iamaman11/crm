@@ -1,4 +1,4 @@
-// W11D bounded logical recovery drill. Only synthetic Party/Access data, two
+// W11D bounded logical recovery drill. Synthetic Party/Access/Account/Task data, two
 // independent local D1 bindings, exact original rows. Not a general tenant
 // backup/restore tool, remote Time Travel, or a production recovery SLO.
 import assert from "node:assert/strict";
@@ -8,6 +8,8 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {MemberRole,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import {TaskPriority,TaskService,TaskStatus} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {crmSchemaInventorySql} from "../../scripts/schema-inventory.mts";
 import {record,records} from "../../scripts/json-boundary.mts";
@@ -22,6 +24,10 @@ const scope=[
   {table:"crm_party_records",tenantColumn:"tenant",order:"id"},
   {table:"crm_party_receipts",tenantColumn:"tenant",order:"key"},
   {table:"crm_member_receipts",tenantColumn:"tenant",order:"key"},
+  {table:"crm_account_records",tenantColumn:"tenant",order:"id"},
+  {table:"crm_account_receipts",tenantColumn:"tenant",order:"key"},
+  {table:"crm_activity_task_records",tenantColumn:"tenant",order:"id"},
+  {table:"crm_activity_task_receipts",tenantColumn:"tenant",order:"key"},
   {table:"crm_audit",tenantColumn:"tenant_id",order:"rowid"},
 ] as const;
 const digest=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
@@ -50,7 +56,9 @@ export async function verifyBoundedTenantRecovery({sql,rpcFetch,jwt,sourceSha,op
   const admin=jwt(adminEmail),revoked=jwt(revokedEmail),control=jwt(controlEmail);
   const pre=(key:string,expectedVersion?:bigint)=>({idempotencyKey:"wave11d-recovery-"+key,
     ...(expectedVersion===undefined?{}:{expectedVersion})});
-  const party=PartyService.method,member=MemberService.method;
+  const party=PartyService.method,member=MemberService.method,account=AccountService.method,task=TaskService.method;
+  const accountId="wave11d-recovery-account",taskId="wave11d-recovery-task",
+    controlAccountId="wave11d-recovery-control-account",controlTaskId="wave11d-recovery-control-task";
   await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)",tenant,"Recovery source");
   await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",adminEmail,tenant,"admin");
   await fixtureRpc(rpcFetch,member.provisionMember,admin,{email:revokedEmail,role:MemberRole.VIEWER,precondition:pre("member")});
@@ -60,6 +68,16 @@ export async function verifyBoundedTenantRecovery({sql,rpcFetch,jwt,sourceSha,op
   const update={partyId,displayName:"Recovery updated",precondition:pre("update",1n)};
   const changed=(await fixtureRpc(rpcFetch,party.updateParty,admin,update)).body;
   assert.equal(changed.party?.version,2n);
+  const accountCreate={accountId,primaryPartyId:partyId,name:"Recovery account",precondition:pre("account")};
+  await fixtureRpc(rpcFetch,account.createAccount,admin,accountCreate);
+  const taskCreate={taskId,accountId,subject:"Recovery task",priority:TaskPriority.NORMAL,
+    assigneeEmail:revokedEmail,precondition:pre("task")};
+  await fixtureRpc(rpcFetch,task.createTask,admin,taskCreate);
+  const taskEdit={taskId,priority:TaskPriority.HIGH,precondition:pre("task-edit",1n)};
+  const edited=(await fixtureRpc(rpcFetch,task.updateTask,admin,taskEdit)).body;
+  assert.equal(edited.task?.version,2n);
+  assert.equal(edited.task?.assigneeIdentity,revokedEmail);
+  assert.equal((await fixtureRpc(rpcFetch,task.getTask,revoked,{taskId})).body.task?.version,2n);
   const revoke={email:revokedEmail,active:false,precondition:pre("revoke",1n)};
   const revokedResult=(await fixtureRpc(rpcFetch,member.updateMember,admin,revoke)).body;
   assert.equal(revokedResult.member?.active,false);
@@ -68,6 +86,12 @@ export async function verifyBoundedTenantRecovery({sql,rpcFetch,jwt,sourceSha,op
   const memberRead={email:revokedEmail,receiptIdempotencyKey:revoke.precondition.idempotencyKey};
   const originalParty=(await fixtureRpc(rpcFetch,party.getParty,admin,partyRead)).body;
   const originalMember=(await fixtureRpc(rpcFetch,member.getMember,admin,memberRead)).body;
+  const accountRead={accountId,receiptIdempotencyKey:accountCreate.precondition.idempotencyKey};
+  const taskRead={taskId,receiptIdempotencyKey:taskEdit.precondition.idempotencyKey};
+  const originalAccount=(await fixtureRpc(rpcFetch,account.getAccount,admin,accountRead)).body;
+  const originalTask=(await fixtureRpc(rpcFetch,task.getTask,admin,taskRead)).body;
+  assert.ok(originalAccount.confirmedMutation?.originalRequestId);
+  assert.ok(originalTask.confirmedMutation?.originalRequestId);
   assert.ok(originalParty.confirmedMutation?.originalRequestId);
   assert.ok(originalMember.confirmedMutation?.originalRequestId);
   const sourceSchema=await sql(crmSchemaInventorySql);
@@ -77,7 +101,11 @@ export async function verifyBoundedTenantRecovery({sql,rpcFetch,jwt,sourceSha,op
   assert.equal(sourceRows.crm_party_records?.length,1);
   assert.equal(sourceRows.crm_party_receipts?.length,2);
   assert.equal(sourceRows.crm_member_receipts?.length,2);
-  assert.ok((sourceRows.crm_audit?.length??0)>=4);
+  assert.equal(sourceRows.crm_account_records?.length,1);
+  assert.equal(sourceRows.crm_account_receipts?.length,1);
+  assert.equal(sourceRows.crm_activity_task_records?.length,1);
+  assert.equal(sourceRows.crm_activity_task_receipts?.length,2);
+  assert.ok((sourceRows.crm_audit?.length??0)>=7);
   const root=mkdtempSync(join(tmpdir(),"crm-wave11d-recovery-"));
   try{
     const archive=join(root,"bounded-tenant.json");
@@ -92,7 +120,14 @@ export async function verifyBoundedTenantRecovery({sql,rpcFetch,jwt,sourceSha,op
       await target.sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",controlEmail,controlTenant,"admin");
       await fixtureRpc(target.rpcFetch,party.createParty,control,{
         partyId:controlId,kind:PartyKind.ORGANIZATION,displayName:"Independent control",precondition:pre("control")});
+      await fixtureRpc(target.rpcFetch,account.createAccount,control,{
+        accountId:controlAccountId,primaryPartyId:controlId,name:"Independent control account",precondition:pre("control-account")});
+      await fixtureRpc(target.rpcFetch,task.createTask,control,{
+        taskId:controlTaskId,accountId:controlAccountId,subject:"Independent control task",
+        priority:TaskPriority.NORMAL,precondition:pre("control-task")});
       const controlBefore=await snapshot(target.sql,controlTenant);
+      assert.equal(controlBefore.crm_account_records?.length,1);
+      assert.equal(controlBefore.crm_activity_task_records?.length,1);
       assert.equal(controlBefore.crm_party_records?.length,1);
       assert.deepEqual(await snapshot(target.sql,tenant),Object.fromEntries(scope.map(item=>[item.table,[]])));
       const disk=readFileSync(archive);
@@ -102,7 +137,7 @@ export async function verifyBoundedTenantRecovery({sql,rpcFetch,jwt,sourceSha,op
       assert.equal(manifest.sourceSha,sourceSha);
       assert.deepEqual(manifest.migrations,sourceMigrations);
       const archived=record(manifest.rows);
-      // Restore only the six named tables into the isolated, offline target.
+      // Restore only the ten named tables into the isolated, offline target.
       // Original INSERT triggers generate NEW receipts/audit IDs and therefore
       // must not run while restoring historical bytes. Restore exact schema
       // immediately before any signed business access. No remote D1 involved.
@@ -136,19 +171,68 @@ export async function verifyBoundedTenantRecovery({sql,rpcFetch,jwt,sourceSha,op
       assert.equal(recoveredParty.confirmedMutation?.resourceVersion,2n);
       assert.equal(recoveredMember.confirmedMutation?.originalRequestId,originalMember.confirmedMutation.originalRequestId);
       assert.equal(recoveredMember.confirmedMutation?.resourceVersion,2n);
+      const recoveredAccount=(await fixtureRpc(target.rpcFetch,account.getAccount,admin,accountRead)).body;
+      const recoveredTask=(await fixtureRpc(target.rpcFetch,task.getTask,admin,taskRead)).body;
+      assert.deepEqual(recoveredAccount.account,originalAccount.account);
+      assert.deepEqual(recoveredTask.task,originalTask.task);
+      assert.equal(recoveredAccount.confirmedMutation?.originalRequestId,originalAccount.confirmedMutation.originalRequestId);
+      assert.equal(recoveredAccount.confirmedMutation?.resourceVersion,1n);
+      assert.equal(recoveredTask.confirmedMutation?.originalRequestId,originalTask.confirmedMutation.originalRequestId);
+      assert.equal(recoveredTask.confirmedMutation?.resourceVersion,2n);
+      assert.equal(recoveredTask.task?.accountId,accountId);
+      assert.equal((await fixtureRpcError(target.rpcFetch,task.getTask,revoked,{taskId})).status,401);
+      assert.equal((await fixtureRpcError(target.rpcFetch,task.updateTask,revoked,{
+        taskId,priority:TaskPriority.LOW,precondition:pre("revoked-next-task",2n)})).status,401);
+      assert.equal((await fixtureRpcError(target.rpcFetch,account.getAccount,control,{accountId})).status,404);
+      assert.equal((await fixtureRpcError(target.rpcFetch,task.getTask,control,{taskId})).status,404);
       assert.equal((await fixtureRpcError(target.rpcFetch,party.getParty,revoked,{partyId})).status,401);
       assert.equal((await fixtureRpcError(target.rpcFetch,party.getParty,control,{partyId})).status,404);
       assert.equal((await fixtureRpcError(target.rpcFetch,party.getParty,admin,{partyId:controlId})).status,404);
       const replay=(await fixtureRpc(target.rpcFetch,party.updateParty,admin,update)).body;
       assert.equal(replay.receipt?.replayed,true);
       assert.equal(replay.receipt?.originalRequestId,originalParty.confirmedMutation.originalRequestId);
+      const taskReplay=(await fixtureRpc(target.rpcFetch,task.updateTask,admin,taskEdit)).body;
+      assert.equal(taskReplay.receipt?.replayed,true);
+      assert.equal(taskReplay.receipt?.originalRequestId,originalTask.confirmedMutation.originalRequestId);
       assert.deepEqual(await snapshot(target.sql,tenant),sourceRows);
       assert.deepEqual(await snapshot(target.sql,controlTenant),controlBefore);
       assert.deepEqual(await snapshot(sql,tenant),sourceRows);
       assert.equal((await target.sql("SELECT COUNT(*) n FROM crm_tenants"))[0]?.n,2);
+      const checkpointToVerifiedMs=Date.now()-checkpoint;
+      // A fresh signed write after restoration proves the original owner and
+      // restored receipt/audit triggers still operate. Reassign the task away
+      // from its inactive previous assignee before completing it.
+      const reassign={taskId,assigneeEmail:adminEmail,precondition:pre("recovered-reassign",2n)};
+      const reassigned=(await fixtureRpc(target.rpcFetch,task.updateTask,admin,reassign)).body;
+      assert.equal(reassigned.task?.version,3n);
+      assert.equal(reassigned.task?.assigneeIdentity,adminEmail);
+      const complete={taskId,precondition:pre("recovered-complete",3n)};
+      const completed=(await fixtureRpc(target.rpcFetch,task.completeTask,admin,complete)).body;
+      assert.equal(completed.changed,true);
+      assert.equal(completed.task?.version,4n);
+      assert.equal(completed.task?.status,TaskStatus.COMPLETED);
+      const replayComplete=(await fixtureRpc(target.rpcFetch,task.completeTask,admin,complete)).body;
+      assert.equal(replayComplete.receipt?.replayed,true);
+      assert.equal(replayComplete.receipt?.originalRequestId,completed.receipt?.originalRequestId??completed.receipt?.requestId);
+      const after=await snapshot(target.sql,tenant);
+      for(const item of scope){
+        if(item.table==="crm_activity_task_records")continue;
+        if(item.table==="crm_activity_task_receipts"||item.table==="crm_audit"){
+          assert.equal(after[item.table]?.length,(sourceRows[item.table]?.length??0)+2);
+          for(const row of sourceRows[item.table]??[])assert.ok(after[item.table]?.some(candidate=>
+            JSON.stringify(candidate)===JSON.stringify(row)),"original receipt/audit must survive resumed writes");
+        }else assert.deepEqual(after[item.table],sourceRows[item.table]);
+      }
+      const historical=(await fixtureRpc(target.rpcFetch,task.getTask,admin,taskRead)).body;
+      assert.equal(historical.task?.version,4n);
+      assert.equal(historical.confirmedMutation?.originalRequestId,originalTask.confirmedMutation.originalRequestId);
+      assert.equal(historical.confirmedMutation?.resourceVersion,2n);
+      assert.deepEqual(await snapshot(target.sql,controlTenant),controlBefore);
+      assert.deepEqual(await snapshot(sql,tenant),sourceRows);
+      assert.deepEqual(await target.sql("PRAGMA foreign_key_check"),[]);
       console.log(JSON.stringify({event:"crm.wave11.bounded-tenant-recovery",result:"PASS",source_sha:sourceSha,
-        scope:"party-access-six-tables",archive_sha256:checksum,archive_bytes:disk.length,
-        checkpoint_to_verified_ms:Date.now()-checkpoint,checkpoint_row_loss:0,
+        scope:"party-access-account-task-ten-tables",archive_sha256:checksum,archive_bytes:disk.length,
+        checkpoint_to_verified_ms:checkpointToVerifiedMs,checkpoint_row_loss:0,resumed_original_task_owner:true,
         original_receipts:true,original_audit:true,revoked_access_denied:true,control_tenant_unchanged:true,
         source_unchanged:true,schema_and_foreign_keys_verified:true,local_only:true,production_rpo_rto:false}));
     }finally{await target.close();}
