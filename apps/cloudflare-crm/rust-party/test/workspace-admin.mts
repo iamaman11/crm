@@ -8,13 +8,16 @@ import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/cl
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {formatRpcFailure} from "../../scripts/rpc-error-response.mts";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import {InteractionService} from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
+import {TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
+import type {HarnessScenario} from "./native-harness.mts";
 import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {PrivacyCaseKind,PrivacyCaseService} from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import {approveOwnPrivacyPlan} from "./privacy-subject.mts";
 
 type Fixture={dispatch:RpcDispatch;sql:(query:string,...params:(string|number)[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;jwt:(email:string)=>string};
-export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jwt}:Fixture) {
+  admin:string;viewer:string;tenantB:string;jwt:(email:string)=>string;openRecoveryTarget:HarnessScenario["openRecoveryTarget"]};
+export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jwt,openRecoveryTarget}:Fixture) {
   const service=MemberService.method;
   const suffix=randomUUID();
   const defaultValues={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard"};
@@ -791,5 +794,101 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB,jw
   assert.deepEqual((await fixtureRpc(dispatch,auto.getAutomationRule,target,{ruleId:promotionRule})).body.rule,sourceRule);
   assert.equal((await fixtureRpcError(dispatch,auto.getAutomationRule,admin,{ruleId:promotionRule})).status,404);
   console.log(JSON.stringify({event:"crm.native-w10-rule-profile-target",result:"PASS",exact_digest:true,missing_dependency_denied:true,destination_team:true,preview_no_effect:true,tampering_denied:true,cas_denied:true,draft_receipt_replay:true,active_publication:true,publication_receipt_replay:true,source_unchanged:true,physical_environment:false}));
+  // W11D: identical typed packages promoted to another local Worker/D1,
+  // not merely another tenant on the same connection. No marketplace runtime.
+  const isolated=await openRecoveryTarget();
+  try{
+    const tenant="wave11d-promotion-"+suffix, email=tenant+"@example.test", token=jwt(email);
+    const pre=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"wave11d-promotion-"+label+"-"+suffix,
+      ...(expectedVersion===undefined?{}:{expectedVersion})});
+    const rpc=isolated.rpcFetch, q=isolated.sql;
+    await q("INSERT INTO crm_tenants(id,name) VALUES(?,?)",tenant,"Independent promotion environment");
+    await q("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",email,tenant,"admin");
+    const writes=()=>q("SELECT id,action,request_id,actor FROM crm_audit WHERE tenant_id=? ORDER BY id",tenant);
+    const before=await writes();
+    const settingsPreview={baseVersion:0n,values:profile.values,expectedContentDigest:profile.contentDigest};
+    assert.equal((await fixtureRpc(rpc,service.previewWorkspaceSettings,token,settingsPreview)).body.candidateContentDigest,source.contentDigest);
+    assert.deepEqual(await writes(),before);
+    const settingsPut={values:profile.values,expectedContentDigest:profile.contentDigest,precondition:pre("settings")};
+    const settings=(await fixtureRpc(rpc,service.publishWorkspaceSettings,token,settingsPut)).body;
+    assert.equal(settings.settings?.contentDigest,source.contentDigest);
+    assert.equal(settings.settings?.version,1n);
+    assert.deepEqual(settings.settings?.values,source.values);
+    assert.ok(settings.receipt);
+    assert.equal((await fixtureRpc(rpc,service.publishWorkspaceSettings,token,settingsPut)).body.receipt?.replayed,true);
+    const noDependency=await writes();
+    assert.equal((await fixtureRpcError(rpc,auto.previewAutomationDraft,token,rulePreview)).status,400);
+    assert.deepEqual(await writes(),noDependency);
+    await fixtureRpc(rpc,service.createTeam,token,{teamId:promotionTeam,name:"Independent team",
+      roster:{memberEmails:[email]},precondition:pre("team")});
+    const beforeDraft=await writes();
+    assert.equal((await fixtureRpc(rpc,auto.previewAutomationDraft,token,rulePreview)).body.candidate?.definitionDigest,exported.definitionDigest);
+    assert.equal((await fixtureRpcError(rpc,auto.previewAutomationDraft,token,{...rulePreview,candidate:alteredRule})).status,400);
+    assert.deepEqual(await writes(),beforeDraft);
+    const draft=(await fixtureRpc(rpc,auto.saveAutomationDraft,token,{...rulePreview,precondition:pre("draft")})).body;
+    assert.equal(draft.draft?.draftVersion,1n);
+    assert.equal(draft.draft?.candidate?.definitionDigest,exported.definitionDigest);
+    const publication={ruleId:promotionRule,draftVersion:1n,expectedDefinitionDigest:exported.definitionDigest,precondition:pre("publish")};
+    const published=(await fixtureRpc(rpc,auto.publishAutomationDraft,token,publication)).body;
+    assert.equal(published.rule?.definitionDigest,exported.definitionDigest);
+    assert.equal(published.rule?.version,1n);
+    assert.ok(published.receipt);
+    const replayPublication=(await fixtureRpc(rpc,auto.publishAutomationDraft,token,publication)).body.receipt;
+    assert.equal(replayPublication?.replayed,true);
+    assert.equal(replayPublication?.originalRequestId,published.receipt.originalRequestId??published.receipt.requestId);
+    // Execute the promoted rule through original Interaction/Task owners.
+    const customer="w11d-promotion-party-"+suffix, accountId="w11d-promotion-account-"+suffix;
+    await fixtureRpc(rpc,PartyService.method.createParty,token,{partyId:customer,kind:PartyKind.ORGANIZATION,
+      displayName:"Independent customer",precondition:pre("party")});
+    const createdAccount=(await fixtureRpc(rpc,AccountService.method.createAccount,token,{
+      accountId,primaryPartyId:customer,name:"Independent account",fields:fieldValues,precondition:pre("account")
+    })).body.account;
+    assert.equal(createdAccount?.fields?.workspaceVersion,1n);
+    assert.equal(createdAccount?.fields?.values.find(v=>v.key==="double_score")?.value.value,0);
+    const newRun=async(label:string)=>{
+      const interactionId="w11d-promotion-"+label+"-"+suffix;
+      await fixtureRpc(rpc,InteractionService.method.createInteraction,token,{interactionId,accountId,kind:1,
+        text:"Independent execution "+label,occurredAt:{seconds:1780000000n,nanos:0},precondition:pre("source-"+label)});
+      return {ruleId:promotionRule,interactionId,expectedRuleVersion:1n,precondition:pre("run-"+label)};
+    };
+    const first=await newRun("first");
+    const executed=(await fixtureRpc(rpc,auto.runInteractionAutomation,token,first)).body;
+    assert.equal(executed.run?.status,2);
+    assert.ok(executed.run?.taskId);
+    const taskId=executed.run.taskId;
+    const originalTask=(await fixtureRpc(rpc,TaskService.method.getTask,token,{taskId})).body.task;
+    assert.equal(originalTask?.ownerTeamId,promotionTeam);
+    assert.equal(originalTask?.accountId,accountId);
+    assert.equal(originalTask?.subject,exported.taskSubject);
+    const pausedValues={...profile.values,automationPaused:true};
+    const paused=(await fixtureRpc(rpc,service.publishWorkspaceSettings,token,{values:pausedValues,precondition:pre("pause",1n)})).body.settings;
+    assert.equal(paused?.values?.automationPaused,true);
+    const second=await newRun("second");
+    const beforeDenied=await writes();
+    assert.equal((await fixtureRpcError(rpc,auto.runInteractionAutomation,token,second)).status,400);
+    assert.deepEqual(await writes(),beforeDenied);
+    assert.deepEqual(await q("SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?",tenant,promotionRule,second.interactionId),[]);
+    assert.equal((await fixtureRpc(rpc,auto.runInteractionAutomation,token,first)).body.receipt?.replayed,true);
+    assert.deepEqual((await fixtureRpc(rpc,TaskService.method.getTask,token,{taskId})).body.task,originalTask);
+    const resumed=(await fixtureRpc(rpc,service.publishWorkspaceSettings,token,{values:profile.values,
+      expectedContentDigest:profile.contentDigest,precondition:pre("resume",2n)})).body.settings;
+    assert.equal(resumed?.contentDigest,source.contentDigest);
+    assert.equal(resumed?.version,3n);
+    assert.equal((await fixtureRpc(rpc,service.getWorkspaceSettings,token,{version:2n})).body.settings?.values?.automationPaused,true);
+    const afterResume=(await fixtureRpc(rpc,auto.runInteractionAutomation,token,second)).body;
+    assert.equal(afterResume.run?.status,2);
+    assert.notEqual(afterResume.run?.taskId,taskId);
+    assert.equal((await q("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=?",tenant))[0]?.n,2);
+    assert.equal((await q("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=?",tenant))[0]?.n,2);
+    assert.deepEqual(await q("PRAGMA foreign_key_check"),[]);
+    assert.deepEqual(await snapshots(),sourceBefore);
+    assert.deepEqual(await audit(),sourceAuditBefore);
+    assert.deepEqual(await ruleSnapshot(targetTenant),originalRule);
+    assert.deepEqual(await ruleAudit(targetTenant),originalRuleAudit);
+    console.log(JSON.stringify({event:"crm.wave11.independent-profile-promotion",result:"PASS",
+      exact_workspace_digest:true,exact_rule_digest:true,missing_dependency_denied:true,tampering_denied:true,
+      original_owner_effect:true,pause_denial:true,original_receipt_preserved:true,resume_effect:true,
+      source_unchanged:true,independent_local_d1:true,remote_environment:false,third_party_wasm:false}));
+  }finally{await isolated.close();}
   console.log(JSON.stringify({event:"crm.native-w10-workspace",result:"PASS",preview_no_effects:true,tenant_isolation:true,immutable_restore:true,receipt_replay:true,viewer_denial:true,stable_history_pagination:true,account_sections:true,invalid_layout_denied:true}));
 }

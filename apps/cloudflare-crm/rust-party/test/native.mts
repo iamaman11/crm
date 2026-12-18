@@ -96,7 +96,7 @@ import {verifySalesCommercial} from "./sales-commercial.mts";
 import {verifySalesLifecycle} from "./sales-lifecycle.mts";
 import {registerNativeTests} from "./native-harness.mts";
 
-registerNativeTests(async ({cwd,base,worker,testHarness,reloadAutomationWorker,sql,statement,batch,partySnapshot,rpcFetch,call,
+registerNativeTests(async ({cwd,base,worker,testHarness,reloadAutomationWorker,openRecoveryTarget,sql,statement,batch,partySnapshot,rpcFetch,call,
  sourceSha,admin,viewer,tenantB,knownService,unknownService,jwt})=>{
  const describeQueryPlan=(value: unknown)=>JSON.stringify(value,
    (_key,item)=>typeof item==="bigint"?item.toString():item);
@@ -343,7 +343,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyTelegramCaseIntake({dispatch:rpcFetch,sql,runScheduled:tickIntake,admin,viewer,tenantB,...webChatCaseFixture});
  await verifyMessageComposition({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService});
  await verifyCommunicationPreferences({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,partyId:browserPartyId});
- await verifyWorkspaceAdmin({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt});
+ await verifyWorkspaceAdmin({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,openRecoveryTarget});
  await typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runScheduled,adminIdentity:"native-a@example.test",foreignAccount,forecastReviewer});
  const salesAuditBeforeFilter=number((await sql("SELECT COUNT(*) AS n FROM crm_audit"))[0]?.n);
  const collectDeals=(pageSize:number,filter:{accountId?:string}={})=>collectFixturePages(async pageToken=>{
