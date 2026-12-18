@@ -108,7 +108,12 @@ async function subprocessEntry(){
      return wrap({deployments:[{versions:[{version_id:version,percentage:100}]}]});
    }
    if(path.endsWith("/versions/version-old"))return wrap({resources:{bindings:[
-     {name:"GIT_SHA",text:variant==="repeat-sha"?sha:"90a352be2a70b74a64e5a774c9a76b7f02c86a5f"},{name:"DB",id:database}]}});
+     {name:"GIT_SHA",text:variant==="repeat-sha"?sha:variant==="execution-first-rollout"||variant==="execution-paused-predecessor"?"ea448f399bbc3878c7850073f4195da6c5596f35":"90a352be2a70b74a64e5a774c9a76b7f02c86a5f"},
+     {name:"DB",id:database},
+     ...(["execution-first-rollout","execution-missing-old"].includes(variant)?[]:[
+       variant==="execution-invalid-old"?{name:"CRM_EXECUTION_MODE",type:"secret_text"}:
+       {name:"CRM_EXECUTION_MODE",text:["execution-paused-old","execution-paused-predecessor"].includes(variant)?"paused":variant==="execution-unknown-old"?"unknown":"active"}
+     ])]}});
    if(path.endsWith("/time_travel/bookmark"))return wrap({bookmark:"synthetic-bookmark"});
    if(path.endsWith("/settings"))return wrap({observability:{
      enabled:true,redact_query_string:variant!=="trace-redaction-disabled",
@@ -119,6 +124,8 @@ async function subprocessEntry(){
    if(path.endsWith("/versions/version-new"))return wrap({resources:{bindings:[
      {name:"GIT_SHA",text:variant==="unrelated"?"c".repeat(40):sha},
      {name:"DB",id:variant==="wrong-database"?"other":database},
+     ...(variant==="execution-missing-new"?[]:[
+       {name:"CRM_EXECUTION_MODE",text:variant==="execution-paused-new"?"paused":"active"}]),
      ...(variant==="missing-schema-digest"?[]:[{name:"CRM_SCHEMA_TABLES_SHA256",text:variant==="wrong-schema-digest"?"0".repeat(64):schemaDigest}])]}});
    if(path.endsWith("/subdomain")){
      if(mode==="deploy"){
@@ -564,6 +571,38 @@ for(const variant of ["missing-schema-digest","wrong-schema-digest"]){
    assert.match(result.error,/CRM deployment readback mismatch/);
  });
  test("release validator rejects "+variant,async()=>{
+   const result=await run("verify-data",variant);
+   assert.notEqual(result.status,0);
+   assert.equal(result.accepted,false);
+   assert.equal(result.state.telemetryAttempts,0);
+ });
+}
+for(const variant of ["execution-paused-old","execution-paused-predecessor","execution-unknown-old","execution-missing-old","execution-invalid-old"])
+ test("ordinary deployment cannot activate "+variant,async()=>{
+   const result=await run("deploy",variant);
+   assert.notEqual(result.status,0);
+   assert.match(result.error,/CRM execution paused or unknown/);
+   assert.equal(result.checkpoint,false);
+   assert.equal(result.state.published,false);
+   assert.equal(result.state.commands.length,0);
+   assert.deepEqual(result.posts,[]);
+ });
+test("only the known pre-fence predecessor permits the initial rollout without a binding",async()=>{
+ const result=await run("deploy","execution-first-rollout");
+ assert.equal(result.status,0,result.error);
+ assert.equal(result.deployed,true);
+ assert.equal(result.state.published,true);
+});
+for(const variant of ["execution-missing-new","execution-paused-new"]){
+ test("deployment refuses reopening on "+variant,async()=>{
+   const result=await run("deploy",variant);
+   assert.notEqual(result.status,0);
+   assert.match(result.error,/CRM deployment readback mismatch/);
+   assert.equal(result.state.published,true);
+   assert.equal(result.deployed,false);
+   assert.equal(result.posts.filter(p=>p.endsWith("/subdomain")).length,0);
+ });
+ test("release validator refuses "+variant,async()=>{
    const result=await run("verify-data",variant);
    assert.notEqual(result.status,0);
    assert.equal(result.accepted,false);
