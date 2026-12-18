@@ -386,12 +386,11 @@ const integer=(value: unknown): bigint=>{
     await benchmark(1000);
     await verifyWorkspacePerformance({dispatch,sql,base,sourceSha,viewer,accountId});
   }finally{
-    // Only disposable scale fixtures; preserve the same atomic cleanup.
+    // Only disposable scale business fixtures; retain immutable audit.
     await batch([
       statement("DELETE FROM crm_sales_deal_events WHERE tenant='tenant-a' AND deal_id LIKE 'r7-scale-%'"),
       statement("DELETE FROM crm_sales_deal_records WHERE tenant='tenant-a' AND id LIKE 'r7-scale-%'"),
       statement("DELETE FROM crm_sales_deal_receipts WHERE tenant='tenant-a' AND key LIKE 'r7-scale-key-%'"),
-      statement("DELETE FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id LIKE 'r7-scale-%'"),
     ]);
     assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_deal_records "+
       "WHERE tenant='tenant-a' AND id LIKE 'r7-scale-%'"))[0]?.n,0);

@@ -4242,18 +4242,22 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
        tenants:ordered.length,batch:pageSize,ticks:elapsed.length,elapsed_ms:elapsed,
        empty_tenants_skipped:true,sparse_effect_once:true,later_tenant_effect_once:true,filtered_pagination:true,read_only:true,tenant_isolation:true}));
    } finally {
-     // Exact fixture identities avoid D1's short LIKE-pattern limit and
-     // cannot delete any other tenant.
+     // Empty tenants do not consume scheduler pages (proved above). Keep
+     // their parent rows and immutable audit; remove only executable fixtures.
+     // The whole local D1 is disposed by the harness, not by deleting history.
      const placeholders=dummyTenants.map(()=>"?").join(",");
+     const fixtureAudit=()=>sql("SELECT id,tenant_id,action,subject_id,created_at,request_id,actor FROM crm_audit WHERE tenant_id IN ("+placeholders+") ORDER BY id",...dummyTenants);
+     const retainedAudit=await fixtureAudit();
      await sql("DELETE FROM crm_activity_automation_rule_receipts WHERE tenant IN ("+placeholders+")",...dummyTenants);
      await sql("DELETE FROM crm_activity_automation_rule_versions WHERE tenant IN ("+placeholders+")",...dummyTenants);
      await sql("DELETE FROM crm_activity_automation_rules WHERE tenant IN ("+placeholders+")",...dummyTenants);
-     await sql("DELETE FROM crm_audit WHERE tenant_id IN ("+placeholders+")",...dummyTenants);
      await sql("DELETE FROM crm_users WHERE tenant_id IN ("+placeholders+")",...dummyTenants);
-     await sql("DELETE FROM crm_tenants WHERE id IN ("+placeholders+")",...dummyTenants);
-     assert.equal((await sql("SELECT COUNT(*) n FROM crm_tenants WHERE id IN ("+dummyTenants.map(()=>"?").join(",")+")",...dummyTenants))[0]?.n,0);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_tenants WHERE id IN ("+placeholders+")",...dummyTenants))[0]?.n,dummyTenants.length);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_rules WHERE tenant IN ("+placeholders+")",...dummyTenants))[0]?.n,0);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant IN ("+placeholders+")",...dummyTenants))[0]?.n,0);
+     assert.deepEqual(await fixtureAudit(),retainedAudit);
    }
-   // The next actual Cron wraps the cursor even after the disposable page is removed.
+   // The next actual Cron wraps the cursor with only inert, audited tenants left.
    await tick();
    assert.equal(await cursor(),"");
    for(const [ruleId,textOperand,label] of [[yes,accountId,"yes"],[no,"different-account","no"]] as const){

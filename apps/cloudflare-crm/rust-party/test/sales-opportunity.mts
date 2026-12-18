@@ -241,20 +241,24 @@ export async function verifySalesOpportunity({dispatch,sql,statement,batch,admin
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='sales_deals.close'","tenant-a",raceId))[0]?.n,closeWon?1:0);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='sales_deals.opportunity_team'","tenant-a",raceId))[0]?.n,revokeWon?2:1);
 
-  // Remove only these deterministic QA records after every assertion.
+  // Remove only disposable business fixtures; keep historical audit until
+  // the local D1 itself is disposed. Audit subjects are not live record FKs.
   const qaIds=[id,ungrantedId,revokedId,versionId,raceId];
+  const auditedSubjects=[...qaIds,creditTeamId];
+  const auditRows=()=>sql("SELECT * FROM crm_audit WHERE tenant_id=? AND subject_id IN ("+auditedSubjects.map(()=>"?").join(",")+") ORDER BY id","tenant-a",...auditedSubjects);
+  const retainedAudit=await auditRows();
+  assert.ok(retainedAudit.length>0);
   await batch(qaIds.flatMap(dealId=>[
     statement("DELETE FROM crm_sales_link_delivery_records WHERE tenant=? AND deal_id=?","tenant-a",dealId),
     statement("DELETE FROM crm_sales_deal_events WHERE tenant=? AND deal_id=?","tenant-a",dealId),
     statement("DELETE FROM crm_sales_deal_receipts WHERE tenant=? AND json_extract(state,'$.deal_id')=?","tenant-a",dealId),
-    statement("DELETE FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",dealId),
     statement("DELETE FROM crm_sales_deal_records WHERE tenant=? AND id=?","tenant-a",dealId)
   ]));
   await batch([
     statement("DELETE FROM crm_team_receipts WHERE tenant=? AND key=?","tenant-a",creditTeamKey),
-    statement("DELETE FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",creditTeamId),
     statement("DELETE FROM crm_access_teams WHERE tenant=? AND id=?","tenant-a",creditTeamId)
   ]);
+  assert.deepEqual(await auditRows(),retainedAudit);
   console.log(JSON.stringify({event:"crm.native-opportunity-team-close",result:"PASS",
     explicit_roles:true,lead_close:true,automatic_credit:true,admin_manual_credit:true,
     actor_scoped_receipt:true,revocation:true,member_version_pin:true,concurrent_cas:true,

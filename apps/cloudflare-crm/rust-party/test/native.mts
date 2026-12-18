@@ -297,16 +297,17 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
 
    },
    cleanupLongestInteraction:async(cleanupId,cleanupKey)=>{
+ const retainedAudit=await sql("SELECT * FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",cleanupId);
+ assert.ok(retainedAudit.length>0);
  await batch([
    statement("DELETE FROM crm_activity_automation_source_events WHERE tenant=? AND source_id=?",
      "tenant-a",cleanupId),
    statement("DELETE FROM crm_activity_interaction_receipts WHERE tenant=? AND key=?",
      "tenant-a",cleanupKey),
-   statement("DELETE FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action=?",
-     "tenant-a",cleanupId,"activities.interaction.recorded"),
    statement("DELETE FROM crm_activity_interactions WHERE tenant=? AND id=?",
      "tenant-a",cleanupId)
  ]);
+ assert.deepEqual(await sql("SELECT * FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",cleanupId),retainedAudit);
    },
  });
 
