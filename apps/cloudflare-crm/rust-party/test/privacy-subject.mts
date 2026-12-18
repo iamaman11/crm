@@ -14,6 +14,7 @@ import { decodeFixtureDetail, decodeFixtureJson, fixtureRpc, fixtureRpcError } f
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { record, records, string } from "../../scripts/json-boundary.mts";
 import { formatRpcFailure } from "../../scripts/rpc-error-response.mts";
+import {requireCurrentRecoveryRows} from "./tenant-recovery.mts";
 
 /** Signed subject verification, scope capture and original plan approval. */
 export async function approveOwnPrivacyPlan(
@@ -1390,6 +1391,19 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
      caseId:isolatedErase.caseId,fileId:target.fileId,planDigest:isolatedErase.planDigest,
      precondition:{expectedVersion:7n,idempotencyKey:"erase-file-"+target.fileId}});
  }
+ // Capture original current and historical personal data just before the
+ // approved terminal minimization. A checksum-valid old archive must not
+ // qualify for the bounded recovery path after this later decision.
+ const privacyRecoveryRows=async()=>({
+   party:await sql("SELECT * FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",isolatedParty),
+   partyReceipts:await sql("SELECT * FROM crm_party_receipts WHERE tenant=? AND json_extract(state,'$.party_id')=? ORDER BY key","tenant-a",isolatedParty),
+   contact:await sql("SELECT * FROM crm_contact_point_records WHERE tenant=? AND id=?","tenant-a",isolatedContact),
+   contactReceipts:await sql("SELECT * FROM crm_contact_point_receipts WHERE tenant=? AND json_extract(state,'$.contact_point_id')=? ORDER BY key","tenant-a",isolatedContact),
+ });
+ const beforeMinimization=await privacyRecoveryRows();
+ const oldPrivacyArchive=Buffer.from(JSON.stringify(beforeMinimization),"utf8");
+ const oldPrivacyDigest=createHash("sha256").update(oldPrivacyArchive).digest("hex");
+ assert.ok(oldPrivacyArchive.includes(isolatedName),"checkpoint contains original synthetic personal name");
  const priorPartyRows=await sql("SELECT state,version FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",isolatedParty);
  const priorContactRows=await sql("SELECT state,version FROM crm_contact_point_records WHERE tenant=? AND id=?","tenant-a",isolatedContact);
  const priorRelationship=await sql("SELECT state,version FROM crm_party_relationship_records WHERE tenant=? AND id=?","tenant-a",isolatedRelationship);
@@ -1412,6 +1426,17 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpcError(dispatch,PartyService.method.createParty,admin,isolatedPartyInput)).body.code,"aborted");
  assert.equal((await fixtureRpcError(dispatch,PartyService.method.updateParty,admin,{
    partyId:isolatedParty,displayName:isolatedName,precondition:{expectedVersion:2n,idempotencyKey:"resurrect-"+isolatedParty}})).body.code,"failed_precondition");
+ const currentPrivacyRows=await privacyRecoveryRows();
+ const oldPrivacyRows=record(JSON.parse(oldPrivacyArchive.toString("utf8")));
+ assert.equal(createHash("sha256").update(oldPrivacyArchive).digest("hex"),oldPrivacyDigest);
+ assert.throws(()=>requireCurrentRecoveryRows(oldPrivacyRows,currentPrivacyRows),/RECOVERY_CHECKPOINT_STALE/);
+ assert.throws(()=>requireCurrentRecoveryRows(oldPrivacyRows,undefined),/RECOVERY_AUTHORITY_UNAVAILABLE/);
+ requireCurrentRecoveryRows(record(JSON.parse(JSON.stringify(currentPrivacyRows))),currentPrivacyRows);
+ assert.ok(!JSON.stringify(currentPrivacyRows).includes(isolatedName),"current state and receipts must not contain erased name");
+ console.log(JSON.stringify({event:"crm.wave11.privacy-recovery-stale-checkpoint",result:"PASS",
+   original_approved_minimization:true,old_archive_checksum_valid:true,stale_rows_denied:true,
+   missing_current_authority_denied:true,current_rows_minimized:true,source_available_required:true,
+   physical_backup_erasure:false,full_tenant_restore:false}));
  const finalRelationship=(await fixtureRpc(dispatch,PartyRelationshipService.method.getPartyRelationship,admin,{
    relationshipId:isolatedRelationship,receiptIdempotencyKey:isolatedRelationshipInput.precondition.idempotencyKey})).body;
  assert.equal(finalRelationship.relationship?.version,2n);

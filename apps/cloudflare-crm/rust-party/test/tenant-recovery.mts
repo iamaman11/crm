@@ -6,6 +6,7 @@ import {createHash} from "node:crypto";
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {isDeepStrictEqual} from "node:util";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {MemberRole,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
@@ -48,6 +49,40 @@ const identifier=(value:unknown)=>{
   return '"'+value+'"';
 };
 
+// This fixture has a quiescent, available source. A valid checksum proves
+// archive integrity, not current authorization. Until independent durable
+// post-checkpoint authority exists, refuse stale or unverifiable snapshots.
+// Do not include archived personal data in a rejection message.
+export function requireCurrentRecoveryRows(archived:unknown,current:unknown){
+  assert.ok(current!==undefined&&current!==null,"RECOVERY_AUTHORITY_UNAVAILABLE");
+  assert.ok(isDeepStrictEqual(archived,current),"RECOVERY_CHECKPOINT_STALE");
+}
+
+async function restoreBoundedCheckpoint(targetSql:Sql,schema:readonly Record<string,unknown>[],
+  tenant:string,archived:Record<string,unknown>,current:unknown){
+  requireCurrentRecoveryRows(archived,current);
+  // Only for the offline, isolated local target. Replaying historical inserts
+  // with original triggers would manufacture new receipt/audit identities.
+  const triggers=schema.filter(row=>row.type==="trigger"&&scope.some(item=>item.table===row.tbl_name));
+  for(const row of triggers)await targetSql("DROP TRIGGER "+identifier(row.name));
+  try{
+    for(const item of scope){
+      const columns=(await targetSql("PRAGMA table_info("+item.table+")")).map(row=>String(row.name));
+      assert.ok(columns.length>0);
+      for(const row of records(archived[item.table])){
+        assert.equal(row[item.tenantColumn],tenant);
+        await targetSql("INSERT INTO "+item.table+"("+columns.map(identifier).join(",")+") VALUES("+columns.map(()=>"?").join(",")+")",
+          ...columns.map(column=>scalar(row[column])));
+      }
+    }
+  }finally{
+    for(const row of triggers){
+      assert.equal(typeof row.sql,"string");
+      await targetSql(String(row.sql));
+    }
+  }
+}
+
 export async function verifyBoundedTenantRecovery({sql,rpcFetch,jwt,sourceSha,openRecoveryTarget}:HarnessScenario){
   const tenant="tenant-wave11d-recovery",adminEmail="wave11d-recovery-admin@example.test",
     revokedEmail="wave11d-recovery-revoked@example.test",controlTenant="tenant-wave11d-recovery-control",
@@ -78,6 +113,10 @@ export async function verifyBoundedTenantRecovery({sql,rpcFetch,jwt,sourceSha,op
   assert.equal(edited.task?.version,2n);
   assert.equal(edited.task?.assigneeIdentity,revokedEmail);
   assert.equal((await fixtureRpc(rpcFetch,task.getTask,revoked,{taskId})).body.task?.version,2n);
+  // A genuine checkpoint taken while the member still had signed access.
+  const beforeRevocation=await snapshot(sql,tenant);
+  const oldBytes=Buffer.from(JSON.stringify({sourceSha,tenant,rows:beforeRevocation}),"utf8");
+  const oldChecksum=digest(oldBytes);
   const revoke={email:revokedEmail,active:false,precondition:pre("revoke",1n)};
   const revokedResult=(await fixtureRpc(rpcFetch,member.updateMember,admin,revoke)).body;
   assert.equal(revokedResult.member?.active,false);
@@ -108,6 +147,8 @@ export async function verifyBoundedTenantRecovery({sql,rpcFetch,jwt,sourceSha,op
   assert.ok((sourceRows.crm_audit?.length??0)>=7);
   const root=mkdtempSync(join(tmpdir(),"crm-wave11d-recovery-"));
   try{
+    const oldArchive=join(root,"before-revocation.json");
+    writeFileSync(oldArchive,oldBytes,{mode:0o600});
     const archive=join(root,"bounded-tenant.json");
     const bytes=Buffer.from(JSON.stringify({sourceSha,tenant,migrations:sourceMigrations,rows:sourceRows}),"utf8");
     writeFileSync(archive,bytes,{mode:0o600});
@@ -137,28 +178,25 @@ export async function verifyBoundedTenantRecovery({sql,rpcFetch,jwt,sourceSha,op
       assert.equal(manifest.sourceSha,sourceSha);
       assert.deepEqual(manifest.migrations,sourceMigrations);
       const archived=record(manifest.rows);
-      // Restore only the ten named tables into the isolated, offline target.
-      // Original INSERT triggers generate NEW receipts/audit IDs and therefore
-      // must not run while restoring historical bytes. Restore exact schema
-      // immediately before any signed business access. No remote D1 involved.
-      const triggers=sourceSchema.filter(row=>row.type==="trigger"&&scope.some(item=>item.table===row.tbl_name));
-      for(const row of triggers)await target.sql("DROP TRIGGER "+identifier(row.name));
-      try{
-        for(const item of scope){
-          const columns=(await target.sql("PRAGMA table_info("+item.table+")")).map(row=>String(row.name));
-          assert.ok(columns.length>0);
-          for(const row of records(archived[item.table])){
-            assert.equal(row[item.tenantColumn],tenant);
-            await target.sql("INSERT INTO "+item.table+"("+columns.map(identifier).join(",")+") VALUES("+columns.map(()=>"?").join(",")+")",
-              ...columns.map(column=>scalar(row[column])));
-          }
-        }
-      }finally{
-        for(const row of triggers){
-          assert.equal(typeof row.sql,"string");
-          await target.sql(String(row.sql));
-        }
-      }
+      const empty=await snapshot(target.sql,tenant);
+      const oldDisk=readFileSync(oldArchive);
+      assert.equal(digest(oldDisk),oldChecksum);
+      const oldManifest=record(JSON.parse(oldDisk.toString("utf8")));
+      assert.equal(oldManifest.tenant,tenant);
+      assert.equal(oldManifest.sourceSha,sourceSha);
+      const oldRows=record(oldManifest.rows);
+      const currentAtHandoff=await snapshot(sql,tenant);
+      assert.deepEqual(currentAtHandoff,sourceRows);
+      // Correctly checksummed, but predates a real committed revocation.
+      // Refuse before any target schema or business-state changes.
+      await assert.rejects(restoreBoundedCheckpoint(target.sql,sourceSchema,tenant,oldRows,currentAtHandoff),
+        /RECOVERY_CHECKPOINT_STALE/);
+      await assert.rejects(restoreBoundedCheckpoint(target.sql,sourceSchema,tenant,archived,undefined),
+        /RECOVERY_AUTHORITY_UNAVAILABLE/);
+      assert.deepEqual(await snapshot(target.sql,tenant),empty);
+      assert.deepEqual(await snapshot(target.sql,controlTenant),controlBefore);
+      assert.deepEqual(await target.sql(crmSchemaInventorySql),sourceSchema);
+      await restoreBoundedCheckpoint(target.sql,sourceSchema,tenant,archived,currentAtHandoff);
       assert.deepEqual(await target.sql(crmSchemaInventorySql),sourceSchema);
       assert.deepEqual(await target.sql("PRAGMA foreign_key_check"),[]);
       assert.deepEqual(await snapshot(target.sql,tenant),sourceRows);
@@ -234,6 +272,8 @@ export async function verifyBoundedTenantRecovery({sql,rpcFetch,jwt,sourceSha,op
         scope:"party-access-account-task-ten-tables",archive_sha256:checksum,archive_bytes:disk.length,
         checkpoint_to_verified_ms:checkpointToVerifiedMs,checkpoint_row_loss:0,resumed_original_task_owner:true,
         original_receipts:true,original_audit:true,revoked_access_denied:true,control_tenant_unchanged:true,
+        pre_revocation_archive_denied:true,missing_current_authority_denied:true,stale_import_zero_writes:true,
+        source_available_required:true,
         source_unchanged:true,schema_and_foreign_keys_verified:true,local_only:true,production_rpo_rto:false}));
     }finally{await target.close();}
   }finally{rmSync(root,{recursive:true,force:true});}
