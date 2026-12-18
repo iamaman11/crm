@@ -19,6 +19,10 @@ import {decodeDomainErrorDetail,decodeRpcOutput} from "../../../../packages/clie
 type BindingValue = string | number | null | ArrayBuffer;
 type FixtureResult = {success: boolean; results: Record<string,unknown>[]};
 type Statement = {bind(...values: BindingValue[]): Statement; all(): Promise<FixtureResult>};
+type TelegramFixtureNamespace = {
+ idFromName(name:string):unknown;
+ get(id:unknown):{fetch(url:string,init?:RequestInit):Promise<Response>};
+};
 type FixtureDb = {
  prepare(query: string): Statement;
  batch(statements: Statement[]): Promise<FixtureResult[]>;
@@ -37,7 +41,8 @@ type RecoveryTarget = {
 };
 export type HarnessScenario = {
  cwd: string; base: string; worker: Omit<WorkerHandle,"getEnv" | "applyD1Migrations">; testHarness: TestHarness;
- reloadAutomationWorker: () => Promise<void>;
+ reloadAutomationWorker: (executionMode?:string) => Promise<void>;
+ probeUnconfiguredTelegramRuntime: () => Promise<number>;
  openRecoveryTarget: () => Promise<RecoveryTarget>;
  sql: (query: string,...params: BindingValue[]) => Promise<Record<string,unknown>[]>;
  statement: (query: string,...params: BindingValue[]) => Statement;
@@ -167,6 +172,7 @@ assert.equal(databases.length,1);
 assert.equal(record(databases[0]).binding,"DB");
 assert.equal(record(databases[0]).database_id,"00000000-0000-4000-8000-000000000001");
 assert.equal(record(config.vars).CRM_CI_LOCAL_ONLY,"yes");
+assert.equal(record(config.vars).CRM_EXECUTION_MODE,"active");
 // Use the same provider boundary as production-access.mjs. Do not inject
 // authentication keys into the Worker or bypass its normal JWKS fetch.
 const workerVars={GIT_SHA:sourceSha,
@@ -194,6 +200,7 @@ try{
  await testHarness.getWorker("crm-rust-party-ci-local").applyD1Migrations("DB");
  const env=await worker.getEnv();
  assert.equal(env.CRM_CI_LOCAL_ONLY,"yes");
+ assert.equal(env.CRM_EXECUTION_MODE,"active");
  assert.equal(env.CRM_NATIVE_CI_JWKS,undefined);
  assert.equal(env.GIT_SHA,sourceSha);
  fixtureDb=env.DB;
@@ -367,18 +374,30 @@ try{
  // not reset(), which would destroy the fixture's D1 state. Reacquire the
  // binding and keep the original signed RPC route and compiled source.
  let automationReloadCount=0;
- const reloadAutomationWorker=async()=>{
+ const reloadAutomationWorker=async(executionMode="active")=>{
    const probe="automation-recovery-reload-"+(++automationReloadCount);
    await testHarness.update({root:cwd,workers:[{configPath,
-     vars:{...workerVars,CRM_AUTOMATION_RELOAD_PROBE:probe}}]});
+     vars:{...workerVars,CRM_EXECUTION_MODE:executionMode,CRM_AUTOMATION_RELOAD_PROBE:probe}}]});
    const reloaded=testHarness.getWorker<Record<string,unknown> & {DB: FixtureDb}>("crm-rust-party-ci-local");
    const nextEnv=await reloaded.getEnv();
    assert.equal(nextEnv.CRM_AUTOMATION_RELOAD_PROBE,probe);
+   assert.equal(nextEnv.CRM_EXECUTION_MODE,executionMode);
    assert.equal(nextEnv.GIT_SHA,sourceSha);
    assert.equal(nextEnv.CRM_CI_LOCAL_ONLY,"yes");
    assert.equal((await testHarness.listen()).url.origin,base);
    fixtureDb=nextEnv.DB;
    assert.ok(fixtureDb,"D1 binding must survive the native Worker reload");
+ };
+ // Direct local DO binding, not a public route or a provider account. A fresh
+ // unconfigured object rejects health with 409 in an active version and 503
+ // before lifecycle/storage access in a paused/unknown version.
+ const probeUnconfiguredTelegramRuntime=async()=>{
+   const active=testHarness.getWorker<Record<string,unknown> & {TELEGRAM_RUNTIME:TelegramFixtureNamespace}>("crm-rust-party-ci-local");
+   const runtime=(await active.getEnv()).TELEGRAM_RUNTIME;
+   const stub=runtime.get(runtime.idFromName("wave11d-execution-admission-fixture"));
+   const response=await stub.fetch("https://telegram-runtime/health");
+   await response.arrayBuffer();
+   return response.status;
  };
  // A separate ephemeral Wrangler harness using the same tested Worker and migration
  // history. Refuse to restore anything until its database is proven empty.
@@ -414,7 +433,7 @@ try{
        close:async()=>{await target.close();}};
    }catch(error){await target.close();throw error;}
  };
- await scenarios({cwd,base,worker,testHarness,reloadAutomationWorker,openRecoveryTarget,sql,statement,batch,partySnapshot,rpcFetch,call,
+ await scenarios({cwd,base,worker,testHarness,reloadAutomationWorker,probeUnconfiguredTelegramRuntime,openRecoveryTarget,sql,statement,batch,partySnapshot,rpcFetch,call,
    sourceSha,admin,viewer,tenantB,knownService,unknownService,jwt,serviceJwt,signedJwt,privateKey});
  // Full set equality is enforced only after all required process-isolated suites
  // finish successfully. Each RPC retains the same receipt and error checks.

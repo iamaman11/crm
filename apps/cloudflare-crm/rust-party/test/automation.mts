@@ -30,9 +30,10 @@ type AutomationFixture = {
  jwt: (email:string)=>string;
  serviceJwt: (name:string)=>string;
  runScheduled: (input:{cron:string;scheduledTime:Date})=>Promise<{outcome:string;noRetry:boolean}>;
- reloadAutomationWorker: ()=>Promise<void>;
+ reloadAutomationWorker: (executionMode?:string)=>Promise<void>;
+ probeUnconfiguredTelegramRuntime: ()=>Promise<number>;
 };
-export async function verifyAutomation({dispatch,sql,accountId,contactId,existingDealId,admin,viewer,tenantB,knownService,jwt,serviceJwt,runScheduled,reloadAutomationWorker}: AutomationFixture) {
+export async function verifyAutomation({dispatch,sql,accountId,contactId,existingDealId,admin,viewer,tenantB,knownService,jwt,serviceJwt,runScheduled,reloadAutomationWorker,probeUnconfiguredTelegramRuntime}: AutomationFixture) {
  const automation=AutomationService.method;
  const interaction=InteractionService.method;
  const tasks=TaskService.method;
@@ -2152,6 +2153,37 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      taskId:delayedSourceId,accountId,subject:"Overdue delayed source",priority:2,
      dueAt:{seconds:delayedDueAtSeconds,nanos:0},precondition:key("delayed-source")
    })).status,200);
+   // Real due work exists before the admission fence closes. The same
+   // D1 survives the Worker reload; a paused/unknown version must neither
+   // read/write through a signed RPC nor dispatch this overdue source.
+   const maintenanceSnapshot=()=>sql(
+     "SELECT (SELECT COUNT(*) FROM crm_activity_automation_runs) AS runs,"+
+     "(SELECT COUNT(*) FROM crm_activity_task_records) AS tasks,"+
+     "(SELECT COUNT(*) FROM crm_activity_task_receipts) AS receipts,"+
+     "(SELECT COUNT(*) FROM crm_audit) AS audits");
+   const beforeMaintenance=await maintenanceSnapshot();
+   assert.equal(await probeUnconfiguredTelegramRuntime(),409);
+   const deniedTaskId="automation-maintenance-denied-"+suffix;
+   for(const mode of ["paused","unknown"]){
+     await reloadAutomationWorker(mode);
+     assert.equal(await probeUnconfiguredTelegramRuntime(),503);
+     const read=await fixtureRpcError(dispatch,tasks.getTask,admin,{taskId:delayedSourceId});
+     assert.equal(read.status,503);
+     assert.equal(read.body.code,"unavailable");
+     const denied=await fixtureRpcError(dispatch,tasks.createTask,admin,{
+       taskId:deniedTaskId,accountId,subject:"Must not execute while closed",priority:2,
+       precondition:key("maintenance-denied")
+     });
+     assert.equal(denied.status,503);
+     assert.equal(denied.body.code,"unavailable");
+     assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
+     assert.deepEqual(await maintenanceSnapshot(),beforeMaintenance);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?",
+       "tenant-a",deniedTaskId))[0]?.n,0);
+   }
+   await reloadAutomationWorker();
+   assert.equal(await probeUnconfiguredTelegramRuntime(),409);
+   assert.equal((await fixtureRpc(dispatch,tasks.getTask,admin,{taskId:delayedSourceId})).body.task?.version,1n);
    const delayedTick=await runScheduled({
      cron:"*/5 * * * *",scheduledTime:new Date(Date.now()-60_000)
    });
@@ -2161,6 +2193,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      "tenant-a",overdueRuleId,delayedSourceId))[0];
    assert.ok(delayedRun,"a delayed scheduled invocation must catch up overdue Tasks");
    assert.equal(delayedRun.status,"committed");
+   await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()});
+   assert.equal((await sql(
+     "SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_type='task_overdue' AND source_id=?",
+     "tenant-a",overdueRuleId,delayedSourceId))[0]?.n,1);
+   console.log(JSON.stringify({event:"crm.wave11.execution-admission-fence",result:"PASS",
+     paused_rpc_denied:true,unknown_rpc_denied:true,cron_zero_writes:true,telegram_do_denied:true,resumed_due_once:true,
+     in_flight_drain_proven:false,local_only:true}));
    assert.ok(Number(delayedRun.source_checked_at_unix_nanos)>=Number(delayedDueAtSeconds*1_000_000_000n),
      "the D1 guard must use the later actual Worker clock after a delayed Cron event");
 

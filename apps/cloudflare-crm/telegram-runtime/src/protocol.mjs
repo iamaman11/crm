@@ -1,5 +1,11 @@
 import TELEGRAM_DC_IPS from "../telegram-dc-allowlist.json" with { type: "json" };
 
+// Same version-scoped operational contract as the native Worker. Missing,
+// unknown and paused modes must never start provider work.
+export function executionEnabled(env) {
+  return env?.CRM_EXECUTION_MODE === "active";
+}
+
 const allowedTelegramDcIps = new Set(TELEGRAM_DC_IPS);
 const scopeKeys = ["generation", "key_version", "mode"];
 export const CONTROL_PATH = "/v1/runtime/control";

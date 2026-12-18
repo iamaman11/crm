@@ -5,6 +5,7 @@
   "workers_dev": false,
   "preview_urls": false,
   "vars": {
+    "CRM_EXECUTION_MODE": "active",
     "CRM_CI_LOCAL_ONLY": "yes",
     "CRM_ACCESS_AUDIENCE": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },

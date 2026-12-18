@@ -2,6 +2,7 @@ import { connect } from "cloudflare:sockets";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import {
   accountRuntimeName,
+  executionEnabled,
   canAdvanceRuntimeScope,
   commitRuntimeScope,
   claimControlAttempt,
@@ -97,6 +98,7 @@ const json = (value, status = 200) =>
 
 export class R2Gateway extends WorkerEntrypoint {
   async fetch(request) {
+    if (!executionEnabled(this.env)) return empty(503);
     const url = new URL(request.url);
     const props = this.ctx.props;
     const scopeId = String(props?.scopeId ?? "");
@@ -206,6 +208,7 @@ export class R2Gateway extends WorkerEntrypoint {
 /// only through outbound HTTP interception; it is not a public Worker route.
 export class TcpGateway extends WorkerEntrypoint {
   async fetch(request) {
+    if (!executionEnabled(this.env)) return empty(503);
     const scopeId = String(this.ctx.props?.scopeId ?? "");
     const generation = Number(this.ctx.props?.generation);
     if (
@@ -240,6 +243,7 @@ export class TcpGateway extends WorkerEntrypoint {
 /// and generation come from outbound interception props, never the body.
 export class UpdateGateway extends WorkerEntrypoint {
   async fetch(request) {
+    if (!executionEnabled(this.env)) return empty(503);
     const url = new URL(request.url);
     const scopeId = String(this.ctx.props?.scopeId ?? "");
     const generation = Number(this.ctx.props?.generation);
@@ -273,7 +277,7 @@ export class TelegramRuntime extends DurableObject {
     // A Durable Object restart does not preserve the Container inactivity
     // timeout. Reapply the persisted scope's policy when the process survives.
     const container = ctx.container;
-    if (container?.running) {
+    if (container?.running && executionEnabled(env)) {
       void ctx.blockConcurrencyWhile(async () => {
         const scope = await ctx.storage.get(RUNTIME_SCOPE_KEY);
         if (!scope || await ctx.storage.get(revocationKey(scope.generation))) {
@@ -299,6 +303,7 @@ export class TelegramRuntime extends DurableObject {
   }
 
   async fetch(request) {
+    if (!executionEnabled(this.env)) return empty(503);
     const url = new URL(request.url);
     if (url.pathname.startsWith("/internal/tcp/")) return this.fetchTcp(request, url);
     if (url.pathname === "/internal/r2/authorize") return this.authorizeR2(request);
@@ -322,6 +327,9 @@ export class TelegramRuntime extends DurableObject {
   }
 
   async alarm() {
+    // Do not consume a durable wake in a non-serving version. Cron recovery
+    // in the approved active version can schedule it again.
+    if (!executionEnabled(this.env)) return;
     const wake = await this.ctx.storage.get(UPDATE_WAKE_KEY);
     const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
     const idle = await this.ctx.storage.get(IDLE_DEADLINE_KEY);
@@ -1004,6 +1012,7 @@ export class TelegramRuntime extends DurableObject {
 }
 
 export async function runStagingProbeIfRequested(_controller, env) {
+  if (!executionEnabled(env)) return;
   const trigger = await env.TELEGRAM_SESSIONS.get("staging/probe-trigger");
   if (trigger === null) return;
   await env.TELEGRAM_SESSIONS.delete("staging/probe-trigger");

@@ -13,7 +13,7 @@ import {verifyAutomationApprovals} from "./automation-approvals.mts";
 import {verifyPopulatedAutomationRebuild} from "./automation-upgrade.mts";
 import {registerIndependentNativeTests} from "./native-harness.mts";
 
-registerIndependentNativeTests("automation",async ({worker,testHarness,reloadAutomationWorker,sql,statement,batch,rpcFetch,admin,viewer,tenantB,knownService,jwt,serviceJwt})=>{
+registerIndependentNativeTests("automation",async ({worker,testHarness,reloadAutomationWorker,probeUnconfiguredTelegramRuntime,sql,statement,batch,rpcFetch,admin,viewer,tenantB,knownService,jwt,serviceJwt})=>{
  const partyId="automation-seed-party",accountId="automation-seed-account",contactId="automation-seed-contact",existingDealId="automation-seed-deal";
  const precondition=(name:string)=>({idempotencyKey:"native-automation-seed-"+name});
  assert.equal((await fixtureRpc(rpcFetch,PartyService.method.createParty,admin,{partyId,kind:2,displayName:"Automation source organization",precondition:precondition("party")})).status,200);
@@ -47,7 +47,7 @@ registerIndependentNativeTests("automation",async ({worker,testHarness,reloadAut
  console.log(JSON.stringify({event:"crm.native-automation.workspace-prerequisite",result:"PASS",published_version:1,signed_owner:true,tenant_isolation:true}));
  const runScheduled=(input:Parameters<typeof worker.scheduled>[0])=>
    testHarness.getWorker("crm-rust-party-ci-local").scheduled(input);
- const fixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId,admin,viewer,tenantB,knownService,jwt,serviceJwt,runScheduled,reloadAutomationWorker};
+ const fixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId,admin,viewer,tenantB,knownService,jwt,serviceJwt,runScheduled,reloadAutomationWorker,probeUnconfiguredTelegramRuntime};
  await verifyAutomation(fixture);
  await verifyAutomationApprovals(fixture);
  await verifyPopulatedAutomationRebuild({sql,statement,batch},["create_task"]);

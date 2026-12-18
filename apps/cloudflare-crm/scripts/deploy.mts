@@ -139,8 +139,12 @@ async function bindings(deployedVersion: string){
   // The script settings endpoint reports the latest uploaded version, not the active deployment.
   const b=records(jsonRecord(jsonRecord(await cf(worker+"/versions/"+deployedVersion)).resources).bindings);
   const tableDigest=b.find(x=>x.name==="CRM_SCHEMA_TABLES_SHA256")?.text;
+  const executionBinding=b.find(x=>x.name==="CRM_EXECUTION_MODE");
+  const executionMode=executionBinding===undefined?null:
+    typeof executionBinding.text==="string"?executionBinding.text:"invalid";
   return{sha:string(b.find(x=>x.name==="GIT_SHA")?.text),db:string(b.find(x=>x.name==="DB")?.id),
-    schema_tables_sha256:typeof tableDigest==="string"?tableDigest:null};
+    schema_tables_sha256:typeof tableDigest==="string"?tableDigest:null,
+    execution_mode:executionMode};
 }
 // Cloudflare deployments, version metadata and the public edge can converge
 // separately after Wrangler deploy. Never treat the first old-version read
@@ -153,9 +157,10 @@ async function waitForDeployment(previousVersion: string,expectedSha: string,exp
     try{
       const current=await version();
       const b=await bindings(current);
-      observed={version:current,sha:b.sha||null,db:b.db||null};
+      observed={version:current,sha:b.sha||null,db:b.db||null,execution_mode:b.execution_mode};
       if(current!==previousVersion&&
-          b.sha===expectedSha&&b.db===database&&b.schema_tables_sha256===expectedTableDigest){
+          b.sha===expectedSha&&b.db===database&&b.schema_tables_sha256===expectedTableDigest&&
+          b.execution_mode==="active"){
         console.log(JSON.stringify({event:"crm.deployment-readback",
           stage,result:"PASS",worker_version:current,
           source:expectedSha,attempts,elapsed_ms:Date.now()-start}));
@@ -218,6 +223,7 @@ async function waitForPublicSha(expected: string,stage: string){
 async function deploy(){
   const startedAt=Date.now();
   const config=jsonRecord(loadJson("apps/cloudflare-crm/wrangler.jsonc"));
+  assert.equal(jsonRecord(config.vars).CRM_EXECUTION_MODE,"active","Normal release config must explicitly admit work");
   const nativeMain=config.main==="./rust-party/build/index.js";
   const containerAdapterMain=config.main==="./worker-entrypoint.mjs";
   const adapter=containerAdapterMain?readFileSync("apps/cloudflare-crm/worker-entrypoint.mjs","utf8"):"";
@@ -254,6 +260,10 @@ async function deploy(){
   verifyTracePrivacySettings(config.observability);
   const rust=builtRust(), oldVersion=await version(), before=await bindings(oldVersion);
   if(before.db!==database||!/^[a-f0-9]{40}$/.test(before.sha||""))throw Error("Previous CRM binding/SHA mismatch");
+  // One-time introduction on the exact accepted pre-fence release only.
+  // A routine deploy must never turn a paused or unknown version active.
+  const preFence=before.execution_mode===null&&before.sha==="ea448f399bbc3878c7850073f4195da6c5596f35";
+  if(before.execution_mode!=="active"&&!preFence)throw Error("CRM execution paused or unknown: explicit recovery approval required");
   const bookmark=string(jsonRecord(await cf("/d1/database/"+database+"/time_travel/bookmark")).bookmark);
   if(!bookmark)throw Error("D1 Time Travel bookmark missing");
   // Fail closed before migrations: the deploy job must use exactly the CI-built files.
@@ -502,7 +512,7 @@ async function verifyData(){
   assert.equal(liveVersion,deployed.worker_version);
   const tableDigest=crmTableSetDigest(canonicalCrmSchema("apps/cloudflare-crm/migrations"));
   assert.equal(deployed.schema_tables_sha256,tableDigest);
-  assert.deepEqual(liveBindings,{sha,db:database,schema_tables_sha256:tableDigest});
+  assert.deepEqual(liveBindings,{sha,db:database,schema_tables_sha256:tableDigest,execution_mode:"active"});
   const traceSettings=verifyTracePrivacySettings(jsonRecord(await cf(worker+"/settings")).observability);
   assert.deepEqual(deployed.trace_settings,traceSettings);
   // Release smoke is NOT Gate B. Detailed 68-checkpoint browser/owner regressions
@@ -611,7 +621,7 @@ async function verifyData(){
   });
   assert.equal(verifiedD1,2,"Both published mutations require native D1 spans");
   assert.equal(await version(),liveVersion,"Deployment changed during release smoke");
-  assert.deepEqual(await bindings(liveVersion),{sha,db:database,schema_tables_sha256:tableDigest});
+  assert.deepEqual(await bindings(liveVersion),{sha,db:database,schema_tables_sha256:tableDigest,execution_mode:"active"});
   await waitForPublicSha(sha,"final");
   record("accepted.json",{result:"PASS",git_sha:sha,worker_version:liveVersion,
     d1_database:database,features:["native","published-smoke"],traffic_percentage:100,

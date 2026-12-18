@@ -4308,6 +4308,14 @@ async fn dispatch(
     error("NOT_FOUND", 404)
 }
 
+// This deployment binding is outside the rollback-able D1. Only the exact
+// active value admits new work; it does not certify drain of older invocations.
+#[cfg(feature = "native")]
+fn execution_enabled(env: &Env) -> bool {
+    env.var("CRM_EXECUTION_MODE")
+        .is_ok_and(|value| value.to_string() == "active")
+}
+
 #[event(fetch)]
 pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     #[cfg(feature = "native")]
@@ -4335,7 +4343,24 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             };
             rpc_error(error)
         };
-        let (result, phase) = match access::actor(&req, &env).await {
+        let enabled = execution_enabled(&env);
+        let actor = if enabled {
+            access::actor(&req, &env).await
+        } else {
+            Ok(None)
+        };
+        let (result, phase) = match actor {
+            _ if !enabled => (
+                if path.starts_with("/crm.") {
+                    rpc_failure(
+                        connectrpc::ConnectError::unavailable("CRM_EXECUTION_PAUSED"),
+                        true,
+                    )
+                } else {
+                    error("CRM_EXECUTION_PAUSED", 503)
+                },
+                diagnostics::Phase::Access,
+            ),
             Ok(Some(actor))
                 if technical == Some(TechnicalRoute::Doctor) && method == Method::Get =>
             {
@@ -4455,6 +4480,9 @@ pub async fn telegram_sync_wake(
     name: String,
     generation: String,
 ) -> std::result::Result<f64, JsValue> {
+    if !execution_enabled(&env) {
+        return Err(JsValue::from_str("CRM_EXECUTION_PAUSED"));
+    }
     telegram_messages::dispatch_runtime_wake(&env, &name, &generation)
         .await
         .map_err(|error| JsValue::from_str(&format!("{error:?}")))
@@ -4466,6 +4494,11 @@ pub async fn telegram_sync_wake(
 // This metadata-only compatibility probe cannot create tasks or impersonate Access.
 #[event(scheduled)]
 pub async fn scheduled(event: ScheduledEvent, env: Env, ctx: ScheduleContext) {
+    #[cfg(feature = "native")]
+    if !execution_enabled(&env) {
+        console_log!("CRM_EXECUTION_PAUSED");
+        return;
+    }
     #[cfg(feature = "native")]
     let scheduled_at = event.schedule();
     activity_scheduled::scheduled(event, &env, ctx).await;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   accountRuntimeName,
+  executionEnabled,
   deriveTelegramSessionKey,
   isAllowedTelegramDc,
   isTunnelId,
@@ -34,6 +35,14 @@ import {
   sessionObjectKey,
   messageIndexObjectKey,
 } from "../src/protocol.mjs";
+
+test("execution admission requires the exact active deployment mode", () => {
+  assert.equal(executionEnabled({ CRM_EXECUTION_MODE: "active" }), true);
+  for (const mode of [undefined, null, "", "paused", "unknown", "ACTIVE", " active", true]) {
+    assert.equal(executionEnabled({ CRM_EXECUTION_MODE: mode }), false);
+  }
+  assert.equal(executionEnabled(undefined), false);
+});
 
 test("session encryption key is derived per opaque account scope and generation", async () => {
   const master = "11".repeat(32);
