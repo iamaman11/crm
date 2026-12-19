@@ -16,6 +16,7 @@ import {
   completeUpdateWake,
   ContainerLifecycle,
   ContainerCommandQueue,
+  stopRunningContainer,
   ACCOUNT_IDLE_TIMEOUT_MS,
   SMOKE_IDLE_TIMEOUT_MS,
   containerIdleDeadline,
@@ -277,8 +278,14 @@ export class TelegramRuntime extends DurableObject {
     // A Durable Object restart does not preserve the Container inactivity
     // timeout. Reapply the persisted scope's policy when the process survives.
     const container = ctx.container;
-    if (container?.running && executionEnabled(env)) {
+    if (container?.running) {
       void ctx.blockConcurrencyWhile(async () => {
+        if (!executionEnabled(env)) {
+          // A surviving native process must not be left running just
+          // because the new Worker version no longer admits work.
+          await this.drainContainer("execution_paused");
+          return;
+        }
         const scope = await ctx.storage.get(RUNTIME_SCOPE_KEY);
         if (!scope || await ctx.storage.get(revocationKey(scope.generation))) {
           // No valid generation remains. Startup's concurrency barrier
@@ -327,9 +334,12 @@ export class TelegramRuntime extends DurableObject {
   }
 
   async alarm() {
-    // Do not consume a durable wake in a non-serving version. Cron recovery
-    // in the approved active version can schedule it again.
-    if (!executionEnabled(this.env)) return;
+    // Stop surviving native work, but never consume a durable wake in a
+    // non-serving version. Cron can rearm it after approved recovery.
+    if (!executionEnabled(this.env)) {
+      await this.commands.run(() => this.drainContainer("execution_paused"));
+      return;
+    }
     const wake = await this.ctx.storage.get(UPDATE_WAKE_KEY);
     const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
     const idle = await this.ctx.storage.get(IDLE_DEADLINE_KEY);
@@ -594,16 +604,10 @@ export class TelegramRuntime extends DurableObject {
     if (container?.running) {
       this.transition("draining", reason);
       this.observeContainerExit(container);
-      // The Rust process handles SIGTERM, and every journal mutation is
-      // already committed to R2 before acknowledgement. No logout here.
-      try {
-        container.signal(15);
-        await Promise.race([this.monitoring, scheduler.wait(DRAIN_TIMEOUT_MS)]);
-      } catch {
-        // Native destroy is only a bounded shutdown failure escalation.
-      }
-      if (container.running) await container.destroy("telegram_shutdown_deadline");
-      if (container.running) throw new Error("telegram container stop unconfirmed");
+      // No logout or provider replay. A stopped process does not prove a
+      // completed provider operation; interrupted outcomes remain unknown.
+      await stopRunningContainer(container, this.monitoring,
+        () => scheduler.wait(DRAIN_TIMEOUT_MS));
     }
     if (this.monitoring) await this.monitoring;
     await Promise.all([...this.sockets].map(([id, state]) => this.closeTunnel(id, state)));

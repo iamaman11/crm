@@ -13,6 +13,7 @@ import {
   completeUpdateWake,
   ContainerLifecycle,
   ContainerCommandQueue,
+  stopRunningContainer,
   containerIdleDeadline,
   recordIdleDeadline,
   completeIdleDeadline,
@@ -254,6 +255,42 @@ test("one command queue orders control and idle without poisoning later work", a
   assert.equal(await idle, "stopped");
   assert.equal(await next, "ready");
   assert.deepEqual(events, ["control-start", "control-end", "idle", "next-control"]);
+});
+
+test("native stop confirms process exit and never treats signal or deadline as completion", async () => {
+  const never = new Promise(() => {});
+  for (const mode of ["already-stopped", "graceful", "deadline", "signal-fails", "destroy-fails", "still-running"]) {
+    const calls = [];
+    let exited;
+    const monitoring = new Promise(resolve => { exited = resolve; });
+    const container = {
+      running: mode !== "already-stopped",
+      signal(value) {
+        calls.push(["signal", value]);
+        if (mode === "signal-fails") throw new Error("signal failure");
+        if (mode === "graceful") {
+          this.running = false;
+          exited();
+        }
+      },
+      async destroy(reason) {
+        calls.push(["destroy", reason]);
+        if (mode === "destroy-fails") throw new Error("destroy failure");
+        if (mode !== "still-running") this.running = false;
+      },
+    };
+    const stop = () => stopRunningContainer(container, monitoring,
+      () => mode === "graceful" ? never : Promise.resolve());
+    if (mode === "destroy-fails") await assert.rejects(stop(), /destroy failure/);
+    else if (mode === "still-running") await assert.rejects(stop(), /stop unconfirmed/);
+    else {
+      await stop();
+      assert.equal(container.running, false, mode);
+    }
+    const expected = mode === "already-stopped" ? [] : mode === "graceful" ? [["signal", 15]] :
+      [["signal", 15], ["destroy", "telegram_shutdown_deadline"]];
+    assert.deepEqual(calls, expected, mode);
+  }
 });
 
 test("only native work commands can renew idle; status, retirement and unknown commands cannot", () => {

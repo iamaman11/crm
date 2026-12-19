@@ -368,6 +368,20 @@ export class ContainerCommandQueue {
   }
 }
 
+// One native stop procedure shared by idle, retirement and execution pause.
+// A monitor result or deadline alone is not proof of process exit.
+export async function stopRunningContainer(container, monitoring, waitForDeadline) {
+  if (!container.running) return;
+  try {
+    container.signal(15);
+    await Promise.race([monitoring, waitForDeadline()]);
+  } catch {
+    // A failed graceful shutdown still requires observed native exit.
+  }
+  if (container.running) await container.destroy("telegram_shutdown_deadline");
+  if (container.running) throw new Error("telegram container stop unconfirmed");
+}
+
 // One idle resource deadline for every working account, including login.
 // Infrastructure smoke probes retain their short independent lifetime.
 export const ACCOUNT_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
