@@ -1,6 +1,9 @@
 packages:
   - "apps/*"
   - "packages/*"
+# GHSA-37g9-w4hg-h9qr: remove when Miniflare pins a fixed ws.
+overrides:
+  'miniflare@5.20261118.0-beta>ws': 8.23.0
 # Only explicitly reviewed native installers are allowed.
 allowBuilds:
   '@bufbuild/buf@1.75.0': true
