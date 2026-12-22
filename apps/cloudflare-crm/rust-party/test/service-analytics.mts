@@ -108,6 +108,19 @@ export async function verifyServiceAnalytics({dispatch,sql,admin,viewer,tenantB}
   }
   const filtered=(await fixtureRpc(dispatch,c.getServiceReport,viewer,{...req,queueId:queueB})).body;
   assert.deepEqual(filtered.cases.map(r=>r.caseId),[unknown]);
+  const queueExpected=report.cases.filter(r=>r.caseId!==unknown).map(r=>r.caseId);
+  const queuePages:string[]=[];let queueCursor="";
+  for(let i=0;i<queueExpected.length;i++){
+    const page=(await fixtureRpc(dispatch,c.getServiceReport,viewer,{...req,queueId,page:{pageSize:1,pageToken:queueCursor}})).body;
+    assert.equal(page.cases.length,1);
+    queuePages.push(...page.cases.map(r=>r.caseId));
+    queueCursor=page.pageInfo?.nextPageToken??"";
+    if(!queueCursor)break;
+  }
+  assert.deepEqual(queuePages,queueExpected);assert.equal(queueCursor,"");
+  assert.equal((await fixtureRpc(dispatch,c.getServiceReport,viewer,{...req,queueId:queueB,priority:CasePriority.URGENT})).body.cases.length,0);
+  assert.equal((await fixtureRpc(dispatch,c.getServiceReport,tenantB,{...req,queueId})).body.cases.length,0);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenant),auditBefore);
   // A deliberately tiny SLA exercises a persisted breach against a 24h Warsaw calendar.
   await fixtureRpc(dispatch,s.saveSlaPolicy,admin,{policyId:randomUUID(),active:true,queueId:queueB,priority:CasePriority.URGENT,calendarId,calendarVersion:1n,firstResponseSeconds:1n,resolutionSeconds:1n,precondition:pre()});
   const overdue=randomUUID();

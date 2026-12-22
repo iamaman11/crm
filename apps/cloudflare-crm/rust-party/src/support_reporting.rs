@@ -84,13 +84,15 @@ pub(super) async fn report(
     // First SLA completion must match the original case lifecycle event.
     // A later attach which marks a case in progress as responded is not proof
     // of the actual first response transition.
+    let queue_predicate = filters.queue_predicate();
     let mut records = bind(
         db,
-        r#"WITH selected AS (
+        &format!(
+            r#"WITH selected AS (
           SELECT tenant,id,subject,queue_id,assignee,status,priority,version,created_at
           FROM crm_support_cases
           WHERE tenant=?1 AND id>?2
-            AND (?3 IS NULL OR queue_id=?3)
+            AND {queue_predicate}
             AND (?4 IS NULL OR status=?4)
             AND (?5 IS NULL OR priority=?5)
             AND (?6 IS NULL OR assignee=?6)
@@ -132,7 +134,8 @@ pub(super) async fn report(
                           WHERE x.tenant=c.tenant AND x.case_id=c.id AND x.kind='resolve'
                             AND x.case_version=e.version AND x.request_id=e.request_id
                             AND x.occurred_at=e.occurred_at ORDER BY x.version LIMIT 1)
-        ORDER BY c.id"#,
+        ORDER BY c.id"#
+        ),
         &[
             text(tenant),
             text(cursor),

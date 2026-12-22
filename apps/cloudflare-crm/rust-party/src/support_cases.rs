@@ -959,6 +959,18 @@ pub(super) struct Filters {
     pub account: Option<String>,
 }
 
+impl Filters {
+    // Both case queries bind the optional queue at ?3. A direct equality lets
+    // D1 use the existing (tenant, queue_id, id) index for sparse queues.
+    pub(super) fn queue_predicate(&self) -> &'static str {
+        if self.queue.is_some() {
+            "queue_id=?3"
+        } else {
+            "(?3 IS NULL OR queue_id=?3)"
+        }
+    }
+}
+
 pub(super) async fn list_cases(
     db: &D1Database,
     tenant: &str,
@@ -966,8 +978,9 @@ pub(super) async fn list_cases(
     size: usize,
     f: Filters,
 ) -> Result<(Vec<Case>, Option<String>)> {
+    let queue_predicate = f.queue_predicate();
     let query = format!(
-        "SELECT {CASE_FIELDS} FROM crm_support_cases WHERE tenant=?1 AND id>?2 AND (?3 IS NULL OR queue_id=?3) AND (?4 IS NULL OR status=?4) AND (?5 IS NULL OR priority=?5) AND (?6 IS NULL OR assignee=?6) AND (?7 IS NULL OR team_id=?7) AND (?8 IS NULL OR party_id=?8) AND (?9 IS NULL OR account_id=?9) ORDER BY id LIMIT ?10"
+        "SELECT {CASE_FIELDS} FROM crm_support_cases WHERE tenant=?1 AND id>?2 AND {queue_predicate} AND (?4 IS NULL OR status=?4) AND (?5 IS NULL OR priority=?5) AND (?6 IS NULL OR assignee=?6) AND (?7 IS NULL OR team_id=?7) AND (?8 IS NULL OR party_id=?8) AND (?9 IS NULL OR account_id=?9) ORDER BY id LIMIT ?10"
     );
     let mut rows = bind(
         db,
