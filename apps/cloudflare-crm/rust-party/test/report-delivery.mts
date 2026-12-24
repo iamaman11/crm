@@ -92,6 +92,31 @@ export async function verifyScheduledReportDelivery({dispatch,sql,admin,viewer,s
   assert.deepEqual((await fixtureRpc(dispatch,sales.getDeal,admin,target)).body.deal,original.deal);
   assert.equal((await fixtureRpcError(dispatch,sales.getDeal,tenantB,target)).status,404);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,audit);
+  // Preserve the previous two independent 50-row batches per tick, without
+  // counting the audit trigger as a delivery. Exercise the original typed owner.
+  const batchPrefix="delivery-batch-"+randomUUID()+"-";
+  const minimumDue=BigInt(Date.now()+600_000)*1_000_000n;
+  const batchDue=dueAtUnixNanos>minimumDue?dueAtUnixNanos:minimumDue;
+  const batchIds=Array.from({length:101},(_,index)=>batchPrefix+String(index).padStart(3,"0"));
+  for(const deliveryId of batchIds){
+    const scheduled=(await fixtureRpc(dispatch,sales.scheduleSalesReportDelivery,admin,{
+      ...positive,deliveryId,dueAtUnixNanos:batchDue,precondition:pre(),
+    })).body;
+    assert.equal(scheduled.delivery?.outcome,Outcome.PENDING);
+  }
+  const batchState=async()=>await sql("SELECT i.id,COALESCE(o.outcome,'pending') outcome FROM crm_sales_report_delivery_intents i LEFT JOIN crm_sales_report_delivery_outcomes o ON o.tenant=i.tenant AND o.delivery_id=i.id WHERE i.tenant=? AND i.id LIKE ? ORDER BY i.id","tenant-a",batchPrefix+"%");
+  const batchTick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Number(batchDue/1_000_000n)+1)})).outcome,"ok");
+  assert.deepEqual((await batchState()).map(row=>row.outcome),Array(101).fill("pending"));
+  await batchTick();
+  assert.deepEqual((await batchState()).map(row=>row.outcome),[...Array(100).fill("released"),"pending"]);
+  await batchTick();
+  assert.deepEqual((await batchState()).map(row=>row.outcome),Array(101).fill("released"));
+  const batchAudit=async()=>await sql("SELECT subject_id,COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id LIKE ? AND action IN ('sales.report_delivery.released','sales.report_delivery.excluded') GROUP BY subject_id ORDER BY subject_id","tenant-a",batchPrefix+"%");
+  assert.deepEqual(await batchAudit(),batchIds.map(subject_id=>({subject_id,n:1})));
+  await batchTick();
+  assert.deepEqual((await batchState()).map(row=>row.outcome),Array(101).fill("released"));
+  assert.deepEqual(await batchAudit(),batchIds.map(subject_id=>({subject_id,n:1})));
+  console.log(JSON.stringify({event:"crm.wave11.report-delivery-bounded-dispatch",result:"PASS",intents:101,first_tick:100,second_tick:1,third_tick:0,terminal_audit_once:true}));
   await fixtureRpc(dispatch,member.updateMember,admin,{email:viewerMember.email,active:false,precondition:pre(viewerMember.version)});
   const afterRevoke=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;
   assert.equal((await fixtureRpcError(dispatch,sales.listSalesReportDeliveries,viewer,{reportId})).status,401);

@@ -4506,17 +4506,6 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, ctx: ScheduleContext) {
     if scheduled_at.is_finite()
         && scheduled_at > 0.0
         && let Some(nanos) = (scheduled_at as i64).checked_mul(1_000_000)
-        && let Ok(db) = env.d1("DB")
-        && sales_report_delivery::dispatch(&db, nanos.max(now_nanos()))
-            .await
-            .is_err()
-    {
-        console_error!("CRM_SALES_REPORT_DELIVERY_DISPATCH_UNCONFIRMED");
-    }
-    #[cfg(feature = "native")]
-    if scheduled_at.is_finite()
-        && scheduled_at > 0.0
-        && let Some(nanos) = (scheduled_at as i64).checked_mul(1_000_000)
         && let Err(error) = telegram_messages::dispatch_scheduled(&env, nanos).await
     {
         console_error!("CRM_TELEGRAM_SCHEDULED_FAILED: {:?}", error);
