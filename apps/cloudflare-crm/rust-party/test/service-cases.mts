@@ -215,6 +215,38 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   const tenant=(await sql("SELECT tenant_id FROM crm_users WHERE email=?",identity))[0]?.tenant_id;
   assert.equal(typeof tenant,"string");
   const tenantId=String(tenant);
+  // Both original read paths must preserve exact link membership across keyset
+  // pages, including cases with only one link, and remain tenant-scoped.
+  const linkAuditBefore=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantId);
+  const reportTo=BigInt(Math.floor(Date.now()/1000))-1n;
+  const reportInterval={fromUnixSeconds:reportTo-60n,toUnixSeconds:reportTo};
+  for(const [scope,expected] of [
+    [{partyId:party},[caseId,partyCase]],
+    [{accountId:account},[caseId,accountCase]],
+    [{partyId:party,accountId:account},[caseId]],
+    [{partyId:otherParty,accountId:account},[]],
+  ] as const){
+    const listed:string[]=[],reported:string[]=[];
+    for(const mode of ["list","report"] as const){
+      let cursor="";
+      for(let i=0;i<=expected.length;i++){
+        const page={pageSize:1,pageToken:cursor};
+        const body=mode==="list"
+          ? (await fixtureRpc(dispatch,c.listCases,viewer,{...scope,page})).body
+          : (await fixtureRpc(dispatch,c.getServiceReport,viewer,{...reportInterval,...scope,page})).body;
+        assert.ok(body.cases.length<=1);
+        (mode==="list"?listed:reported).push(...body.cases.map(row=>row.caseId));
+        cursor=body.pageInfo?.nextPageToken??"";
+        if(!cursor)break;
+      }
+      assert.equal(cursor,"");
+    }
+    assert.deepEqual(listed,[...expected].sort());
+    assert.deepEqual(reported,listed);
+    assert.deepEqual((await fixtureRpc(dispatch,c.listCases,tenantB,scope)).body.cases,[]);
+    assert.deepEqual((await fixtureRpc(dispatch,c.getServiceReport,tenantB,{...reportInterval,...scope})).body.cases,[]);
+  }
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantId),linkAuditBefore);
   const counts=async()=>({
     current:(await sql("SELECT * FROM crm_support_cases WHERE tenant=? AND id=?",tenantId,caseId))[0],
     events:await sql("SELECT * FROM crm_support_case_events WHERE tenant=? AND case_id=? ORDER BY version",tenantId,caseId),

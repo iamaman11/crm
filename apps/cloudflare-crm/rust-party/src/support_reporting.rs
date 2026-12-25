@@ -85,6 +85,16 @@ pub(super) async fn report(
     // A later attach which marks a case in progress as responded is not proof
     // of the actual first response transition.
     let queue_predicate = filters.queue_predicate();
+    let party_predicate = if filters.party.is_some() {
+        "party_id=?7"
+    } else {
+        "(?7 IS NULL OR party_id=?7)"
+    };
+    let account_predicate = if filters.account.is_some() {
+        "account_id=?8"
+    } else {
+        "(?8 IS NULL OR account_id=?8)"
+    };
     let mut records = bind(
         db,
         &format!(
@@ -96,8 +106,8 @@ pub(super) async fn report(
             AND (?4 IS NULL OR status=?4)
             AND (?5 IS NULL OR priority=?5)
             AND (?6 IS NULL OR assignee=?6)
-            AND (?7 IS NULL OR party_id=?7)
-            AND (?8 IS NULL OR account_id=?8)
+            AND {party_predicate}
+            AND {account_predicate}
           ORDER BY id LIMIT ?11
         )
         SELECT c.id,c.subject,c.queue_id,c.assignee,c.status,c.priority,c.version,c.created_at,

@@ -979,8 +979,18 @@ pub(super) async fn list_cases(
     f: Filters,
 ) -> Result<(Vec<Case>, Option<String>)> {
     let queue_predicate = f.queue_predicate();
+    let party_predicate = if f.party.is_some() {
+        "party_id=?8"
+    } else {
+        "(?8 IS NULL OR party_id=?8)"
+    };
+    let account_predicate = if f.account.is_some() {
+        "account_id=?9"
+    } else {
+        "(?9 IS NULL OR account_id=?9)"
+    };
     let query = format!(
-        "SELECT {CASE_FIELDS} FROM crm_support_cases WHERE tenant=?1 AND id>?2 AND {queue_predicate} AND (?4 IS NULL OR status=?4) AND (?5 IS NULL OR priority=?5) AND (?6 IS NULL OR assignee=?6) AND (?7 IS NULL OR team_id=?7) AND (?8 IS NULL OR party_id=?8) AND (?9 IS NULL OR account_id=?9) ORDER BY id LIMIT ?10"
+        "SELECT {CASE_FIELDS} FROM crm_support_cases WHERE tenant=?1 AND id>?2 AND {queue_predicate} AND (?4 IS NULL OR status=?4) AND (?5 IS NULL OR priority=?5) AND (?6 IS NULL OR assignee=?6) AND (?7 IS NULL OR team_id=?7) AND {party_predicate} AND {account_predicate} ORDER BY id LIMIT ?10"
     );
     let mut rows = bind(
         db,
