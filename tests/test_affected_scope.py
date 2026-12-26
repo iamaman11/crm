@@ -555,6 +555,8 @@ class AffectedScopeTests(unittest.TestCase):
                 ".github/workflows/cloudflare-crm-spike.yml",
                 "repository-packet.json",
                 "scripts/check_native_module_composition.py",
+                "scripts/check_action_pinning.py",
+                "tests/test_action_pinning.py",
                 "scripts/local_lifecycle.py",
                 "scripts/affected_scope.py",
                 "tests/test_affected_scope.py",
