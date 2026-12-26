@@ -58,7 +58,6 @@ jobs:
           set -euo pipefail
           python scripts/check_ci_event_policy.py
           python -m unittest tests.test_ci_event_policy
-          python scripts/check_action_pinning.py
           node --check apps/cloudflare-crm/rust-party/test/native.mts
           node --check apps/cloudflare-crm/rust-party/test/native-scale.mts
           node --check apps/cloudflare-crm/rust-party/test/native-automation.mts
@@ -85,6 +84,8 @@ jobs:
           time python -m pip install --disable-pip-version-check --constraint requirements-dev.txt jsonschema ruamel.yaml
           TIMEFORMAT='crm.governance pip-check elapsed_seconds=%3R'
           time python -m pip check
+          python scripts/check_action_pinning.py
+          python -m unittest tests.test_action_pinning
           # Machine-readable policies, executable schemas, contracts and owners.
           # Product documentation and status live in GitHub Issues, not .md.
           TIMEFORMAT='crm.governance unit-tests elapsed_seconds=%3R'

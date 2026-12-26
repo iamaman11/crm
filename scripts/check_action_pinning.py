@@ -9,8 +9,11 @@ from pathlib import Path
 import re
 import sys
 
+from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.error import YAMLError
+
 WORKFLOW_SUFFIXES = {".yml", ".yaml"}
-USES_PATTERN = re.compile(r"^(?P<prefix>\s*-?\s*uses:\s*)(?P<reference>[^#\s]+)(?P<comment>\s+#\s*.+)?$")
 FULL_SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -23,25 +26,57 @@ class ActionPinningFailure:
 
 def check_workflow(path: Path) -> tuple[ActionPinningFailure, ...]:
     failures: list[ActionPinningFailure] = []
-    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        match = USES_PATTERN.match(line)
-        if match is None:
-            continue
-        reference = match.group("reference")
+    try:
+        workflow = YAML(typ="rt").load(path.read_text(encoding="utf-8"))
+    except YAMLError:
+        return (ActionPinningFailure(path, 1, "invalid workflow YAML"),)
+    if not isinstance(workflow, CommentedMap) or not isinstance(workflow.get("jobs"), CommentedMap):
+        return (ActionPinningFailure(path, 1, "workflow must contain a jobs mapping"),)
+
+    def check_reference(mapping: CommentedMap) -> None:
+        if "uses" not in mapping:
+            return
+        try:
+            line, _ = mapping.lc.value("uses")
+        except (KeyError, TypeError):
+            failures.append(ActionPinningFailure(path, 1, "Action uses must be explicitly declared"))
+            return
+        def fail(message: str) -> None:
+            failures.append(ActionPinningFailure(path, line + 1, message))
+        reference = mapping["uses"]
+        if not isinstance(reference, str) or not reference or any(c.isspace() for c in reference):
+            fail("Action reference must be a nonempty single token")
+            return
         if reference.startswith("./") or reference.startswith("docker://"):
-            continue
+            return
         if "@" not in reference:
-            failures.append(ActionPinningFailure(path, line_number, "external Action reference is missing @ref"))
-            continue
+            fail("external Action reference is missing @ref")
+            return
         action, ref = reference.rsplit("@", 1)
         if "/" not in action:
-            failures.append(ActionPinningFailure(path, line_number, "external Action must use owner/repository syntax"))
-            continue
+            fail("external Action must use owner/repository syntax")
+            return
         if FULL_SHA_PATTERN.fullmatch(ref) is None:
-            failures.append(ActionPinningFailure(path, line_number, "external Action must be pinned to a full lowercase commit SHA"))
-        comment = match.group("comment")
-        if comment is None or not comment.removeprefix(" # ").strip():
-            failures.append(ActionPinningFailure(path, line_number, "pinned Action must retain a human-readable version comment"))
+            fail("external Action must be pinned to a full lowercase commit SHA")
+        comment = mapping.ca.items.get("uses", [None, None, None, None])[2]
+        if (comment is None or comment.start_mark.line != line
+                or not comment.value.splitlines()[0].removeprefix("#").strip()):
+            fail("pinned Action must retain a human-readable version comment")
+
+    for job in workflow["jobs"].values():
+        if not isinstance(job, CommentedMap):
+            failures.append(ActionPinningFailure(path, 1, "workflow job must be a mapping"))
+            continue
+        check_reference(job)
+        steps = job.get("steps", [])
+        if not isinstance(steps, (CommentedSeq, list)):
+            failures.append(ActionPinningFailure(path, 1, "workflow steps must be a sequence"))
+            continue
+        for step in steps:
+            if not isinstance(step, CommentedMap):
+                failures.append(ActionPinningFailure(path, 1, "workflow step must be a mapping"))
+                continue
+            check_reference(step)
     return tuple(failures)
 
 

@@ -63,6 +63,35 @@ jobs:
         self.assertEqual(len(failures), 1)
         self.assertEqual(failures[0].message, "external Action reference is missing @ref")
 
+    def test_yaml_references_cannot_bypass_pinning(self) -> None:
+        sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+        for label, step, accepted in (
+            ("quoted key", '- "uses": actions/checkout@v7', False),
+            ("flow mapping", "- {uses: actions/checkout@v7}", False),
+            ("quoted pinned", f'- uses: "actions/checkout@{sha}" # v7', True),
+            ("quoted key pinned", f'- "uses": actions/checkout@{sha} # v7', True),
+            ("block tag", "- uses: >-\n    actions/checkout@v7", False),
+            ("duplicate key", "- uses: ./local\n  uses: actions/checkout@v7", False),
+            ("comment next line", f"- uses: actions/checkout@{sha}\n  # v7", False),
+            ("shell text", "- run: |\n    uses: actions/checkout@v7", True),
+        ):
+            with self.subTest(label=label):
+                path = self.write_workflow(
+                    "name: Example\njobs:\n  check:\n    steps:\n"
+                    + "".join("      " + line + "\n" for line in step.splitlines())
+                )
+                self.assertEqual(not check_workflow(path), accepted)
+
+    def test_reusable_workflows_and_inherited_reference(self) -> None:
+        sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+        for content, accepted in (
+            ("jobs:\n  test:\n    uses: org/repo/.github/workflows/test.yml@main\n", False),
+            (f"jobs:\n  test:\n    uses: org/repo/.github/workflows/test.yml@{sha} # v1\n", True),
+            ("jobs:\n  test:\n    steps:\n      - &base {uses: ./local}\n      - <<: *base\n", False),
+        ):
+            with self.subTest(content=content):
+                self.assertEqual(not check_workflow(self.write_workflow(content)), accepted)
+
 
 if __name__ == "__main__":
     unittest.main()
